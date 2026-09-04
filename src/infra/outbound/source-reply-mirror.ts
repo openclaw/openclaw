@@ -284,11 +284,35 @@ function matchesDeliveredSourceTargets(
   );
 }
 
+/**
+ * Actions that address their conversation by target, so an exact target match is what proves
+ * the delivery reached the current source. Reply-type actions resolve their conversation from
+ * a message id instead and are decided separately in isDeliveredCurrentSourceReply.
+ */
+const TARGET_ADDRESSED_ACTION_NAMES: ReadonlySet<string> = new Set<ChannelMessageActionName>([
+  "dice",
+  "poll",
+  "send",
+]);
+
+/**
+ * Actions whose `actionParams` text and media are the payload the channel actually delivers.
+ * The message tool's argument object is flat, so a roll or a poll can carry `message` or media
+ * fields the channel ignores; mirroring those would write text into the transcript that no
+ * recipient ever saw. Delivery classification above stays separate and keeps covering them.
+ */
+const MIRRORABLE_SOURCE_ACTION_NAMES: ReadonlySet<string> = new Set<ChannelMessageActionName>([
+  "send",
+]);
+
 function isCurrentSourceConversation(
   params: SourceReplyTranscriptMirrorParams,
   requireExactThread = false,
 ): params is MirrorableSourceReplyTranscriptParams {
-  if ((params.action !== "send" && params.action !== "poll") || !hasCurrentSourceContext(params)) {
+  if (
+    !TARGET_ADDRESSED_ACTION_NAMES.has(params.action.trim().toLowerCase()) ||
+    !hasCurrentSourceContext(params)
+  ) {
     return false;
   }
   const threadPlacement = resolveSourceReplyThreadPlacement(
@@ -391,7 +415,9 @@ function resolveDeliveredCurrentSourceReply(
       return resolveDeliveredThreadPlacementSourceReply(params, allowAsync);
     default:
       return (
-        (isMessageToolSendActionName(params.action) || params.action === "poll") &&
+        (isMessageToolSendActionName(params.action) ||
+          params.action === "poll" ||
+          params.action === "dice") &&
         isCurrentSourceConversation({ ...params, action: "send" }, true)
       );
   }
@@ -438,6 +464,7 @@ function resolveSourceReplyTranscriptMirror(
   deliveryFact: ReturnType<typeof projectPluginMessageDeliveryFact>,
 ): MirrorableSourceReplyTranscriptParams | undefined {
   if (
+    !MIRRORABLE_SOURCE_ACTION_NAMES.has(params.action.trim().toLowerCase()) ||
     (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
     !matchesDeliveredSourceTargets(params, deliveryFact)
   ) {
