@@ -6,6 +6,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   isDeliveredCurrentSourceReply,
   mirrorDeliveredSourceReplyToTranscript,
+  shouldMirrorDeliveredSourceReplyToTranscript,
 } from "./source-reply-mirror.js";
 
 const channelPluginMocks = vi.hoisted(() => ({
@@ -167,6 +168,21 @@ it("keeps a non-send action outside transcript ownership", async () => {
     deliveredPayload: { ok: true },
   });
   expect(isDeliveredCurrentSourceReply(params)).toBe(false);
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
+  expect(transcriptMocks.append).not.toHaveBeenCalled();
+});
+
+// Unlike the action above, a roll is a current-source delivery, yet it still owns no transcript:
+// the send text it carries reaches no recipient.
+it("keeps a dice delivery out of the transcript while it carries ignored send text", async () => {
+  const params = source("testchat", "direct:user-1", {
+    action: "dice",
+    actionParams: { to: "direct:user-1", message: "You rolled a six" },
+    deliveredPayload: { ok: true, messageId: "dice-1" },
+  });
+  expect(isDeliveredCurrentSourceReply(params)).toBe(true);
+  // The gateway warns about a final reply it expected to mirror; a roll must not be one.
+  expect(shouldMirrorDeliveredSourceReplyToTranscript(params)).toBe(false);
   await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
   expect(transcriptMocks.append).not.toHaveBeenCalled();
 });
