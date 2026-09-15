@@ -79,6 +79,31 @@ describe("RealtimeAudioPacer", () => {
     expect(sent).toHaveLength(13);
   });
 
+  it("reports terminal mark transmission only after the preceding audio backlog", async () => {
+    const { pacer, sent } = createPlaybackPacer();
+    const onSent = vi.fn();
+
+    pacer.sendAudio(createSequencedAudio(10));
+    pacer.sendMark("terminal", onSent);
+
+    expect(onSent).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(8);
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(sent.at(-1)).toBe("mark:terminal");
+    expect(onSent).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("reports a terminal mark that could not be sent", () => {
+    const onSent = vi.fn();
+    const { pacer } = createPlaybackPacer({ send: (message) => !message.startsWith("mark:") });
+
+    pacer.sendMark("terminal", onSent);
+
+    expect(onSent).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
   it("stops instead of buffering unbounded realtime audio", async () => {
     const { pacer, sent, onBackpressure } = createPlaybackPacer();
 

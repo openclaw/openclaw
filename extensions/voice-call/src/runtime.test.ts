@@ -588,6 +588,9 @@ describe("createVoiceCallRuntime lifecycle", () => {
     const tools = realtimeArgs()[0].tools;
     expect(tools.map((tool) => tool.name)).toEqual(["openclaw_end_call", "custom_tool"]);
     const endCallTool = expectDefined(tools[0], "end-call tool");
+    expect(endCallTool.description).toContain("final words");
+    expect(endCallTool.description).toContain("finishes playing");
+    expect(endCallTool.description).toContain("call remains connected");
     expect(endCallTool.parameters).toEqual({
       type: "object",
       properties: {},
