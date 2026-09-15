@@ -165,7 +165,6 @@ it.each([false, true])("persists CLI usage with separate turn total=%s", async (
     expect(await transcriptMessages(target)).toHaveLength(1);
   }
 });
-
 it.each([
   { kind: "completed", yielded: undefined, stopReason: "stop" },
   { kind: "yielded", yielded: true, stopReason: "stop" },
@@ -214,3 +213,30 @@ it.each([
     ]);
   },
 );
+
+it("persists terminal cumulative usage with the latest-call context marker", async () => {
+  const { target, runParams, persist } = await transcriptFixture("terminal-cumulative");
+  const projected = await buildCliAssistantTranscriptUsage({
+    runParams,
+    modelId: "claude-sonnet-4-6",
+    usage: { input: 30, output: 15, cacheRead: 300, cacheWrite: 12, total: 357 },
+    turnUsage: { input: 70, output: 30, cacheRead: 500, cacheWrite: 20, total: 620 },
+  });
+  const result = await persist({ usage: projected.usage });
+
+  expect(result.owned).toBe(true);
+  const messages = (await loadTranscriptEvents(target)).flatMap((event) =>
+    typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+  );
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({
+    usage: {
+      input: 70,
+      output: 30,
+      cacheRead: 500,
+      cacheWrite: 20,
+      totalTokens: 620,
+      contextUsage: { state: "available", promptTokens: 342, totalTokens: 357 },
+    },
+  });
+});
