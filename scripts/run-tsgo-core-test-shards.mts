@@ -17,6 +17,7 @@ import {
   selectChangedTsgoCoreTestShards,
   orderChangedTsgoCoreTestShards,
   selectDistDependentTsgoCoreTestConfigs,
+  TSGO_CORE_TEST_DIST_DEPENDENT_FILES,
   selectChangedCiTsgoGraphs,
   resolveChangedCiTsgoInputs,
   resolveCiTsgoGraphs,
@@ -79,8 +80,15 @@ async function runTsgoCoreTestShards(
   const resultCode = await withDistArtifactOwnership(repoRoot, async () => {
     // A shard owning a dist-dependent test resolves `../../dist/*.js` imports, so
     // build the typed runtime dist entries first or those imports report TS2307.
-    if (selectDistDependentTsgoCoreTestConfigs(executionGraphs).length > 0) {
-      const buildCode = await buildTsgoCoreTestTypedRuntimeDist(env);
+    // Gate on the file existing: synthetic fixtures select the full shard list
+    // without carrying the real test, and must not start a build they cannot run.
+    if (
+      selectDistDependentTsgoCoreTestConfigs(executionGraphs).length > 0 &&
+      TSGO_CORE_TEST_DIST_DEPENDENT_FILES.some((entry) =>
+        existsSync(path.join(repoRoot, entry.file)),
+      )
+    ) {
+      const buildCode = await buildTsgoCoreTestTypedRuntimeDist(env, repoRoot);
       if (buildCode !== 0) {
         return buildCode;
       }
