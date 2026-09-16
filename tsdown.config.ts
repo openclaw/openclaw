@@ -608,6 +608,28 @@ function listBundledPluginEntrySources(
   return sources;
 }
 
+// The retry-after failover e2e (embedded-agent-runner.retry-after-failover)
+// imports these built runtime entries so it exercises the compiled plugin
+// runtime rather than transpiling every bundled plugin through Jiti per worker.
+// They are runtime entrypoints and so fall outside the default declaration set;
+// their declarations are emitted (see buildUnifiedDeclarationGroups) so the
+// suite typechecks against real types instead of allowJs inference. This map is
+// the single source of truth for both the build entries and the declaration set.
+const E2E_TYPED_RUNTIME_ENTRIES = {
+  "agents/embedded-agent-runner": "src/agents/embedded-agent-runner.ts",
+  "agents/model-fallback-runner": "src/agents/model-fallback-runner.ts",
+  "agents/admitted-run-context": "src/agents/admitted-run-context.ts",
+  "state/openclaw-agent-db-disposal": "src/state/openclaw-agent-db-disposal.ts",
+} as const;
+
+const E2E_TYPED_RUNTIME_ENTRY_NAMES = new Set<string>(Object.keys(E2E_TYPED_RUNTIME_ENTRIES));
+
+// The declaration sources these entries add to the unified declaration group,
+// exported so the tsdown-config declaration-boundary test asserts against one
+// source of truth.
+export const E2E_TYPED_RUNTIME_DECLARATION_SOURCES: readonly string[] =
+  Object.values(E2E_TYPED_RUNTIME_ENTRIES);
+
 function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, string> {
   return {
     index: "src/index.ts",
@@ -647,10 +669,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     // The retry-after failover e2e drives these internals directly. Stable entries
     // let that suite load the built runtime, so plugin artifacts resolve as built
     // instead of being transpiled from source by Jiti on every worker.
-    "agents/embedded-agent-runner": "src/agents/embedded-agent-runner.ts",
-    "agents/model-fallback-runner": "src/agents/model-fallback-runner.ts",
-    "agents/admitted-run-context": "src/agents/admitted-run-context.ts",
-    "state/openclaw-agent-db": "src/state/openclaw-agent-db.ts",
+    ...E2E_TYPED_RUNTIME_ENTRIES,
     "config/sessions/session-transcript-reconcile":
       "src/config/sessions/session-transcript-reconcile.ts",
     ...createRootRuntimeProcessBuildEntries(pluginIds),
@@ -904,18 +923,6 @@ function normalizeDeclarationEntrySource(source: string): string {
   const relativeSource = path.isAbsolute(source) ? path.relative(process.cwd(), source) : source;
   return relativeSource.replaceAll(path.sep, "/");
 }
-
-// A first-party e2e (embedded-agent-runner.retry-after-failover) imports these
-// built runtime entries so it exercises the compiled plugin runtime rather than
-// transpiling every bundled plugin through Jiti per worker. They are runtime
-// entrypoints and so fall outside the default declaration set; emit declarations
-// for them so the suite typechecks against real types instead of allowJs inference.
-const E2E_TYPED_RUNTIME_ENTRY_NAMES = new Set([
-  "agents/embedded-agent-runner",
-  "agents/model-fallback-runner",
-  "agents/admitted-run-context",
-  "state/openclaw-agent-db",
-]);
 
 function buildUnifiedDeclarationGroups(
   entries: Record<string, string>,
