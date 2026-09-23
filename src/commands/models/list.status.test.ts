@@ -832,6 +832,27 @@ describe("modelsStatusCommand auth overview", () => {
     expect(localRuntime.exit).not.toHaveBeenCalledWith(1);
   });
 
+  it("resolves a contract-less first-party id onto the Platform route instead of leaving it indeterminate", async () => {
+    configureStatus({
+      primary: "openai/gpt-5.4-nano",
+      profiles: {
+        "openai:subscription": createOAuthRefreshCredential({ expires: Date.now() + 10 * 60_000 }),
+      },
+    });
+
+    const { runtime: localRuntime, payload } = await jsonStatus({ check: true });
+
+    expect(payload.auth.missingProvidersInUse).toEqual(["openai"]);
+    expect(payload.auth.modelRouteIssues).toEqual([
+      expect.objectContaining({
+        kind: "missing-auth",
+        provider: "openai",
+        model: "gpt-5.4-nano",
+      }),
+    ]);
+    expect(localRuntime.exit).toHaveBeenCalledWith(1);
+  });
+
   it("keeps model status independent of differently cased routes", async () => {
     const responsesId = "rEaDeR";
     const baseUrl = "https://models.example.test/v1";
