@@ -181,11 +181,12 @@ describe("warnIfModelConfigLooksOff", () => {
 
   it("resolves a contract-less first-party id onto the Platform route instead of leaving it indeterminate", async () => {
     const config = modelConfig("openai/gpt-5.4-nano");
+    const env = { OPENAI_API_KEY: "api-key" };
 
-    expect(await resolveDefaultModelAuthStatus(config)).toMatchObject({
+    expect(await resolveDefaultModelAuthStatus(config, { env })).toMatchObject({
       status: "ready",
     });
-    await warnIfModelConfigLooksOff(config, prompter);
+    await warnIfModelConfigLooksOff(config, prompter, { env });
 
     expect(note).not.toHaveBeenCalled();
   });
