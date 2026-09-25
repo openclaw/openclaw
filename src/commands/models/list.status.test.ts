@@ -832,9 +832,9 @@ describe("modelsStatusCommand auth overview", () => {
     expect(localRuntime.exit).not.toHaveBeenCalledWith(1);
   });
 
-  // An OAuth-only unauthored nano keeps the ChatGPT route it had through the
-  // offline ChatGPT catalog before #148559, so status reports it ready.
-  it("keeps an OAuth-only contract-less first-party id ready on the ChatGPT route", async () => {
+  // OpenAI serves nano only on the Platform API, so an OAuth-only setup is
+  // reported as missing the API key it needs rather than as ready.
+  it("reports an OAuth-only contract-less first-party id as missing API-key auth", async () => {
     configureStatus({
       primary: "openai/gpt-5.4-nano",
       profiles: {
@@ -844,12 +844,19 @@ describe("modelsStatusCommand auth overview", () => {
 
     const { runtime: localRuntime, payload } = await jsonStatus({ check: true });
 
-    expect(payload.auth.missingProvidersInUse).toEqual([]);
-    expect(payload.auth.modelRouteIssues).toEqual([]);
-    expect(localRuntime.exit).not.toHaveBeenCalledWith(1);
+    expect(payload.auth.modelRouteIssues).toEqual([
+      {
+        kind: "missing-auth",
+        provider: "openai",
+        model: "gpt-5.4-nano",
+        authRequirement: "api-key",
+        message: "No usable api-key authentication is available for openai/gpt-5.4-nano.",
+      },
+    ]);
+    expect(localRuntime.exit).toHaveBeenCalledWith(1);
   });
 
-  it("keeps an OAuth-only nano ready when the catalog observes only a Platform row", async () => {
+  it("reports an OAuth-only nano as missing API-key auth when the catalog observes a Platform row", async () => {
     configureStatus({
       primary: "openai/gpt-5.4-nano",
       profiles: {
@@ -868,9 +875,16 @@ describe("modelsStatusCommand auth overview", () => {
 
     const { runtime: localRuntime, payload } = await jsonStatus({ check: true });
 
-    expect(payload.auth.missingProvidersInUse).toEqual([]);
-    expect(payload.auth.modelRouteIssues).toEqual([]);
-    expect(localRuntime.exit).not.toHaveBeenCalledWith(1);
+    expect(payload.auth.modelRouteIssues).toEqual([
+      {
+        kind: "missing-auth",
+        provider: "openai",
+        model: "gpt-5.4-nano",
+        authRequirement: "api-key",
+        message: "No usable api-key authentication is available for openai/gpt-5.4-nano.",
+      },
+    ]);
+    expect(localRuntime.exit).toHaveBeenCalledWith(1);
   });
 
   it("keeps model status independent of differently cased routes", async () => {
