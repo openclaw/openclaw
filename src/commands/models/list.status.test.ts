@@ -849,6 +849,30 @@ describe("modelsStatusCommand auth overview", () => {
     expect(localRuntime.exit).not.toHaveBeenCalledWith(1);
   });
 
+  it("keeps an OAuth-only nano ready when the catalog observes only a Platform row", async () => {
+    configureStatus({
+      primary: "openai/gpt-5.4-nano",
+      profiles: {
+        "openai:subscription": createOAuthRefreshCredential({ expires: Date.now() + 10 * 60_000 }),
+      },
+      catalog: [
+        {
+          id: "gpt-5.4-nano",
+          name: "GPT 5.4 Nano",
+          provider: "openai",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+        },
+      ],
+    });
+
+    const { runtime: localRuntime, payload } = await jsonStatus({ check: true });
+
+    expect(payload.auth.missingProvidersInUse).toEqual([]);
+    expect(payload.auth.modelRouteIssues).toEqual([]);
+    expect(localRuntime.exit).not.toHaveBeenCalledWith(1);
+  });
+
   it("keeps model status independent of differently cased routes", async () => {
     const responsesId = "rEaDeR";
     const baseUrl = "https://models.example.test/v1";
