@@ -1,14 +1,36 @@
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 
 type GitSourceFailure = {
   action: "clone" | "checkout" | "resolve ref" | "resolve commit for";
   stdout: string;
   stderr: string;
-};
+} & Partial<Pick<SpawnResult, "code" | "signal" | "termination">>;
+
+/** Git always prints its "Cloning into" banner, so output alone cannot show a timeout or kill. */
+function describeGitFailure(failure: GitSourceFailure): string {
+  const output = failure.stderr.trim() || failure.stdout.trim();
+  const stopped =
+    failure.termination === "timeout" || failure.termination === "no-output-timeout"
+      ? `termination ${failure.termination}`
+      : failure.termination === "signal"
+        ? failure.signal
+          ? `signal ${failure.signal}`
+          : "termination signal"
+        : undefined;
+  if (stopped) {
+    return output ? `${stopped}: ${output}` : `${stopped} (no output from git)`;
+  }
+  if (output) {
+    return output;
+  }
+  return typeof failure.code === "number"
+    ? `exit code ${failure.code} (no output from git)`
+    : "git failed";
+}
 
 export async function acquireGitSource(params: {
   url: string;
@@ -41,7 +63,7 @@ export async function acquireGitSource(params: {
     const safe = (value: string) => sanitizeForLog(redactSensitiveUrlLikeString(value));
     const label = safe(params.label);
     const ref = safe(params.ref ?? "");
-    const detail = safe(details.stderr.trim() || details.stdout.trim() || "git failed");
+    const detail = safe(describeGitFailure(details));
     return {
       ok: false as const,
       error:
