@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  type ErrorShape,
   validateSessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
@@ -89,6 +90,7 @@ import {
   prepareSessionCreateOpening,
   reportCreatedVisibleSpawn,
   resolveSessionCreateSpawnContext,
+  rollBackUnstartedSpawnChild,
   validateSessionCreateSpawnRequest,
 } from "./session-create-spawn.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
@@ -509,8 +511,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let publicRead = false;
     let runPayload: Record<string, unknown> | undefined;
     let sessionSourceAccepted = false;
-    let runError: unknown;
+    let runError: ErrorShape | undefined;
     let runMeta: Record<string, unknown> | undefined;
+    let committedIncarnation: { sessionId: string; lifecycleRevision?: string } | undefined;
     const catalogWait = createSessionModelCatalogWait([signal, client?.connectionSignal]);
     const waitForModelCatalog = async <T>(operation: () => Promise<T>) =>
       catalogWait.run(operation, (await operatorCapture.preparation)?.authority.signal);
@@ -614,6 +617,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           hasInitialTurn ? initialTitleSource : (!committed.entry.incognito && p.titleSource) || "",
         );
         publicRead = Boolean(resolveSessionPublicShare(committed.entry));
+        committedIncarnation = {
+          sessionId: committed.entry.sessionId,
+          lifecycleRevision: committed.entry.lifecycleRevision,
+        };
         sessionMutationAuthorization?.recordCreatedSession?.({
           agentId: committed.agentId,
           sessionKey: committed.key,
@@ -713,6 +720,30 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         payload: runPayload,
         cached: runMeta?.cached === true,
       });
+    // Only a supervised spawn child this request just created exists solely for its
+    // opening task; independent, idle, and reset-in-place creates keep it.
+    if (
+      freshSession &&
+      committedIncarnation &&
+      sessionCreation.via === "spawn" &&
+      sessionCreation.completionOwnerSessionKey &&
+      hasInitialTurn &&
+      !runStarted &&
+      runError &&
+      (await rollBackUnstartedSpawnChild({
+        client,
+        context,
+        assertCurrent: requestAuthority.assertCurrent,
+        key: created.key,
+        agentId: created.agentId,
+        ...committedIncarnation,
+      }))
+    ) {
+      diagnostics?.mark("response");
+      respond(false, undefined, runError);
+      diagnostics?.mark("handlerExit");
+      return;
+    }
 
     diagnostics?.mark("response");
     respond(true, {

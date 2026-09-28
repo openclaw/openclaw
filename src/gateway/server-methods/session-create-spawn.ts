@@ -9,6 +9,7 @@ import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import {
@@ -18,7 +19,54 @@ import {
 import type { createGatewaySession } from "../session-create-service.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
 import type { TrustedSessionCreation } from "../session-creation-provenance.js";
+import { sessionLog } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
+
+/**
+ * A supervised spawn child exists only to run its opening task, so the request
+ * that created it removes it when that task never started. The delete runs
+ * under the create request's admitted authority and lifetime and is fenced to
+ * the exact incarnation it committed: a write-only caller does not strand a
+ * child it could create but not delete, while a changed child or a stopped
+ * request keeps the child for the tool's existing recovery message.
+ */
+export async function rollBackUnstartedSpawnChild(params: {
+  client: GatewayClient | null;
+  context: GatewayRequestContext;
+  /** The create request's lifetime; its authority was decided at admission. */
+  assertCurrent: () => void;
+  key: string;
+  agentId: string;
+  sessionId: string;
+  lifecycleRevision?: string;
+}): Promise<boolean> {
+  const { deleteGatewaySession } = await import("./sessions-delete.js");
+  let result: Awaited<ReturnType<typeof deleteGatewaySession>> | { ok: false; error: Error };
+  try {
+    result = await deleteGatewaySession({
+      params: {
+        key: params.key,
+        agentId: params.agentId,
+        deleteTranscript: true,
+        emitLifecycleHooks: false,
+        expectedSessionId: params.sessionId,
+        ...(params.lifecycleRevision
+          ? { expectedLifecycleRevision: params.lifecycleRevision }
+          : {}),
+      },
+      client: params.client,
+      context: params.context,
+      assertCurrent: params.assertCurrent,
+    });
+  } catch (error) {
+    result = { ok: false, error: new Error(formatErrorMessage(error)) };
+  }
+  if (!result.ok) {
+    sessionLog.warn(`unstarted spawn child ${params.key} kept: ${result.error.message}`);
+    return false;
+  }
+  return result.result.deleted;
+}
 
 /** Opening input keeps its selected person while recording the agent that actually sent it. */
 export function prepareSessionCreateOpening(params: {
