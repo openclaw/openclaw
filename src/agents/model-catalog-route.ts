@@ -127,7 +127,11 @@ function applyLogicalOverrides(
     return entry;
   }
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
-  const merged = { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  // An authored thinking map owns the row's effort metadata: drop catalog
+  // provenance so a runtime capability refresh cannot replace it (#160758).
+  const { catalogReasoningEfforts: _catalogReasoningEfforts, ...rest } = entry;
+  const base = overrides.thinkingLevelMap !== undefined ? rest : entry;
+  const merged = { ...base, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
   const servingWindow = effectiveModelServingContextWindow(merged);
   return servingWindow === undefined ? merged : { ...merged, contextTokens: servingWindow };
 }
