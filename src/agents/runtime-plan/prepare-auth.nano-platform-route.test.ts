@@ -1,7 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AuthProfileStore } from "../auth-profiles.js";
-import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
+import {
+  createApiKeyCredential,
+  createOAuthRefreshCredential,
+} from "../auth-profiles/credential-fixtures.test-support.js";
 import { prepareAuthFixture } from "./prepare-auth.test-support.js";
 
 // The planner now returns its attempts alongside the plan; these cases assert the plan.
@@ -65,16 +68,6 @@ it("accepts an API key for a contract-less first-party id on the Platform route"
   });
 });
 
-function chatGPTOAuth() {
-  return {
-    type: "oauth" as const,
-    provider: "openai",
-    access: "subscription-access",
-    refresh: "subscription-refresh",
-    expires: Date.now() + 60_000,
-  };
-}
-
 // OpenAI rejects nano on a ChatGPT account ("not supported when using Codex with a
 // ChatGPT account"), so an unauthored ChatGPT login is refused before any request
 // rather than sent to a route that can never answer.
@@ -82,7 +75,7 @@ it("refuses an OAuth-only unauthored nano before any request", () => {
   expect(() =>
     prepareAuthPlan({
       ...codexNanoFixture(),
-      authProfileStore: authStore({ "openai:chatgpt": chatGPTOAuth() }),
+      authProfileStore: authStore({ "openai:chatgpt": createOAuthRefreshCredential() }),
     }),
   ).toThrow("No route-compatible authentication source is configured for openai.");
 });
@@ -95,7 +88,7 @@ it("refuses an OAuth-only nano when a Platform row is observed", () => {
       ...codexNanoFixture(),
       modelApi: "openai-responses",
       modelBaseUrl: "https://api.openai.com/v1",
-      authProfileStore: authStore({ "openai:chatgpt": chatGPTOAuth() }),
+      authProfileStore: authStore({ "openai:chatgpt": createOAuthRefreshCredential() }),
     }),
   ).toThrow("No route-compatible authentication source is configured for openai.");
 });
@@ -120,7 +113,7 @@ it("uses the API key for nano when both credentials are available", () => {
   const plan = prepareAuthPlan({
     ...codexNanoFixture(),
     authProfileStore: authStore({
-      "openai:chatgpt": chatGPTOAuth(),
+      "openai:chatgpt": createOAuthRefreshCredential(),
       "openai:platform": createApiKeyCredential("openai", "platform-key"),
     }),
   });
