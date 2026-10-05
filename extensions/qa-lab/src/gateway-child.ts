@@ -239,11 +239,10 @@ async function startOwnedGatewayChild(
     tempRoot,
     configPath,
     runtimeEnv: runningEnv,
-    // Verified launchers implement a Gateway-only process boundary, not a direct CLI.
-    cliCommand:
-      params.command && !params.command.processBoundary
-        ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
-        : undefined,
+    // The wrapper also owns the packaged runtime UID and private state for CLI calls.
+    cliCommand: params.command
+      ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
+      : undefined,
     logs,
     ...createQaGatewayChildLogAccess(output),
     runCli(args: readonly string[]) {
