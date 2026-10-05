@@ -130,8 +130,18 @@ type ReadinessProbe = {
   omittedFailing?: number;
   /** Responder's reported server uptime; binds the answer to a process started after spawn. */
   uptimeMs?: number;
-  error?: "timeout" | "child-exit" | "fetch-failed" | "invalid-json" | "body-failed" | "aborted";
+  error?:
+    | "timeout"
+    | "child-exit"
+    | "fetch-failed"
+    | "invalid-json"
+    | "body-failed"
+    | "foreign-responder"
+    | "aborted";
 };
+
+// Parent and child share the host clock; allow skew between spawn and measurement.
+const GATEWAY_READINESS_UPTIME_SKEW_MS = 1_000;
 
 export type GatewayReadinessDiagnostic = {
   probe: "GET /readyz";
@@ -375,6 +385,7 @@ async function waitForGatewayReady(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
   record?: (diagnostic: GatewayReadinessDiagnostic) => void,
+  spawnedAtMs = Date.now(),
 ) {
   const finishPhase = beginUiE2ePhase("gateway-readiness");
   const startedAt = Date.now();
@@ -476,6 +487,13 @@ async function waitForGatewayReady(
                 probe.omittedFailing = Math.max(0, readiness.failing.length - 8);
               }
             }
+            if (
+              probe.uptimeMs !== undefined &&
+              probe.uptimeMs > Date.now() - spawnedAtMs + GATEWAY_READINESS_UPTIME_SKEW_MS
+            ) {
+              probe.error = "foreign-responder";
+              return false;
+            }
             const agentDatabases =
               isRecord(readiness) && Array.isArray(readiness.agentDatabases)
                 ? readiness.agentDatabases
@@ -576,7 +594,8 @@ async function waitForGatewayReady(
           outcome !== "ready" &&
           (!lastProbe.error ||
             lastProbe.error === "invalid-json" ||
-            lastProbe.error === "body-failed")
+            lastProbe.error === "body-failed" ||
+            lastProbe.error === "foreign-responder")
         ) {
           const { attempt, phase, elapsedMs, status, ready, endpoint, startupStatus, error } =
             lastProbe;
@@ -1237,6 +1256,7 @@ export async function createOpenClawTestInstance(
               fetch,
               signal,
               (diagnostic) => readiness.push(diagnostic),
+              owner.spawnedAtMs,
             );
             signal?.throwIfAborted();
             owner.ready = true;

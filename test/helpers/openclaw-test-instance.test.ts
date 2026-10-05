@@ -2167,6 +2167,29 @@ describe("openclaw test instance", () => {
     ]);
   });
 
+  it("ignores an older Gateway responder before startup settlement", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('{"ready":true,"uptimeMs":60000}', { status: 200 }))
+      .mockResolvedValueOnce(new Response('{"ready":true,"uptimeMs":0}', { status: 200 }))
+      .mockResolvedValueOnce(new Response('{"ok":true,"status":"started"}', { status: 200 }));
+    const record = vi.fn<(diagnostic: GatewayReadinessDiagnostic) => void>();
+
+    await expect(waitForReady(fetchImpl, 1_000, { record })).resolves.toBeUndefined();
+
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "http://127.0.0.1:12345/readyz",
+      "http://127.0.0.1:12345/readyz",
+      "http://127.0.0.1:12345/startupz",
+    ]);
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: "ready",
+        lastFailedResponse: expect.objectContaining({ status: 200, error: "foreign-responder" }),
+      }),
+    );
+  });
+
   it("reports terminal agent admission refusal before the startup deadline", async () => {
     const refusal = {
       agentId: "main",
