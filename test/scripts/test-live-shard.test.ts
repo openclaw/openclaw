@@ -244,6 +244,34 @@ it.each([
   );
 });
 
+it.each([
+  [
+    "extensions/llama-cpp/src/external-server/llama-server.live.test.ts",
+    { LLAMA_SERVER_LIVE_URL: "http://127.0.0.1:8080" },
+  ],
+  ["extensions/meta/meta.live.test.ts", { MODEL_API_KEY: "synthetic-key-0" }],
+  [
+    "extensions/mistral/mistral.live.test.ts",
+    { MISTRAL_API_KEY: "synthetic-key-0", ELEVENLABS_API_KEY: "synthetic-key-1" },
+  ],
+])(
+  "requires every nonempty live prerequisite before enforcing pass evidence for %s",
+  (file, env) => {
+    const files = [REASONING_FILE, file];
+    const payload = report(1, 2, reportFile(REASONING_FILE, "passed"), reportFile(file, "skipped"));
+    expectReport(payload, undefined, files, {});
+    for (const name of Object.keys(env)) {
+      expectReport(payload, undefined, files, { ...env, [name]: " " });
+    }
+    expectReport(
+      payload,
+      "selected live test files had no passing assertions: " + file,
+      files,
+      env,
+    );
+  },
+);
+
 it("does not count disabled opt-in sentinel assertions as live shard proof", () => {
   const payload = report(
     1,
