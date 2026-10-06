@@ -302,6 +302,24 @@ describe("programmatic scroll ownership", () => {
     });
   });
 
+  it.each([3124, 2000])(
+    "follows an unlocked content commit only when height changes (%i)",
+    (height) => {
+      // Keep the stable viewport beyond its independent near-bottom follow threshold.
+      const { host, container } = createScrollHost({ scrollTop: 1000, clientHeight: 400 });
+      host.chatHasAutoScrolled = true;
+      host.chatUserNearBottom = false;
+      host.chatLastScrollHeight = 2000;
+      Object.defineProperty(container, "scrollHeight", { value: height });
+      scheduleChatScroll(host, false, false, { contentChanged: true });
+      const grew = height !== 2000;
+      expect(container.scrollTop).toBe(grew ? height : 1000);
+      expect(host.chatFollowLocked).toBe(false);
+      expect(host.chatUserNearBottom).toBe(grew);
+      expect(host.chatNewMessagesBelow).toBe(!grew);
+    },
+  );
+
   it("leaves restoration policy unchanged when automatic follow is declined", () => {
     const { host, container } = createScrollHost({ scrollTop: 420 });
     host.chatScrollToEnd = vi.fn(() => false);
