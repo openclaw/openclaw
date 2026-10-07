@@ -38,16 +38,17 @@ runs:
       shell: bash
       env:
         COMPATIBILITY_TARGET: ${{ inputs.compatibility-target }}
+        PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT: "120000"
       run: |
         set -euo pipefail
         if [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
           # Preserve historical CI's browser-only install without adding an apt refresh.
-          pnpm --dir ui exec playwright install chromium
+          timeout --kill-after=10s 15m pnpm --dir ui exec playwright install chromium
         elif [[ -f scripts/ensure-playwright-chromium.mts ]]; then
-          node --import tsx scripts/ensure-playwright-chromium.mts --require-playwright-chromium
+          timeout --kill-after=10s 15m node --import tsx scripts/ensure-playwright-chromium.mts --require-playwright-chromium
         else
           # Older release targets still own their Playwright revision and Linux dependencies.
-          pnpm --dir ui exec playwright install --with-deps chromium
+          timeout --kill-after=10s 15m pnpm --dir ui exec playwright install --with-deps chromium
         fi
 
     - name: Save Playwright Chromium
