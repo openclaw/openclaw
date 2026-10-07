@@ -166,7 +166,7 @@ async function resolveTelegramCommandAuth(params: {
     topicAgentId: scopedConfig.topicConfig?.agentId,
   });
   const { route } = inspectedRoute;
-  const targetSessionKey = resolveTelegramTargetSession({
+  const { sessionKey: targetSessionKey, modelParentSessionKey } = resolveTelegramTargetSession({
     cfg,
     route,
     bindingMode: inspectedRoute.bindingMode,
@@ -365,6 +365,7 @@ async function resolveTelegramCommandAuth(params: {
     senderIsOwner,
     route,
     targetSessionKey,
+    modelParentSessionKey,
     inspectedRoute,
     ownerContext,
   };

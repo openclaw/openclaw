@@ -37,6 +37,7 @@ export type BuildTelegramInboundContextPayloadParams = {
   dmThreadHasOwnSession: boolean;
   threadSpec: TelegramThreadSpec;
   route: ResolvedAgentRoute;
+  modelParentSessionKey?: null;
   bodyResult: NonNullable<Awaited<ReturnType<typeof resolveTelegramInboundBody>>>;
   historyLimit: number;
   dmHistoryLimit: number;

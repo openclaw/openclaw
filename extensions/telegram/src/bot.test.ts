@@ -486,7 +486,7 @@ async function writeDirectTelegramTranscriptContext(params: {
     ...conversation,
     threadSpec: { scope: "none" },
   });
-  const sessionKey = resolveTelegramTargetSession({ ...conversation, route, bindingMode });
+  const { sessionKey } = resolveTelegramTargetSession({ ...conversation, route, bindingMode });
   await upsertSessionEntry({
     storePath: params.storePath,
     sessionKey,

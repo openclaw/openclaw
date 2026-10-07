@@ -136,7 +136,7 @@ describe("telegram session route", () => {
         threadSpec: { id: 21, scope: "dm" },
         senderId: 12345,
       });
-      const inboundSessionKey = resolveTelegramTargetSession({
+      const { sessionKey: inboundSessionKey } = resolveTelegramTargetSession({
         cfg,
         route: inboundRoute,
         bindingMode,
@@ -571,7 +571,7 @@ describe("Telegram conversation bindings", () => {
             ...resolved,
             dmThreadId: topic,
             botHasTopicsEnabled: true,
-          }),
+          }).sessionKey,
         ).toBe(
           topic === 42
             ? targetSessionKey

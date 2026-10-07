@@ -303,7 +303,7 @@ export function createTelegramEventBindings({
         });
         let { route } = conversationRoute;
         if (recoveredThreadSpec?.scope === "dm") {
-          route = applyTelegramTargetSession({
+          ({ route } = applyTelegramTargetSession({
             cfg: eventAuthContext.cfg,
             route,
             bindingMode: conversationRoute.bindingMode,
@@ -314,7 +314,7 @@ export function createTelegramEventBindings({
             // Like messages, a cached topic message proves topics before a stale getMe does.
             botHasTopicsEnabled:
               cached?.isTopicMessage === true || resolveTelegramBotHasTopicsEnabled(ctx.me),
-          });
+          }));
         }
 
         const senderName = user
