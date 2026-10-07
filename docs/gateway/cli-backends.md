@@ -174,6 +174,8 @@ Background work started inside a CLI stops with its subprocess when the turn hit
 
 Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; native `Bash` is disabled. A command still running after the default 10-second yield window returns a process handle, and its completion wakes the conversation when notifications are enabled. Otherwise, use `process poll`.
 
+While a completed Claude answer waits for native background work to continue, the CLI is usually silent. That silence is not treated as a stall: the no-output watchdog and stuck-session recovery leave the turn running, and only the turn's overall timeout bounds the wait. Once the continuation starts, the ordinary watchdog applies again. If a deadline ends the wait, OpenClaw keeps the completed answer and records the turn as timed out after partial output.
+
 ### Claude CLI specifics
 
 OpenClaw talks directly to the installed Claude Code executable. Claude Code owns its login and subscription. Agent turns never read, save, refresh, or forward native tokens (usage polling is separate; see [Usage tracking](/concepts/usage-tracking)).

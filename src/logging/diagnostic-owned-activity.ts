@@ -119,10 +119,16 @@ export function beginDiagnosticBackendActivity(params: {
     },
   });
   let quietAllowanceMs = noOutputTimeoutMs;
+  let quietDeadlineAtMs = Date.now() + noOutputTimeoutMs;
+  let holdDeadlineAtMs: number | undefined;
   const registration = resolveCurrentDiagnosticOwner(owner, assertCurrent);
   const backendActivity: DiagnosticBackendActivity = {
-    deadlineAtMs: Date.now() + noOutputTimeoutMs,
+    deadlineAtMs: quietDeadlineAtMs,
     assertCurrent,
+  };
+  const publishDeadline = () => {
+    backendActivity.deadlineAtMs = Math.max(quietDeadlineAtMs, holdDeadlineAtMs ?? 0);
+    ownedWait?.updateDeadline(backendActivity.deadlineAtMs);
   };
   if (registration) {
     registration.backendActivity = backendActivity;
@@ -141,8 +147,8 @@ export function beginDiagnosticBackendActivity(params: {
         return false;
       }
       const now = Date.now();
-      backendActivity.deadlineAtMs = now + quietAllowanceMs;
-      ownedWait?.updateDeadline(backendActivity.deadlineAtMs);
+      quietDeadlineAtMs = now + quietAllowanceMs;
+      publishDeadline();
       const progressed = modelProgress
         ? (attempt?.progressModel("model_call:stream_progress") ?? false)
         : (attempt?.progress("transport", "model_call:stream_progress") ?? false);
@@ -172,8 +178,8 @@ export function beginDiagnosticBackendActivity(params: {
         return false;
       }
       const now = Date.now();
-      backendActivity.deadlineAtMs = now + quietAllowanceMs;
-      ownedWait?.updateDeadline(backendActivity.deadlineAtMs);
+      quietDeadlineAtMs = now + quietAllowanceMs;
+      publishDeadline();
       if (activity && tool) {
         touchSessionActivity(activity, `tool:${tool.toolName}:subagent_progress`, now);
       }
@@ -186,9 +192,16 @@ export function beginDiagnosticBackendActivity(params: {
       const allowanceMs = active
         ? Math.max(noOutputTimeoutMs, BLOCKED_TOOL_CALL_ABORT_FLOOR_MS)
         : noOutputTimeoutMs;
-      backendActivity.deadlineAtMs += allowanceMs - quietAllowanceMs;
+      quietDeadlineAtMs += allowanceMs - quietAllowanceMs;
       quietAllowanceMs = allowanceMs;
-      ownedWait?.updateDeadline(backendActivity.deadlineAtMs);
+      publishDeadline();
+    },
+    holdUntil: (deadlineAtMs: number | undefined) => {
+      if (closed || (attempt ? !ownsAttempt() : !currentActivity())) {
+        return;
+      }
+      holdDeadlineAtMs = deadlineAtMs;
+      publishDeadline();
     },
     close: () => {
       closed = true;
