@@ -271,18 +271,18 @@ describe("Telegram native argument menus", () => {
     expect(latest?.text).toContain(sentMenu().text);
   });
 
-  it.each(["parent", "off"] as const)(
+  it.each(["unpinned", "explicit parent", "off"] as const)(
     "uses the %s model settings for a DM-topic keyboard",
     async (thinking) => {
-      const inherited = thinking === "parent";
+      const pinned = thinking !== "off";
       const cfg = commandConfig({
         agents: {
           defaults: {
-            model: inherited ? "native-test/plain" : "native-test/reasoner",
-            thinkingDefault: inherited ? "low" : "medium",
-            models: { "native-test/reasoner": inherited ? {} : { params: { thinking: "low" } } },
+            model: pinned ? "native-test/plain" : "native-test/reasoner",
+            thinkingDefault: pinned ? "low" : "medium",
+            models: { "native-test/reasoner": pinned ? {} : { params: { thinking: "low" } } },
           },
-          ...(inherited
+          ...(pinned
             ? {}
             : {
                 ownership: "explicit" as const,
@@ -292,7 +292,7 @@ describe("Telegram native argument menus", () => {
                 },
               }),
         },
-        ...(inherited
+        ...(pinned
           ? {}
           : {
               bindings: [
@@ -300,10 +300,12 @@ describe("Telegram native argument menus", () => {
               ],
             }),
       });
-      if (inherited) {
+      const pinnedSessionKey =
+        thinking === "explicit parent" ? "agent:main:spawner" : "agent:main:main";
+      if (pinned) {
         await upsertSessionEntry({
           storePath: cfg.session!.store!,
-          sessionKey: "agent:main:main",
+          sessionKey: pinnedSessionKey,
           entry: {
             sessionId: "parent",
             updatedAt: 1,
@@ -313,14 +315,21 @@ describe("Telegram native argument menus", () => {
           },
         });
       }
-      await dispatchCommand(cfg, "/think", 3101, { message_thread_id: 77 }, true);
-      if (inherited) {
-        expect(sentMenu().reply_markup.inline_keyboard.flat()).toContainEqual({
-          text: "max",
-          callback_data: "tgcmd:/think max",
+      if (thinking === "explicit parent") {
+        await upsertSessionEntry({
+          storePath: cfg.session!.store!,
+          sessionKey: "agent:main:main:thread:42001:77",
+          entry: { sessionId: "forked-topic", updatedAt: 1, parentSessionKey: pinnedSessionKey },
         });
-      } else {
+      }
+      await dispatchCommand(cfg, "/think", 3101, { message_thread_id: 77 }, true);
+      const choices = sentMenu().reply_markup.inline_keyboard.flat();
+      if (thinking === "off") {
         expect(sentMenu().text).toContain(`Current thinking level: ${thinking}.\n`);
+      } else if (thinking === "explicit parent") {
+        expect(choices).toContainEqual({ text: "max", callback_data: "tgcmd:/think max" });
+      } else {
+        expect(choices.map((choice) => choice.text)).toEqual(["default", "off", "ultra"]);
       }
       expectSend({ message_thread_id: 77 });
     },
