@@ -46,6 +46,7 @@ import {
   createMessageToolDecisionRecorder,
   resolveTrustedDecisionChannel,
 } from "./message-tool-decision.js";
+import { resolveMessageToolDeliveryContext } from "./message-tool-delivery-context.js";
 import {
   buildMessageToolDescription,
   type MessageToolDiscoveryParams,
@@ -130,12 +131,12 @@ function* createMessageToolSteps(
   const supportsPromptReactions = supportsMessageToolPromptReactions(options, sessionEntry);
   const preparedMessageToolCatalog =
     options?.preparedMessageToolCatalog ?? getPreparedMessageToolCatalog();
-  const currentThreadTs =
+  const fallbackCurrentThreadTs =
     options?.currentThreadTs ??
     (options?.agentThreadId != null
       ? stringifyRouteThreadId(options.agentThreadId)
       : inferredCurrentChannel.currentThreadTs);
-  const replyToMode = options?.replyToMode ?? (currentThreadTs ? "all" : undefined);
+  const replyToMode = options?.replyToMode ?? (fallbackCurrentThreadTs ? "all" : undefined);
   const agentAccountId =
     resolveAgentAccountId(options?.agentAccountId) ?? inferredCurrentChannel.accountId;
   const sourceReplySinkDeliveryMode = resolveSourceReplySinkDeliveryMode(
@@ -259,17 +260,20 @@ function* createMessageToolSteps(
       } = turnAuthority.beginInvocation(action);
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
+      const currentContext = trustedTurnContext?.toolContext ?? options;
       const requestedAccountId = readToolStringParam(params, "accountId");
-      const effectiveCurrentChannel = await resolveEffectiveCurrentChannelContextForRequest(
-        options,
-        {
+      const currentThreadTs = trustedTurnContext?.toolContext
+        ? trustedTurnContext.toolContext.currentThreadTs
+        : fallbackCurrentThreadTs;
+      const effectiveCurrentChannel =
+        trustedTurnContext?.toolContext ??
+        (await resolveEffectiveCurrentChannelContextForRequest(options, {
           config: rawConfig,
           action,
           params,
           accountId: requestedAccountId ?? agentAccountId,
           preparedMessageToolCatalog,
-        },
-      );
+        }));
       const decisions = createMessageToolDecisionRecorder({
         actionId: toolCallId,
         action,
@@ -314,7 +318,7 @@ function* createMessageToolSteps(
             currentChannelId: effectiveCurrentChannel.currentChannelId,
             currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
             currentThreadTs,
-            currentMessageId: options.currentMessageId,
+            currentMessageId: currentContext?.currentMessageId,
             currentAccountId: agentAccountId,
             trustedTurnContext,
           }),
@@ -520,10 +524,13 @@ function* createMessageToolSteps(
         });
       }
 
-      const toolContext = buildMessageToolThreadingContext(
-        effectiveCurrentChannel,
-        { currentThreadTs, replyToMode },
-        options,
+      const toolContext = resolveMessageToolDeliveryContext(
+        trustedTurnContext?.toolContext,
+        buildMessageToolThreadingContext(
+          effectiveCurrentChannel,
+          { currentThreadTs, replyToMode },
+          options,
+        ) ?? {},
       );
       const groupThread = prepareMessageToolGroupThread(params, {
         action,
