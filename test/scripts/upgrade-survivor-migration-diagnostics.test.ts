@@ -946,6 +946,8 @@ it("does not reuse sibling or startup observations when an attempt fails before 
   const logs = [
     "update-noop.json",
     "update-noop.err",
+    "doctor-lint.json",
+    "doctor-lint.err",
     ...turnLogs,
     ...cronCliLogs,
     ...nativeRecoveryLogs,
