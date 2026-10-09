@@ -520,10 +520,12 @@ export function createPreparedModelCatalogWorker(
           const reuse = contexts.get(context.workspaceDir) === context.fingerprint;
           contexts.delete(context.workspaceDir);
           expire = () => {
-            const failure = new PreparedModelCatalogAdmissionStalledError(
-              progress?.pluginId,
-              PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
-            );
+            const failure = progress?.active
+              ? new PreparedModelCatalogAdmissionStalledError(
+                  progress.pluginId,
+                  PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+                )
+              : new WorkerTaskError("worker task timed out", "timeout");
             borrower.notifyRecovery(failure);
             void requestPool!
               .close(failure)
