@@ -284,11 +284,7 @@ function matchesDeliveredSourceTargets(
   );
 }
 
-/**
- * Actions that address their conversation by target, so an exact target match is what proves
- * the delivery reached the current source. Reply-type actions resolve their conversation from
- * a message id instead and are decided separately in isDeliveredCurrentSourceReply.
- */
+/** Actions addressed by target, where an exact target match proves the delivery's conversation. */
 const TARGET_ADDRESSED_ACTION_NAMES: ReadonlySet<string> = new Set<ChannelMessageActionName>([
   "dice",
   "poll",
@@ -296,10 +292,8 @@ const TARGET_ADDRESSED_ACTION_NAMES: ReadonlySet<string> = new Set<ChannelMessag
 ]);
 
 /**
- * Actions whose `actionParams` text and media are the payload the channel actually delivers.
- * The message tool's argument object is flat, so a roll or a poll can carry `message` or media
- * fields the channel ignores; mirroring those would write text into the transcript that no
- * recipient ever saw. Delivery classification above stays separate and keeps covering them.
+ * Actions whose `actionParams` text and media are what the channel delivers. The tool's argument
+ * object is flat, so others can carry text it ignores, and mirroring that invents a transcript.
  */
 const MIRRORABLE_SOURCE_ACTION_NAMES: ReadonlySet<string> = new Set<ChannelMessageActionName>([
   "send",
