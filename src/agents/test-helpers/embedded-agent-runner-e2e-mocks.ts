@@ -4,13 +4,18 @@
  * Installs targeted Vitest module mocks for tests that do not need live plugin/runtime boot.
  */
 import { vi } from "vitest";
+import {
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshotMetadata,
+  hashRuntimeConfigValue,
+} from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
-import { preparedModelRuntimeConfigsMatch } from "../prepared-model-runtime.owner.js";
 import type {
   PreparedModelRuntimeInput,
   PreparedModelRuntimeSnapshot,
@@ -140,8 +145,22 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
         [Symbol.asyncDispose]: vi.fn(async () => {}),
       };
     };
+    // Mirror stable config comparison without booting the owner while its mocks are pending.
+    const fingerprint = (config: OpenClawConfig) => {
+      const published = config === getRuntimeConfigSnapshot() && getRuntimeConfigSnapshotMetadata();
+      return published ? published.fingerprint : hashRuntimeConfigValue(config);
+    };
     return {
-      preparedModelRuntimeConfigsMatch,
+      preparedModelRuntimeConfigsMatch: (left: OpenClawConfig, right: OpenClawConfig) => {
+        if (left === right) {
+          return true;
+        }
+        try {
+          return fingerprint(left) === fingerprint(right);
+        } catch {
+          return false;
+        }
+      },
       acquireAgentRunPreparedModelRuntime: vi.fn(acquire),
       acquireReadOnlyPreparedModelRuntime: vi.fn(acquire),
       prepareModelRuntimeSnapshot: vi.fn(async (input: PreparedModelRuntimeInput) =>
