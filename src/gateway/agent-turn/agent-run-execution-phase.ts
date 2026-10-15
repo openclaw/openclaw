@@ -381,6 +381,7 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
           canUseInternalRuntimeHandoff: params.canUseInternalRuntimeHandoff,
           expectedExistingSessionId: params.request.expectedExistingSessionId,
           resolvedSessionId: params.resolvedSessionId,
+          resolvedSessionKey: params.resolvedSessionKey,
           runId: params.runId,
           sessionEntry: params.sessionEntry,
         });

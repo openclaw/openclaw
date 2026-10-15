@@ -9,6 +9,7 @@ const matchingParams = {
   canUseInternalRuntimeHandoff: true,
   expectedExistingSessionId: "session-1",
   resolvedSessionId: "session-1",
+  resolvedSessionKey: "agent:main:discord:dm:123",
   runId: "recovery-run-1",
   sessionEntry: {
     sessionId: "session-1",
@@ -42,6 +43,25 @@ const matchingTargetlessParams = {
 } as const;
 
 describe("resolveAgentRestartRecoveryContext", () => {
+  it("restores WebChat for an exact internal restart without inheriting an external route", () => {
+    const params = {
+      ...matchingParams,
+      resolvedSessionKey: "agent:main:dashboard:recovered-cli",
+      sessionEntry: {
+        ...matchingParams.sessionEntry,
+        restartRecoverySourceIngress: "internal" as const,
+        restartRecoveryDeliveryContext: undefined,
+      },
+    };
+    expect(resolveAgentRestartRecoveryContext(params)).toEqual({ messageChannel: "webchat" });
+    expect(resolveAgentRestartRecoveryContext({ ...params, runId: "another-run" })).toBeUndefined();
+    expect(
+      resolveAgentRestartRecoveryContext({
+        ...params,
+        resolvedSessionKey: "agent:main:discord:dm:123",
+      }),
+    ).toBeUndefined();
+  });
   it.each([matchingParams])("rejects mismatched recovery ownership", (params) => {
     for (const override of [
       { canUseInternalRuntimeHandoff: false },
