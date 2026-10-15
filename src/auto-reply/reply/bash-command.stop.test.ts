@@ -32,6 +32,13 @@ vi.mock("../../agents/bash-process-registry.js", async (importOriginal) => ({
   getFinishedSession: getFinishedSessionMock,
 }));
 
+const { logVerboseMock } = vi.hoisted(() => ({ logVerboseMock: vi.fn() }));
+
+vi.mock("../../globals.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../globals.js")>()),
+  logVerbose: logVerboseMock,
+}));
+
 vi.mock("../../agents/bash-tools.js", () => ({
   createExecTool: createExecToolMock,
 }));
@@ -102,6 +109,18 @@ function backgroundExecResult(sessionId: string) {
 
 describe("handleBashChatCommand", () => {
   afterEach(() => resetSystemEventsForTest());
+
+  it("logs a background Bash start without the command text", async () => {
+    logVerboseMock.mockClear();
+    createExecToolMock.mockReturnValue({
+      execute: vi.fn().mockResolvedValue(backgroundExecResult("session-1")),
+    });
+    const command = "echo private-command-marker";
+    const result = await handleBashChatCommand(buildParams("/bash " + command));
+    expect(result.text).toContain("session-1");
+    expect(logVerboseMock).toHaveBeenCalledWith(expect.stringContaining("Started bash session"));
+    expect(logVerboseMock).not.toHaveBeenCalledWith(expect.stringContaining(command));
+  });
 
   beforeEach(() => {
     getSessionMock.mockReset();

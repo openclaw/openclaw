@@ -417,7 +417,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.sendPolicyDenied).toBe(true);
   });
 
-  it("keeps the suppressed reply log preview UTF-16 safe", async () => {
+  it("keeps suppressed reply logs metadata-only", async () => {
     setNoAbort();
     globalMocks.logVerbose.mockClear();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
@@ -435,7 +435,8 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       message.includes("final reply suppressed"),
     )?.[0];
     expect(suppressedLog).toContain("textChars=161");
-    expect(suppressedLog).toContain(`textPreview=${JSON.stringify("y".repeat(159))}`);
+    expect(suppressedLog).not.toContain("textPreview=");
+    expect(suppressedLog).not.toContain(text.slice(0, 16));
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
 
