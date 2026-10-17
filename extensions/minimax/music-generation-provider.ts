@@ -21,6 +21,7 @@ import {
   assertMinimaxBaseResp,
   normalizeMinimaxHexAudio,
   fetchMinimaxResponse,
+  resolveMinimaxMediaBaseUrl,
   resolveMinimaxMediaRequestConfig,
   type MinimaxBaseResp,
   type MinimaxRequestPolicy,
@@ -236,6 +237,7 @@ export function buildMinimaxMusicGenerationProvider(
         throw new Error("MiniMax music generation currently supports mp3 output only.");
       }
 
+      const mediaBaseUrl = resolveMinimaxMediaBaseUrl(req.cfg, providerId);
       const auth = await resolveApiKeyForProvider({
         provider: providerId,
         cfg: req.cfg,
@@ -257,6 +259,7 @@ export function buildMinimaxMusicGenerationProvider(
           cfg: req.cfg,
           providerId,
           apiKey: auth.apiKey,
+          baseUrl: mediaBaseUrl,
           capability: "audio",
         });
       const requestPolicy: MinimaxRequestPolicy = { allowPrivateNetwork, dispatcherPolicy };

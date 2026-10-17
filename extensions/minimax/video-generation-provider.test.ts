@@ -83,6 +83,27 @@ function oversizedJsonResponse(): Response {
 }
 
 describe("minimax video generation provider", () => {
+  it.each(["minimax", "minimax-portal"])(
+    "rejects an invalid %s media origin before resolving credentials or submitting video",
+    async (providerId) => {
+      await expect(
+        buildMinimaxVideoGenerationProvider(providerId).generateVideo(
+          videoRequest({
+            provider: providerId,
+            cfg: {
+              models: {
+                providers: { [providerId]: { baseUrl: "https://[", models: [] } },
+              },
+            },
+          }),
+        ),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(resolveApiKeyForProviderMock).not.toHaveBeenCalled();
+      expect(postJsonRequestMock).not.toHaveBeenCalled();
+      expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("creates a task, polls status, and downloads the generated video", async () => {
     mockVideoTask("task-123", { video_url: "https://example.com/out.mp4", file_id: "file-1" });
     fetchWithTimeoutMock.mockResolvedValueOnce({

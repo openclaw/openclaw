@@ -25,6 +25,7 @@ import type {
 import {
   assertMinimaxBaseResp,
   fetchMinimaxResponse,
+  resolveMinimaxMediaBaseUrl,
   resolveMinimaxMediaRequestConfig,
   type MinimaxBaseResp,
   type MinimaxRequestPolicy,
@@ -275,6 +276,7 @@ export function buildMinimaxVideoGenerationProvider(
       if ((req.inputVideos?.length ?? 0) > 0) {
         throw new Error("MiniMax video generation does not support video reference inputs.");
       }
+      const mediaBaseUrl = resolveMinimaxMediaBaseUrl(req.cfg, providerId);
       const auth = await resolveApiKeyForProvider({
         provider: providerId,
         cfg: req.cfg,
@@ -295,6 +297,7 @@ export function buildMinimaxVideoGenerationProvider(
           cfg: req.cfg,
           providerId,
           apiKey: auth.apiKey,
+          baseUrl: mediaBaseUrl,
           capability: "video",
         });
       const requestPolicy: MinimaxRequestPolicy = { allowPrivateNetwork, dispatcherPolicy };
