@@ -33,6 +33,11 @@ backup.
 
 ## Update implementation contract
 
+Post-activation verification checks the shared database and the inventory’s agent
+databases against their respective schemas. Plugin and other local stores remain
+in snapshot and rollback inspection but are not required to use the agent schema.
+The updater performing the verification must contain this fix.
+
 Candidate Doctor removes empty snapshot directories left by cancellation between
 private directory creation and native-token acquisition, after its inspection
 workers have settled. Unconfirmed worker cleanup and unowned snapshot payloads

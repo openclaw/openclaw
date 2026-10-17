@@ -9,6 +9,7 @@ import {
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveUserPath } from "../../infra/home-dir.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
   readUpdateStateSchemaVersions,
@@ -62,6 +63,13 @@ export async function inspectActivatedUpdateState(
   if (!schemaVersions) {
     return undefined;
   }
+  const agentPaths = new Set(
+    [env.OPENCLAW_AGENT_DIR, env.PI_CODING_AGENT_DIR].flatMap((directory) =>
+      directory?.trim()
+        ? [path.join(resolveUserPath(directory, env), "openclaw-agent.sqlite")]
+        : [],
+    ),
+  );
   let blocked: FinishUpdateParams["rollbackBlockedReason"];
   try {
     const current = await readUpdateStateSchemaVersions({
@@ -71,6 +79,18 @@ export async function inspectActivatedUpdateState(
       root: result.root ?? null,
       nodeRunner: params.packageUpdateNodeRunner,
       timeoutMs: params.timeoutMs,
+      onInventory: (files) => {
+        for (const database of files.values()) {
+          if (
+            database.owners?.some(({ role }) => role === "agent") ||
+            database.registeredPaths?.length
+          ) {
+            for (const spelling of database.spellings) {
+              agentPaths.add(spelling);
+            }
+          }
+        }
+      },
     });
     const shared = current.find((entry) => entry.path === resolveOpenClawStateSqlitePath(env));
     const sharedVersion = shared ? resolveUpdateStateContentVersion(shared) : undefined;
@@ -78,6 +98,7 @@ export async function inspectActivatedUpdateState(
       ? current.filter(
           (entry) =>
             entry !== shared &&
+            agentPaths.has(entry.path) &&
             entry.userVersion !== null &&
             entry.userVersion !== candidateSchemaVersions.agent,
         )
