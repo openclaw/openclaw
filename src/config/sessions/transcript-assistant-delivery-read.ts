@@ -77,7 +77,7 @@ export function projectAssistantTranscriptText(
   message: unknown,
   id?: unknown,
 ): LatestTranscriptAssistantText | undefined {
-  if (!isRecord(message) || message.role !== "assistant") {
+  if (!isRecord(message) || message.role !== "assistant" || message.display === false) {
     return undefined;
   }
   const text = extractAssistantPhaseText(message);

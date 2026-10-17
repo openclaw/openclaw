@@ -988,7 +988,7 @@ describe("appendAssistantMessageToSessionTranscript", () => {
     }
   });
 
-  it("skips transcript-only OpenClaw assistant entries when reading latest assistant text", async () => {
+  it("skips hidden and transcript-only OpenClaw assistant entries when reading latest assistant text", async () => {
     await writeTranscriptStore();
 
     const finalResult = await appendExactAssistantMessageToSessionTranscript({
@@ -1014,6 +1014,15 @@ describe("appendAssistantMessageToSessionTranscript", () => {
         provider: "openclaw",
         model: "gateway-injected",
       }),
+    });
+
+    await appendExactAssistantMessageToSessionTranscript({
+      sessionKey,
+      storePath: fixture.storePath(),
+      message: {
+        ...createExactAssistantMessage({ text: "Hidden internal completion" }),
+        display: false,
+      },
     });
 
     const latestAssistantText = await readLatestAssistantTextFromSessionTranscript({
