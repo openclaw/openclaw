@@ -55,6 +55,29 @@ it("clones into a genuinely missing target", async () => {
   await expect(fs.readFile(path.join(target, "README.md"), "utf8")).resolves.toBe("cloned project");
 });
 
+it("retains output when clone cleanup did not confirm the command stopped", async () => {
+  const target = path.join(dirs.make("openclaw-clone-unsettled-"), "checkout");
+  const output = path.join(target, "partial.txt");
+  const run = vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async () => {
+    await fs.mkdir(target);
+    await fs.writeFile(output, "partial checkout");
+    return {
+      code: null,
+      stdout: "",
+      stderr: "",
+      termination: "timeout",
+      signal: null,
+      killed: true,
+      cleanup: "uncertain",
+    };
+  });
+  await expect(
+    cloneProjectCheckout({ url: "https://github.com/example/project.git", target }),
+  ).rejects.toMatchObject({ code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN" });
+  await expect(fs.readFile(output, "utf8")).resolves.toBe("partial checkout");
+  expect(run).toHaveBeenCalledOnce();
+});
+
 it.each(["timeout", "no-output-timeout"] as const)(
   "separates an absolute clone deadline from a stalled transfer (%s)",
   async (termination) => {
