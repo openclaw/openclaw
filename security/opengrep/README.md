@@ -89,6 +89,14 @@ The rule uses local dataflow, including explicit tuple-loop/map propagation; it
 is not an interprocedural proof of every possible wrapper or mutation. Keep new
 source, mutation, and sanitizer shapes covered by scanner fixtures.
 
+The host-environment rule checks quoted and computed literal keys in objects
+and inline overrides passed to `sanitizeHostExecEnv` or
+`sanitizeSystemRunEnvOverrides`. It ignores reads of inherited values, policy
+lists, and comparisons with environment-variable names. It cannot resolve
+arbitrary dynamic keys or trace values through wrappers. Run the JavaScript and
+TypeScript fixtures in `rules/ghsa-j425-whc4-4jgc/` with the same
+`opengrep test --config` command.
+
 ## Validating locally
 
 ```bash
