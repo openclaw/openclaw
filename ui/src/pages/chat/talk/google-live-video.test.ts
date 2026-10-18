@@ -273,6 +273,54 @@ describe("Google Live Video Talk", () => {
     expect(videoStop).toHaveBeenCalledOnce();
   });
 
+  it("does not send a frame if the camera is muted during capture readiness", async () => {
+    const { stream: audio } = audioFixture();
+    const { track, stream: camera } = cameraFixture();
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        getUserMedia: vi.fn().mockResolvedValueOnce(audio).mockResolvedValueOnce(camera),
+      },
+    });
+    let preview: HTMLVideoElement | undefined;
+    const create = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const element = create(tag);
+      if (element instanceof HTMLVideoElement) {
+        preview = element;
+        Object.defineProperties(element, {
+          readyState: { configurable: true, value: HTMLMediaElement.HAVE_METADATA },
+          videoWidth: { configurable: true, value: 640 },
+          videoHeight: { configurable: true, value: 480 },
+        });
+        vi.spyOn(element, "play").mockResolvedValue(undefined);
+      }
+      return element;
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+      "data:image/jpeg;base64,camera-frame",
+    );
+    const transport = await createTransport({});
+    try {
+      const ws = await startTransport(transport);
+      await transport.setVideoEnabled(true);
+      await vi.advanceTimersByTimeAsync(0);
+      track.muted = true;
+      Object.defineProperty(preview!, "readyState", { value: HTMLMediaElement.HAVE_CURRENT_DATA });
+      preview!.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      const frames = () => ws.sent.filter((message) => JSON.stringify(message).includes('"video"'));
+      expect(frames()).toHaveLength(0);
+      track.muted = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(frames()).toHaveLength(1);
+    } finally {
+      transport.stop();
+    }
+  });
+
   it("finishes active camera cleanup when the stream callback throws", async () => {
     const { track: audioTrack, stream: audio } = audioFixture();
     const { track: videoTrack, stream: camera } = cameraFixture();
