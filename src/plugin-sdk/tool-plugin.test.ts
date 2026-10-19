@@ -75,6 +75,25 @@ describe("defineToolPlugin", () => {
     });
   });
 
+  it("retains a declared resultContentSource on the registered tool", () => {
+    const entry = defineToolPlugin({
+      ...pluginDetails,
+      tools: (tool) => [
+        tool({
+          ...echoTool,
+          name: "network_echo",
+          resultContentSource: "network",
+          execute: ({ input }) => input,
+        }),
+      ],
+    });
+
+    expect(firstTool(register(entry))).toMatchObject({
+      name: "network_echo",
+      resultContentSource: "network",
+    });
+  });
+
   it("supports context factories while keeping static tool metadata", () => {
     const entry = defineToolPlugin({
       ...pluginDetails,

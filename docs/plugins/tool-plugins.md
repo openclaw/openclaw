@@ -494,9 +494,24 @@ incomplete operation into a successful call.
 
 If your tool can return content from a network service, set
 `resultContentSource: "network"` on the tool object you pass to `api.registerTool`.
-With `defineToolPlugin`, set it on the object returned by `factory`. The static
-`tool({ execute })` declaration does not forward this field. Without the marker,
-OpenClaw does not classify the result as network-sourced for
+`defineToolPlugin` accepts the same declaration on a static `tool({ execute })`
+definition:
+
+```typescript
+tool({
+  name: "note_fetch",
+  description: "Fetch an external note.",
+  parameters: Type.Object({ id: Type.String() }),
+  resultContentSource: "network",
+  execute: ({ id }) => fetchNote(id),
+});
+```
+
+Factory tools declare `resultContentSource` on the concrete `AnyAgentTool` they
+return; the static `tool({ factory })` declaration does not accept it, matching
+how `outputSchema` is declared. Returning a similarly named field from
+`execute()` has no effect. Without the marker, OpenClaw does not classify the
+result as network-sourced for
 [curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine).
 
 ## Deliver the reply directly
