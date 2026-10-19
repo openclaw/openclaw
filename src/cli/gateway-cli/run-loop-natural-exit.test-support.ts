@@ -129,7 +129,7 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
     });
   });
 
-  it("owns output failure without a stdin lifeline until Gateway cleanup joins", async () => {
+  it("joins Gateway cleanup without feeding broken output back into shutdown", async () => {
     const previousCode = process.exitCode;
     const { exitAfterSignalExitBarriers, registerSignalExitOwner } =
       await import("../signal-exit-barrier.js");
@@ -142,19 +142,31 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
           closing.resolve();
           await closed.promise;
         });
-        exitAfterSignalExitBarriers(7);
+        let outputFailures = 0;
+        let feedbackLoop = false;
+        gatewayLog.info.mockImplementation(() => {
+          // Bound the loop so the unpatched shutdown logs can drain and fail the assertion.
+          if (++outputFailures > 20) {
+            feedbackLoop = true;
+            return;
+          }
+          exitAfterSignalExitBarriers(7);
+        });
+        exitAfterSignalExitBarriers(0);
         await closing.promise;
         expect(gatewayLog.info).toHaveBeenCalledWith("received process exit; shutting down");
         expect(runtime.exit).not.toHaveBeenCalled();
         expect(process.exitCode).toBe(previousCode);
         closed.resolve();
         await expect(exited).resolves.toBe(7);
+        expect(feedbackLoop).toBe(false);
         expect(close).toHaveBeenCalledOnce();
         // The native process owner is released only after the loop actually returns.
         const release = registerSignalExitOwner(() => {});
         release();
       });
     } finally {
+      gatewayLog.info.mockReset();
       closed.resolve();
       process.exitCode = previousCode;
     }
