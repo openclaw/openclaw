@@ -330,6 +330,18 @@ describe("assistant failure recovery", () => {
     expect(input.traceAttempts).toEqual([]);
   });
 
+  it("leaves the only usable profile available after a provider timeout", async () => {
+    const input = makeInput("request timed out", {
+      terminal: { kind: "timeout", phase: "prompt", source: "runtime" },
+      fallbackConfigured: false,
+      profileId: "anthropic:only",
+    });
+    input.failover.resolveAuthProfileFailureReason = () => "timeout";
+    await handleEmbeddedAssistantFailure(input);
+    expect(input.failover.advanceAuthProfile).toHaveBeenCalled();
+    expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+  });
+
   it("records timeout rotations against the failed profile without inventing profile ids", async () => {
     const input = makeInput("request timed out", {
       terminal: { kind: "timeout", phase: "prompt", source: "runtime" },
