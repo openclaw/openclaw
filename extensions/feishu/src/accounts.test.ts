@@ -59,6 +59,21 @@ describe("resolveDefaultFeishuAccountId", () => {
   });
 });
 
+it("keeps exact Feishu account keys distinct from colliding aliases", () => {
+  const cfg = createFeishuTestConfig({
+    defaultAccount: "sales.eu",
+    accounts: {
+      "sales.eu": { appId: "fixture-dot", appSecret: "synthetic-dot" },
+      "sales-eu": { appId: "fixture-dash", appSecret: "synthetic-dash" },
+      "team.eu": { appId: "fixture-team", appSecret: "synthetic-team" },
+    },
+  });
+  expect(resolveFeishuAccount({ cfg }).appId).toBe("fixture-dot");
+  expect(resolveFeishuAccount({ cfg, accountId: "sales.eu" }).appId).toBe("fixture-dot");
+  expect(resolveFeishuAccount({ cfg, accountId: "sales-eu" }).appId).toBe("fixture-dash");
+  expect(resolveFeishuAccount({ cfg, accountId: "team-eu" }).appId).toBe("fixture-team");
+});
+
 describe("resolveFeishuCredentials", () => {
   it("resolves env SecretRef objects in inspect mode", () => {
     const key = "FEISHU_APP_SECRET_TEST";

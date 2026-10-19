@@ -171,6 +171,18 @@ export function resolveDefaultFeishuAccountSelection(cfg: ClawdbotConfig): {
   };
 }
 
+export function resolveListedFeishuAccountKey(
+  cfg: ClawdbotConfig,
+  key: string,
+): string | undefined {
+  const keys = listFeishuAccountIds(cfg);
+  if (keys.includes(key)) {
+    return key;
+  }
+  const alias = normalizeOptionalAccountId(key);
+  return alias ? keys.find((listed) => normalizeOptionalAccountId(listed) === alias) : undefined;
+}
+
 export function mergeFeishuAccountConfig(
   cfg: ClawdbotConfig,
   accountId: string,
@@ -221,13 +233,20 @@ function buildResolvedFeishuAccount(params: {
   baseMode: FeishuCredentialResolutionMode;
   eventSecretMode: FeishuCredentialResolutionMode;
 }): ResolvedFeishuAccount {
-  const { accountId, source: selectionSource } =
-    typeof params.accountId === "string" && params.accountId.trim() !== ""
-      ? { accountId: normalizeAccountId(params.accountId), source: "explicit" as const }
-      : resolveDefaultFeishuAccountSelection(params.cfg);
+  const explicitKey = params.accountId?.trim() || undefined;
+  const { accountId, source: selectionSource } = explicitKey
+    ? { accountId: normalizeAccountId(explicitKey), source: "explicit" as const }
+    : resolveDefaultFeishuAccountSelection(params.cfg);
   const feishuCfg = params.cfg.channels?.feishu as FeishuConfig | undefined;
 
-  const merged = mergeFeishuAccountConfig(params.cfg, accountId);
+  const requestedKey =
+    explicitKey ??
+    (selectionSource === "explicit-default" ? feishuCfg?.defaultAccount?.trim() : undefined) ??
+    accountId;
+  const merged = mergeFeishuAccountConfig(
+    params.cfg,
+    resolveListedFeishuAccountKey(params.cfg, requestedKey) ?? accountId,
+  );
   const baseCreds = resolveFeishuBaseCredentials(merged, params.baseMode, params.cfg);
   const eventSecrets = resolveFeishuEventSecrets(merged, params.eventSecretMode, params.cfg);
 

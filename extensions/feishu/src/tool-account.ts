@@ -7,6 +7,7 @@ import {
   listFeishuAccountIds,
   resolveDefaultFeishuAccountId,
   resolveFeishuAccount,
+  resolveListedFeishuAccountKey,
   resolveFeishuRuntimeAccount,
 } from "./accounts.js";
 import { createFeishuClient } from "./client.js";
@@ -35,9 +36,7 @@ function resolveImplicitToolAccountId(params: FeishuToolAccountParams): string {
       throw new Error(`Invalid Feishu account ID "${explicitAccountId}"`);
     }
     const listedAccountId =
-      listFeishuAccountIds(params.cfg).find(
-        (accountId) => normalizeOptionalAccountId(accountId) === normalizedAccountId,
-      ) ??
+      resolveListedFeishuAccountKey(params.cfg, explicitAccountId) ??
       (() => {
         const defaultAccountId = resolveDefaultFeishuAccountId(params.cfg);
         return normalizeOptionalAccountId(defaultAccountId) === normalizedAccountId
@@ -49,21 +48,18 @@ function resolveImplicitToolAccountId(params: FeishuToolAccountParams): string {
     }
     const account = resolveFeishuAccount({
       cfg: params.cfg,
-      accountId: normalizedAccountId,
+      accountId: listedAccountId,
     });
     if (!account.enabled) {
       throw new Error(`Feishu account "${listedAccountId}" is disabled`);
     }
-    return normalizedAccountId;
+    return listedAccountId;
   }
 
-  const contextualAccountId = normalizeOptionalAccountId(params.defaultAccountId);
-  const hasContextualAccount =
-    contextualAccountId !== undefined &&
-    listFeishuAccountIds(params.cfg).some(
-      (accountId) => normalizeOptionalAccountId(accountId) === contextualAccountId,
-    );
-  if (hasContextualAccount) {
+  const contextualAccountId = params.defaultAccountId?.trim()
+    ? resolveListedFeishuAccountKey(params.cfg, params.defaultAccountId.trim())
+    : undefined;
+  if (contextualAccountId) {
     const contextualAccount = resolveFeishuAccount({
       cfg: params.cfg,
       accountId: contextualAccountId,
