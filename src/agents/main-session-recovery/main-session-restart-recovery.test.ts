@@ -1827,11 +1827,13 @@ describe("main-session-restart-recovery", () => {
           { agentId: "main", sessionId: entry.sessionId, sessionKey, storePath },
           sessionsDir,
         );
-        manager.appendMessage(
-          makeUserMessage(String(request.message), {
-            idempotencyKey: buildRunUserTurnIdempotencyKey(resumedRunId),
-          }),
-        );
+        const message = {
+          role: "user" as const,
+          content: String(request.message),
+          timestamp: Date.now(),
+          idempotencyKey: buildRunUserTurnIdempotencyKey(resumedRunId),
+        };
+        manager.appendMessage(message);
       } catch (error) {
         dispatchError = error;
         throw error;
