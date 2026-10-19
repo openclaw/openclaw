@@ -303,7 +303,7 @@ async function verifyOverlappingRetainedWork(createRecoveryFixture: RecoveryFixt
 async function verifyExplicitDrainWait(
   createFixture: RecoveryFixtureFactory,
   kind: "retained work" | "retained consumer" | "active call",
-  outcome: "complete" | "cancel",
+  outcome: "complete" | "cancel" | "time out",
 ) {
   const controller = new AbortController();
   const fixture = await createFixture({
@@ -340,15 +340,22 @@ async function verifyExplicitDrainWait(
     });
   try {
     await Promise.race([drainEntered.promise, reloading]);
-    expect(fixture.owner.getReloadStatus()?.reason).toBeTruthy();
+    expect(fixture.owner.getReloadStatus()).toMatchObject({
+      deadlineAtMs: Date.now() + 600_000,
+      reason: expect.stringContaining("600s drain budget"),
+    });
     await vi.advanceTimersByTimeAsync(70_000);
     expect(settled).toBe(false);
     expect(fixture.candidates).toHaveLength(0);
     expect(fixture.firstStop).not.toHaveBeenCalled();
     expect(instance.disposing).toBe(false);
-    if (outcome === "cancel") {
-      controller.abort(new Error("operator cancelled reload"));
-      await vi.advanceTimersByTimeAsync(0);
+    if (outcome !== "complete") {
+      if (outcome === "cancel") {
+        controller.abort(new Error("operator cancelled reload"));
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        await vi.advanceTimersByTimeAsync(530_000);
+      }
       expect(settled).toBe(true);
       expect(await reloading).toMatchObject({ details: { phase: "drain", committed: false } });
       expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
@@ -434,6 +441,7 @@ export function registerPluginRetainedWorkReloadTests(
   it.each([
     ["retained work", "complete"],
     ["retained work", "cancel"],
+    ["retained work", "time out"],
     ["retained consumer", "complete"],
     ["retained consumer", "cancel"],
     ["active call", "complete"],
