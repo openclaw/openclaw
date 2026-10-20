@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { applySessionEntryLifecycleMutation } from "../../config/sessions/session-accessor.js";
@@ -275,6 +276,43 @@ it("keeps incognito accounting and final custody on the retained memory owner", 
     memorySessionActorOwners.closeDatabase(options);
   }
 });
+
+it.each([false, true])(
+  "keeps restart custody only for uncommitted source payloads (unsent: %s)",
+  async (unsent) => {
+    const fixture = await createFixture();
+    const { context } = fixture;
+    context.sessionCtx = { Provider: "webchat", Surface: "webchat" };
+    const committed = buildEmbeddedRunPayloads({
+      assistantTexts: [],
+      lastAssistant: undefined,
+      isCronTrigger: false,
+      sessionKey: context.sessionKey!,
+      agentId: "main",
+      runId: context.runId,
+      verboseLevel: "off",
+      reasoningLevel: "off",
+      toolResultFormat: "markdown",
+      sourceReplyDeliveryState: "delivered",
+      messagingToolSourceReplyPayloads: [{ text: "Already in history", transcriptOwner: true }],
+    });
+    expect(committed).toHaveLength(1);
+    context.execution.result.payloads = [
+      ...committed,
+      ...(unsent ? [{ text: "Not yet delivered" }] : []),
+    ];
+    await finalizeReplyAgentRun(context);
+    const pending = fixture.read()?.pendingFinalDelivery;
+    if (unsent) {
+      expect(pending).toMatchObject({
+        text: "Not yet delivered",
+        deliveries: [{ state: "prepared" }],
+      });
+    } else {
+      expect(pending).toBeUndefined();
+    }
+  },
+);
 
 it("publishes a prepared final only after its worker completion commits without host transactions", async () => {
   const fixture = await createFixture();

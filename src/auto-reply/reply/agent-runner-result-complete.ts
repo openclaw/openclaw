@@ -4,7 +4,7 @@ import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { DEFAULT_HEARTBEAT_ACK_MAX_CHARS, stripHeartbeatToken } from "../heartbeat.js";
-import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import {
   markBeforeAgentRunBlockedPayloads,
@@ -26,6 +26,7 @@ import {
 import { readPostCompactionContext } from "./post-compaction-context.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
+import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
 import {
   buildStrandedReplyDeliveryFailurePayload,
   resolveStrandedReplyRecovery,
@@ -196,8 +197,33 @@ export async function completeReplyAgentRun(input: {
         finalPayloads = [...finalPayloads, buildStrandedReplyDeliveryFailurePayload()];
       }
     }
+    // A committed internal reply is already recoverable from chat history. Only
+    // remaining parts should enter the restart delivery owner.
+    const recoveryPayloads =
+      isInternalSourceReplyChannel(sessionCtx) && !prepared.reminderNoteAppended
+        ? finalPayloads.filter((payload) => {
+            const metadata = getReplyPayloadMetadata(payload);
+            return (
+              metadata?.sourceReplyTranscriptMirror?.transcriptOwner !== true ||
+              Boolean(
+                metadata.assistantMediaFailures?.length ||
+                payload.attachments?.length ||
+                payload.presentation ||
+                payload.interactive ||
+                payload.channelData ||
+                payload.delivery ||
+                payload.location ||
+                payload.btw ||
+                payload.spokenText ||
+                payload.ttsSupplement ||
+                metadata.responsePrefix ||
+                metadata.responseUsageLine,
+              )
+            );
+          })
+        : finalPayloads;
     const recoverablePendingFinalText = buildRecoverablePendingFinalDeliveryText(
-      normalizePendingFinalRecoveryPayloads(finalPayloads),
+      normalizePendingFinalRecoveryPayloads(recoveryPayloads),
     );
     let pendingText = sourceReplyPolicy.suppressDelivery ? "" : (recoverablePendingFinalText ?? "");
     if (isHeartbeat) {
@@ -209,7 +235,7 @@ export async function completeReplyAgentRun(input: {
     }
     const sendableFinalPayloads = sourceReplyPolicy.suppressDelivery
       ? []
-      : finalPayloads.filter(
+      : recoveryPayloads.filter(
           (payload) => normalizePendingFinalDeliveryPayloads([payload]).length > 0,
         );
     if (sendableFinalPayloads.length > 0) {

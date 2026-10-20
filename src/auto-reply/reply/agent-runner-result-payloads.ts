@@ -590,10 +590,11 @@ export async function prepareReplyAgentPayloads(state: {
     hasReminderCommitment && successfulCronAdds === 0
       ? await hasSessionRelatedCronJobs(sessionKey)
       : false;
-  const guardedReplyPayloads =
-    hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron
-      ? appendUnscheduledReminderNote(replyPayloads)
-      : replyPayloads;
+  const reminderNoteAppended =
+    hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron;
+  const guardedReplyPayloads = reminderNoteAppended
+    ? appendUnscheduledReminderNote(replyPayloads)
+    : replyPayloads;
 
   const statusPayload = guardedReplyPayloads.find(
     (payload) => getReplyPayloadMetadata(payload)?.continuationStatus === true,
@@ -710,6 +711,7 @@ export async function prepareReplyAgentPayloads(state: {
     activeSessionEntry,
     completedSourceReplyDelivery,
     guardedReplyPayloads,
+    reminderNoteAppended,
     responseUsageLine,
   };
 }
