@@ -17,7 +17,8 @@ import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generatio
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { testVideoGenerationDeadlines } from "../test-support/video-generation-deadline.test-support.js";
 
-const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
+const { postJsonRequestMock, fetchWithTimeoutMock, resolveProviderHttpRequestConfigMock } =
+  getProviderHttpMocks();
 
 let buildRunwayVideoGenerationProvider: typeof import("./video-generation-provider.js").buildRunwayVideoGenerationProvider;
 
@@ -57,6 +58,31 @@ function mockSuccessfulTask(
 }
 
 describe("runway video generation provider", () => {
+  it("keeps the resolved proxy and private-network route while polling", async () => {
+    const dispatcherPolicy = {
+      mode: "explicit-proxy" as const,
+      proxyUrl: "http://proxy.example:8080",
+    };
+    resolveProviderHttpRequestConfigMock.mockImplementationOnce((params) => ({
+      baseUrl: params.defaultBaseUrl,
+      headers: new Headers(params.defaultHeaders),
+      allowPrivateNetwork: true,
+      dispatcherPolicy,
+    }));
+    mockSuccessfulTask();
+
+    await generateVideo();
+
+    const { fetchWithSsrFGuard } = await import("openclaw/plugin-sdk/ssrf-runtime");
+    expect(fetchWithSsrFGuard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://api.dev.runwayml.com/v1/tasks/task-1",
+        dispatcherPolicy,
+        policy: expect.objectContaining({ allowPrivateNetwork: true }),
+      }),
+    );
+  });
+
   it("registers media-only API-key onboarding alongside video generation", async () => {
     const { default: plugin } = await import("./index.js");
     const captured = capturePluginRegistration(plugin);

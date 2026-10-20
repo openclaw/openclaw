@@ -231,3 +231,19 @@ describe("describeGeminiVideo", () => {
     );
   });
 });
+
+it("redacts the actual request credential from Google media errors", async () => {
+  const credential = "fixture-google-opaque-credential";
+  const failure = describeGeminiVideo({
+    buffer: Buffer.from("video"),
+    fileName: "clip.mp4",
+    apiKey: "unused-fixture",
+    timeoutMs: 1000,
+    headers: { "X-Goog-Api-Key": credential },
+    fetchFn: async () =>
+      Response.json({ error: { message: `Rejected ${credential}` } }, { status: 400 }),
+  });
+
+  await expect(failure).rejects.toMatchObject({ status: 400, statusCode: 400 });
+  await expect(failure).rejects.not.toThrow(credential);
+});

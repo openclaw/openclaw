@@ -284,7 +284,7 @@ export async function synthesizeGoogleTtsPcmOnce(params: {
   try {
     if (!res.ok) {
       try {
-        await assertOkOrThrowProviderError(res, "Google TTS failed");
+        await assertOkOrThrowProviderError(res, "Google TTS failed", { requestHeaders: headers });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (res.status >= 500 && res.status < 600) {
@@ -296,7 +296,7 @@ export async function synthesizeGoogleTtsPcmOnce(params: {
     try {
       const payload = await readProviderJsonResponse<
         GoogleGenerateContentResponse & GoogleInteractionsSpeechResponse
-      >(res, "Google TTS response");
+      >(res, "Google TTS response", { requestHeaders: headers });
       const encoded = interactions
         ? readGoogleInteractionsAudioData(payload)
         : payload.candidates

@@ -101,6 +101,27 @@ afterAll(() => {
 });
 
 describe("Google speech provider", () => {
+  it("redacts the active request credential from speech errors", async () => {
+    const credential = "fixture-google-speech-credential";
+    const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/provider-http")>(
+      "openclaw/plugin-sdk/provider-http",
+    );
+    await assertOkOrThrowProviderErrorMock.withImplementation(
+      actual.assertOkOrThrowProviderError,
+      async () => {
+        post.mockResolvedValue(
+          responseResult(
+            Response.json({ error: { message: `Rejected ${credential}` } }, { status: 400 }),
+          ),
+        );
+        const failure = synthesize({ providerConfig: { apiKey: credential } });
+        await expect(failure).rejects.toMatchObject({ status: 400, statusCode: 400 });
+        await expect(failure).rejects.not.toThrow(credential);
+        expect(post).toHaveBeenCalledOnce();
+      },
+    );
+  });
+
   it("decodes URL-safe Gemini audio as WAV and preserves audio tags", async () => {
     const pcm = Buffer.from([0xfb, 0xff, 8, 0, 9, 0, 10, 0]);
     post.mockImplementation(async () => responseResult(audioResponse(pcm.toString("base64url"))));
