@@ -106,7 +106,7 @@ All actions are enabled by default; use `channels.imessage.actions` to turn indi
     - Polls and tapbacks ignore `reactionNotifications`, `dmPolicy`, and `groupAllowFrom`. Only the approver list counts.
     </Warning>
 
-    - Your own tapback from another Apple device counts when your handle is an approver.
+    - Your own tapback or poll vote from another Apple device counts as the account it was sent from, including in a direct chat with someone else. That account must be an approver.
     - Group chats get approval prompts only when approvers are configured.
     - Requests forwarded with `approvals.exec.mode: "targets"` (or the target half of `"both"`) arrive as text, not as a poll.
     - A Gateway restart ends pending approvals. Request a new one.
