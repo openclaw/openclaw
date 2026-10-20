@@ -39,13 +39,30 @@ import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime"
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { buildGoogleVideoGenerationProvider } from "./video-generation-provider.js";
 
-function mockGoogleApiKeyAuth() {
+function mockGoogleApiKeyAuth(apiKey = "google-key") {
   vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue({
-    apiKey: "google-key",
+    apiKey,
     source: "env",
     mode: "api-key",
   });
 }
+
+it("redacts credential-bearing errors after calling the Google video SDK", async () => {
+  const apiKey = "synthetic-video-credential";
+  mockGoogleApiKeyAuth(apiKey);
+  generateVideosMock.mockRejectedValue(
+    Object.assign(new Error("provider diagnostic " + apiKey, { cause: new Error(apiKey) }), {
+      status: 403,
+    }),
+  );
+  const error = await generateVideo().catch((error: unknown) => error);
+  expect(error).toMatchObject({
+    status: 403,
+    message: expect.stringContaining("provider diagnostic"),
+  });
+  expect(String(error)).not.toContain(apiKey);
+  expect(error).not.toHaveProperty("cause");
+});
 
 function generateVideo(overrides: Partial<VideoGenerationRequest> = {}) {
   return buildGoogleVideoGenerationProvider().generateVideo({
