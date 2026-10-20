@@ -139,6 +139,13 @@ export async function runAnnounceAgentCall(params: {
         clearTimeout(timer);
         params.onAccepted?.(payload);
       },
+      onStartOwner: (owner) => {
+        // Private callers retain their observation deadline. Public handoffs transfer
+        // the cancelling deadline to the registered requester run.
+        if (!params.privateCompletion && owner.observe()) {
+          clearTimeout(timer);
+        }
+      },
       onExecutionStarted: () => {
         executionSignal.throwIfAborted();
         if (!params.isExecutionAllowed()) {

@@ -675,11 +675,14 @@ describe("requester settle dispatch deadline", () => {
       vi.setSystemTime(10_000);
       const context = createContext();
       const child = settledChild();
+      child.completionRequesterSessionId = "requester-session";
       registryRead.listSubagentRunsForRequester.mockReturnValue([child]);
       const cfg = {
         agents: { defaults: { timeoutSeconds: 1, subagents: { announceTimeoutMs: 20 } } },
       };
       setRuntimeConfigSnapshot(cfg);
+      const preparationStarted = createDeferredCore();
+      const finishPreparation = createDeferredCore();
       const executionStarted = createDeferredCore();
       const workDone = createDeferredCore();
       const stop = new AbortController();
@@ -699,10 +702,17 @@ describe("requester settle dispatch deadline", () => {
           kind: "agent",
         });
         acceptedSignal = registration.controller.signal;
-        io.emitAcceptance([true, { runId: request.idempotencyKey, status: "accepted" }], {
-          runId: request.idempotencyKey,
-        });
         try {
+          const owner = context.chatAbortControllers.get(request.idempotencyKey);
+          if (!owner) {
+            throw new Error("requester run did not register");
+          }
+          io.emitStartOwner?.(request.idempotencyKey, owner);
+          preparationStarted.resolve();
+          await finishPreparation.promise;
+          io.emitAcceptance([true, { runId: request.idempotencyKey, status: "accepted" }], {
+            runId: request.idempotencyKey,
+          });
           await enqueueCommandInLane(SESSION_LANE, async () => {
             io.emitExecutionStarted?.();
             const timeout = prepareEmbeddedAttemptTimeout({
@@ -764,8 +774,19 @@ describe("requester settle dispatch deadline", () => {
             completeBatch,
           }),
       );
+      let settled = false;
+      void wake.then(() => {
+        settled = true;
+      });
       try {
-        await executionStarted.promise;
+        await preparationStarted.promise;
+        await vi.advanceTimersByTimeAsync(21);
+        expect(settled).toBe(false);
+        expect(acceptedSignal?.aborted).toBe(false);
+        finishPreparation.resolve();
+        expect(
+          await Promise.race([executionStarted.promise.then(() => true), wake.then(() => false)]),
+        ).toBe(true);
         await vi.advanceTimersByTimeAsync(21);
         expect(acceptedSignal?.aborted).toBe(false);
         expect(finalReceipts).toEqual([]);
@@ -805,6 +826,7 @@ describe("requester settle dispatch deadline", () => {
         expect(child.execution.outcome).toEqual({ status: "ok" });
         expect(child.completion?.resultText).toBe("child result");
       } finally {
+        finishPreparation.resolve();
         workDone.resolve();
         stop.abort();
         await wake;
