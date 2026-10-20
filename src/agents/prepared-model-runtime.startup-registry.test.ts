@@ -1,5 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -33,7 +36,10 @@ import {
 } from "./prepared-model-runtime.inbound-registry.js";
 import { prepareOwnedPluginLoadContext } from "./prepared-model-runtime.plugin-context.js";
 import { retainPreparedPluginRegistry } from "./prepared-model-runtime.plugin-lifetime.js";
-import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
+import {
+  PreparedModelRuntimeBuildResources,
+  retainPreparedModelRuntimeSnapshotResources,
+} from "./prepared-model-runtime.resources.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -42,6 +48,18 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
+
+async function loadRegistryInRetainedCaller(
+  resources: PreparedModelRuntimeBuildResources,
+  input: Parameters<PreparedModelRuntimeBuildResources["load"]>[0],
+  usePrimary: Parameters<PreparedModelRuntimeBuildResources["load"]>[1],
+) {
+  const context = new AsyncLocalStorage<object>();
+  const caller = { transcript: ["completed synthetic turn"] };
+  const reference = new WeakRef(caller);
+  const registry = await context.run(caller, () => resources.load(input, usePrimary));
+  return { registry, reference, context };
+}
 
 it.each([
   { inspection: false, selectedAtStartup: true, purpose: "agent" },
@@ -121,7 +139,12 @@ it.each([
         const prepared = await withPluginRuntimeRegistryScope(root, async () => {
           if (purpose === "model-catalog") {
             let primaryRegistry: PluginRegistry | undefined;
-            const runtimePluginRegistry = await resources.load(
+            const {
+              registry: runtimePluginRegistry,
+              reference,
+              context,
+            } = await loadRegistryInRetainedCaller(
+              resources,
               {
                 ...input,
                 metadataSnapshot: metadata,
@@ -133,6 +156,19 @@ it.each([
                 primaryRegistry = registry;
               },
             );
+            const claim = retainPreparedModelRuntimeSnapshotResources({
+              pluginRegistry: runtimePluginRegistry,
+            });
+            expect(claim).toBeDefined();
+            try {
+              await setImmediate();
+              queryObjects(WeakRef);
+              expect(reference.deref()).toBeUndefined();
+              expect(() => claim!.assertOpen()).not.toThrow();
+            } finally {
+              context.disable();
+              await claim?.release();
+            }
             return { runtimePluginRegistry, primaryRegistry, inboundPluginRegistry: undefined };
           }
           return prepareWorkspacePluginRegistries(
