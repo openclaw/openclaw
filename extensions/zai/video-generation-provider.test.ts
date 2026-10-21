@@ -9,7 +9,8 @@ import type {
 } from "openclaw/plugin-sdk/video-generation";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
+const { postJsonRequestMock, fetchWithTimeoutMock, pollProviderOperationJsonMock } =
+  getProviderHttpMocks();
 let provider: VideoGenerationProvider;
 
 beforeAll(async () => {
@@ -56,6 +57,37 @@ function mockSuccess() {
     )
     .mockResolvedValueOnce(new Response("mp4-bytes", { headers: { "content-type": "video/mp4" } }));
 }
+
+it.each([false, true])(
+  "passes explicit private-network policy to the poll guard (%s)",
+  async (allowPrivateNetwork) => {
+    const boundary = new Error("poll intercepted at the provider HTTP boundary");
+    postJsonRequestMock.mockResolvedValueOnce({
+      response: Response.json({ id: "task-1", task_status: "PROCESSING" }),
+      release: vi.fn(async () => {}),
+    });
+    pollProviderOperationJsonMock.mockRejectedValueOnce(boundary);
+    await expect(
+      generateVideo({
+        cfg: {
+          models: {
+            providers: {
+              zai: {
+                baseUrl: "https://provider.example",
+                models: [],
+                request: { allowPrivateNetwork },
+              },
+            },
+          },
+        },
+      }),
+    ).rejects.toBe(boundary);
+    expect(pollProviderOperationJsonMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ssrfPolicy: { allowPrivateNetwork } }),
+    );
+    expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
+  },
+);
 
 describe("Z.AI video generation", () => {
   it("submits CogVideoX fields, waits for SUCCESS, and downloads the video", async () => {
