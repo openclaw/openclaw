@@ -24,6 +24,7 @@ import {
   mergeLiteralSchemas,
   readLiteralSchemaValues,
   schemaAnnotationsOnly,
+  schemaConstraintsOnly,
 } from "../shared/json-schema-literals.js";
 import { mapArrayIfChanged } from "../shared/map-array-if-changed.js";
 import type {
@@ -297,6 +298,10 @@ function normalizeDeepSeekSchema(schema: unknown): unknown {
     };
   }
 
+  if (nonNullVariants.length > 1 && unionMixesStructuredTypes(nonNullVariants)) {
+    return normalized;
+  }
+
   const selected =
     nonNullVariants.length > 1 && nonNullVariants.every(isObjectSchemaVariant)
       ? (flattenObjectVariants(nonNullVariants) ?? nonNullVariants[0])
@@ -324,6 +329,33 @@ function normalizeDeepSeekSchema(schema: unknown): unknown {
     merged.nullable = true;
   }
   return merged;
+}
+
+function readVariantTypes(entry: unknown): string[] | undefined {
+  if (!isSchemaRecord(entry)) {
+    return undefined;
+  }
+  if (typeof entry.type === "string") {
+    return [entry.type];
+  }
+  if (Array.isArray(entry.type) && entry.type.every((type) => typeof type === "string")) {
+    return entry.type.filter((type) => type !== "null");
+  }
+  return undefined;
+}
+
+function unionMixesStructuredTypes(variants: unknown[]): boolean {
+  const types = new Set<string>();
+  for (const variant of variants) {
+    const variantTypes = readVariantTypes(variant);
+    if (!variantTypes) {
+      return false;
+    }
+    for (const type of variantTypes) {
+      types.add(type);
+    }
+  }
+  return types.size > 1 && (types.has("object") || types.has("array"));
 }
 
 function isStringConstVariant(entry: unknown): entry is { const: string } {
@@ -366,6 +398,10 @@ function flattenObjectVariants(
           : undefined;
       if (pooled) {
         properties[key] = pooled;
+      } else if (
+        !isDeepStrictEqual(schemaConstraintsOnly(existing), schemaConstraintsOnly(value))
+      ) {
+        properties[key] = schemaAnnotationsOnly(existing);
       }
     }
     const variantRequired = Array.isArray(variant.required)

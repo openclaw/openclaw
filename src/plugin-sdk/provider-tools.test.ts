@@ -6,6 +6,8 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
+import { parseDecisionEvaluateInput } from "../agents/tools/decision-tool-contract.js";
+import { DecisionEvaluateInput } from "../agents/tools/decision-tool-schema.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
@@ -591,6 +593,46 @@ it("pools literal discriminators in oneOf with disjoint const and enum", () => {
       validateDeepSeekTool(normalized, { parent: { kind, database_id: "database-1" } }),
     ).toThrow(/Validation failed for tool "literal-parent"/);
   }
+});
+
+it("keeps every decision_evaluate question type callable for the deepseek family", () => {
+  const hooks = buildProviderToolCompatFamilyHooks("deepseek");
+  const normalized = hooks.normalizeToolSchemas(
+    deepSeekContext([tool(DecisionEvaluateInput, "decision_evaluate")]),
+  );
+  expect(hooks.inspectToolSchemas(deepSeekContext(normalized as never))).toStrictEqual([]);
+
+  const state = { status: "error", error: "command exited with code 1" };
+  const calls = [
+    { state, questions: { q: { type: "boolean", instructions: "Did the command fail?" } } },
+    {
+      state,
+      questions: {
+        q: { type: "choice", instructions: "Which area?", criteria: { build: "b", test: "t" } },
+      },
+    },
+    {
+      state,
+      questions: {
+        q: { type: "score", instructions: "How urgent?", criteria: ["low", "medium", "high"] },
+      },
+    },
+    {
+      contractVersion: 2,
+      state: { type: "json", value: state },
+      questions: { q: { type: "tags", instructions: "Which apply?", criteria: { flaky: "f" } } },
+    },
+  ];
+  for (const call of calls) {
+    const args = validateDeepSeekTool(normalized, call);
+    expect(parseDecisionEvaluateInput(args)).toEqual(parseDecisionEvaluateInput(call));
+  }
+
+  const mismatched = validateDeepSeekTool(normalized, {
+    state,
+    questions: { q: { type: "score", criteria: { low: "l", high: "h" } } },
+  });
+  expect(() => parseDecisionEvaluateInput(mismatched)).toThrow(/Invalid decision_evaluate input/);
 });
 
 it("skips openai strict-tool normalization on non-native routes", () => {

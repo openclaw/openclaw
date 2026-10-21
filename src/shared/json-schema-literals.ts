@@ -22,6 +22,15 @@ export function schemaAnnotationsOnly(schema: unknown): Record<string, unknown> 
   );
 }
 
+export function schemaConstraintsOnly(schema: unknown): Record<string, unknown> {
+  if (!isRecord(schema)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(schema).filter(([key]) => !SCHEMA_ANNOTATION_KEYS.has(key)),
+  );
+}
+
 export function readLiteralSchemaValues(schema: Record<string, unknown>): unknown[] | undefined {
   const enumValues = Array.isArray(schema.enum) ? schema.enum : undefined;
   if (Object.hasOwn(schema, "const")) {
