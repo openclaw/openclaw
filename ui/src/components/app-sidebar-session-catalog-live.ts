@@ -91,7 +91,42 @@ export class SessionCatalogLiveState {
   readonly #warnedRequestErrors = new Set<string>();
   #retryAttempts = 0;
   #retryAt = 0;
+  #visible = true;
+  #hiddenRefreshSkipped = false;
+  settledAt = 0;
   startupPending = false;
+
+  setVisible(visible: boolean): boolean {
+    const reopened = visible && !this.#visible;
+    this.#visible = visible;
+    if (!visible) {
+      if (this.refreshPending || this.#retryAt > 0 || this.#activationRefresh !== null) {
+        this.#hiddenRefreshSkipped = true;
+      }
+      this.cancelScheduledRefreshes();
+      this.refreshPending = false;
+    }
+    return reopened;
+  }
+
+  skipHiddenRefresh() {
+    this.#hiddenRefreshSkipped = true;
+  }
+
+  resume(isConnected: boolean, refresh: () => Promise<void>) {
+    const skipped = this.#hiddenRefreshSkipped;
+    this.#hiddenRefreshSkipped = false;
+    if (this.requestGeneration !== null) {
+      this.refreshPending ||= skipped;
+      return;
+    }
+    const remainingMs = this.settledAt + SESSION_CATALOG_REFRESH_MS - Date.now();
+    if (skipped || remainingMs <= 0) {
+      void refresh();
+      return;
+    }
+    this.schedule(remainingMs, isConnected, () => void refresh());
+  }
 
   get retryDelayMs() {
     return Math.max(0, this.#retryAt - Date.now());
@@ -145,6 +180,8 @@ export class SessionCatalogLiveState {
     this.#latestProgressId = null;
     this.#requestChangedHostKeys.clear();
     this.refreshPending = false;
+    this.#hiddenRefreshSkipped = false;
+    this.settledAt = 0;
     this.discoveryPages.clear();
   }
 
@@ -219,6 +256,7 @@ export class SessionCatalogLiveState {
   beginRequest(generation: number): { progressId: string } {
     this.#eventRefresh.absorb();
     this.#activationRefresh = null;
+    this.#hiddenRefreshSkipped = false;
     this.requestGeneration = generation;
     this.refreshScope = {};
     this.#requestChangedHostKeys.clear();
@@ -356,7 +394,11 @@ export class SessionCatalogLiveState {
     generation: number;
     refresh: () => Promise<void>;
   }) {
-    if (!params.visible || !params.connected) {
+    if (!params.connected) {
+      return;
+    }
+    if (!params.visible) {
+      this.#hiddenRefreshSkipped = true;
       return;
     }
     this.cancelTimer();
@@ -394,6 +436,7 @@ export async function refreshSessionCatalogsLive(params: {
   pageDepths: ReadonlyMap<string, number>;
   connected: () => boolean;
   withdrawPrevious: () => void;
+  visible: () => boolean;
   applyFinal: (catalogs: SessionCatalog[]) => void;
   continueRefresh: () => Promise<void>;
   applyError: (error: unknown) => void;
@@ -404,7 +447,11 @@ export async function refreshSessionCatalogsLive(params: {
     return;
   }
   if (live.retryDelayMs > 0) {
-    live.schedule(live.retryDelayMs, params.connected(), () => void params.refresh());
+    live.schedule(
+      live.retryDelayMs,
+      params.connected() && params.visible(),
+      () => void params.refresh(),
+    );
     return;
   }
   const { progressId } = live.beginRequest(generation);
@@ -484,11 +531,13 @@ export async function refreshSessionCatalogsLive(params: {
       pageDepths = changedDepths;
     } while (pageDepths.size > 0);
     live.resetRetry();
+    live.settledAt = Date.now();
     params.applyFinal(catalogs);
     live.requestGeneration = null;
     await params.continueRefresh();
   } catch (error) {
     if (requestIsCurrent()) {
+      live.settledAt = 0;
       retryDelayMs = live.retryRequest(error);
       if (live.startupPending) {
         params.applyError(error);
@@ -501,7 +550,7 @@ export async function refreshSessionCatalogsLive(params: {
     if (requestIsCurrent()) {
       live.requestGeneration = null;
     }
-    if (requestIsCurrent() && params.connected()) {
+    if (requestIsCurrent() && params.connected() && params.visible()) {
       const pending = live.refreshPending;
       live.refreshPending = false;
       live.schedule(retryDelayMs ?? SESSION_CATALOG_REFRESH_MS, params.connected(), () => {
@@ -510,6 +559,13 @@ export async function refreshSessionCatalogsLive(params: {
       if (pending && retryDelayMs === null) {
         live.scheduleActivation(params.refresh);
       }
+    } else if (
+      requestIsCurrent() &&
+      params.connected() &&
+      (live.refreshPending || retryDelayMs !== null)
+    ) {
+      live.refreshPending = false;
+      live.skipHiddenRefresh();
     }
   }
 }
