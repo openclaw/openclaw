@@ -199,7 +199,7 @@ async function appendMemoryFlushContent(params: {
     params.signal?.throwIfAborted();
     await root.append(params.relativePath, params.content, {
       mkdir: true,
-      prependNewlineIfNeeded: true,
+      prependNewlineIfNeeded: !params.content.startsWith("\r"),
       assertBeforeMutation: () => params.signal?.throwIfAborted(),
     });
     return;
@@ -213,7 +213,7 @@ async function appendMemoryFlushContent(params: {
   await withFileMutationQueueKeyResolution(queueKey, async () => {
     const existing = await readOptionalUtf8File(params);
     const separator =
-      existing.length > 0 && !existing.endsWith("\n") && !params.content.startsWith("\n")
+      existing.length > 0 && !existing.endsWith("\n") && !/^[\r\n]/u.test(params.content)
         ? "\n"
         : "";
     params.signal?.throwIfAborted();

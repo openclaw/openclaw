@@ -68,6 +68,18 @@ describe.each(["host", "sandbox"] as const)("%s append", (backend) => {
     await write(tool, content);
     expect(await read()).toBe(saved + content);
   });
+
+  it.each(["\r\n", "\r"])(
+    "preserves a leading %j separator and exact novel Markdown bytes",
+    async (lineEnding) => {
+      const existing = "Saved note without a final newline.";
+      const content = `${lineEnding}  - New 🪴 note with a hard break.  ${lineEnding}`;
+      const expected = existing + content;
+      await seed(existing);
+      await write(backendTool(), content);
+      expect(await read()).toBe(expected);
+    },
+  );
 });
 
 it("returns the write schema only for the allowed file", async () => {
