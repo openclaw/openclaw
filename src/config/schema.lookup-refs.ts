@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { parseLocalSchemaRefPointer } from "@openclaw/normalization-core/json-schema";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import {
@@ -7,6 +8,40 @@ import {
 
 export const LOOKUP_SCHEMA_COMPOSITION_KEYS = ["anyOf", "oneOf", "allOf"] as const;
 const MAX_LOOKUP_REFERENCE_HOPS = 32;
+const MAX_LOOKUP_REFERENCE_EXPANSIONS = 256;
+export const MAX_LOOKUP_REFERENCED_NODES = 2_048;
+const LOOKUP_REFERENCE_ANNOTATION_KEYS = new Set([
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "$comment",
+]);
+const LOOKUP_LOWER_BOUND_KEYS = new Set([
+  "minimum",
+  "exclusiveMinimum",
+  "minLength",
+  "minItems",
+  "minProperties",
+]);
+const LOOKUP_UPPER_BOUND_KEYS = new Set([
+  "maximum",
+  "exclusiveMaximum",
+  "maxLength",
+  "maxItems",
+  "maxProperties",
+]);
+
+export type LookupExpansionBudget = { remaining: number };
+
+export function createLookupExpansionBudget(
+  limit = MAX_LOOKUP_REFERENCE_EXPANSIONS,
+): LookupExpansionBudget {
+  return { remaining: limit };
+}
 
 export type LookupSchemaNode = {
   schema: JsonSchemaObject;
@@ -14,9 +49,57 @@ export type LookupSchemaNode = {
   identity: JsonSchemaObject;
 };
 
+function toSchemaObject(value: unknown): JsonSchemaObject {
+  return asSchemaObject(value) ?? (value === false ? { not: {} } : {});
+}
+
+function withConstraint(schema: JsonSchemaObject, constraint: unknown): JsonSchemaObject {
+  return { ...schema, allOf: [...(schema.allOf ?? []), toSchemaObject(constraint)] };
+}
+
+function mergeReferenceSiblings(
+  target: JsonSchemaObject,
+  siblings: JsonSchemaObject,
+): JsonSchemaObject {
+  const merged: JsonSchemaObject = { ...target };
+  const residual: JsonSchemaObject = {};
+  for (const [key, value] of Object.entries(siblings)) {
+    const existing = merged[key];
+    if (
+      !Object.hasOwn(merged, key) ||
+      LOOKUP_REFERENCE_ANNOTATION_KEYS.has(key) ||
+      isDeepStrictEqual(existing, value)
+    ) {
+      merged[key] = value;
+    } else if (
+      typeof existing === "number" &&
+      typeof value === "number" &&
+      (LOOKUP_LOWER_BOUND_KEYS.has(key) || LOOKUP_UPPER_BOUND_KEYS.has(key))
+    ) {
+      merged[key] = LOOKUP_LOWER_BOUND_KEYS.has(key)
+        ? Math.max(existing, value)
+        : Math.min(existing, value);
+    } else if (key === "required" && Array.isArray(existing) && Array.isArray(value)) {
+      merged.required = [...new Set([...existing, ...value])];
+    } else if (key === "properties" && asSchemaObject(existing) && asSchemaObject(value)) {
+      const properties = { ...merged.properties };
+      for (const [name, child] of Object.entries(asSchemaObject(value) ?? {})) {
+        properties[name] = Object.hasOwn(properties, name)
+          ? withConstraint(toSchemaObject(properties[name]), child)
+          : toSchemaObject(child);
+      }
+      merged.properties = properties;
+    } else {
+      residual[key] = value;
+    }
+  }
+  return Object.keys(residual).length > 0 ? withConstraint(merged, residual) : merged;
+}
+
 export function resolveLookupSchemaNode(
   schema: JsonSchemaObject,
   referenceRoot: JsonSchemaObject | null = null,
+  budget?: LookupExpansionBudget,
 ): LookupSchemaNode | null {
   let current = schema;
   let identity = schema;
@@ -48,12 +131,21 @@ export function resolveLookupSchemaNode(
       definitions && !isBlockedObjectKey(name) && Object.hasOwn(definitions, name)
         ? asSchemaObject(definitions[name])
         : null;
-    if (!target || seen.has(target) || seen.size >= MAX_LOOKUP_REFERENCE_HOPS) {
+    if (
+      !target ||
+      seen.has(target) ||
+      seen.size >= MAX_LOOKUP_REFERENCE_HOPS ||
+      (budget && budget.remaining <= 0)
+    ) {
       return null;
+    }
+    if (budget) {
+      budget.remaining -= 1;
     }
     seen.add(target);
     const { $ref: _ref, ...siblings } = current;
-    current = Object.keys(siblings).length === 0 ? target : { ...target, ...siblings };
+    current =
+      Object.keys(siblings).length === 0 ? target : mergeReferenceSiblings(target, siblings);
     identity = target;
   }
 }
@@ -61,6 +153,7 @@ export function resolveLookupSchemaNode(
 export function lookupSchemaHasChildren(
   node: LookupSchemaNode,
   seen = new Set<JsonSchemaObject>(),
+  budget = createLookupExpansionBudget(),
 ): boolean {
   if (seen.has(node.identity)) {
     return false;
@@ -78,8 +171,8 @@ export function lookupSchemaHasChildren(
   const visited = new Set(seen).add(node.identity);
   return LOOKUP_SCHEMA_COMPOSITION_KEYS.some((key) =>
     schema[key]?.some((variant) => {
-      const child = resolveLookupSchemaNode(variant, node.referenceRoot);
-      return child ? lookupSchemaHasChildren(child, visited) : false;
+      const child = resolveLookupSchemaNode(variant, node.referenceRoot, budget);
+      return child ? lookupSchemaHasChildren(child, visited, budget) : false;
     }),
   );
 }
