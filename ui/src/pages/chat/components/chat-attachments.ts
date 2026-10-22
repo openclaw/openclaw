@@ -114,7 +114,13 @@ export function appendChatAttachmentFiles(
     ? candidates.filter((file) => !file.type.startsWith("image/"))
     : [];
   if (unsupported.length) {
-    showToast({ severity: "error", message: t("chat.attachments.imagesOnly") });
+    if (props.attachmentReads) {
+      for (const file of unsupported) {
+        props.attachmentReads.reject(file.name, t("chat.attachments.imagesOnly"));
+      }
+    } else {
+      showToast({ severity: "error", message: t("chat.attachments.imagesOnly") });
+    }
   }
   const reads = props.attachmentReads ?? new ChatAttachmentReadLifecycle(() => {});
   const stagedBytes = stagedAttachmentBytes(props);
@@ -125,6 +131,9 @@ export function appendChatAttachmentFiles(
     {
       resizeImages: true,
       compressVideos: true,
+      onRejected: props.attachmentReads
+        ? (file, message) => reads.reject(file.name, message)
+        : undefined,
     },
   );
   if (files.length === 0) {
@@ -231,7 +240,13 @@ export function handleChatAttachmentPaste(
     (!props.attachmentLimits || pasted.file.size <= props.attachmentLimits.maxImageBytes)
   ) {
     const stagedBytes = stagedAttachmentBytes(props);
-    if (admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedBytes).length === 0) {
+    if (
+      admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedBytes, {
+        onRejected: props.attachmentReads
+          ? (rejected, message) => props.attachmentReads?.reject(rejected.name, message)
+          : undefined,
+      }).length === 0
+    ) {
       return;
     }
     props.onAttachmentsChange([

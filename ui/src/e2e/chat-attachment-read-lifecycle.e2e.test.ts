@@ -831,7 +831,7 @@ suite.define(() => {
         { name: "second.txt", mimeType: "text/plain", buffer: Buffer.alloc(200, 0x62) },
       ]);
 
-      await page.locator(".app-toast").getByText("Over the size limit.", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Dismiss error for second.txt" }).waitFor();
       await expect
         .poll(() => page.locator('.chat-attachment-thumb[aria-busy="false"]').count())
         .toBe(1);
@@ -997,8 +997,8 @@ suite.define(() => {
       await page.clock.fastForward(15_001);
 
       await page
-        .locator(".app-toast")
-        .getByText("Couldn’t attach this file.", { exact: true })
+        .locator(".chat-attachment-failure")
+        .getByText("Could not read this file.", { exact: false })
         .waitFor();
       await expect.poll(() => send.isEnabled()).toBe(true);
       await captureProof(

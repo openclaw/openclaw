@@ -342,7 +342,7 @@ describe("chat attachment read failures", () => {
   );
 
   it.each(["error", "timeout"])(
-    "removes a failed read %s and reports it in a toast",
+    "names a failed read after %s without keeping its payload",
     async (failure) => {
       const files =
         failure === "error"
@@ -378,7 +378,9 @@ describe("chat attachment read failures", () => {
           expect(container.querySelector(".chat-attachment-thumb")).toBeNull(),
         );
       }
-      await expectFileToast("Couldn’t attach this file.", "Try adding it again.");
+      const notice = container.querySelector(".chat-attachment-failure");
+      expect(notice?.textContent).toContain(failure === "error" ? "bad.png" : "stalled.png");
+      expect(notice?.textContent).toContain("Could not read this file");
     },
   );
 
@@ -408,7 +410,7 @@ describe("chat attachment read failures", () => {
       rejected: "overflow.png",
     },
     {
-      mode: "mixed empty and oversized failures report once",
+      mode: "mixed empty and oversized failures remain distinct",
       ready: [],
       limit: 8,
       batches: [
@@ -430,8 +432,10 @@ describe("chat attachment read failures", () => {
     }
     expect(h.names()).toEqual(names);
     expect(read.mock.calls.map(([file]) => file.name)).not.toContain(rejected);
-    await expectFileToast();
-    expect(notify).toHaveBeenCalledOnce();
+    expect(h.reads.failures.map((failure) => failure.fileName)).toEqual(
+      rejected === "oversized.gif" ? ["empty.txt", rejected] : [rejected],
+    );
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("reserves the image ceiling for an oversized PNG while admitting following text files", async () => {
@@ -448,7 +452,7 @@ describe("chat attachment read failures", () => {
       ]),
     ).toBe(1);
     expect(h.names()).toEqual(["large.png", "first.txt", "fits.txt"]);
-    await expectFileToast();
+    expect(h.reads.failures).toMatchObject([{ fileName: "overflow.txt" }]);
   });
 
   it.each<[string, File[], string, number | undefined, string[]?, number?]>([

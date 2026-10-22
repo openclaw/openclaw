@@ -486,6 +486,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                 draft={current().draft}
                 revision={current()}
                 onOpenImage={setImage}
+                getFocusFallback={() => current().mentionHost.getTextarea()}
               />
             </Show>
             <CommandPaletteInput
