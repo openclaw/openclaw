@@ -328,6 +328,31 @@ const items = (
 ) => ids.split("").map((id, index) => waiting(id, index + 1, { sendState }));
 
 describe("chat composer queue reordering", () => {
+  it("moves non-editable Gateway messages only within their side of an active edit", async () => {
+    const onQueueMove = vi.fn();
+    const { container } = renderQueue({
+      queue: [],
+      displayQueue: ["a", "b", "c", "d"].map((id, orderKey) => ({
+        id,
+        text: id,
+        createdAt: orderKey,
+        serverQueued: true as const,
+        pendingRunId: id,
+        orderKey,
+      })),
+      onQueueMove,
+      queuedEdit: { editingId: "c", onEdit: vi.fn(), onCancel: vi.fn() },
+    });
+    const rows = all(container, "item");
+    expect(find(rows[3], "more")).toBeNull();
+    find(rows[1], "more")!.click();
+    const action = (id: string) => rows[1]!.querySelector<HTMLElement>(`[data-value="${id}"]`);
+    await waitForSolid(() => expect(action("move-earlier")).not.toBeNull());
+    expect(action("move-later")?.getAttribute("aria-disabled")).toBe("true");
+    action("move-earlier")!.click();
+    expect(onQueueMove).toHaveBeenCalledExactlyOnceWith("b", "a");
+  });
+
   it("caps long queues and records both scroll boundaries", () => {
     const { container } = renderQueue({ queue: items("abcd") });
     const scroll = find(container, "scroll")!;

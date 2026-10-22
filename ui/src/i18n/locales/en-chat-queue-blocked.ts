@@ -13,7 +13,10 @@ const enChatQueueBlocked = {
       reorderQueuedMessage: "Reorder queued message with the arrow keys",
       reorderUnavailable: "This message holds its place and cannot be reordered",
       editQueuedMessage: "Edit queued message",
-      moreActions: "More queued message actions",
+      actionsForQueuedMessage: "Actions for queued message: {message}",
+      moveEarlier: "Move earlier",
+      moveLater: "Move later",
+      messagePosition: "{message} is at position {position} of {count} in its group.",
       cancelEdit: "Cancel editing and keep the queued message",
       states: {
         followup: "Queued",

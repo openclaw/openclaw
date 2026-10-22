@@ -1,8 +1,8 @@
-import { For, createMemo, createUniqueId, onSettled } from "solid-js";
+import { For, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import "../../../styles/chat/composer-queue-content.css";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { Menu, type MenuHandle } from "../../../components/solid/menu.tsx";
+import { Menu, type MenuHandle, type MenuItem } from "../../../components/solid/menu.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import "../../../components/tooltip.ts";
 import { registerChatQueueBlockedEnglish } from "../../../i18n/locales/en-chat-queue-blocked.ts";
@@ -244,7 +244,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
       segments: [
         ...chatQueueMovableSegments(
           visibleQueue().filter((item) => item.serverQueued),
-          isMovableGatewayQueueItem,
+          (item) => isMovableGatewayQueueItem(item) && item.id !== props.queuedEdit?.editingId,
         ),
         ...chatQueueMovableSegments(
           props.queue,
@@ -602,6 +602,60 @@ function ChatQueueItem(rowProps: {
       ) ?? [],
       images()?.length,
     );
+  const [announcedIndex, setAnnouncedIndex] = createSignal<number>();
+  const moveBy = (delta: -1 | 1, control: HTMLElement | undefined) => {
+    const to = moveIndex() + delta;
+    const targetId = segment()[to];
+    if (!canMove() || !targetId) {
+      return;
+    }
+    move()?.(item().id, targetId);
+    onSettled(() => {
+      if (moveIndex() === to) {
+        setAnnouncedIndex(to);
+      }
+      if (
+        control?.isConnected &&
+        !control.matches(":disabled") &&
+        control.ownerDocument.activeElement === control.ownerDocument.body
+      ) {
+        control.focus({ preventScroll: true });
+      }
+    });
+  };
+  const menuItems = () => {
+    const items: MenuItem[] = [];
+    if (editable()) {
+      items.push({
+        id: "edit",
+        label: t("chat.queue.editQueuedMessage"),
+        icon: <Icon name="pencil" />,
+        disabled: !canEdit(),
+        attributes: {
+          onClick: (event) => {
+            pointerSelection = event.detail > 0;
+          },
+        },
+      });
+    }
+    if (canMove()) {
+      items.push(
+        {
+          id: "move-earlier",
+          label: t("chat.queue.moveEarlier"),
+          icon: <Icon name="arrowUp" />,
+          disabled: moveIndex() === 0,
+        },
+        {
+          id: "move-later",
+          label: t("chat.queue.moveLater"),
+          icon: <Icon name="arrowDown" />,
+          disabled: moveIndex() === segment().length - 1,
+        },
+      );
+    }
+    return items;
+  };
   const renderDeliveryAction = (
     action: "retry" | "steer",
     disabled = false,
@@ -725,20 +779,7 @@ function ChatQueueItem(rowProps: {
               return;
             }
             event.preventDefault();
-            const targetId = segment()[moveIndex() + delta];
-            if (targetId) {
-              const handle = event.currentTarget;
-              move()?.(item().id, targetId);
-              onSettled(() => {
-                if (
-                  handle.isConnected &&
-                  !handle.disabled &&
-                  handle.ownerDocument.activeElement === handle.ownerDocument.body
-                ) {
-                  handle.focus({ preventScroll: true });
-                }
-              });
-            }
+            moveBy(delta, event.currentTarget);
           }}
         >
           <span class="chat-queue__grip-state chat-queue__grip-state--idle" aria-hidden="true">
@@ -944,28 +985,16 @@ function ChatQueueItem(rowProps: {
             )}
           </button>
         )}
-        {editing() || !editable() ? null : (
+        {editing() || (!editable() && !canMove()) ? null : (
           <Menu
             id={`chat-queue-${menuId}`}
             class="chat-queue__overflow"
             placement="top-end"
-            label={t("chat.queue.moreActions")}
+            label={t("chat.queue.actionsForQueuedMessage", { message: text() })}
             triggerClass="chat-queue__more"
             trigger={<Icon name="moreHorizontal" />}
-            disabled={!canEdit()}
-            items={[
-              {
-                id: "edit",
-                label: t("chat.queue.editQueuedMessage"),
-                icon: <Icon name="pencil" />,
-                disabled: !canEdit(),
-                attributes: {
-                  onClick: (event) => {
-                    pointerSelection = event.detail > 0;
-                  },
-                },
-              },
-            ]}
+            disabled={!canEdit() && !canMove()}
+            items={menuItems()}
             ref={(handle) => {
               menu = handle;
             }}
@@ -975,10 +1004,21 @@ function ChatQueueItem(rowProps: {
               if (selected.id === "edit" && canEdit()) {
                 markQueueEditFocus(menu.overlay.surface.closest(".chat-queue__item"), keyboard);
                 edit()?.onEdit?.(item().id);
+              } else if (selected.id === "move-earlier" || selected.id === "move-later") {
+                moveBy(selected.id === "move-earlier" ? -1 : 1, menu.overlay.trigger);
               }
             }}
           />
         )}
+      </span>
+      <span class="sr-only" aria-atomic="true">
+        {announcedIndex() === moveIndex() && canMove()
+          ? t("chat.queue.messagePosition", {
+              message: text(),
+              position: String(moveIndex() + 1),
+              count: String(segment().length),
+            })
+          : null}
       </span>
       {editBlockedReason() ? (
         !sharedReasonId() && (
