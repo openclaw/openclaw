@@ -85,8 +85,8 @@ export function analyzeLegacyHeartbeatTasks(content: string): LegacyHeartbeatTas
   const removedLineIndexes = new Set<number>();
   const tasks: LegacyHeartbeatTask[] = [];
   let taskEntryCount = 0;
-  let hasTasksBlock = false;
-  let inTasksBlock = false;
+  let blockStart: number | undefined;
+  let blockEntryCount = 0;
   let currentTask: Partial<LegacyHeartbeatTask> | undefined;
   let orphanEntryOpen = false;
 
@@ -101,20 +101,30 @@ export function analyzeLegacyHeartbeatTasks(content: string): LegacyHeartbeatTas
     currentTask = undefined;
   };
 
+  const finishBlock = (end: number) => {
+    finishCurrentTask();
+    if (blockStart !== undefined && taskEntryCount === blockEntryCount) {
+      for (let index = blockStart; index < end; index++) {
+        removedLineIndexes.delete(index);
+      }
+    }
+    blockStart = undefined;
+    orphanEntryOpen = false;
+  };
+
   for (const [index, line] of lines.entries()) {
     const trimmed = line.visible.trim();
 
     // Every visible marker starts a new block, including a marker immediately
     // following another block with no intervening prose.
     if (trimmed === "tasks:") {
-      finishCurrentTask();
-      orphanEntryOpen = false;
-      hasTasksBlock = true;
-      inTasksBlock = true;
+      finishBlock(index);
+      blockStart = index;
+      blockEntryCount = taskEntryCount;
       removedLineIndexes.add(index);
       continue;
     }
-    if (!inTasksBlock) {
+    if (blockStart === undefined) {
       continue;
     }
 
@@ -155,14 +165,12 @@ export function analyzeLegacyHeartbeatTasks(content: string): LegacyHeartbeatTas
 
     // Any other visible non-empty line is surrounding scratch, even when it
     // is indented. It ends the block and is preserved byte-for-byte.
-    finishCurrentTask();
-    orphanEntryOpen = false;
-    inTasksBlock = false;
+    finishBlock(index);
   }
-  finishCurrentTask();
+  finishBlock(lines.length);
 
   return {
-    hasTasksBlock,
+    hasTasksBlock: taskEntryCount > 0,
     taskEntryCount,
     tasks,
     strippedContent: lines
