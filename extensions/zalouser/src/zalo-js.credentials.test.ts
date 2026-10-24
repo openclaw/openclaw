@@ -16,7 +16,10 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
+  createPluginRecord,
+  createPluginRegistry,
   createPluginRuntimeMock,
+  disposePluginRegistryInstances,
   createPluginSetupWizardConfigure,
   createTestWizardPrompter,
   runSetupWizardConfigure,
@@ -37,8 +40,11 @@ vi.mock("./zca-client.js", () => ({
 }));
 vi.mock("./qr-temp-file.js", () => ({ writeQrDataUrlToTempFile: async () => undefined }));
 
+import setupEntry from "../setup-entry.js";
+import { zalouserPlugin } from "./channel.js";
 import { zalouserSetupPlugin } from "./channel.setup.js";
 import { getZalouserRuntime, setZalouserRuntime } from "./runtime.js";
+import { getZaloSessionState } from "./session-runtime.js";
 import {
   clearStoredZaloCredentials,
   isZaloCredentialRevocation,
@@ -392,6 +398,116 @@ describe("zalouser credential persistence", () => {
       sql.forEach((call) => call.mockRestore());
       await removeCredentialStateDir(stateDir);
     }
+  });
+
+  it("keeps a retired QR result from replacing the current registration's saved credentials", async () => {
+    const stateDir = tempDirs.make("openclaw-zalouser-qr-retirement-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      const cookieJar = (value: string) => [{ key: "zpsid", value, domain: "chat.zalo.me" }];
+      const sessionApi = (value: string) =>
+        createMockApi({ imei: "device", userAgent: "agent", cookies: cookieJar(value) });
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const register = () => {
+        const builder = createPluginRegistry({
+          runtime: createPluginRuntimeMock(),
+          logger: { info() {}, warn() {}, error() {}, debug() {} },
+          activateGlobalSideEffects: false,
+        });
+        const record = createPluginRecord({ id: "zalouser", origin: "bundled" });
+        builder.registry.plugins.push(record);
+        const api = builder.createApi(record, { config: {}, registrationMode: "full" });
+        const run = api.lifecycle.runInBackgroundContext!;
+        run(() => {
+          api.registerChannel({ plugin: zalouserPlugin });
+          setZalouserRuntime(api.runtime);
+          setupEntry.registerSetupRuntime?.(api);
+        });
+        return {
+          run,
+          gateway: builder.registry.channels[0]!.plugin.gateway!,
+          close: () => disposePluginRegistryInstances(builder.registry),
+        };
+      };
+      const profile = "managed-qr-retirement";
+      const oldResult = createDeferred<API>();
+      const oldStarted = createDeferred<void>();
+      const oldAbort = vi.fn();
+      const oldBeforeWrite = vi.fn(async () => {});
+      createZaloMock.mockResolvedValueOnce({
+        loginQR: (_options: unknown, callback?: (event: LoginQRCallbackEvent) => unknown) => {
+          callback?.({
+            type: LoginQRCallbackEventType.QRCodeGenerated,
+            data: { code: "old-qr", image: "data:image/png;base64,abc123" },
+            actions: { saveToFile: vi.fn(), retry: vi.fn(), abort: oldAbort },
+          });
+          oldStarted.resolve();
+          return oldResult.promise;
+        },
+      });
+      const old = register();
+      let current: ReturnType<typeof register> | undefined;
+      const currentStarted = createDeferred<void>();
+      const currentResult = createDeferred<API>();
+      let oldCompletion: Promise<void> | undefined;
+      let currentCompletion: Promise<void> | undefined;
+      let replacementStart: Promise<{ message: string }> | undefined;
+      try {
+        const starting = old.run(() =>
+          startZaloQrLogin({
+            profile,
+            force: true,
+            beforeCredentialPersistence: oldBeforeWrite,
+          }),
+        );
+        await oldStarted.promise;
+        // Observe the task without returning its promise from the background runner:
+        // doing so would admit another background call that retirement must drain.
+        oldCompletion = old.run(() =>
+          getZaloSessionState().activeQrLogins.get(profile)!,
+        ).waitPromise;
+        await vi.advanceTimersByTimeAsync(150);
+        expect((await starting).qrDataUrl).toBeDefined();
+        await old.close();
+        expect(oldAbort).toHaveBeenCalledOnce();
+
+        current = register();
+        createZaloMock.mockResolvedValueOnce({
+          loginQR: () => {
+            currentStarted.resolve();
+            return currentResult.promise;
+          },
+        });
+        replacementStart = current.gateway.loginWithQrStart!({ accountId: profile, force: true });
+        await currentStarted.promise;
+        currentCompletion = current.run(() =>
+          getZaloSessionState().activeQrLogins.get(profile)!,
+        ).waitPromise;
+        currentResult.resolve(sessionApi("current"));
+        await currentCompletion;
+        await vi.advanceTimersByTimeAsync(150);
+        expect((await replacementStart).message).toBe("Zalo already connected.");
+        expect((await readStoredCredentials(stateDir, profile)).cookie).toEqual(
+          cookieJar("current"),
+        );
+        await current.close();
+
+        oldResult.resolve(sessionApi("retired"));
+        await oldCompletion;
+        // Producer fencing prevents dispatch; this is not a worker rejection claim.
+        expect(oldBeforeWrite).not.toHaveBeenCalled();
+        expect((await readStoredCredentials(stateDir, profile)).cookie).toEqual(
+          cookieJar("current"),
+        );
+      } finally {
+        currentResult.resolve(sessionApi("current"));
+        oldResult.resolve(sessionApi("retired"));
+        await vi.advanceTimersByTimeAsync(3000);
+        await Promise.allSettled([oldCompletion, currentCompletion, replacementStart]);
+        await old.close();
+        await current?.close();
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("revalidates setup ownership immediately before QR credentials are written", async () => {
