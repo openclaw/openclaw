@@ -52,6 +52,9 @@ type ResponsesOutputState = {
 
 export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTracker>;
 
+// Long hidden reasoning may emit only bookkeeping; Codex treats every SSE event as liveness.
+export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
+
 export function createResponsesOutputTracker(params: {
   output: Pick<AssistantMessage, "content">;
   canRetryIdentityConflict?: () => boolean;
@@ -68,7 +71,7 @@ export function createResponsesOutputTracker(params: {
     const callId = item.call_id ?? item.id;
     return item.type === "function_call" && callId ? `function_call:${callId}` : undefined;
   };
-  const get = (item: ResponsesOutputIdentityItem, outputIndex?: number) => {
+  const peek = (item: ResponsesOutputIdentityItem, outputIndex?: number) => {
     const key = identity(item);
     const output =
       (outputIndex === undefined ? undefined : outputs.get(outputIndex)) ??
@@ -79,6 +82,13 @@ export function createResponsesOutputTracker(params: {
         output.outputIndex !== undefined &&
         output.outputIndex !== outputIndex)
     ) {
+      return undefined;
+    }
+    return output;
+  };
+  const get = (item: ResponsesOutputIdentityItem, outputIndex?: number) => {
+    const output = peek(item, outputIndex);
+    if (!output) {
       return undefined;
     }
     if (
@@ -116,7 +126,10 @@ export function createResponsesOutputTracker(params: {
         },
       };
     },
-    observeEvent(event: OpenAIResponsesStreamEvent): void {
+    observeEvent(
+      event: OpenAIResponsesStreamEvent,
+      outputSlots: Pick<ReturnType<typeof createResponsesOutputSlotTracker>, "resolveOutputItem">,
+    ): boolean {
       currentEventType = event.type;
       // An earlier conflict cannot establish whether a later terminal will reject the response.
       terminalAllowsRetry = false;
@@ -139,6 +152,28 @@ export function createResponsesOutputTracker(params: {
           event.response.incomplete_details == null &&
           !terminalHasRefusal;
       }
+      // Physical activity always preserves liveness; only advancing output
+      // resets progress. Peek must not preempt the reducer's identity validators.
+      if (event.type.endsWith(".delta") && "delta" in event) {
+        return typeof event.delta === "string" && event.delta.length > 0;
+      }
+      if (
+        (event.type === "response.output_item.added" ||
+          event.type === "response.output_item.done") &&
+        (event.item.type === "reasoning" ||
+          event.item.type === "message" ||
+          event.item.type === "function_call")
+      ) {
+        const previous = peek(event.item, readResponsesOutputIndex(event));
+        return event.type === "response.output_item.added"
+          ? previous === undefined && !outputSlots.resolveOutputItem(event, event.item)
+          : previous?.completed !== true;
+      }
+      return (
+        event.type === "response.completed" ||
+        event.type === "response.incomplete" ||
+        event.type === "response.failed"
+      );
     },
     get,
     set(

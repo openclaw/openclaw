@@ -246,8 +246,8 @@ export function streamWithIdleTimeout(
 ): StreamFn {
   const guardIterationGaps = opts?.scope !== "creation-only";
   const runId = opts?.runId;
-  const progressTimeoutMs = clampTimeoutMs(timeoutMs * 2);
   return (model, context, options) => {
+    let progressTimeoutMs = clampTimeoutMs(timeoutMs * 2);
     const trackCleanup = captureAsyncWorkTracker();
     const streamAbortController = new AbortController();
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
@@ -306,9 +306,19 @@ export function streamWithIdleTimeout(
         clearRequestDeadline();
       }
     };
+    let producerOwnsProgress = false;
+    const recordActivity = (reportedProgressTimeoutMs?: number) => {
+      if (reportedProgressTimeoutMs !== undefined) {
+        producerOwnsProgress = true;
+        progressTimeoutMs = clampTimeoutMs(Math.max(timeoutMs, reportedProgressTimeoutMs));
+      }
+    };
     const unsubscribeCreationActivity = onLlmRequestActivity(
       streamAbortController.signal,
-      finishCreation,
+      (_progress, reportedProgressTimeoutMs) => {
+        recordActivity(reportedProgressTimeoutMs);
+        finishCreation();
+      },
     );
     const sourceSignal = options?.signal;
     const abortFromSourceSignal = () => {
@@ -366,6 +376,7 @@ export function streamWithIdleTimeout(
         };
         let idleTimer: NodeJS.Timeout | undefined;
         let progressTimer: NodeJS.Timeout | undefined;
+        let lastProgressAt = Date.now();
         let rejectIdleTimeout: ((error: Error) => void) | undefined;
         // Consume pre-stream tool activity once; reusing it shortens later chunk budgets.
         let streamFirstArmDone = false;
@@ -401,19 +412,21 @@ export function streamWithIdleTimeout(
           if (requestDeadline?.accepted) {
             clearRequestDeadline();
           }
-          if (progress || !progressTimer) {
-            clearTimeout(progressTimer);
-            progressTimer = startTimer(
-              progressTimeoutMs,
-              rejectTimeout,
-              progressTimeoutMs,
-              "no model progress",
-            );
+          if (progress) {
+            lastProgressAt = Date.now();
           }
+          clearTimeout(progressTimer);
+          progressTimer = startTimer(
+            Math.max(1, progressTimeoutMs - (Date.now() - lastProgressAt)),
+            rejectTimeout,
+            progressTimeoutMs,
+            "no model progress",
+          );
         };
         const unsubscribeLlmActivity = onLlmRequestActivity(
           streamAbortController.signal,
-          (progress) => {
+          (progress, reportedProgressTimeoutMs) => {
+            recordActivity(reportedProgressTimeoutMs);
             armTimer(progress);
             if (progress && runId && areDiagnosticsEnabledForProcess()) {
               markDiagnosticRunProgress({ runId, reason: "model_call:stream_progress" });
@@ -463,7 +476,8 @@ export function streamWithIdleTimeout(
               rejectIdleTimeout = undefined;
               // Native producer completion lets us safely police parked consumers.
               // Structural streams retain their pending-next-only guard.
-              armTimer(true);
+              // A producer reporting a progress budget owns progress; other streams keep the yield fallback.
+              armTimer(!producerOwnsProgress);
               return result;
             } catch (error) {
               settle();
