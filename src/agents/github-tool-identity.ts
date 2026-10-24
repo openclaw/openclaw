@@ -653,8 +653,16 @@ export async function writeManagedGitHubProfileFiles(
   profileDir: string,
   identity: { login: string; token: string },
 ): Promise<void> {
-  await fs.mkdir(profileDir, { recursive: true, mode: 0o700 });
-  await fs.chmod(profileDir, 0o700);
+  if (process.platform === "win32") {
+    // Worker profiles may live beneath OS temp rather than a restricted state ACL.
+    const parentDir = path.dirname(profileDir);
+    await fs.mkdir(parentDir, { recursive: true, mode: 0o700 });
+    const parent = await fsRoot(parentDir);
+    await parent.mkdir(path.basename(profileDir), { private: true });
+  } else {
+    await fs.mkdir(profileDir, { recursive: true, mode: 0o700 });
+    await fs.chmod(profileDir, 0o700);
+  }
   const profile = await fsRoot(profileDir, { mode: 0o600, mkdir: false, durable: false });
   await profile.write("config.yml", stringifyYaml({ version: "1" }));
   await profile.write("hosts.yml", managedGitHubHosts(identity));
