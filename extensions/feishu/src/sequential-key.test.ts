@@ -1,4 +1,5 @@
 // Feishu tests cover sequential key plugin behavior.
+import { isControlCommandMessage } from "openclaw/plugin-sdk/command-detection";
 import { describe, expect, it } from "vitest";
 import type { FeishuMessageEvent } from "./bot.js";
 import { getFeishuSequentialKey } from "./sequential-key.js";
@@ -29,12 +30,13 @@ function createTextEvent(params: {
 describe("getFeishuSequentialKey", () => {
   it.each([
     [createTextEvent({ text: "hello" }), "feishu:default:oc_dm_chat"],
-    [createTextEvent({ text: "/status" }), "feishu:default:oc_dm_chat"],
+    [createTextEvent({ text: "/status" }), "feishu:default:oc_dm_chat:commands"],
     [createTextEvent({ text: "/stop" }), "feishu:default:oc_dm_chat:control"],
   ])("resolves sequential key %#", (event, expected) => {
     expect(
       getFeishuSequentialKey({
         accountId: "default",
+        isControlCommandMessage: (text) => isControlCommandMessage(text, {}),
         event,
       }),
     ).toBe(expected);
@@ -46,6 +48,7 @@ describe("getFeishuSequentialKey", () => {
     expect(
       getFeishuSequentialKey({
         accountId: "default",
+        isControlCommandMessage: (text) => isControlCommandMessage(text, {}),
         event,
         botOpenId: "ou_bot",
         preparedContent: "first message\n@_bot/stop",
@@ -60,12 +63,14 @@ describe("getFeishuSequentialKey", () => {
     expect(
       getFeishuSequentialKey({
         accountId: "default",
+        isControlCommandMessage: (text) => isControlCommandMessage(text, {}),
         event: first,
       }),
     ).toBe("feishu:default:oc_dm_chat:btw");
     expect(
       getFeishuSequentialKey({
         accountId: "default",
+        isControlCommandMessage: (text) => isControlCommandMessage(text, {}),
         event: second,
       }),
     ).toBe("feishu:default:oc_dm_chat:btw");
@@ -78,6 +83,7 @@ describe("getFeishuSequentialKey", () => {
     expect(
       getFeishuSequentialKey({
         accountId: "default",
+        isControlCommandMessage: (text) => isControlCommandMessage(text, {}),
         event,
       }),
     ).toBe("feishu:default:oc_dm_chat:btw");
@@ -98,6 +104,7 @@ describe("getFeishuSequentialKey", () => {
     expect(
       getFeishuSequentialKey({
         accountId: "default",
+        isControlCommandMessage: (text) => isControlCommandMessage(text, {}),
         event,
         botOpenId: "ou_bot_1",
       }),
