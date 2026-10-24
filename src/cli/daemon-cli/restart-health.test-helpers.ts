@@ -30,6 +30,21 @@ export function gatewayResponseError(message: string): GatewayProtocolRequestErr
   retainGatewayResponsePayload(error, undefined);
   return error;
 }
+export function gatewayProtocolMismatchError(): GatewayProtocolRequestError {
+  const error = new GatewayProtocolRequestError({
+    code: "INVALID_REQUEST",
+    message: "protocol mismatch",
+    details: {
+      code: "PROTOCOL_MISMATCH",
+      clientMinProtocol: 5,
+      clientMaxProtocol: 5,
+      expectedProtocol: 4,
+      minimumProbeProtocol: 3,
+    },
+  });
+  retainGatewayResponsePayload(error, undefined);
+  return error;
+}
 export function gatewayVerifiedUserRequiredError(): GatewayProtocolRequestError {
   const error = new GatewayProtocolRequestError({
     code: "NOT_PAIRED",

@@ -14,6 +14,7 @@ import {
   monotonicClock,
   callGateway,
   gatewayResponseError,
+  gatewayProtocolMismatchError,
   gatewayVerifiedUserRequiredError,
   requestReadinessProbe,
   requestStartupProbe,
@@ -334,6 +335,44 @@ describe("restart health", () => {
     expect(callGateway).toHaveBeenCalledOnce();
     expect(sleep).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { build: "candidate-build", outcome: "healthy" },
+    { build: "other-build", outcome: "build-id-mismatch" },
+  ])(
+    "uses HTTP identity after a correlated protocol mismatch ($build)",
+    async ({ build, outcome }) => {
+      callGateway.mockRejectedValue(gatewayProtocolMismatchError());
+      inspectPortUsage.mockResolvedValue(ownedPortUsage);
+      requestStartupProbe.mockResolvedValue({
+        statusCode: 200,
+        body: JSON.stringify({
+          ok: true,
+          status: "started",
+          version: "2026.10.35",
+          buildId: build,
+        }),
+      });
+      requestReadinessProbe.mockResolvedValue({
+        statusCode: 200,
+        body: JSON.stringify({ ready: true }),
+      });
+      const { waitForGatewayHealthyRestart } = await import("./restart-health.js");
+      const snapshot = await waitForGatewayHealthyRestart({
+        service: makeGatewayService({ status: "running", pid: 8000 }),
+        port: 18789,
+        expectedVersion: "2026.10.35",
+        expectedBuildId: "candidate-build",
+        requirePluginHealth: false,
+        requireChannelHealth: false,
+        timeoutMs: 1_800_000,
+        delayMs: 30_000,
+      });
+      expect(snapshot.waitOutcome).toBe(outcome);
+      expect(snapshot.protocolMismatch).toContain("protocol mismatch");
+      expect(snapshot.authenticationError).toBeUndefined();
+    },
+  );
 
   it("rejects uncorrelated verified-user details without trusting HTTP identity", async () => {
     const fake = Object.assign(new Error("verified user required"), {

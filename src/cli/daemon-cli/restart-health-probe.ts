@@ -86,6 +86,7 @@ export type GatewayReachability = {
   channelRuntimeWarnings?: Array<{ id: string; error: string }>;
   probeError?: string;
   authenticationError?: string;
+  protocolMismatch?: string;
   staleConnection?: GatewayStaleConnectionReason;
 };
 
@@ -385,6 +386,12 @@ export async function confirmGatewayReachable(params: {
     ) {
       result.authenticationError = formatGatewayRestartProbeError(reason ?? error);
     }
+    if (
+      isGatewayProtocolResponseError(error) &&
+      readConnectErrorDetailCode(error.details) === ConnectErrorDetailCodes.PROTOCOL_MISMATCH
+    ) {
+      result.protocolMismatch = formatGatewayRestartProbeError(error);
+    }
     // A close frame alone cannot prove a Gateway. Preserve the correlated
     // liveness contract; update verification additionally needs HTTP identity.
     result.reachable =
@@ -393,7 +400,11 @@ export async function confirmGatewayReachable(params: {
       ((isGatewayAuthRejection(error.message) && error.message !== "device identity required") ||
         (params.allowDeviceIdentityRequired === true &&
           error.message === "device identity required"));
-    if (result.authenticationError && params.allowHttpVerification && configuredProbe) {
+    if (
+      (result.authenticationError || result.protocolMismatch) &&
+      params.allowHttpVerification &&
+      configuredProbe
+    ) {
       result.reachable = false;
       const httpProbe = configuredProbe;
       const request = (pathname: "/startupz" | "/readyz") =>
