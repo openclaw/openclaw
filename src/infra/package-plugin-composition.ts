@@ -1,10 +1,13 @@
 import { satisfies, valid } from "semver";
+import { listBundleDependencies } from "../../scripts/lib/package-bundle-dependencies.mts";
 import { validateBundledPackageDependencyAlignment } from "../../scripts/package-source-dependencies.mjs";
 
 export type DistributionPackageManifest = {
   name: string;
   version: string;
   files?: string[];
+  bundleDependencies?: string[] | boolean;
+  bundledDependencies?: string[] | boolean;
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
@@ -17,7 +20,11 @@ export function composePackagePlugins<T extends DistributionPackageManifest>(
   plugins: readonly { id: string; packageJson: DistributionPackageManifest }[],
 ): T {
   const composed = structuredClone(packageJson);
+  const bundled = new Set(listBundleDependencies(composed));
   for (const { id, packageJson: plugin } of plugins) {
+    for (const name of listBundleDependencies(plugin)) {
+      bundled.add(name);
+    }
     for (const section of ["dependencies", "optionalDependencies"] as const) {
       const dependencies = plugin[section] ?? {};
       for (const [name, spec] of Object.entries(dependencies)) {
@@ -36,6 +43,10 @@ export function composePackagePlugins<T extends DistributionPackageManifest>(
       }
       composed[section] = { ...composed[section], ...dependencies };
     }
+  }
+  if (bundled.size > 0) {
+    composed.bundleDependencies = [...bundled].toSorted();
+    delete composed.bundledDependencies;
   }
   // A required dependency cannot stay optional when another selected owner needs it.
   for (const name of Object.keys(composed.dependencies ?? {})) {
