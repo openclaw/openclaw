@@ -88,6 +88,25 @@ function load(filePath: string, mediaAccess = resolveAccess(), maxBytes?: number
 }
 
 describe("registered workspace outbound media", () => {
+  it.each(["global", "agent"] as const)(
+    "withholds workspace output when %s policy denies read",
+    async (scope) => {
+      bind();
+      if (scope === "global") {
+        cfg.tools = { deny: ["read"] };
+      } else {
+        cfg.agents = {
+          entries: { writer: { workspace: workspaceDir, tools: { deny: ["read"] } } },
+        };
+      }
+      const filePath = path.join(outputRoot, "report.txt");
+      const access = resolveAccess();
+      expect(access.localRoots).not.toContain(outputRoot);
+      await expect(load(filePath, access)).rejects.toThrow();
+      expect(remoteRead).not.toHaveBeenCalled();
+    },
+  );
+
   it("stages Harness bytes for a relative reply path without using the document bridge", async () => {
     // Normalizers may be created before service start; access is acquired per source.
     const normalize = normalizer();
