@@ -228,6 +228,17 @@ describe("buildExternalRunFailureReply", () => {
     expect(verbose.isGenericRunnerFailure).toBe(false);
   });
 
+  it("shows local capacity retry guidance without attributing a provider failure", () => {
+    const message = "preparation failed: diagnostic-canary";
+    const error = new Error(message, {
+      cause: new WorkerTaskError("worker task capacity reached", "overloaded"),
+    });
+    expect(buildExternalRunFailureReply({ message, error })).toEqual({
+      text: "OpenClaw's local workers are at capacity. Check the conversation for completed work before trying again.",
+      isGenericRunnerFailure: false,
+    });
+  });
+
   it.each([
     {
       name: "wrapped local worker timeout",

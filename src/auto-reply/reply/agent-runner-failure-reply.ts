@@ -16,6 +16,7 @@ import { classifyCompactionReason } from "../../agents/embedded-agent-runner/com
 import {
   findCliTerminalStopError,
   findCliTimeoutError,
+  hasLocalWorkerTaskOverload,
   hasLocalWorkerTaskTimeout,
   isFailoverError,
   isNonProviderRuntimeCoordinationError,
@@ -259,6 +260,12 @@ export function buildExternalRunFailureReply(
     }
     return buildUnclassifiedReply(true);
   }
+  if (hasLocalWorkerTaskOverload(error)) {
+    return {
+      text: "OpenClaw's local workers are at capacity. Check the conversation for completed work before trying again.",
+      isGenericRunnerFailure: false,
+    };
+  }
   const failoverFacts =
     options?.failoverFacts ??
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
@@ -472,9 +479,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
 }): ReplyPayload | undefined {
   // Preflight diagnostics are not provider failures. Only explicit public copy
   // can bypass the caller's diagnostic disclosure policy.
-  if (isAgentHarnessPreflightError(params.err)) {
+  if (isAgentHarnessPreflightError(params.err) || hasLocalWorkerTaskOverload(params.err)) {
     const reply = buildExternalRunFailureReply({
-      message: params.err.message,
+      message: formatErrorMessage(params.err),
       error: params.err,
     });
     return reply.isGenericRunnerFailure

@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { workerTaskPoolEntrypoints } from "../infra/worker-task-pool-runtime.test-support.js";
-import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { WorkerTaskError, WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { hasLocalWorkerTaskTimeout, resolveModelFallbackError } from "./failover-error.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
@@ -134,6 +134,16 @@ describe("model fallback with a real local worker deadline", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("preserves a local worker capacity refusal without attempting another model", async () => {
+    const error = new Error("preparation failed", {
+      cause: new WorkerTaskError("worker task capacity reached", "overloaded"),
+    });
+    const run = vi.fn<() => Promise<string>>().mockRejectedValueOnce(error);
+    expect(resolveModelFallbackError(error)).toEqual({ kind: "coordination", error });
+    await expect(runWithModelFallback({ ...fallbackOptions, run })).rejects.toBe(error);
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it("still rotates models for a genuine provider HTTP 408 timeout", async () => {

@@ -322,7 +322,15 @@ function hasPreparedModelRuntimeOwnerNotPublished(err: unknown): boolean {
 
 /** A local worker-task deadline is runtime infrastructure failure, not a provider timeout. */
 export function hasLocalWorkerTaskTimeout(err: unknown): boolean {
-  let localTimeout = false;
+  return hasLocalWorkerTaskCode(err, "timeout");
+}
+
+export function hasLocalWorkerTaskOverload(err: unknown): boolean {
+  return hasLocalWorkerTaskCode(err, "overloaded");
+}
+
+function hasLocalWorkerTaskCode(err: unknown, code: "timeout" | "overloaded"): boolean {
+  let found = false;
   for (const candidate of collectErrorGraphCandidates(err, resolveNestedErrors)) {
     // Failover wrappers may synthesize HTTP-like statuses; original HTTP facts still win.
     if (isFailoverError(candidate)) {
@@ -334,12 +342,12 @@ export function hasLocalWorkerTaskTimeout(err: unknown): boolean {
     }
     if (
       readErrorName(candidate) === "WorkerTaskError" &&
-      readStringField(record, "code") === "timeout"
+      readStringField(record, "code") === code
     ) {
-      localTimeout = true;
+      found = true;
     }
   }
-  return localTimeout;
+  return found;
 }
 
 function hasDirectProviderFailureIdentity(err: unknown): boolean {
@@ -505,7 +513,7 @@ export function resolveFailoverClassificationFromError(
 ): FailoverClassification | null {
   // A direct preflight owns the refusal; its cause is diagnostic, not a failed
   // provider attempt that may rotate credentials or replay the turn.
-  if (isAgentHarnessPreflightError(err)) {
+  if (isAgentHarnessPreflightError(err) || hasLocalWorkerTaskOverload(err)) {
     return null;
   }
   // Local coordination codes such as SQLite "overloaded" are not provider signals.
@@ -637,6 +645,9 @@ export function coerceToFailoverError(
   err: unknown,
   context?: FailoverErrorContext,
 ): FailoverError | null {
+  if (hasLocalWorkerTaskOverload(err)) {
+    return null;
+  }
   if (isFailoverError(err)) {
     const status = normalizeFailoverStatus(err.status, err.code);
     if (
@@ -733,7 +744,7 @@ export function resolveModelFallbackError(
   }
   // Gateway admission can fail before any provider turn starts. Preserve that
   // identity through wrappers and aggregates so fallback cannot blame a model.
-  if (hasRuntimeCoordinationFailure(err)) {
+  if (hasRuntimeCoordinationFailure(err) || hasLocalWorkerTaskOverload(err)) {
     return { kind: "coordination", error: err };
   }
   // A local worker-task deadline is runtime infrastructure failure, not a
