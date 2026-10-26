@@ -67,6 +67,12 @@ retains its completion wake while ready results can be delivered separately.
 An already admitted continuation keeps its original batch. A still-running
 child from an earlier requester turn does not delay this batch's result.
 
+Completion and settle run IDs stay within the 256-character execution-identity
+admission limit, including nested completions. IDs that fit remain unchanged;
+longer IDs retain their routing prefix and continuation markers with a SHA-256
+digest of the full identity. Batch size and nesting therefore do not prevent
+completion admission when execution-identity collection is enabled.
+
 Completion inputs retain their own turn identity across compaction and runtime
 context messages. If transcript persistence rejects a completion because its
 keyed input belongs to a closed turn, delivery records a permanent failure with
