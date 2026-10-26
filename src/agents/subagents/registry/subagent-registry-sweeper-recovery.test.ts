@@ -41,7 +41,10 @@ import {
   createSubagentSweeperRun as run,
 } from "./subagent-registry-sweeper.test-support.js";
 import { copySubagentRunRuntimeOwner } from "./subagent-run-generation.js";
-import { loadSubagentSessionEntry } from "./subagent-session-reconciliation.js";
+import {
+  loadSubagentSessionEntry,
+  resolveSubagentRunOrphanReason,
+} from "./subagent-session-reconciliation.js";
 
 const recoverRow = vi.hoisted(() => vi.fn());
 const getAgentRunContext = vi.hoisted(() => vi.fn<(_runId: string) => unknown>(() => undefined));
@@ -201,6 +204,30 @@ describe("subagent registry recovery scheduling", () => {
       "stale-b",
       "recent-b",
     ]);
+  });
+
+  it("settles a completed run even when it retains routing context", async () => {
+    recoverRow.mockResolvedValue({ status: "ignored" });
+    const { entry, completeSubagentRunWithRecovery, sweeper } = createHarness({
+      current: createMockGatewayRecoveryRuntime(),
+    });
+    getAgentRunContext.mockReturnValue({ sessionKey: entry.childSessionKey });
+    await vi.mocked(resolveSubagentRunOrphanReason).withImplementation(
+      () => null,
+      async () => {
+        vi.mocked(loadSubagentSessionEntry).mockResolvedValue({
+          sessionId: "session-id",
+          updatedAt: Date.now(),
+          status: "done",
+          endedAt: Date.now(),
+        });
+        await sweeper.sweepOnce();
+      },
+    );
+    expect(completeSubagentRunWithRecovery).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: entry.runId, outcome: { status: "ok" } }),
+      "sweeper-session-completion",
+    );
   });
 
   it("observes a sibling completion committed while another completion is awaiting", async () => {
