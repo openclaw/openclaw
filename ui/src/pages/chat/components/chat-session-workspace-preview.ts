@@ -36,6 +36,7 @@ export function openWorkspaceItem(
     disposition?: "pinned" | "preview";
     intent?: "navigate";
     line?: number | null;
+    fragment?: string;
     revalidate?: boolean;
     revalidateBeforeSelect?: boolean;
     label: string;
@@ -91,8 +92,12 @@ export function openWorkspaceItem(
     );
     const selectionId = preview.canonicalKey ?? itemId;
     workspace.activeId = selectionId;
-    if (options.line != null) {
-      preview.navigation = { line: options.line };
+    const fileNavigation = options.line != null ? { line: options.line } : undefined;
+    if (options.fragment !== undefined || fileNavigation) {
+      preview.navigation =
+        options.fragment !== undefined
+          ? { ...fileNavigation, fragment: options.fragment }
+          : fileNavigation;
       workspace.navigationOrder = (workspace.navigationOrder ?? 0) + 1;
       preview.navigationOrder = workspace.navigationOrder;
       if (preview.content.kind === "file") {

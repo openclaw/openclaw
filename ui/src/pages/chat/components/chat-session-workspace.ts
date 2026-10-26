@@ -94,6 +94,7 @@ function openFile(
   path: string,
   opts: {
     line?: number | null;
+    fragment?: string;
     requestPath?: string;
     sessionKey?: string;
     agentId?: string;
@@ -143,6 +144,7 @@ function openFile(
     `Couldn’t load ${path}. Check that the file still exists.`,
     {
       line: opts.line,
+      fragment: opts.fragment,
       disposition: opts.disposition,
       intent: opts.intent,
       label: pathDisplayName(path),
@@ -199,6 +201,7 @@ export function openSessionWorkspaceFile(
   return openFile(state, getSessionWorkspace(state), target.path, {
     requestPath,
     line: target.line,
+    fragment: target.fragment,
     sessionKey: source?.sessionKey ?? target.sessionKey,
     agentId: source?.agentId,
     disposition,

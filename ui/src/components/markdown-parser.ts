@@ -20,6 +20,7 @@ import {
   splitMarkdownFileLineSuffix,
 } from "./markdown-file-links.ts";
 import { installMarkdownGitHubRefs } from "./markdown-github-refs.ts";
+import { installMarkdownHeadings } from "./markdown-headings.ts";
 import { installMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { hasMarkdownLinkBoundaries } from "./markdown-link-boundary.ts";
 import { installMarkdownMath } from "./markdown-math.ts";
@@ -161,6 +162,7 @@ export function createMarkdownParser(
   );
   installAssistantTranscriptRoleMarkdown(markdownParser);
   installMarkdownDetails(markdownParser);
+  installMarkdownHeadings(markdownParser);
   installMarkdownMath(markdownParser);
   installMarkdownTables(markdownParser);
   installMarkdownWindowsPaths(markdownParser);
@@ -325,6 +327,9 @@ export function createMarkdownParser(
                 decorateFileLink(token, target);
                 if (documentTarget) {
                   token.attrSet("data-file-document-relative", "true");
+                  if (documentTarget.fragment !== undefined) {
+                    token.attrSet("data-file-fragment", documentTarget.fragment);
+                  }
                 }
                 const reference = decodedHref.trim();
                 if (linkLabelText(children, index) !== reference) {

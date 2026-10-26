@@ -267,7 +267,17 @@ it("scopes authored relative file links to document readers without changing mes
   ].join("\n\n");
   const options = { fileLinks: true, sessionLinks: true };
   const message = render(source, options);
-  const document = render(source, { ...options, documentFileLinks: true });
+  const document = render(source + "\n\n# Details\n\n# Details-1\n\n# Details\n\n# Details", {
+    ...options,
+    documentFileLinks: true,
+    mode: "document",
+  });
+  expect([...document.querySelectorAll("h1")].map((node) => node.dataset.markdownHeading)).toEqual([
+    "details",
+    "details-1",
+    "details-2",
+    "details-3",
+  ]);
   const relative = [
     ...document.querySelectorAll<HTMLAnchorElement>("[data-file-document-relative]"),
   ];
@@ -277,12 +287,20 @@ it("scopes authored relative file links to document readers without changing mes
     "evidence/hash#name.md",
     "../summary.md",
     "./evidence/README",
+    "",
+  ]);
+  expect(relative.map((link) => link.dataset.fileFragment)).toEqual([
+    "details",
+    undefined,
+    "details",
+    undefined,
+    undefined,
+    "details",
   ]);
   expect(relative.every((link) => !link.hasAttribute("href"))).toBe(true);
   expect(
     [...document.querySelectorAll("a[href]")].map((link) => link.getAttribute("href")),
   ).toEqual([
-    "#details",
     "evidence/log.md?raw=1",
     "https://example.com/log.md#details",
     "/chat/main/notes/readme.md",

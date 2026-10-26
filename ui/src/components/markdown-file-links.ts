@@ -91,6 +91,7 @@ const AUTOLINK_FILE_EXTENSIONS = new Set([
 export type MarkdownFileLinkTarget = {
   path: string;
   line?: number | null;
+  fragment?: string;
   sessionKey?: string;
   messageEntryId?: string;
   documentRelative?: boolean;
@@ -107,7 +108,8 @@ export function markdownFileLinkFromEvent(event: Event): MarkdownFileLinkTarget 
 
 export function markdownFileLinkFromAnchor(link: HTMLAnchorElement): MarkdownFileLinkTarget | null {
   const path = link.dataset.filePath;
-  if (!path) {
+  const fragment = link.dataset.fileFragment;
+  if (path === undefined || (!path && fragment === undefined)) {
     return null;
   }
   const line = link.dataset.fileLine;
@@ -118,6 +120,7 @@ export function markdownFileLinkFromAnchor(link: HTMLAnchorElement): MarkdownFil
   return {
     path,
     line: line ? Number.parseInt(line, 10) : null,
+    ...(fragment !== undefined ? { fragment } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(messageEntryId ? { messageEntryId } : {}),
     ...(link.dataset.fileDocumentRelative === "true" ? { documentRelative: true } : {}),
@@ -183,22 +186,27 @@ export function parseMarkdownDocumentFileLinkTarget(
   purpose: "read" | "select" = "read",
 ) {
   const path = href.split(purpose === "select" ? /[?#]/ : "#", 1)[0] ?? "";
-  if (!path || path.includes("?")) {
+  const hash = purpose === "read" ? href.indexOf("#") : -1;
+  if (path.includes("?")) {
     return null;
   }
   let decoded: string;
+  let fragment: string | undefined;
   try {
     decoded = decodeURIComponent(path);
+    if (hash >= 0) {
+      fragment = decodeURIComponent(href.slice(hash + 1));
+    }
   } catch {
     return null;
   }
   const target = splitMarkdownFileLineSuffix(decoded);
   if (
-    !target.path ||
+    (!target.path && hash !== 0) ||
     /^(?:[/\\]|~[/\\]|[a-z][a-z0-9+.-]*:)/i.test(target.path) ||
     /\p{Cc}/u.test(decoded)
   ) {
     return null;
   }
-  return target;
+  return { ...target, fragment };
 }

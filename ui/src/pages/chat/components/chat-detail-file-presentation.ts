@@ -8,6 +8,7 @@ import type { createFileCopy } from "./chat-file-copy.ts";
 import type { FileReadingMode, FileViewControls } from "./chat-file-reader-controls.ts";
 import type { createFileHtmlPreview } from "./chat-html-preview.ts";
 import type {
+  FileSidebarContent,
   FileSidebarNavigation,
   FileReaderInteraction,
   FileReaderViewRequest,
@@ -25,6 +26,10 @@ import {
 } from "./chat-sidebar-file-view.tsx";
 import type { ChatDetailPanelProps } from "./chat-sidebar-view-types.ts";
 import type { FileEditorViewHandle } from "./file-editor-view.ts";
+
+export function isMarkdownFile(file: FileSidebarContent) {
+  return /\.(?:md|markdown|mkd)$/i.test(file.name) || file.mimeType === "text/markdown";
+}
 
 type FilePresentationState = {
   fileSearchOpen: boolean;
@@ -215,7 +220,11 @@ export function createFilePresentationActions(context: {
     }
     const content = context.content();
     if (content?.kind === "file" && content.sessionFileSource) {
-      context.props.onOpenWorkspaceFile?.({ ...target, relativeTo: content });
+      context.props.onOpenWorkspaceFile?.({
+        ...target,
+        path: target.path || content.name,
+        relativeTo: content,
+      });
     }
   };
 
@@ -268,8 +277,7 @@ export function createFilePresentationActions(context: {
         ? loadFileWrapPreference()
         : content?.kind === "file" &&
           !context.htmlPreview.file &&
-          !/\.(?:md|markdown|mkd)$/i.test(content.name) &&
-          content.mimeType !== "text/markdown" &&
+          !isMarkdownFile(content) &&
           !isSvgImageMediaPath(content.name, content.mimeType);
     presentation.fileWrapBeforeEdit = null;
     presentation.fileReadingModeExplicit = false;
@@ -277,8 +285,7 @@ export function createFilePresentationActions(context: {
       content?.kind === "file" &&
       navigation?.line == null &&
       content.line == null &&
-      (/\.(?:md|markdown|mkd)$/i.test(content.name) ||
-        content.mimeType === "text/markdown" ||
+      (isMarkdownFile(content) ||
         presentation.filePreviewRenderer ||
         (context.props.filePresentation !== "mobile" &&
           isSvgImageMediaPath(content.name, content.mimeType)))
@@ -346,11 +353,7 @@ export function createFilePresentationActions(context: {
       if (context.htmlPreview.file) {
         closeFileSearch("outside");
         context.htmlPreview.showPreview();
-      } else if (
-        /\.(?:md|markdown|mkd)$/i.test(request.file.name) ||
-        request.file.mimeType === "text/markdown" ||
-        presentation.filePreviewRenderer
-      ) {
+      } else if (isMarkdownFile(request.file) || presentation.filePreviewRenderer) {
         changeFileReadingMode("preview");
       }
       return;
@@ -466,10 +469,10 @@ export function renderFilePanelPresentation(context: {
           ? { content: state.fileSavedContent }
           : undefined,
       markdown:
-        content?.kind === "file" &&
-        (/\.(?:md|markdown|mkd)$/i.test(content.name) || content.mimeType === "text/markdown")
+        content?.kind === "file" && isMarkdownFile(content)
           ? {
               content: context.actions.currentFileText(),
+              navigation: context.props.fileNavigation,
               options: {
                 mode: "document",
                 remoteImages: false,
