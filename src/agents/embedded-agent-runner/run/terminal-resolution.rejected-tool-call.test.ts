@@ -191,6 +191,23 @@ describe("terminal resolution for a tool call rejected before dispatch", () => {
     expect(activateInternalPrompt).toHaveBeenCalledOnce();
   });
 
+  it("continues once after a rejected call with visible progress", async () => {
+    const turn = rejectedCallAfterSettledTool(
+      {},
+      {
+        content: [{ type: "text", text: "Progress: checking the report." }],
+      },
+    );
+    const activateInternalPrompt = vi.fn();
+    const input = makeTerminalInput({ ...turn, sessionPromptState: { activateInternalPrompt } });
+    await expect(resolveEmbeddedRunTerminal(input)).resolves.toEqual({ action: "retry" });
+    expect(activateInternalPrompt).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("do not repeat it"),
+    );
+    expect((await resolveEmbeddedRunTerminal(input)).action).toBe("complete");
+    expect(activateInternalPrompt).toHaveBeenCalledOnce();
+  });
+
   it("continues after multiple consumed preflight refusals", async () => {
     const turn = await refusedExecThenRejectedCall();
     prependFailedExec(turn, await refusedExecResult("call_earlier"));
