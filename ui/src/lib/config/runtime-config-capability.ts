@@ -18,10 +18,13 @@ import {
   agentConfigEntry,
   clearConfigRequestVersions,
   createInitialConfigState,
+  currentConfigConnectionEpoch,
   type RuntimeConfigGateway,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 import { createConfigWriteCoordinator } from "./config-write-coordinator.ts";
+
+const CONFIG_READ_RETRY_DELAY_MS = 5_000;
 
 export function createRuntimeConfigCapability(
   gateway: RuntimeConfigGateway,
@@ -44,6 +47,7 @@ export function createRuntimeConfigCapability(
   const listeners = new Set<(state: RuntimeConfigState) => void>();
   const loads = new Map<"config" | "schema", Promise<unknown>>();
   let disposed = false;
+  let failedForegroundRead: { epoch: number; at: number } | undefined;
 
   const canCallConfigMethod = (
     method: ConfigMethod,
@@ -101,6 +105,22 @@ export function createRuntimeConfigCapability(
     await (loads.get(key) ?? run(task, key));
   };
 
+  const loadConfigForDisplay = async (options: Parameters<typeof loadConfig>[1]) => {
+    const epoch = currentConfigConnectionEpoch(state);
+    const client = state.client;
+    const admitted = client && state.connected && hasOperatorReadAccess(client.auth);
+    const loaded = await loadConfig(state, options);
+    if (
+      admitted &&
+      state.client === client &&
+      currentConfigConnectionEpoch(state) === epoch &&
+      !options?.background
+    ) {
+      failedForegroundRead = loaded ? undefined : { epoch, at: Date.now() };
+    }
+    return loaded;
+  };
+
   const appliedRefresh = createAppliedConfigRefreshController({
     shouldRefresh: () =>
       !disposed &&
@@ -118,7 +138,7 @@ export function createRuntimeConfigCapability(
   ) => {
     const config = run(
       () =>
-        loadConfig(state, {
+        loadConfigForDisplay({
           beforeApplySnapshot,
           preservePendingChanges,
           draftWrites: writes,
@@ -151,8 +171,12 @@ export function createRuntimeConfigCapability(
   });
 
   const ensureLoaded = async () => {
-    if (!state.configSnapshot) {
-      await loadOnce("config", () => loadConfig(state, { draftWrites: writes }));
+    // A failed foreground read publishes back to the subscribers that ensure it.
+    const coolingDown =
+      failedForegroundRead?.epoch === currentConfigConnectionEpoch(state) &&
+      Date.now() - failedForegroundRead.at < CONFIG_READ_RETRY_DELAY_MS;
+    if (!state.configSnapshot && !coolingDown) {
+      await loadOnce("config", () => loadConfigForDisplay({ draftWrites: writes }));
     }
     appliedRefresh.reconcile();
   };
@@ -190,7 +214,7 @@ export function createRuntimeConfigCapability(
     refresh: async (options?: { background?: boolean; preservePendingChanges?: boolean }) => {
       appliedRefresh.cancel();
       try {
-        await run(() => loadConfig(state, { ...options, draftWrites: writes }), "config");
+        await run(() => loadConfigForDisplay({ ...options, draftWrites: writes }), "config");
       } finally {
         appliedRefresh.reconcile();
       }

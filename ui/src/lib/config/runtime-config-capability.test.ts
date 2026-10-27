@@ -13,6 +13,31 @@ import {
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 describe("runtime config capability", () => {
+  it("paces failed config ensures but still refreshes and recovers on the same connection", async () => {
+    vi.useFakeTimers();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("temporary read failure"))
+      .mockRejectedValueOnce(new Error("refresh still unavailable"))
+      .mockResolvedValue({ config: {}, hash: "recovered", valid: true, issues: [] });
+    const { gateway } = createGatewayHarness({ request } as unknown as GatewayBrowserClient);
+    const config = createRuntimeConfigCapability(gateway);
+    try {
+      await config.ensureLoaded();
+      await config.ensureLoaded();
+      expect(request).toHaveBeenCalledTimes(1);
+      await config.refresh();
+      await config.ensureLoaded();
+      expect(request).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(Date.now() + 5_000);
+      await config.ensureLoaded();
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(config.state.configSnapshot?.hash).toBe("recovered");
+    } finally {
+      config.dispose();
+      vi.useRealTimers();
+    }
+  });
   it("does not load configuration for session-only connections, including reconnect refresh", async () => {
     const request = vi.fn(async () => ({ config: {}, hash: "ready", valid: true, issues: [] }));
     let auth: GatewayHelloOk["auth"] = { role: "operator", scopes: ["operator.sessions.read"] };
@@ -976,7 +1001,7 @@ describe("runtime config load subscriptions", () => {
     try {
       await expect(runtimeConfig.ensureLoaded()).rejects.toThrow("observer failed");
       unsubscribe();
-      await runtimeConfig.ensureLoaded();
+      await runtimeConfig.refresh();
       expect(request).toHaveBeenCalledTimes(2);
       expect(runtimeConfig.state.configSnapshot?.hash).toBe("ready");
     } finally {
