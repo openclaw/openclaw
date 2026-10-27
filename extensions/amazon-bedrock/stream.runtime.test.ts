@@ -4,6 +4,7 @@ import {
   StopReason as BedrockStopReason,
 } from "@aws-sdk/client-bedrock-runtime";
 import { onLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BedrockOptions } from "./bedrock-options.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
@@ -238,6 +239,7 @@ describe("Bedrock tool-result replay", () => {
 
   it("replays unsupported audio attachments as their canonical text placeholder", async () => {
     const input = await captureCommandInput(bedrockModel({ input: ["text", "image"] }), {
+      tools: [replayReadTool],
       messages: [
         {
           role: "toolResult",
@@ -266,6 +268,7 @@ describe("Bedrock tool-result replay", () => {
 
   it("drops payload-less image husks from consecutive tool results", async () => {
     const input = await captureCommandInput(bedrockModel({ input: ["text", "image"] }), {
+      tools: [replayReadTool],
       messages: [
         {
           role: "toolResult",
@@ -298,9 +301,12 @@ describe("Bedrock tool-result replay", () => {
   });
 });
 
+const replayReadTool = { name: "read", description: "Read a file", parameters: Type.Object({}) };
+
 describe("Bedrock assistant tool-use replay", () => {
   const replayContext = (argumentsValue: unknown) =>
     ({
+      tools: [replayReadTool],
       messages: [
         {
           role: "assistant",
@@ -917,4 +923,104 @@ describe("Bedrock canonical Claude aliases", () => {
       });
     },
   );
+});
+
+describe("Bedrock tool-free tool history", () => {
+  // Settled-turn finalization calls Converse with tools disabled while the
+  // replayed session history still carries completed tool calls and results.
+  const settledTurnContext = () =>
+    ({
+      messages: [
+        { role: "user", content: "Post the deploy note to #general.", timestamp: 0 },
+        {
+          role: "assistant",
+          provider: "amazon-bedrock",
+          api: "bedrock-converse-stream",
+          model: "amazon.nova-micro-v1:0",
+          content: [
+            {
+              type: "toolCall",
+              id: "call_send",
+              name: "message",
+              arguments: { channel: "#general", text: "Deploy done" },
+            },
+          ],
+          timestamp: 1,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "call_send",
+          toolName: "message",
+          content: [{ type: "text", text: "Delivered to #general" }],
+          isError: false,
+          timestamp: 2,
+        },
+        { role: "user", content: "Summarize what was done.", timestamp: 3 },
+      ],
+      tools: [],
+    }) as never;
+
+  it.each([
+    { toolChoice: undefined, tools: [] },
+    // toolChoice "none" with tools present: proves the none branch alone
+    // suppresses toolConfig and forces text replay, not the empty-tools branch.
+    {
+      toolChoice: "none" as const,
+      tools: [
+        {
+          name: "message",
+          description: "Send a message",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+    },
+  ])(
+    "represents completed tool history as text when the request omits toolConfig ($toolChoice)",
+    async ({ toolChoice, tools }) => {
+      const context = settledTurnContext() as { tools: unknown[] };
+      context.tools = tools;
+      const input = await captureCommandInput(
+        bedrockModel({}),
+        context as never,
+        toolChoice === undefined ? {} : { toolChoice },
+      );
+      expect(input.toolConfig).toBeUndefined();
+      const messages = input.messages as Array<{
+        role: string;
+        content?: Array<Record<string, unknown>>;
+      }>;
+      const blocks = messages.flatMap((message) => message.content ?? []);
+      expect(blocks.some((block) => "toolUse" in block || "toolResult" in block)).toBe(false);
+      const assistant = messages.find((message) => message.role === ConversationRole.ASSISTANT);
+      expect(assistant?.content).toEqual([
+        { text: '[Assistant tool call]: message({"channel":"#general","text":"Deploy done"})' },
+      ]);
+      const toolEvidence = messages.find((message) =>
+        message.content?.some(
+          (block) => typeof block.text === "string" && block.text.includes("Delivered to #general"),
+        ),
+      );
+      expect(toolEvidence?.role).toBe(ConversationRole.USER);
+      expect(toolEvidence?.content).toEqual([
+        { text: "[Tool result: message]:" },
+        { text: "Delivered to #general" },
+      ]);
+    },
+  );
+
+  it("keeps tool blocks when the request sends toolConfig", async () => {
+    const context = settledTurnContext() as { tools: unknown[] };
+    context.tools = [
+      {
+        name: "message",
+        description: "Send a message",
+        parameters: { type: "object", properties: {} },
+      },
+    ];
+    const input = await captureCommandInput(bedrockModel({}), context as never);
+    expect(input.toolConfig).toBeDefined();
+    const serialized = JSON.stringify(input.messages);
+    expect(serialized).toContain('"toolUse"');
+    expect(serialized).toContain('"toolResult"');
+  });
 });

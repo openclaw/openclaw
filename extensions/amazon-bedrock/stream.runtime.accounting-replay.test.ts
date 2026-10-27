@@ -337,6 +337,7 @@ describe("Bedrock prompt cache ownership", () => {
       timestamp: 1,
     } satisfies Context["messages"][number];
     const context: Context = {
+      tools: [replayReadTool],
       messages: [
         {
           role: "user",
@@ -426,6 +427,7 @@ describe("Bedrock prompt cache ownership", () => {
       const messages = await captureMessages(
         model(),
         {
+          tools: [replayReadTool],
           messages: [
             { role: "user", content: "stable operator request", timestamp: 0 },
             {
@@ -526,6 +528,7 @@ describe("Bedrock tool-result images", () => {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
       const image = { type: "image", mimeType: "image/png", data: png };
       const context = {
+        tools: [replayReadTool],
         messages: [
           {
             role: "toolResult",
@@ -1053,3 +1056,5 @@ describe("Bedrock stream client lifecycle", () => {
     expectDestroyedClient(send, destroy);
   });
 });
+
+const replayReadTool = { name: "read", description: "Read a file", parameters: Type.Object({}) };
