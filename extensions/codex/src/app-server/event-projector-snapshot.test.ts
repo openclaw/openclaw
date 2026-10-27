@@ -65,6 +65,15 @@ function buildSnapshot(trigger: EmbeddedRunAttemptParams["trigger"]): AgentMessa
 }
 
 describe("buildCodexMessagesSnapshot", () => {
+  it("keeps terminal reasoning after the last tool and before the final answer", () => {
+    const messages = buildSnapshot(undefined);
+    expect(
+      messages
+        .slice(-3)
+        .map((message) => (message.role === "assistant" ? message.content[0]?.type : message.role)),
+    ).toEqual(["toolResult", "thinking", "text"]);
+  });
+
   it("marks every current memory-maintenance message as hidden for durable replay", () => {
     const messages = buildSnapshot("memory");
 
