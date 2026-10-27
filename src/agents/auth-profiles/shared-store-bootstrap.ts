@@ -12,6 +12,7 @@ import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { prepareSqliteReadOnlyLocationSync } from "../../infra/sqlite-snapshot-source.js";
 import { registerListener } from "../../shared/listeners.js";
+import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -167,9 +168,10 @@ export function inspectSharedAuthLegacyRowsReadOnly(
   try {
     // Prepare in a child: closing the original inode here can release this
     // process's live auth writer locks on Linux, even through a read-only handle.
-    prepared = behavior.artifactPreservingReadOnly
-      ? prepareSqliteReadOnlyLocationSync(sourcePath)
-      : undefined;
+    prepared =
+      behavior.artifactPreservingReadOnly || isArtifactPreservingStateRead()
+        ? prepareSqliteReadOnlyLocationSync(sourcePath)
+        : undefined;
   } catch (error) {
     throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
   }
