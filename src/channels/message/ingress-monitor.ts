@@ -580,7 +580,8 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
       if (!facts) {
         return { kind: "ignored" } as const;
       }
-      admitOptions.pruneTask ??= pruneIfDue("admission");
+      // Maintenance failure must not cost the transport its only delivery of this event.
+      admitOptions.pruneTask ??= pruneIfDue("admission").catch(reportError);
       await admitOptions.pruneTask;
       const { receivedAt } = admitOptions;
       const body = options.payload.serialize(raw, { facts, receivedAt });

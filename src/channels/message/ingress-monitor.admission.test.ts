@@ -124,7 +124,7 @@ describe("channel ingress monitor admission", () => {
     expect(stopped).toBe(true);
   });
 
-  it("retries a known append failure and reports whether each admission inserted a new row", async () => {
+  it("retries a known append failure even when retention pruning fails", async () => {
     const queue = createChannelIngressQueue<StoredEvent>({
       channelId: "test",
       accountId: "a",
@@ -135,6 +135,9 @@ describe("channel ingress monitor admission", () => {
       .spyOn(queue, "enqueue")
       .mockRejectedValueOnce(new Error("Synthetic transient append failure"))
       .mockImplementation(append);
+    const pruneFailure = new Error("Synthetic database busy during retention");
+    vi.spyOn(queue, "prune").mockRejectedValueOnce(pruneFailure);
+    const errors: unknown[] = [];
     const admissions: boolean[] = [];
     const monitor = createChannelIngressMonitor<RawEvent, string, StoredEvent>({
       queue,
@@ -149,7 +152,10 @@ describe("channel ingress monitor admission", () => {
       deliver: vi.fn(),
       pollIntervalMs: 10,
       appendRetryDelaysMs: [0, 0],
-      retention: { pruneIntervalMs: 60_000 },
+      retention: { pruneIntervalMs: 0 },
+      onError: (error) => {
+        errors.push(error);
+      },
       onDurableAdmission: (_raw, { isNew }) => {
         admissions.push(isNew);
       },
@@ -157,6 +163,7 @@ describe("channel ingress monitor admission", () => {
 
     try {
       await monitor.admit({ id: "event-one", text: "hello" });
+      expect(errors).toContain(pruneFailure);
       await monitor.admit({ id: "event-one", text: "hello" });
       expect(admissions).toEqual([true, false]);
       expect(enqueue).toHaveBeenCalledTimes(3);
