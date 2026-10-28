@@ -74,21 +74,24 @@ export function createCleanupExpiryError(
   owner: Record<string, string | number | undefined>,
   diagnostics: { durationMs: number; escalationAfterMs?: number; signalError?: Error },
 ): Error {
+  // Keep the bounded cause message while restoring live diagnostic fields.
+  const cause = new Error(
+    "service child cleanup owner: " +
+      JSON.stringify({
+        ...owner,
+        durationMs: diagnostics.durationMs,
+        escalationAfterMs: diagnostics.escalationAfterMs,
+      }),
+    { cause: diagnostics.signalError },
+  );
+  Object.defineProperties(cause, {
+    durationMs: { value: diagnostics.durationMs },
+    escalationAfterMs: { value: diagnostics.escalationAfterMs },
+    signalError: { value: diagnostics.signalError },
+  });
   return new Error(
     "service child cleanup did not complete before its hard deadline; pending: " +
       JSON.stringify(pending),
-    {
-      // Stability bundles retain bounded Error messages, not arbitrary cause objects.
-      // Keep owner attribution payload-free and the signaling failure in the error graph.
-      cause: new Error(
-        "service child cleanup owner: " +
-          JSON.stringify({
-            ...owner,
-            durationMs: diagnostics.durationMs,
-            escalationAfterMs: diagnostics.escalationAfterMs,
-          }),
-        { cause: diagnostics.signalError },
-      ),
-    },
+    { cause },
   );
 }
