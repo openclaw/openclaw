@@ -5,6 +5,7 @@ import type { CodexTurn, CodexUserInput } from "./protocol.js";
 import { prepareCodexAttemptTurnRequest } from "./run-attempt-turn-request.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 
+const protectedWork = vi.hoisted(() => vi.fn(() => false));
 const cleanup = vi.hoisted(() => ({ interrupt: vi.fn(), retire: vi.fn() }));
 const references = vi.hoisted(() => ({ delivered: false, accepted: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
@@ -21,6 +22,7 @@ vi.mock("./attempt-diagnostics.js", () => ({
   utf8JsonByteLength: () => 1,
 }));
 vi.mock("./client-runtime.js", () => ({
+  isCodexAppServerLiveThreadProtected: protectedWork,
   prepareCodexWorkspaceReferences: () => ({
     include: !references.delivered,
     accepted: () => {
@@ -58,6 +60,7 @@ vi.mock("./trajectory.js", () => ({ recordCodexTrajectoryContext: vi.fn() }));
 vi.mock("./user-prompt-message.js", () => ({ buildCodexUserPromptMessage: vi.fn() }));
 
 beforeEach(() => {
+  protectedWork.mockReset().mockReturnValue(false);
   references.delivered = false;
   references.accepted.mockClear();
   cleanup.interrupt.mockReset().mockResolvedValue(true);
@@ -116,7 +119,11 @@ function createNativeThread(): { latest: CodexTurn } {
   };
   return { latest };
 }
-async function prepare(native = createNativeThread(), usesSupervisionConnection = true) {
+async function prepare(
+  native = createNativeThread(),
+  usesSupervisionConnection = true,
+  turnContext?: string,
+) {
   const host = createAcknowledgment();
   const request = vi.fn(
     async (
@@ -169,7 +176,13 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
         attemptTools: { tools: [], toolBridge: { availableTools: [], availableSpecs: [] } },
         runtime: {
           nativeExecutionPolicy: {},
-          runtimeParams: { model: { api: "openai-chatgpt-responses" } },
+          runtimeParams: {
+            model: { api: "openai-chatgpt-responses" },
+            ...(turnContext && {
+              extraSystemPrompt: turnContext,
+              extraSystemPromptTurnContext: { start: 0, text: turnContext },
+            }),
+          },
           connection: {
             params: {
               runId: "run",
@@ -264,6 +277,17 @@ function expectOnlyReviewRead(attempt: Attempt) {
       .map(([method]) => method),
   ).toEqual(["thread/turns/list"]);
 }
+
+it("refuses a relayless continuation when its thread becomes protected before dispatch", async () => {
+  const attempt = await prepare(undefined, false, "Current internal continuation.");
+  attempt.route.armTurn.mockImplementationOnce(() => protectedWork.mockReturnValue(true));
+  await expect(attempt.start()).rejects.toThrow("requires a current parent-local inference relay");
+  expect(attempt.native.latest.status).toBe("failed");
+  expect(attempt.nativeProcessAuthority.bindTurn).not.toHaveBeenCalled();
+  expect(attempt.route.cancelTurn).toHaveBeenCalledOnce();
+  expect(cleanup.interrupt).not.toHaveBeenCalled();
+  expect(cleanup.retire).not.toHaveBeenCalled();
+});
 
 describe("native acknowledged turn requests", () => {
   it.each<SelectionChange>(["thread", "thread ID", "owner", "released owner", "model", "provider"])(
