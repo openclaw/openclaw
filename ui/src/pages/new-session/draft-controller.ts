@@ -155,8 +155,6 @@ export class NewSessionDraftController {
       () => ({
         ...read(),
         isAdmin: this.place?.isAdmin() ?? false,
-        canStartAsDraft: this.submission?.capabilities.canStartAsDraft(read().context) ?? false,
-        visibility: this.submission?.visibility ?? "normal",
         cloudProfileId: this.place?.cloudProfileId ?? "",
         pendingPlacement: this.submission?.pendingPlacement ?? {
           sessionKey: "",
@@ -176,7 +174,6 @@ export class NewSessionDraftController {
           this.invalidate(reset, outcome);
           callbacks.onInvalidate();
         },
-        onVisibilityRetired: () => this.submission.setVisibility("normal"),
         onCloudProfileCleared: () => this.place.clearCloudProfile(),
         onCloudState: (error) => this.submission.setError(error),
         onPendingPlacementReset: () => this.submission.releasePendingPlacementOwner(),

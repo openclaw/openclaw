@@ -42,6 +42,29 @@ async function readyChatRoute() {
 }
 
 describe("DraftSubmissionFlow", () => {
+  it("keeps the draft and does not create a normal session when Draft becomes unavailable", async () => {
+    const { context, flow, gateway } = createDraftFixture();
+    const hello = expectDefined(context.gateway.snapshot.hello, "connected welcome");
+    hello.policy = {
+      allowedSessionVisibilities: ["normal", "draft"],
+      hasMultipleSessionSharingIdentities: true,
+    };
+    flow.setVisibility("draft");
+    flow.setMessage("Keep this draft private");
+    expect(flow.submitBlock()?.gate).not.toBe("draft-unavailable");
+
+    hello.policy = { ...hello.policy, allowedSessionVisibilities: ["normal"] };
+    gateway.synchronize(context.gateway);
+    expect(flow.visibility).toBe("draft");
+    expect(flow.submitBlock()?.gate).toBe("draft-unavailable");
+    expect(flow.blockedSubmitNotice()).toContain("Turn off Draft");
+    await flow.submit();
+    expect(context.sessions.createResult).not.toHaveBeenCalled();
+    expect(flow.message).toBe("Keep this draft private");
+    flow.setVisibility("normal");
+    expect(flow.submitBlock()?.gate).not.toBe("draft-unavailable");
+    expect(flow.message).toBe("Keep this draft private");
+  });
   it.each([
     { waitMs: 45_000, cancel: false },
     { waitMs: 240_000, cancel: false },

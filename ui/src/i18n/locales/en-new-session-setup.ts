@@ -138,6 +138,7 @@ const enNewSessionSetup = {
     worktreeBranchFromTitleNote: "Creates a branch from the session title in a separate checkout.",
     worktreeNameInvalid: "Use lowercase letters, digits, and dashes.",
     draft: "Draft",
+    draftUnavailable: "Draft sessions are unavailable. Turn off Draft to start a normal session.",
     draftDescription: "Keep this session to yourself until you publish it",
     messagePlaceholder: "What should this session work on?",
     dictate: "Dictate",

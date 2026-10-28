@@ -635,7 +635,12 @@ export function NewSessionComposer(props: { options: NewSessionComposerOptions }
               <NewSessionPlusMenu options={props.options} attachments={frame().attachmentProps} />
             </Show>
             {props.options.permissionControl}
-            <Show when={!props.options.nativeTerminal && props.options.draftAvailable}>
+            <Show
+              when={
+                !props.options.nativeTerminal &&
+                (props.options.draftAvailable || props.options.visibility === "draft")
+              }
+            >
               <NewSessionDraftVisibility options={props.options} />
             </Show>
             <Show when={!props.options.nativeTerminal}>

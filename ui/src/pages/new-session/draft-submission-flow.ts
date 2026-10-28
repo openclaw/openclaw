@@ -255,7 +255,10 @@ export class DraftSubmissionFlow {
 
   /** Attempt-bound reason that retires when its transient gate lifts. */
   blockedSubmitNotice(): string | undefined {
-    const block = this.blockedSubmitGate ? this.submitBlock() : undefined;
+    const block = this.submitBlock();
+    if (block?.gate === "draft-unavailable") {
+      return block.reason;
+    }
     return block?.gate === this.blockedSubmitGate && !PAGE_RENDERED_GATES.has(block.gate)
       ? block.reason
       : undefined;
@@ -308,9 +311,19 @@ export class DraftSubmissionFlow {
     ) {
       return this.activeSubmission ? { gate: "submitting" } : undefined;
     }
-    return this.activeSubmission
-      ? { gate: "submitting" }
-      : resolveNewSessionSubmitBlock(this.gateway, this.place, this, this.read());
+    if (this.activeSubmission) {
+      return { gate: "submitting" };
+    }
+    const snapshot = this.read();
+    if (
+      !catalog.isTarget(snapshot.data) &&
+      this.gateway.connected &&
+      this.visibilityValue === "draft" &&
+      !this.capabilities.canStartAsDraft(snapshot.context)
+    ) {
+      return { gate: "draft-unavailable", reason: t("newSession.draftUnavailable") };
+    }
+    return resolveNewSessionSubmitBlock(this.gateway, this.place, this, snapshot);
   }
 
   requiresModelSetup = (): boolean =>
@@ -495,11 +508,7 @@ export class DraftSubmissionFlow {
           message: input.message,
           mentions: input.mentions,
           displayName: preparedTitle,
-          visibility:
-            this.visibilityValue === "draft" &&
-            !this.capabilities.canStartAsDraft(this.read().context)
-              ? "normal"
-              : this.visibilityValue,
+          visibility: this.visibilityValue,
           attachments: input.draftAttachments,
         });
       const beginInstant = prepareInstantThreadHandoff({

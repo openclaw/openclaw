@@ -69,19 +69,20 @@ export function NewSessionPlusMenu(props: {
       open: controller.capabilityMenuOpen,
       view: controller.capabilityMenuView,
       toolOverrides: options.toolOverrides,
-      rootToggles: options.draftAvailable
-        ? [
-            {
-              value: "new-session-draft",
-              label: t("newSession.draft"),
-              icon: icons.pencil,
-              checked: options.visibility === "draft",
-              disabled,
-              title: t("newSession.draftDescription"),
-              onChange: (checked) => options.onVisibilityChange?.(checked ? "draft" : "normal"),
-            },
-          ]
-        : undefined,
+      rootToggles:
+        options.draftAvailable || options.visibility === "draft"
+          ? [
+              {
+                value: "new-session-draft",
+                label: t("newSession.draft"),
+                icon: icons.pencil,
+                checked: options.visibility === "draft",
+                disabled,
+                title: t("newSession.draftDescription"),
+                onChange: (checked) => options.onVisibilityChange?.(checked ? "draft" : "normal"),
+              },
+            ]
+          : undefined,
       onOpenChange: (open) => {
         controller.capabilityMenuOpen = open;
         if (!open) {
