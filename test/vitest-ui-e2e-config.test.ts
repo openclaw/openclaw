@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawnNodeEvalSync } from "../src/test-utils/node-process.ts";
 import type { PreparedNativeControlUiPluginBuild } from "../ui/src/test-helpers/control-ui-e2e-shared-preview.ts";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest/vitest.timeouts.ts";
+import { getUiE2ePrebuiltParallelTestFiles } from "./vitest/vitest.ui-paths.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const tempDirs: string[] = [];
@@ -34,7 +35,13 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach
+  chat-daybreak chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor
+  chat-session-companion-private chat-session-file-names chat-steer-deferred-custody chat-stop-external-run
+  chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize
+  gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation plugin-inline-view
+  proof-command-palette-model-provider quiet-automations session-management.new-nested theme-startup
+  template-upload`
     .split(/\s+/u)
     .concat(
       "chat-attachment-reconnect",
@@ -57,8 +64,7 @@ const sharedSerialGatewayFiles = [
 ];
 const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecycle.real-gateway
   background-work.real-gateway chat-collaborator-scroll.real-gateway chat-html-publication.real-gateway
-  chat-completed-assistant.real-gateway chat-daybreak.real-gateway chat-html-csp.real-gateway
-  chat-session-companion-private.real-gateway config-form.real-gateway quiet-automations.real-gateway
+  chat-completed-assistant.real-gateway chat-html-csp.real-gateway config-form.real-gateway
   chat-agent-avatar.real-gateway chat-composer-websearch-kill-switch.real-gateway
   chat-context-ring.real-gateway
   chat-flow.catalog-bootstrap chat-loading-performance.real-gateway chat-project-media.real-gateway
@@ -535,15 +541,22 @@ describe("Control UI E2E resource ownership", () => {
       if (workers !== undefined) {
         expect(result.rootWorkers).toBe(workers);
       }
+      const prebuiltParallelFiles = new Set(
+        getUiE2ePrebuiltParallelTestFiles(repoRoot).map((resolved) =>
+          path.relative(repoRoot, resolved).split(path.sep).join("/"),
+        ),
+      );
       expect(result.files.filter((entry) => entry.phase === 1)).toEqual(
         [
-          ...serialGatewayFiles.map((file) => ({
-            file,
-            project: "ui-e2e-serial-standalone",
-            phase: 1,
-            workers: 1,
-            fileParallelism: false,
-          })),
+          ...serialGatewayFiles
+            .filter((file) => !prebuiltParallelFiles.has(file))
+            .map((file) => ({
+              file,
+              project: "ui-e2e-serial-standalone",
+              phase: 1,
+              workers: 1,
+              fileParallelism: false,
+            })),
           ...sharedSerialGatewayFiles.map((file) => ({
             file,
             project: "ui-e2e-serial",
