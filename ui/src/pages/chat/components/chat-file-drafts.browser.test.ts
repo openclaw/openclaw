@@ -226,7 +226,10 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
       };
       const first = createFile("first.txt");
       const second = createFile("second.txt");
+      const dispatchBrowserUnload = () =>
+        window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
       let panel = await openFile(first);
+      expect(dispatchBrowserUnload()).toBe(true);
       await expect(attempt()).resolves.toBe(true);
       expect(reload).toHaveBeenCalledOnce();
       reload.mockClear();
@@ -240,6 +243,7 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
         await textbox(file.name).fill(`Draft for ${file.name}`);
         panel.remove();
       }
+      expect(dispatchBrowserUnload()).toBe(false);
       await expect(attempt()).resolves.toBe(false);
       expect(fetchDocument).not.toHaveBeenCalled();
       expect(reload).not.toHaveBeenCalled();
@@ -263,6 +267,7 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
           });
         }
         panel.remove();
+        expect(dispatchBrowserUnload()).toBe(file === second);
         await expect(attempt()).resolves.toBe(file === second);
       }
       expect(reload).toHaveBeenCalledOnce();

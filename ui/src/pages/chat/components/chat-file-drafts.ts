@@ -22,6 +22,12 @@ const retainedFileDrafts = new Map<
   }
 >();
 let stopReloadGuard: (() => void) | undefined;
+let beforeUnloadWindow: Window | undefined;
+
+function warnBeforeDraftLoss(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
 let reviewingDrafts = false;
 
 async function reviewRetainedFileDrafts() {
@@ -100,7 +106,13 @@ function syncReloadGuard() {
           onAction: () => void reviewRetainedFileDrafts(),
         }),
     );
+    if (!beforeUnloadWindow && typeof window !== "undefined") {
+      window.addEventListener("beforeunload", warnBeforeDraftLoss);
+      beforeUnloadWindow = window;
+    }
   } else {
+    beforeUnloadWindow?.removeEventListener("beforeunload", warnBeforeDraftLoss);
+    beforeUnloadWindow = undefined;
     stopReloadGuard?.();
     stopReloadGuard = undefined;
   }
