@@ -5,12 +5,17 @@ import type { XAccountConfig } from "./config-schema.js";
 
 const fixture = vi.hoisted(() => {
   const rows = new Map<string, unknown>();
+  let failNextSpendWrite = false;
   const store = {
     lookup: async (key: string) => rows.get(key),
     entries: async () => [...rows].map(([key, value]) => ({ key, value, createdAt: 0 })),
     delete: async (key: string) => rows.delete(key),
     register: async (key: string, value: unknown, options?: { assertCurrent?: () => void }) => {
       options?.assertCurrent?.();
+      if (failNextSpendWrite && key.includes(":pending:")) {
+        failNextSpendWrite = false;
+        throw new Error("synthetic spend write failure");
+      }
       rows.set(key, structuredClone(value));
     },
   };
@@ -18,7 +23,11 @@ const fixture = vi.hoisted(() => {
   let stateDir = "synthetic-x-client:0";
   const state = { openKeyedStore: () => store, resolveStateDir: () => stateDir };
   return {
+    failNextSpendWrite: () => {
+      failNextSpendWrite = true;
+    },
     nextTest: () => {
+      failNextSpendWrite = false;
       stateDir = `synthetic-x-client:${++generation}`;
     },
     state,
@@ -83,6 +92,16 @@ afterEach(() => {
 });
 
 describe("X OAuth client ownership", () => {
+  it("recovers the spend owner without replacing the cached API client", async () => {
+    const api = await getXApi("default", config());
+    const original = api.spend;
+    fixture.failNextSpendWrite();
+    await expect(original.reserve(100_000)).rejects.toThrow("synthetic spend write failure");
+    await expect(original.reserve(100_000)).rejects.toThrow("accounting unavailable");
+    expect(await getXApi("default", config())).toBe(api);
+    expect(api.spend).not.toBe(original);
+    await expect(api.spend.reserve(100_000)).resolves.toBeDefined();
+  });
   it("shares an active refresh across transport rotation and preserves its grant across restart", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const refreshStarted = Promise.withResolvers<void>();

@@ -126,6 +126,30 @@ describe("X spend reservations", () => {
     },
   );
 
+  it("reopens failed accounting using durable reservations", async () => {
+    const test = fixture({ dailyUsd: 1 });
+    const reservation = await test.spend.reserve(800_000);
+    const original = test.runtime.state.openKeyedStore;
+    const failingState = {
+      ...test.runtime.state,
+      openKeyedStore<T>(options: Parameters<PluginRuntime["state"]["openKeyedStore"]>[0]) {
+        const store = original<T>(options);
+        return {
+          ...store,
+          async register() {
+            throw new Error("synthetic write failure");
+          },
+        };
+      },
+    };
+    openXSpend({ state: failingState }, "default", () => test.limits);
+    await expect(reservation.settle(100_000)).rejects.toThrow("synthetic write failure");
+    const reopened = openXSpend(test.runtime, "default", () => test.limits);
+    expect(await reopened.status()).toMatchObject({ dayUsd: 0.8, cycleUsd: 0.8 });
+    await expect(reopened.reserve(300_000)).rejects.toBeInstanceOf(XBudgetExceededError);
+    await expect(reservation.settle(100_000)).rejects.toThrow("accounting unavailable");
+  });
+
   it("recovers an interrupted dispatched reservation at full cost", async () => {
     const test = fixture({ dailyUsd: 1 });
     await test.store.register("default:pending:2026-10-19:2026-10-01:interrupted", 800_000);
