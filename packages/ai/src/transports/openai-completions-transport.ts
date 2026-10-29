@@ -59,7 +59,6 @@ import {
 } from "./openai-transport-params.js";
 import {
   createOpenAIProviderAcceptanceHook,
-  isOpenAICompletionsThinkingEnabled,
   resolveOpenAIClientBaseUrl,
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -315,12 +314,6 @@ export function streamOpenAICompletionsRequest(
     let firstEventAbort: ReturnType<typeof createFirstStreamEventAbortController> | undefined;
     try {
       const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
-      const directEmitReasoning = Boolean(
-        mode === "direct" &&
-        model.reasoning &&
-        options?.reasoningEffort &&
-        isOpenAICompletionsThinkingEnabled(options.reasoningEffort),
-      );
       const cacheRetention = resolveCacheRetention(options?.cacheRetention);
       const policy =
         mode === "direct"
@@ -366,10 +359,7 @@ export function streamOpenAICompletionsRequest(
         }
       }
       const contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
-      const emitReasoning =
-        mode === "direct"
-          ? directEmitReasoning
-          : shouldEmitOpenAICompletionsReasoning(model, options);
+      const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
       firstEventAbort = createFirstStreamEventAbortController(options?.signal);
       const requestOptions =
         mode === "direct"
