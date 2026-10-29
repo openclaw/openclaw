@@ -416,6 +416,25 @@ describe("createApprovalNativeRouteReporter", () => {
     expect(otherGateway).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "does not replay or redirect an uncertain origin delivery (confirmed DM: %s)",
+    async (confirmedDm) => {
+      const request = originRequest("uncertain-origin");
+      const reporter = slackReporter();
+      const origin = {
+        surface: "origin" as const,
+        target: { to: "channel:C123" },
+        reason: "preferred" as const,
+      };
+      await reporter.selectRequest(selection(request));
+      await reporter.reportDelivery({
+        ...delivery(request, confirmedDm ? [approverDm("user:owner")] : [], [origin]),
+        uncertainTargets: [origin],
+      });
+      expect(requestGateway).not.toHaveBeenCalled();
+    },
+  );
+
   it("sends a manual fallback notice when native delivery reaches no targets", async () => {
     const request = originRequest("deadbeef-1234-4567-89ab-cdef01234567", "discord", {
       allowedDecisions: ["allow-once", "deny"],

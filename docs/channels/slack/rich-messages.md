@@ -189,6 +189,11 @@ When those buttons are present, they are the primary approval UX; OpenClaw
 should only include a manual `/approve` command when the tool result says chat
 approvals are unavailable or manual approval is the only path.
 
+If Slack may have accepted a native approval card but its confirmation is lost,
+OpenClaw does not send an additional manual `/approve` fallback. Delivery remains
+unconfirmed; this does not resolve the approval or extend its timeout. Definite
+send rejections retain the existing manual fallback.
+
 Config path:
 
 - `channels.slack.execApprovals.enabled`

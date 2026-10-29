@@ -1,5 +1,12 @@
 import type { App } from "@slack/bolt";
-import type { Block, KnownBlock, WebClient } from "@slack/web-api";
+import {
+  WebAPIHTTPError,
+  WebAPIPlatformError,
+  WebAPIRateLimitedError,
+  type Block,
+  type KnownBlock,
+  type WebClient,
+} from "@slack/web-api";
 import {
   createChannelApprovalNativeRuntimeAdapterAsync,
   type ChannelApprovalCapabilityHandlerContext,
@@ -10,7 +17,13 @@ import {
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
 import { buildApprovalPresentationFromActionDescriptors } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { formatChannelApprovalResolvedLabel } from "openclaw/plugin-sdk/approval-runtime";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
+import { inspectTlsCertificateError } from "openclaw/plugin-sdk/provider-http";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { SLACK_APPROVAL_HEADER_BLOCK_ID } from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
@@ -26,6 +39,40 @@ import { sendMessageSlack } from "./send.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { parseSlackTarget } from "./target-parsing.js";
 import { truncateSlackText, truncateSlackTextByUtf8Bytes } from "./truncate.js";
+
+const SLACK_NOT_CONNECTED_CODES = new Set([
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ECONNREFUSED",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_DNS_RESOLVE_FAILED",
+]);
+const SLACK_UNCERTAIN_API_ERRORS = new Set(["internal_error", "fatal_error"]);
+
+function isDefinitelyRejectedApprovalSend(error: unknown): boolean {
+  // Certificate validation fails before a POST is sent. Require a deterministic
+  // code, not a diagnostic message that merely mentions a certificate.
+  if (inspectTlsCertificateError(error)?.code) {
+    return true;
+  }
+  return collectErrorGraphCandidates(error, (entry) => [entry.cause, entry.original]).some(
+    (entry) =>
+      entry instanceof PlatformMessageNotDispatchedError ||
+      entry instanceof WebAPIRateLimitedError ||
+      (entry instanceof WebAPIPlatformError &&
+        // SDK errors also wrap malformed responses without ok; falsiness is not a rejection.
+        // oxlint-disable-next-line typescript/no-unnecessary-boolean-literal-compare
+        entry.data.ok === false &&
+        !SLACK_UNCERTAIN_API_ERRORS.has(entry.data.error ?? "")) ||
+      (entry instanceof WebAPIHTTPError &&
+        entry.statusCode >= 400 &&
+        entry.statusCode < 500 &&
+        entry.statusCode !== 408) ||
+      SLACK_NOT_CONNECTED_CODES.has(extractErrorCode(entry) ?? ""),
+  );
+}
 
 type SlackBlock = Block | KnownBlock;
 type SlackPendingApproval = {
@@ -237,7 +284,14 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
         },
       };
     },
-    deliverPending: async ({ cfg, accountId, context, preparedTarget, pendingPayload }) => {
+    deliverPending: async ({
+      cfg,
+      accountId,
+      context,
+      preparedTarget,
+      pendingPayload,
+      onDeliveryUncertain,
+    }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {
         return null;
@@ -255,13 +309,21 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
             }),
           }
         : undefined;
+      let dispatched = false;
       const message = await sendMessageSlack(to, pendingPayload.text, {
         cfg,
         accountId: resolved.accountId,
         threadTs: preparedTarget.threadTs,
         blocks: pendingPayload.blocks,
-        client,
         eventScope,
+        onPlatformSendDispatch: async () => {
+          dispatched = true;
+        },
+      }).catch((error: unknown) => {
+        if (dispatched && !isDefinitelyRejectedApprovalSend(error)) {
+          onDeliveryUncertain?.();
+        }
+        throw error;
       });
       await setSlackSessionStatus({
         client,
