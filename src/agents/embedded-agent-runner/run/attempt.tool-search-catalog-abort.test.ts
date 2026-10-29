@@ -10,11 +10,12 @@ import {
   type DiagnosticEventPrivateData,
   type DiagnosticEventPayload,
 } from "../../../infra/diagnostic-events.js";
+import { buildProviderToolCompatFamilyHooks } from "../../../plugin-sdk/provider-tools.js";
 import { readNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import { AgentRunTerminalOutcomeError } from "../../agent-run-terminal-error.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.js";
 import type { createOpenClawCodingTools } from "../../agent-tools.js";
-import { Agent, type AgentEvent } from "../../runtime/index.js";
+import { Agent, type AgentEvent, type AgentTool } from "../../runtime/index.js";
 import { getInternalToolExecutionPreparer } from "../../runtime/internal-hooks.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { wrapToolDefinition } from "../../sessions/tools/tool-definition-wrapper.js";
@@ -37,6 +38,7 @@ import {
 
 const hoisted = getHoisted();
 const tempPaths: string[] = [];
+const gemini = buildProviderToolCompatFamilyHooks("gemini");
 
 function catalogProbeTools() {
   return [
@@ -235,7 +237,8 @@ describe("runEmbeddedAttempt tool boundaries", () => {
       }
       const abortController = new AbortController();
       let catalogRef: ToolSearchCatalogRef | undefined;
-      const logDiagnostics = vi.fn(() => {
+      const logDiagnostics = vi.fn((tools: AgentTool[]) => {
+        expect(gemini.inspectToolSchemas({ tools, provider: "google" })).toEqual([]);
         catalogRef = requireAttemptCatalogRef();
         expect(catalogRef.current?.entries).toContainEqual(
           expect.objectContaining({ name: "cataloged_probe_tool" }),
@@ -268,7 +271,8 @@ describe("runEmbeddedAttempt tool boundaries", () => {
           config: { tools },
           runtimePlan: {
             tools: {
-              normalize: (normalizedTools: unknown[]) => normalizedTools,
+              normalize: (tools: AgentTool[]) =>
+                gemini.normalizeToolSchemas({ tools, provider: "google" }),
               logDiagnostics,
             },
           } as never,
