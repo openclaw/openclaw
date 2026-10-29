@@ -11,6 +11,7 @@ import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { resolveEffectiveToolPolicy, resolveTrustedGroupId } from "./agent-tools.policy.js";
 import type { DelegatedToolDenyFloor } from "./delegated-tool-policy.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
@@ -55,6 +56,8 @@ function resolveManifestToolProfileNames(
 }
 
 export type ConversationCapabilityProfileParams = {
+  /** Captured projection authority; null excludes the surrounding request. */
+  operatorAuthority?: AdmittedRunOperatorAuthority | null;
   config?: OpenClawConfig;
   sessionKey?: string;
   /** Live conversation key when a sandbox/policy key is used for tool filtering. */
@@ -114,6 +117,7 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
         agentId: effective.agentId,
       }),
       senderIsOwner: params.senderIsOwner,
+      projectedAuthority: params.operatorAuthority,
     });
   const trustedGroup = resolveTrustedGroupId({
     sessionKey: params.sessionKey,

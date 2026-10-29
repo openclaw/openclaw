@@ -77,14 +77,27 @@ export function prepareSandboxSessionRename(params: {
   policy?: SandboxToolPolicy;
   senderIsOwner?: boolean;
   authority?: AdmittedRunOperatorAuthority;
+  projectedAuthority?: AdmittedRunOperatorAuthority | null;
 }): { policy?: SandboxToolPolicy; renameOnly: boolean } {
   const policy = params.policy;
   if (
     params.senderIsOwner !== false ||
     !policy?.[SANDBOX_DEFAULT_TOOL_ALLOW] ||
-    policy[SANDBOX_DEFAULT_TOOL_ALLOW] !== policy.allow ||
-    !hasSessionRenameAuthority(params.authority)
+    policy[SANDBOX_DEFAULT_TOOL_ALLOW] !== policy.allow
   ) {
+    return { policy, renameOnly: false };
+  }
+  // The steering fingerprint describes the admitted run, not the request comparing it.
+  // Normal tool preparation and execution still use the existing caller intersection.
+  const projected = params.projectedAuthority;
+  if (projected) {
+    assertAdmittedRunOperatorAuthority(projected);
+  }
+  const canRename =
+    projected === undefined
+      ? hasSessionRenameAuthority(params.authority)
+      : projected !== null && operatorScopeSatisfied("operator.sessions.write", projected.scopes);
+  if (!canRename) {
     return { policy, renameOnly: false };
   }
   const blocked = classifyToolAgainstSandboxToolPolicy("sessions", policy);

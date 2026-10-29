@@ -65,6 +65,7 @@ describe("steering input custody", () => {
   it.for([
     "shared-secret owner",
     "same grant",
+    "same grant sandboxed writer",
     "changed grant",
     "revoked grant",
     "same permissions across profiles",
@@ -84,13 +85,17 @@ describe("steering input custody", () => {
         : ensureProfileForEmail("reconnect-steering@example.test");
       const acrossProfiles = scenario.endsWith("across profiles");
       const withRoles = scenario.includes("role");
+      const sandboxedWriter = scenario === "same grant sandboxed writer";
       const incomingProfile = acrossProfiles
         ? ensureProfileForEmail("other-steering@example.test")
         : profile;
       const fixture = await createBrowserFollowupFixture({
         preserveContent: true,
         active: !startOwnerTurn,
-        sandbox: scenario === "different role sandbox across profiles" ? "required" : undefined,
+        sandbox:
+          sandboxedWriter || scenario === "different role sandbox across profiles"
+            ? "required"
+            : undefined,
         // Both callers may write here; their caps still differ for other sessions.
         ...(withRoles
           ? { createdActor: { type: "human", source: "profile", id: incomingProfile.id } as const }
@@ -139,7 +144,19 @@ describe("steering input custody", () => {
         setUserProfileRole(profile.id, "writer");
         setUserProfileRole(incomingProfile.id, "participant");
       }
+      if (sandboxedWriter) {
+        const cfg = fixture.context.getRuntimeConfig();
+        fixture.context.getRuntimeConfig = () => ({
+          ...cfg,
+          agents: {
+            ...cfg.agents,
+            defaults: { ...cfg.agents?.defaults, sandbox: { mode: "all" } },
+          },
+        });
+        fixture.client.connect.scopes = ["operator.read", "operator.write"];
+      }
       const accepted =
+        sandboxedWriter ||
         sharedSecretOwner ||
         scenario === "same grant" ||
         scenario === "same permissions across profiles" ||
@@ -267,17 +284,33 @@ describe("steering input custody", () => {
           chatType: "direct",
           clientCaps: ["ui-commands"],
           gatewayUiCommandTarget: { connId: originalClient.connId, profileId: profile.id },
-          traceAuthorized: !withRoles,
+          traceAuthorized: !withRoles && !sandboxedWriter,
           senderIsOwner: resolveCommandAuthorization({
             cfg,
             ctx: resolveChatSendCallerContext(originalClient),
             commandAuthorized: true,
           }).senderIsOwner,
         };
+        if (sandboxedWriter) {
+          expect(run.run.senderIsOwner).toBe(false);
+        }
         const toolAuthority = prepareReplyToolAuthority(run);
-        await toolAuthority.fingerprintAsync(run.run);
-        operation.bindToolAuthoritySnapshot(toolAuthority);
-        const fingerprint = operation.bindToolAuthorityRoute(run.run);
+        const activeOperation = operation;
+        const bindFingerprint = async () => {
+          await toolAuthority.fingerprintAsync(run.run);
+          activeOperation.bindToolAuthoritySnapshot(toolAuthority);
+          return activeOperation.bindToolAuthorityRoute(run.run);
+        };
+        const fingerprint = sandboxedWriter
+          ? await withGatewayToolCallerIdentity(
+              {
+                agentId: fixture.scope.agentId,
+                sessionKey: fixture.scope.sessionKey,
+                operatorAuthority: captured.authority,
+              },
+              bindFingerprint,
+            )
+          : await bindFingerprint();
         if (sharedSecretOwner) {
           const incoming = await captureGatewayOperatorRunAuthority({
             client: reconnectedClient,
@@ -391,9 +424,10 @@ describe("steering input custody", () => {
           expect(dispatch.send).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
         }
         if (accepted) {
-          expect(session.getSteeringMessages()).toEqual([
-            expect.stringContaining(fixture.params.message),
-          ]);
+          expect(
+            session.getSteeringMessages(),
+            JSON.stringify(dispatch.logGateway.warn.mock.calls),
+          ).toEqual([expect.stringContaining(fixture.params.message)]);
           expect(queueMessage).toHaveBeenCalledOnce();
           expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
           if (acrossProfiles) {
