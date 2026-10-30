@@ -140,6 +140,29 @@ describe("update campaign apply exception boundary", () => {
     await testState.cleanup();
   });
 
+  it("retries returned install errors and reuses successful discovery", async () => {
+    const { checkUpdateStatus } = await import("./update-check.js");
+    const successful = {
+      root: "/opt/openclaw",
+      installKind: "package",
+      packageManager: "npm",
+    } satisfies UpdateCheckResult;
+    vi.mocked(checkUpdateStatus)
+      .mockResolvedValueOnce({
+        ...successful,
+        error: { status: "failed", message: "installation unavailable", timeoutMs: 1000 },
+      })
+      .mockResolvedValue(successful);
+    await expect(lifecycle.initialize()).resolves.toMatchObject({
+      status: { error: { message: "installation unavailable" } },
+    });
+    const [first, second] = await Promise.all([lifecycle.initialize(), lifecycle.initialize()]);
+    expect(first.status.error).toBeUndefined();
+    expect(second).toBe(first);
+    expect(await lifecycle.initialize()).toBe(first);
+    expect(checkUpdateStatus).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { at: "sentinel-read", code: "SQLITE_READONLY", message: "sentinel transaction refused" },
     { at: "state-write", code: "ERR_SQLITE_ERROR", message: "attempt state write refused" },
