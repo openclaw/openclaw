@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -31,4 +32,26 @@ it("supplies the accepted artifact record without depending on the bundled modul
       }),
     }),
   );
+});
+
+it.runIf(process.platform === "linux").each([
+  ["/usr/lib/x86_64-linux-gnu/libc.so.6", "gnu"],
+  ["/lib/libc-2.31.so", "gnu"],
+  ["/lib/ld-musl-aarch64.so.1", "musl"],
+  ["unidentified runtime", undefined],
+])("selects the artifact for %s without a diagnostic report", async (maps, linuxLibc) => {
+  vi.resetModules();
+  const { verifyInstalledCuaDriverArtifacts: verify } = await import("./driver-artifacts.js");
+  const report = vi.spyOn(process.report, "getReport").mockImplementation(() => {
+    throw new Error("unexpected diagnostic report");
+  });
+  const read = vi.spyOn(fs, "readFileSync").mockReturnValueOnce(maps);
+  try {
+    verify();
+    expect(mocks.inspect).toHaveBeenLastCalledWith(expect.objectContaining({ linuxLibc }));
+    expect(report).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    report.mockRestore();
+  }
 });
