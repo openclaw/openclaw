@@ -117,7 +117,8 @@ Options:
                         Ignore an existing exact-range snapshot and rebuild it.
   --main-ref <ref>      Canonical mainline used to replace backport PRs.
   --release-branch <ref>
-                        Ref whose history must contain the generation target.
+                        Canonical branch whose history must contain the generation target.
+                        Unqualified names prefer origin/<ref>, then fall back to a local ref.
   --source-ref <ref>    Read initial notes from an immutable Git commit; read-only.
   --seed-ref <ref>      Use an existing release section as editorial input.
   --shipped-ref <tag>   Exclude PRs already recorded by this shipped tag; repeatable.
@@ -3252,10 +3253,19 @@ function main() {
     options.base = gitMergeBase(options.base, options.target);
   }
   const rootDir = process.cwd();
-  if (options.releaseBranch && !gitIsAncestor(options.target, options.releaseBranch)) {
-    fail(
-      `release notes target ${options.target} is not reachable from canonical release branch ${options.releaseBranch}; generate notes from that branch's frozen tip`,
-    );
+  if (options.releaseBranch) {
+    const ref = options.releaseBranch;
+    const remoteRef = `refs/remotes/origin/${ref}`;
+    const explicitRef = ref.startsWith("refs/") || ref.startsWith("origin/");
+    const branch = (!explicitRef && gitCommit(remoteRef)) || gitCommit(ref);
+    if (!branch) {
+      fail(`could not resolve canonical release branch ${ref}`);
+    }
+    if (!gitIsAncestor(options.target, branch)) {
+      fail(
+        `release notes target ${options.target} is not reachable from canonical release branch ${ref}; generate notes from that branch's frozen tip`,
+      );
+    }
   }
   if (options.historicalIssueSnapshotPath) {
     const input = realpathSync(options.historicalIssueSnapshotPath);

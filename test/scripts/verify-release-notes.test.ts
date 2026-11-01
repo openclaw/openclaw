@@ -419,6 +419,21 @@ syncBuiltinESMExports();
       "is not reachable from canonical release branch release/2026.7.1",
     );
     expect(readdirSync(join(cwd, ".git"))).not.toContain("openclaw-release-cache");
+
+    git(cwd, ["update-ref", "refs/remotes/origin/release/2026.7.1", "HEAD"]);
+    const pushed = runVerifier(cwd, {
+      base,
+      target: "HEAD",
+      extraArgs: ["--release-branch", "release/2026.7.1"],
+    });
+    expect(pushed.status, pushed.stderr).toBe(0);
+
+    const explicitLocal = runVerifier(cwd, {
+      base,
+      target: "HEAD",
+      extraArgs: ["--release-branch", "refs/heads/release/2026.7.1"],
+    });
+    expect(explicitLocal.stderr).toContain("is not reachable from canonical release branch");
   });
 
   it("initializes a missing target section before writing its contribution record", () => {
