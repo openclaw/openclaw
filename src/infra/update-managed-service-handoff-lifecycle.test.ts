@@ -25,10 +25,6 @@ import {
   readManagedHandoffArtifacts,
 } from "./update-managed-service-handoff-artifacts.test-support.js";
 import { registerManagedCampaignFailureTests } from "./update-managed-service-handoff-campaign.test-support.js";
-import {
-  cleanupStaleManagedServiceUpdateHandoffs,
-  MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX,
-} from "./update-managed-service-handoff-cleanup.js";
 import { isManagedServiceInspectionCommand } from "./update-managed-service-handoff-command.test-support.js";
 import { registerManagedHandoffOwnerTests } from "./update-managed-service-handoff-lifecycle.test-support.js";
 import { pathExists } from "./update-managed-service-native.test-support.js";
@@ -939,31 +935,5 @@ describe("managed service update handoff", () => {
         },
       },
     });
-  });
-
-  it("sweeps stale handoff temp directories while keeping fresh handoff logs", async () => {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-handoff-cleanup-test-"));
-    tempDirs.add(tmpDir);
-    const staleDir = path.join(tmpDir, `${MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX}stale`);
-    const freshDir = path.join(tmpDir, `${MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX}fresh`);
-    const unrelatedDir = path.join(tmpDir, "openclaw-other-temp");
-    await fs.mkdir(staleDir, { recursive: true });
-    await fs.mkdir(freshDir, { recursive: true });
-    await fs.mkdir(unrelatedDir, { recursive: true });
-    const now = Date.now();
-    const staleTime = new Date(now - 25 * 60 * 60_000);
-    await fs.utimes(staleDir, staleTime, staleTime);
-
-    await expect(
-      cleanupStaleManagedServiceUpdateHandoffs({
-        tmpDir,
-        nowMs: now,
-        ttlMs: 24 * 60 * 60_000,
-      }),
-    ).resolves.toBe(1);
-
-    await expect(pathExists(staleDir)).resolves.toBe(false);
-    await expect(pathExists(freshDir)).resolves.toBe(true);
-    await expect(pathExists(unrelatedDir)).resolves.toBe(true);
   });
 });

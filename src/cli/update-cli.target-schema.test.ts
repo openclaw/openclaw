@@ -5,7 +5,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveConfigPath } from "../config/paths.js";
-import { cleanupStaleManagedServiceUpdateHandoffs } from "../infra/update-managed-service-handoff-cleanup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
@@ -255,7 +254,7 @@ describe("update-cli", () => {
         serviceStart,
         serviceRestart,
         managedUpdateHandoff.start,
-        cleanupStaleManagedServiceUpdateHandoffs,
+
         launchdUpdateCleanupMocks.disableCurrentOpenClawUpdateLaunchdJob,
       );
       expect(packageInstallCommandCall()).toBeUndefined();
@@ -369,7 +368,7 @@ describe("update-cli", () => {
       await closeOpenClawStateDatabaseAsync();
       expect(await Promise.all(originalPaths.map((file) => fs.readFile(file)))).toEqual(originals);
       expect(packageInstallCommandCall()).toBeUndefined();
-      expectNoSideEffects(serviceStop, replaceConfigFile, cleanupStaleManagedServiceUpdateHandoffs);
+      expectNoSideEffects(serviceStop, replaceConfigFile);
     } finally {
       release.resolve();
       await update;
@@ -477,7 +476,6 @@ Failing check node-runtime (node-runtime-preflight); key engines.node: ${runtime
       ]),
     });
     expect(packageInstallCommandCall()?.[0]).toBeUndefined();
-    expect(cleanupStaleManagedServiceUpdateHandoffs).not.toHaveBeenCalled();
   });
 
   it("previews a same-version package override as an explicit artifact update", async () => {
@@ -519,7 +517,6 @@ Failing check node-runtime (node-runtime-preflight); key engines.node: ${runtime
       refusal.split(", then retry.")[0],
     );
 
-    expect(cleanupStaleManagedServiceUpdateHandoffs).not.toHaveBeenCalled();
     expect(packageInstallCommandCall()?.[0]).toBeUndefined();
     expect(listUpdateRuns({ limit: 1 })[0]).toMatchObject({
       status: "skipped",
@@ -547,7 +544,7 @@ Failing check node-runtime (node-runtime-preflight); key engines.node: ${runtime
     });
 
     expect(sentinel).toBeNull();
-    expect(cleanupStaleManagedServiceUpdateHandoffs).not.toHaveBeenCalled();
+
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
   });
 
@@ -577,7 +574,7 @@ Failing check node-runtime (node-runtime-preflight); key engines.node: ${runtime
           notes: expect.arrayContaining([detail]),
         });
         expectNoSideEffects(serviceStop, serviceStart, serviceRestart, replaceConfigFile);
-        expect(cleanupStaleManagedServiceUpdateHandoffs).not.toHaveBeenCalled();
+
         expect(packageInstallCommandCall()?.[0]).toBeUndefined();
         expect(sentinel).toBeNull();
       } else {

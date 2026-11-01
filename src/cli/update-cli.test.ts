@@ -4,7 +4,6 @@ import { CANCEL_SYMBOL } from "@clack/core";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { applyDevUpdateTargetEnv } from "../infra/update-dev-target.js";
-import { cleanupStaleManagedServiceUpdateHandoffs } from "../infra/update-managed-service-handoff-cleanup.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
@@ -342,7 +341,7 @@ describe("update-cli", () => {
       expect(listUpdateRuns()).toEqual(runsBefore);
       expectNoSideEffects(
         readConfigFileSnapshot,
-        cleanupStaleManagedServiceUpdateHandoffs,
+
         runDaemonInstall,
         runDaemonRestart,
       );
@@ -374,7 +373,7 @@ describe("update-cli", () => {
         defaultRuntime.exit,
         defaultRuntime.writeJson,
         readConfigFileSnapshot,
-        cleanupStaleManagedServiceUpdateHandoffs,
+
         runDaemonInstall,
         runDaemonRestart,
       );
@@ -572,7 +571,7 @@ describe("update-cli", () => {
       expect(defaultRuntime.exit).not.toHaveBeenCalled();
       expectNoSideEffects(
         runUpdateFailureTriage,
-        cleanupStaleManagedServiceUpdateHandoffs,
+
         updateGitCheckout,
         replaceConfigFile,
         mutateConfigFileWithRetry,
