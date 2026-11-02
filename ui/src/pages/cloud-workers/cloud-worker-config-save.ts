@@ -24,7 +24,7 @@ export class CloudWorkerConfigSave {
       note: string;
       canDispatch: () => boolean;
       failed: () => string;
-      success: () => string;
+      success?: () => string | void;
     },
   ): Promise<boolean> {
     this.update({ busy: true, error: null, notice: null });
@@ -49,7 +49,10 @@ export class CloudWorkerConfigSave {
         this.update({ error: runtimeConfig.state.lastError ?? options.failed() });
         return false;
       }
-      this.update({ notice: options.success() });
+      const notice = options.success?.();
+      if (notice) {
+        this.update({ notice });
+      }
       return true;
     } catch (error) {
       if (isCurrent()) {

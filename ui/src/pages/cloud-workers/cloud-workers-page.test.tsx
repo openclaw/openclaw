@@ -32,6 +32,8 @@ import {
   click,
   configSnapshot,
   machineProfile,
+  openProfile,
+  profileRow,
   waitText,
 } from "./cloud-workers.test-support.ts";
 
@@ -79,15 +81,6 @@ function mountProfiles(client: GatewayBrowserClient) {
       "Cloud workers page",
     ),
   };
-}
-
-function profileRow(page: Element, id: string) {
-  return expectDefined(
-    [...page.querySelectorAll(".settings-row")].find(
-      (row) => row.querySelector("code")?.textContent === id,
-    ),
-    id,
-  );
 }
 
 const operatingSystems = [
@@ -142,10 +135,8 @@ it("selects advertised classes for the draft OS and retains custom values across
   });
   const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request));
   try {
-    await waitForSolid(() =>
-      expect(profileRow(page, "worker").textContent).toContain("Advertised"),
-    );
-    click(profileRow(page, "worker"), "Edit");
+    await waitForSolid(() => expect(profileRow(page, "worker").textContent).toContain("Available"));
+    openProfile(page, "worker");
     await waitForSolid(() =>
       expect(page.querySelector("#cloud-worker-machine-class")?.tagName).toBe("BUTTON"),
     );
@@ -171,7 +162,7 @@ it("selects advertised classes for the draft OS and retains custom values across
       },
     });
     await waitText(() => page, "Profile saved");
-    click(profileRow(page, "worker"), "Edit");
+    openProfile(page, "worker");
     await waitForSolid(() =>
       expect(page.querySelector("#cloud-worker-machine-class")?.textContent).toContain(
         "Windows build",
@@ -238,10 +229,8 @@ it("keeps profile inputs through catalog registration, refresh failure and retry
         method === "environments.list" && isRecord(params) && params.projection === "profiles",
     ).length;
   try {
-    await waitForSolid(() =>
-      expect(profileRow(page, "worker").textContent).toContain("Advertised"),
-    );
-    click(profileRow(page, "worker"), "Edit");
+    await waitForSolid(() => expect(profileRow(page, "worker").textContent).toContain("Available"));
+    openProfile(page, "worker");
     const lifetime = await waitForSolid(() =>
       expectDefined(
         page.querySelector<HTMLInputElement>('input[aria-label="Max lifetime"]'),
@@ -280,7 +269,7 @@ it("keeps profile inputs through catalog registration, refresh failure and retry
     );
     machine.focus();
     change(machine, "vendor-refresh");
-    expect(profileRow(page, "worker").textContent).toContain("Advertised");
+    expect(profileRow(page, "worker").textContent).toContain("Available");
     expect(page.querySelector('input[aria-label="Max lifetime"]')).toBe(lifetime);
     expect(lifetime.value).toBe("9h");
     pending.reject(new Error("Synthetic catalog unavailable"));
@@ -294,7 +283,7 @@ it("keeps profile inputs through catalog registration, refresh failure and retry
     await waitForSolid(() =>
       expect(page.textContent).not.toContain("Synthetic catalog unavailable"),
     );
-    expect(profileRow(page, "worker").textContent).toContain("Advertised");
+    expect(profileRow(page, "worker").textContent).toContain("Available");
     expect(page.querySelector('input[aria-label="Max lifetime"]')).toBe(lifetime);
     expect(lifetime.value).toBe("9h");
     expect(page.querySelector('input[aria-label="Device class"]')).toBe(machine);
@@ -324,7 +313,9 @@ it("retires a pending profile catalog when permissions change on the same connec
   const transport = vi.spyOn(client, "request");
   const { gatewayHarness: source, runtimeConfig, view } = mountProfiles(client);
   try {
-    await waitForSolid(() => expect(view.getByText("worker", { selector: "code" })).toBeTruthy());
+    await waitForSolid(() =>
+      expect(view.getByText("worker", { selector: ".settings-row__title" })).toBeTruthy(),
+    );
     const { catalogSignal, catalogCompletion } = await waitForSolid(() => {
       const candidateIndex = transport.mock.calls.findLastIndex(
         ([method, params]) =>
@@ -344,7 +335,7 @@ it("retires a pending profile catalog when permissions change on the same connec
 
     source.publish(true, client, gatewayHelloForMethods([]));
     expect(catalogSignal.aborted).toBe(true);
-    await waitForSolid(() => expect(view.getByText("Unavailable")).toBeTruthy());
+    await waitForSolid(() => expect(view.queryByText("Loading")).toBeNull());
     pendingCatalog.resolve({
       environments: [],
       profiles: [{ id: "worker", providerId: "crabbox" }],
@@ -352,8 +343,9 @@ it("retires a pending profile catalog when permissions change on the same connec
     await catalogCompletion;
     flush();
 
-    expect(view.queryByText("Advertised")).toBeNull();
-    expect(view.getByText("Unavailable")).toBeTruthy();
+    // Without access nothing is known about availability, so nothing is claimed.
+    expect(view.queryByText("Available")).toBeNull();
+    expect(view.queryByText("Unavailable")).toBeNull();
   } finally {
     view.unmount();
     runtimeConfig.dispose();
@@ -428,17 +420,18 @@ it.each([
     try {
       await waitForSolid(() => {
         const profiles = [...page.querySelectorAll(".settings-section")].find((section) =>
-          section.querySelector("h2")?.textContent?.trim().startsWith("Cloud devices"),
+          section.querySelector("h2")?.textContent?.trim().startsWith("Profiles"),
         );
-        expect(profiles?.querySelectorAll(".settings-row code")).toHaveLength(2);
+        expect(profiles?.querySelectorAll(".settings-row__title")).toHaveLength(2);
       });
-      const row = profileRow(page, "pending");
+      await waitForSolid(() => {
+        openProfile(page, "pending");
+        expect(page.querySelector("textarea")).not.toBeNull();
+      });
       if (action === "delete") {
-        await waitForSolid(() => expect(actionButton(row, "Delete").disabled).toBe(false));
-        click(row, "Delete");
+        await waitForSolid(() => expect(actionButton(page, "Delete").disabled).toBe(false));
+        click(page, "Delete");
       } else {
-        click(row, "Edit");
-        await waitForSolid(() => expect(page.querySelector("textarea")).not.toBeNull());
         const operatingSystem = osSelect(page);
         if (
           systems.length < 2 &&
@@ -491,7 +484,7 @@ it.each([
       flush();
       await waitForSolid(() => {
         const retainedRow = profileRow(page, "retained");
-        expect(retainedRow?.textContent).toContain("Advertised");
+        expect(retainedRow?.textContent).toContain("Available");
       });
       if (action !== "delete") {
         await waitText(() => page, "Profile saved");
@@ -519,14 +512,12 @@ it.each([
       if (action !== "delete") {
         await waitForSolid(() => expect(page.querySelector("textarea")).toBeNull());
         const savedRow = profileRow(page, "pending");
-        if (target && target !== "linux") {
-          expect(savedRow.textContent).toContain(
-            `Operating system: ${systems.find((system) => system.id === target)?.label ?? target}`,
-          );
-        } else {
-          expect(savedRow.textContent).not.toContain("Operating system:");
-        }
-        click(savedRow, "Edit");
+        expect(savedRow.querySelector(".settings-row__desc")?.textContent).toBe(
+          target && target !== "linux"
+            ? `aws · standard · ${systems.find((system) => system.id === target)?.label ?? target}`
+            : "aws · standard",
+        );
+        openProfile(page, "pending");
         await waitForSolid(() => expect(page.querySelector("textarea")).not.toBeNull());
         const savedSelect = osSelect(page);
         if (systems.length >= 2) {
@@ -543,15 +534,14 @@ it.each([
       } else {
         gatewayHarness.publish(false);
         flush();
-        const deleteButton = await waitForSolid(() => {
+        await waitForSolid(() => {
           const retainedRow = profileRow(page, "retained");
-          expect(retainedRow?.textContent).toContain("Advertised");
+          expect(retainedRow?.textContent).toContain("Available");
           expect(retainedRow?.textContent).not.toContain("Unavailable");
-          const button = actionButton(retainedRow, "Delete");
-          expect(button.disabled).toBe(true);
-          return button;
         });
-        deleteButton.click();
+        // A dropped connection keeps the row, but it opens nothing until it's back.
+        openProfile(page, "retained");
+        expect(page.querySelector("textarea")).toBeNull();
         expect(patches).toHaveLength(1);
       }
     } finally {
@@ -583,7 +573,7 @@ it("keeps a rejected profile draft and retires pending save presentation on acce
   const { gatewayHarness, runtimeConfig, view, page } = mountProfiles(client);
   try {
     await waitForSolid(() => expect(profileRow(page, "worker")).toBeTruthy());
-    click(profileRow(page, "worker"), "Edit");
+    openProfile(page, "worker");
     const lifetime = await waitForSolid(() =>
       expectDefined(
         page.querySelector<HTMLInputElement>('input[aria-label="Max lifetime"]'),

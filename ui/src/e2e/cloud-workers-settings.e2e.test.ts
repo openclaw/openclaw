@@ -28,8 +28,12 @@ const editorPageOptions = {
 } as const;
 const exactButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
-const pendingRow = (page: Page) =>
-  page.locator(".settings-row").filter({ has: page.locator("code", { hasText: /^pending$/ }) });
+const profileRow = (page: Page, id: string) =>
+  page.locator(".settings-row--nav").filter({
+    has: page.locator(".settings-row__title", { hasText: new RegExp(`^${id}$`) }),
+  });
+const pendingRow = (page: Page) => profileRow(page, "pending");
+const profileDialog = (page: Page) => page.locator(".cloud-environments__editor");
 type FormStep = [Locator, string, "select"?] | [Locator, boolean];
 async function fillForm(page: Page, steps: FormStep[]) {
   const expected = new Map<Locator, Parameters<typeof waitForSettledFormControls>[1][number]>();
@@ -151,7 +155,6 @@ suite.define(() => {
       });
       await page.goto(new URL("settings/cloud-workers", suite.server.baseUrl).href);
       await gateway.waitForRequest("config.get");
-      await page.locator(".settings-disclosure > summary").click();
       await page
         .getByRole("button", { name: "Add profile", exact: true })
         .waitFor({ state: "hidden" });
@@ -159,7 +162,7 @@ suite.define(() => {
         .getByText("No cloud device profiles yet.", { exact: true })
         .count();
       await gateway.resolveDeferred("config.get", configResponse(config, "ready"));
-      await page.getByRole("button", { name: "Edit: build-fleet", exact: true }).waitFor();
+      await page.getByRole("button", { name: /^build-fleet\b/ }).waitFor();
       expect(falseEmpty).toBe(0);
     });
   });
@@ -169,7 +172,6 @@ suite.define(() => {
       const gateway = await workerGateway(page, "empty", {}, { heldMethods: ["config.get"] });
       await page.goto(new URL("settings/cloud-workers", suite.server.baseUrl).href);
       await gateway.waitForRequest("config.get");
-      await page.locator(".settings-disclosure > summary").click();
       await gateway.rejectDeferred("config.get", {
         message: "Cloud profile configuration could not be read",
       });
@@ -208,12 +210,24 @@ suite.define(() => {
       expect(await docsLink.getAttribute("href")).toBe(
         "https://docs.openclaw.ai/gateway/cloud-workers",
       );
-      await page.locator(".settings-disclosure > summary").click();
       await gateway.waitForRequest("environments.list");
       const socketCount = await gateway.getSocketCount();
       await page.getByText("No cloud device profiles yet.", { exact: true }).waitFor();
 
       await page.getByRole("button", { name: "Add profile" }).click();
+      const advanced = profileDialog(page).getByText("Advanced", { exact: true });
+      await advanced.click();
+      await page.getByLabel("Crabbox binary").waitFor();
+      await expect
+        .poll(() =>
+          profileDialog(page)
+            .locator(".settings-row")
+            .evaluateAll(
+              (rows) => rows.filter((row) => row.scrollHeight > row.clientHeight + 1).length,
+            ),
+        )
+        .toBe(0);
+      await advanced.click();
       expect(await page.getByRole("combobox", { name: "Device class", exact: true }).count()).toBe(
         0,
       );
@@ -259,11 +273,11 @@ suite.define(() => {
       });
       await publishProfiles(gateway, { "build-fleet": buildFleet }, "added");
 
-      await page.getByText("Advertised", { exact: true }).waitFor();
-      await page.getByText("Profile saved", { exact: true }).waitFor();
+      await page.getByText("Available", { exact: true }).waitFor();
+      await expect.poll(() => page.getByLabel("Profile ID").count()).toBe(0);
       expect(await gateway.getSocketCount()).toBe(socketCount);
 
-      await exactButton(page, "Edit: build-fleet").click();
+      await profileRow(page, "build-fleet").click();
       await expect.poll(() => machineClass.inputValue()).toBe("standard");
       const setup = page.getByLabel("Setup command", { exact: true });
       await fillForm(page, [
@@ -345,8 +359,8 @@ suite.define(() => {
       };
       await publishProfiles(gateway, { "build-fleet": editedFleet }, "edited");
 
-      await page.getByText("Class: batch/ARM64.v2", { exact: false }).waitFor();
-      await exactButton(page, "Edit: build-fleet").click();
+      await page.getByText("batch/ARM64.v2", { exact: false }).waitFor();
+      await profileRow(page, "build-fleet").click();
       await waitForSettledFormControls(page, [
         { locator: machineClass, value: "batch/ARM64.v2" },
         { locator: page.getByLabel("Crabbox backend"), value: "daytona" },
@@ -369,7 +383,7 @@ suite.define(() => {
       pending.settings.class = "custom";
       await publishProfiles(gateway, { "build-fleet": editedFleet, pending }, "pending");
       await page.getByText("Unavailable", { exact: true }).waitFor();
-      await exactButton(pendingRow(page), "Edit: pending").click();
+      await pendingRow(page).click();
       await expect.poll(() => machineClass.inputValue()).toBe("custom");
       await exactButton(page, "Cancel").click();
     });
@@ -380,11 +394,8 @@ suite.define(() => {
       const gateway = await workerGateway(page, "retry-initial");
 
       await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
-      await page.locator(".settings-disclosure > summary").click();
       await page.getByRole("button", { name: "Add profile" }).click();
-      const editor = page.locator(".settings-section", {
-        has: page.getByRole("heading", { name: "Add profile", exact: true }),
-      });
+      const editor = profileDialog(page);
       const profileId = page.getByLabel("Profile ID");
       const backend = page.getByLabel("Crabbox backend");
       await fillForm(page, [
@@ -447,8 +458,7 @@ suite.define(() => {
         profilesConfig({ pending: configuredCloudWorkerProfile() }),
       );
       await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
-      await page.locator(".settings-disclosure > summary").click();
-      await exactButton(page, "Edit: pending").click();
+      await pendingRow(page).click();
       await gateway.deferNext("config.patch");
       await exactButton(page, "Save").click();
       await gateway.waitForRequest("config.patch");
@@ -491,7 +501,7 @@ suite.define(() => {
           setupEnv: ["WORKER_ARTIFACT"],
         },
       },
-      description: "Class: Unknown",
+      description: "hetzner",
       replacePaths: ["cloudWorkers.profiles.pending.settings.setupEnv"],
     },
   ])(
@@ -528,12 +538,9 @@ suite.define(() => {
         });
 
         await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
-        await page.locator(".settings-disclosure > summary").click();
         const row = pendingRow(page);
-        await exactButton(row, "Edit: pending").click();
-        const editor = page.locator(".settings-section", {
-          has: page.getByRole("heading", { name: "Edit profile", exact: true }),
-        });
+        await row.click();
+        const editor = profileDialog(page);
         await expect.poll(() => page.getByLabel("Crabbox backend").inputValue()).toBe("aws");
 
         const replacedConfig = {
@@ -563,7 +570,8 @@ suite.define(() => {
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
         await editor.getByRole("button", { name: "Cancel" }).click();
 
-        await exactButton(row, "Edit: pending").click();
+        await row.click();
+        await exactButton(editor, "Edit").click();
         await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/advanced");
         await expect
           .poll(() => new URL(page.url()).searchParams.get("section"))
@@ -614,10 +622,10 @@ suite.define(() => {
           .toEqual(savedConfig);
         expect(await gateway.getRequests("config.set")).toHaveLength(0);
         await page.goBack();
-        await page.locator(".settings-disclosure > summary").click();
         await row.getByText(description, { exact: false }).waitFor();
 
-        await exactButton(row, "Delete: pending").click();
+        await row.click();
+        await exactButton(editor, "Delete").click();
         const confirmation = await waitForConfirmModal(page);
         await expect.poll(() => confirmation.textContent()).toContain("Deleting pending");
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
@@ -644,7 +652,7 @@ suite.define(() => {
           config: deletedConfig,
         });
         await expect.poll(() => row.count()).toBe(0);
-        await page.locator(".settings-row code", { hasText: /^retained$/ }).waitFor();
+        await profileRow(page, "retained").waitFor();
       });
     },
   );
@@ -656,9 +664,9 @@ suite.define(() => {
         const initialConfig = profilesConfig({ pending: configuredCloudWorkerProfile() });
         const gateway = await workerGateway(page, "delete-1", initialConfig);
         await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
-        await page.locator(".settings-disclosure > summary").click();
         const row = pendingRow(page);
-        await exactButton(row, "Delete: pending").click();
+        await row.click();
+        await exactButton(profileDialog(page), "Delete").click();
         const confirmation = await waitForConfirmModal(page);
         const socketCount = await gateway.getSocketCount();
         const configGetCount = (await gateway.getRequests("config.get")).length;
@@ -710,8 +718,10 @@ suite.define(() => {
             .poll(async () => (await gateway.getRequests("config.get")).length)
             .toBeGreaterThan(configGetCount);
         }
-        if (mode !== "offline") {
-          await expect.poll(() => exactButton(row, "Delete: pending").isEnabled()).toBe(true);
+        if (mode === "reconnect") {
+          await expect
+            .poll(() => exactButton(profileDialog(page), "Delete").isEnabled())
+            .toBe(true);
         }
         await exactButton(confirmation, "Delete").click();
         if (mode === "reconnect") {
@@ -742,7 +752,10 @@ suite.define(() => {
             .poll(() => page.getByRole("alert").textContent())
             .toBe("Couldn’t delete the profile. Reload the config and try again.");
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
-          await row.waitFor();
+          await page
+            .locator(".settings-row__title")
+            .getByText("pending", { exact: true })
+            .waitFor();
         }
       });
     },
@@ -753,9 +766,8 @@ suite.define(() => {
       await workerGateway(page, "read-only", {}, { operatorScopes: ["operator.read"] });
 
       await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
-      await page.locator(".settings-disclosure > summary").click();
       await page
-        .getByText("You need admin access to manage cloud device profiles.", {
+        .getByText("Cloud devices aren’t available with your current access.", {
           exact: true,
         })
         .waitFor();

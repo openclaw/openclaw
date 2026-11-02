@@ -69,9 +69,11 @@ it("retires machine-profile drafts and a pending catalog after admin access is r
         ? pending.promise
         : undefined,
   });
-  await waitForSolid(() => expect(workers.button(page, "Edit").disabled).toBe(false));
-  workers.button(page, "Edit").click();
-  flush();
+  await waitForSolid(() => expect(workers.profileRow(page, "linux")).toBeTruthy());
+  await waitForSolid(() => {
+    workers.openProfile(page, "linux");
+    expect(page.querySelector('[aria-label="Setup command"]')).not.toBeNull();
+  });
   for (const label of ["Setup command", "Setup environment names"]) {
     workers.change(
       expectDefined(
@@ -88,6 +90,6 @@ it("retires machine-profile drafts and a pending catalog after admin access is r
   pending.resolve({ environments: [], profiles: [{ id: "linux" }] });
   await Promise.all(request.mock.results.map((result) => result.value));
   flush();
-  expect(page.textContent).not.toContain("Advertised");
+  expect(page.textContent).not.toContain("Available");
   expect(page.textContent).not.toContain("Unsaved private setup");
 });

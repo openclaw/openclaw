@@ -84,60 +84,98 @@ async function recoverCapture(
   await expect.poll(() => surface.getByText("Paused: uncertain", { exact: true }).count()).toBe(0);
 }
 suite.define(() => {
-  it("does not switch repositories when the selected snapshot leaves the inventory", async () => {
-    const inventory = snapshot();
-    const app = "github.com/acme/app";
-    const docs = "github.com/acme/docs";
-    const first = inventory.images[0]!;
-    const second = {
-      ...first,
-      projectLabel: docs,
-      projectRoot: "/projects/docs",
-      profileKey: "docs-key",
-      checkpointId: "image-docs",
-    };
-    const config = savedConfig({});
-    await withSnapshots(
-      { "config.get": config, "crabbox.images.list": { ...inventory, images: [first, second] } },
-      async (page, gateway) => {
-        const row = (name: string) =>
-          page.getByRole("button").filter({ has: page.getByText(name, { exact: true }) });
-        const heading = (name: string) => sheet(page).getByRole("heading", { name, exact: true });
-        const appRow = row(app);
-        const url = page.url();
-        const refresh = async (hash: string, images: SnapshotImage[]) => {
-          await gateway.setMethodResponse("crabbox.images.list", { ...inventory, images });
-          await gateway.setMethodResponse("config.get", {
-            ...config,
-            hash,
-            appliedConfigHash: hash,
-          });
-          await gateway.emitGatewayEvent("config.changed", { hash });
-        };
-        await heading(app).waitFor();
-        await row(docs).click();
-        await heading(docs).waitFor();
-        await refresh("removed", [first]);
-        await row(docs).waitFor({ state: "detached" });
-        expect(await appRow.getAttribute("aria-pressed")).toBe("false");
-        expect(await sheet(page).count()).toBe(0);
-        await page.getByRole("status").filter({ hasText: docs }).waitFor();
-        await refresh("restored", [first, second]);
-        await heading(docs).waitFor();
-        await refresh("removed-again", [first]);
-        await row(docs).waitFor({ state: "detached" });
-        await appRow.click();
-        await heading(app).waitFor();
-        await refresh("both", [first, second]);
-        await row(docs).waitFor();
-        expect(await appRow.getAttribute("aria-pressed")).toBe("true");
-        expect(page.url()).toBe(url);
-        expect(await gateway.getRequests("environments.prepare")).toHaveLength(0);
-        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
-      },
-      [...coreMethods, ...methods],
-    );
-  });
+  it.each(["light", "dark"] as const)(
+    "does not switch repositories when the selected snapshot leaves the inventory (%s)",
+    async (colorScheme) => {
+      const inventory = snapshot();
+      const app = "github.com/acme/app";
+      const docs = "github.com/acme/docs";
+      const first = inventory.images[0]!;
+      const second = {
+        ...first,
+        projectLabel: docs,
+        projectRoot: "/projects/docs",
+        profileKey: "docs-key",
+        checkpointId: "image-docs",
+      };
+      const config = savedConfig({
+        cloudWorkers: {
+          profiles: {
+            "linux-build": {
+              provider: "crabbox",
+              install: "bundle",
+              settings: { provider: "aws", class: "standard" },
+            },
+          },
+        },
+      });
+      await withSnapshots(
+        { "config.get": config, "crabbox.images.list": { ...inventory, images: [first, second] } },
+        async (page, gateway) => {
+          await page.setViewportSize({ width: 1440, height: 1120 });
+          await page.emulateMedia({ colorScheme });
+          const capture = async (stage: string) => {
+            const dir = process.env.OPENCLAW_CLOUD_PROOF_DIR;
+            if (dir) {
+              await page.mouse.move(0, 0);
+              await page.screenshot({
+                animations: "disabled",
+                fullPage: true,
+                path: path.join(dir, `after-${colorScheme}-${stage}.png`),
+              });
+            }
+          };
+          const row = (name: string) =>
+            page
+              .locator(".cloud-environments__row")
+              .filter({ has: page.getByText(name, { exact: true }) });
+          const detail = (name: string) =>
+            sheet(page).and(page.getByRole("region", { name, exact: true }));
+          const appRow = row(app);
+          const url = page.url();
+          const refresh = async (hash: string, images: SnapshotImage[]) => {
+            await gateway.setMethodResponse("crabbox.images.list", { ...inventory, images });
+            await gateway.setMethodResponse("config.get", {
+              ...config,
+              hash,
+              appliedConfigHash: hash,
+            });
+            await gateway.emitGatewayEvent("config.changed", { hash });
+          };
+          await detail(app).waitFor();
+          await row(docs).click();
+          await detail(docs).waitFor();
+          await capture("selected");
+          await refresh("removed", [first]);
+          await row(docs).waitFor({ state: "detached" });
+          expect(await appRow.locator("..").getAttribute("open")).toBeNull();
+          expect(await sheet(page).count()).toBe(0);
+          await page.getByRole("status").filter({ hasText: docs }).waitFor();
+          expect(await button(page, "Rebuild").count()).toBe(0);
+          expect(await page.getByLabel("Default profile", { exact: true }).count()).toBe(0);
+          await capture("missing");
+          await refresh("restored", [first, second]);
+          await detail(docs).waitFor();
+          await capture("restored");
+          await refresh("removed-again", [first]);
+          await row(docs).waitFor({ state: "detached" });
+          await appRow.click();
+          await detail(app).waitFor();
+          await refresh("both", [first, second]);
+          await row(docs).waitFor();
+          expect(await appRow.locator("..").getAttribute("open")).not.toBeNull();
+          expect(page.url()).toBe(url);
+          expect(await gateway.getRequests("environments.prepare")).toHaveLength(0);
+          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+          if (colorScheme === "light" && process.env.OPENCLAW_CLOUD_PROOF_DIR) {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await capture("narrow");
+          }
+        },
+        [...coreMethods, ...methods],
+      );
+    },
+  );
 
   it("restores pool controls when config capability returns during a held save", async () => {
     const config = { cloudWorkers: { preparedPool: { maxTotal: 4 } } };
@@ -148,13 +186,12 @@ suite.define(() => {
       },
       async (page, gateway) => {
         await page.setViewportSize({ width: 1440, height: 1000 });
-        await page.locator(".settings-disclosure > summary").click();
-        const pool = page.getByLabel("Pool limit", { exact: true });
-        const save = button(page, "Save pool");
+        const pool = page.getByLabel("Pool cap", { exact: true });
+        const save = pool;
         await expect.poll(() => save.isEnabled()).toBe(true);
-        await pool.fill("6");
         await gateway.deferNext("config.patch");
-        await save.click();
+        await pool.fill("6");
+        await pool.blur();
         await gateway.waitForRequest("config.patch");
         const advertised = await evaluateControlUiContext(
           page,
@@ -186,7 +223,7 @@ suite.define(() => {
             1,
             advertised.filter((method) => method !== "config.patch"),
           );
-          await expect.poll(() => save.isDisabled()).toBe(true);
+          await expect.poll(() => pool.count()).toBe(0);
           await change(2, advertised);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             const frame = await takeControlUiScreenshotFrame(
@@ -245,7 +282,7 @@ suite.define(() => {
       const fits = await group.evaluate((row) => {
         const bounds = row.getBoundingClientRect();
         const range = document.createRange();
-        range.selectNodeContents(row.querySelector("strong")!);
+        range.selectNodeContents(row.querySelector(".settings-row__title")!);
         return (
           range.getBoundingClientRect().right <= bounds.right &&
           row.querySelector("button")!.getBoundingClientRect().right <= bounds.right
@@ -280,7 +317,6 @@ suite.define(() => {
             exact: false,
           })
           .waitFor();
-        await page.locator(".settings-disclosure > summary").click();
         const emptyMachines = page.getByText("No cloud device profiles yet.", {
           exact: true,
         });
@@ -298,7 +334,7 @@ suite.define(() => {
           .locator(".cloud-environments__row")
           .getByText("github.com/acme/app", { exact: true })
           .waitFor();
-        await button(page, "Edit: cloud").waitFor();
+        await page.locator(".settings-row--nav", { hasText: "cloud" }).waitFor();
         expect(await gateway.getRequests("connect")).toHaveLength(1);
         expect((await gateway.getRequests("crabbox.images.list")).length).toBeGreaterThan(0);
       },
@@ -392,9 +428,10 @@ suite.define(() => {
         const repositoryRecovered = snapshot();
         repositoryRecovered.images.push(machineCapture);
         await recoverCapture(page, gateway, repositorySheet, "capture-app", repositoryRecovered);
-        const advanced = page.locator(".settings-disclosure");
-        await advanced.locator("summary").click();
-        await recoverCapture(page, gateway, advanced, "capture-machine", snapshot(), 1);
+        const machineImages = page.locator(".settings-section", {
+          has: page.getByRole("heading", { name: "Machine images", exact: true }),
+        });
+        await recoverCapture(page, gateway, machineImages, "capture-machine", snapshot(), 1);
         expect(await page.locator(".cloud-environments__row").count()).toBe(1);
       },
     );
@@ -427,8 +464,8 @@ suite.define(() => {
           await page.getByRole("menuitem", { name: label, exact: true }).click();
         };
 
-        await sheet(page).getByText("01234567", { exact: true }).waitFor();
-        await secondSnapshot.getByText("abcdef01", { exact: true }).waitFor();
+        await sheet(page).getByText("01234567").first().waitFor();
+        await secondSnapshot.getByText("abcdef01").waitFor();
         expect(await page.locator(".cloud-environments__row").count()).toBe(1);
         const changedImage = (changes: Partial<SnapshotImage>) => ({
           ...result,
@@ -475,7 +512,7 @@ suite.define(() => {
           checkpointId: "image-arm-previous",
         });
         await expect.poll(() => secondSnapshot.count()).toBe(0);
-        await sheet(page).getByText("01234567", { exact: true }).waitFor();
+        await sheet(page).getByText("01234567").first().waitFor();
         expect(await page.locator(".cloud-environments__row").count()).toBe(1);
       },
     );
