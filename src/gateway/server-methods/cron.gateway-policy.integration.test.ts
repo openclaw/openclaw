@@ -590,8 +590,8 @@ describe("Gateway automation execution agent", () => {
     await withTwoAgentCron(async ({ invoke, readJobs }) => {
       await withModelTurn("control-ui-admin", async (identity) => {
         expectDenied(
-          await invoke("cron.add", workerSessionJob(), identity, undefined, ["operator.admin"]),
-          "job agentId outside caller scope",
+          await invoke("cron.add", workerSessionJob(), identity, ["operator.admin"]),
+          "can assign an automation to another agent",
         );
         const own = await invoke(
           "cron.add",
@@ -600,7 +600,6 @@ describe("Gateway automation execution agent", () => {
             sessionTarget: "session:agent:main:dashboard:2b6f1c9a",
           }),
           identity,
-          undefined,
           ["operator.admin"],
         );
         expect(own[2]?.message ?? own[0]).toBe(true);

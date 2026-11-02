@@ -127,6 +127,12 @@ async function addJobThroughGateway(job: CronJobCreate) {
 it("runs an operator-created job under the agent its session target names", async () => {
   // Admission captures inference for the execution agent, so that agent needs a routable
   // credential in the state directory the fixture cron store lives in.
+  // Create-time inference capture now needs the execution agent to resolve a model, so give the
+  // fixture a default the routed synthetic credential can satisfy.
+  cfg.agents = {
+    ...cfg.agents,
+    defaults: { ...cfg.agents?.defaults, model: "openai/gpt-4.1" },
+  };
   const stateDir = path.dirname(
     expectDefined((cfg.cron as { store?: string } | undefined)?.store, "fixture cron store"),
   );
