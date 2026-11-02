@@ -22,7 +22,7 @@ function expectBridgeRequest(
 }
 
 describe("realtime voice bridge session runtime", () => {
-  it("keeps transport callbacks in their registering plugin instance", async () => {
+  it("keeps bridge data cloneable and callbacks in their registering plugin instance", async () => {
     const transport = new PluginInstance("voice-transport");
     const provider = new PluginInstance("voice-provider");
     const runtime = createPluginRuntimeStore<{ answer: string }>({
@@ -41,13 +41,18 @@ describe("realtime voice bridge session runtime", () => {
       runtime.setRuntime({ answer: "Transport answer" });
       return createRealtimeVoiceBridgeSession({
         provider: voiceProvider,
-        providerConfig: {},
+        cfg: { plugins: { allow: [] } },
+        providerConfig: { media: { format: "pcm16" } },
+        audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
         audioSink: { sendAudio: vi.fn() },
         onTranscript: () => transcripts.push(runtime.getRuntime().answer),
         runAgentConsult: async () => ({ text: runtime.getRuntime().answer }),
       });
     });
     try {
+      expect(structuredClone(request.cfg)).toEqual({ plugins: { allow: [] } });
+      expect(structuredClone(request.providerConfig)).toEqual({ media: { format: "pcm16" } });
+      expect(structuredClone(request.audioFormat)).toEqual(REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ);
       provider.run(() => request.onTranscript?.("user", "Check the agenda", true));
       expect(transcripts).toEqual(["Transport answer"]);
       await expect(
