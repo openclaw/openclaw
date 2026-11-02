@@ -8,6 +8,28 @@ import { normalizeLegacyRuntimeModelRefs } from "./legacy-config-core-normalizer
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 
 describe("canonical model-reference migration", () => {
+  it.each(["defaults", "entries"] as const)(
+    "keeps the CLI ref beside a different runtime pin in %s",
+    (scope) => {
+      const agent = {
+        model: "claude-cli/claude-opus-5",
+        models: { "anthropic/claude-opus-5": { agentRuntime: { id: "openclaw" } } },
+      };
+      const raw: OpenClawConfigWithLegacyRoster = {
+        agents: scope === "defaults" ? { defaults: agent } : { entries: { main: agent } },
+      };
+      const result = normalizeCompatibilityConfigValues(raw);
+      expect(
+        scope === "defaults"
+          ? result.config.agents?.defaults?.model
+          : result.config.agents?.entries?.main?.model,
+      ).toBe(agent.model);
+      expect(result.warnings).toEqual(
+        expect.arrayContaining([expect.stringContaining("Kept legacy claude-cli/* model refs")]),
+      );
+    },
+  );
+
   it.each(["defaults", "list"] as const)(
     "preserves execution-only runtime selections in agents.%s",
     (scope) => {

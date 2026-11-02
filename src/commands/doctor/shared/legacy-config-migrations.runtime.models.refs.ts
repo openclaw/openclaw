@@ -110,6 +110,7 @@ export function scanKnownModelRefs(value: unknown, key?: string, path = ""): boo
 type ModelRefNormalizer = (
   value: string,
   providerModelPair?: Record<string, unknown>,
+  source?: "map-key",
 ) => string | null;
 
 function rewriteModelRefString(
@@ -222,7 +223,7 @@ function rewriteModelRefMapKeys(
   const next: Record<string, unknown> = {};
   const consumedCanonicalKeys = new Set<string>();
   for (const [key, child] of Object.entries(record)) {
-    const upgradedKey = normalize(key);
+    const upgradedKey = normalize(key, undefined, "map-key");
     const nextKey = upgradedKey ?? key;
     if (!upgradedKey && consumedCanonicalKeys.has(key)) {
       continue;
