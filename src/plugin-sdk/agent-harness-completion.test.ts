@@ -7,6 +7,7 @@ import {
 } from "../agents/agent-harness-completion-scope.js";
 import { buildAnnounceIdempotencyKey } from "../agents/announce-idempotency.js";
 import type * as AnnounceRuntime from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
+import { SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION } from "../agents/subagents/completion/subagent-completion-instructions.js";
 
 const mocks = vi.hoisted(() => ({
   deliver: vi.fn(),
@@ -493,6 +494,18 @@ beforeEach(() => {
     return { delivered: true, path: "direct" };
   });
 });
+
+it.each([undefined, " Keep the review private. "])(
+  "preserves outcome guidance alongside reply instruction %j",
+  async (replyInstruction) => {
+    await deliver({ replyInstruction });
+    const [event] = mocks.deliver.mock.calls[0]![0].internalEvents;
+    expect(event.replyInstruction).toContain(SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION);
+    expect(event.replyInstruction).toContain(
+      replyInstruction?.trim() ?? "send the visible response with the message tool",
+    );
+  },
+);
 
 it("enters retained custody without exposing its internal execution callback", async () => {
   const custody = custodyFixture();
