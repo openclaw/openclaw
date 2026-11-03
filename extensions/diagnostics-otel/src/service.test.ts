@@ -1140,6 +1140,20 @@ describe("diagnostics-otel service", () => {
     expect(logShutdown).toHaveBeenCalledOnce();
   });
 
+  test("warns through the plugin logger and keeps the SDK enabled for an invalid value", async () => {
+    process.env.OTEL_SDK_DISABLED = "invalid";
+
+    const { service, ctx } = await startServiceFixture(["traces", "metrics", "logs"]);
+
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      "diagnostics-otel: invalid OTEL_SDK_DISABLED value; expected true or false, using false",
+    );
+    expect(traceProviderCtor).toHaveBeenCalledOnce();
+    expect(meterProviderCtor).toHaveBeenCalledOnce();
+    expect(registerOwnedSdkRuntimeMock).toHaveBeenCalledOnce();
+
+    await service.stop?.(ctx);
+  });
   test("preserves preloaded trace and metric ownership while disabling plugin logs", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     process.env.OPENCLAW_OTEL_PRELOADED = "1";
@@ -1262,6 +1276,11 @@ describe("diagnostics-otel service", () => {
     expect(JSON.stringify(emitCall)).not.toContain("sk-test-secret");
   });
 
+  test("ignores blank OTLP protocol env overrides", async () => {
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = "   ";
+    const { ctx } = await startServiceFixture(["traces", "metrics"], omitConfiguredProtocol);
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  });
   const payloadAttributes = {
     "openclaw.payload.action": "rejected",
     "openclaw.payload.surface": "gateway.frame",
@@ -1632,7 +1651,6 @@ describe("diagnostics-otel service", () => {
     expect(JSON.stringify({ events, health: getReportedExporterHealth(ctx) })).not.toContain(
       "private",
     );
-
     unsubscribe();
   });
 
@@ -1641,9 +1659,8 @@ describe("diagnostics-otel service", () => {
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     const diagnosticsLogs = createDiagnosticsLogExporter({
       captureContent: false,
-      emitExporterEvent: createExporterHealthEventEmitter((event) => {
-        events.push(event);
-      }),
+      emitExporterEvent: createExporterHealthEventEmitter((event) => events.push(event)),
+      isShuttingDown: () => false,
       logger,
       logsToOtlp: true,
       logsToStdout: false,
