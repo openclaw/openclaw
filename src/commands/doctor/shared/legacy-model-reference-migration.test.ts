@@ -8,6 +8,16 @@ import { normalizeLegacyRuntimeModelRefs } from "./legacy-config-core-normalizer
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 
 describe("canonical model-reference migration", () => {
+  it("keeps unpinned API and CLI refs as distinct fallbacks during Doctor normalization", () => {
+    const model = {
+      primary: "anthropic/claude-opus-4-7",
+      fallbacks: ["claude-cli/claude-opus-4-7"],
+    };
+    const raw: OpenClawConfig = { agents: { defaults: { model } } };
+    const result = normalizeCompatibilityConfigValues(raw);
+    expect(result.config.agents?.defaults?.model).toEqual(model);
+  });
+
   it.each(["defaults", "entries"] as const)(
     "keeps the CLI ref beside a different runtime pin in %s",
     (scope) => {
