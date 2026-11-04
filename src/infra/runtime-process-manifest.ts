@@ -502,6 +502,10 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
+  "session-transcript.worker": {
+    source: "src/worker/worker-deploy-session-transcript.ts",
+    split: true,
+  },
   "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
@@ -550,6 +554,7 @@ export const runtimeProcessSealedManifest = {
       ["githubExec", "github-exec-launcher"],
       ["imageProcessor", "image-processor.worker"],
       ["serviceChildRelay", "service-child-relay"],
+      ["sessionTranscript", "session-transcript.worker"],
       ["sqliteSourceRevision", "sqlite-source-revision.worker"],
       ["sqliteStore", "sqlite-store.worker"],
       ["sharedStateStore", "sqlite-store.worker"],
