@@ -111,8 +111,10 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       throw new Error("Codex attempt cleanup authority has ended");
     }
   });
-  const clearThreadBinding = (thread: CodexAppServerThreadLifecycleBinding) =>
-    clearCodexBindingForClient(bindingStore, bindingIdentity, thread, cleanupAuthority);
+  // Temporary threads own their subscription, not the durable conversation binding.
+  const clearThreadBinding = async (thread: CodexAppServerThreadLifecycleBinding) =>
+    thread.lifecycle.preserveExistingBinding === true ||
+    (await clearCodexBindingForClient(bindingStore, bindingIdentity, thread, cleanupAuthority));
   const releaseNativeProcessAuthority = () => {
     if (!nativeProcessAuthorityReleased) {
       nativeProcessAuthorityReleased = true;
