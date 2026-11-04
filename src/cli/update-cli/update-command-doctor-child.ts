@@ -22,7 +22,9 @@ import {
   type SpawnResult,
 } from "../../process/exec.js";
 import { parseOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { suspendUpdateProgressForDoctor } from "./progress.js";
 import { withUpdateCommandExecutorChild } from "./update-command-executor.js";
 import type { UpdateDoctorInput } from "./update-command-migrated-types.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
@@ -128,7 +130,13 @@ export async function runUpdateDoctorProcess(
     context.processNamespace,
     context.privateInputContract,
   );
+  let resumeProgress: (() => void) | undefined;
   try {
+    // Pause and join the parent reader before the Doctor child takes native custody.
+    resumeProgress = await suspendUpdateProgressForDoctor(context.runId);
+    if (resumeProgress) {
+      await closeOpenClawStateDatabaseByPathAsync(statePath);
+    }
     let outcome: { result: SpawnResult } | { error: unknown };
     try {
       outcome = {
@@ -175,7 +183,11 @@ export async function runUpdateDoctorProcess(
       // Doctor can migrate in another process, outside this parent's admission publication cells.
       revokeSqliteDatabaseAdmissionsForPath(statePath);
     } finally {
-      custody.close();
+      try {
+        custody.close();
+      } finally {
+        resumeProgress?.();
+      }
     }
   }
 }
