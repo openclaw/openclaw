@@ -31,6 +31,7 @@ import path from "node:path";
 import process from "node:process";
 import { describe, expect, it, vi } from "vitest";
 import { createNewerSqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
+import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getGatewayRunRuntimeHooks } from "./gateway-cli/runtime-hooks.js";
 import { makeProxyHandle } from "./run-main.proxy-exit.test-support.js";
@@ -226,6 +227,49 @@ describe("runCli exit behavior", () => {
         }),
     );
   });
+
+  it.each([true, false])(
+    "admits a newer rehearsal snapshot only inside its private root (%s)",
+    async (inside) => {
+      const root = tempDirs.make("openclaw-update-rehearsal-");
+      const outside = tempDirs.make("openclaw-update-live-config-");
+      const snapshotPath = path.join(inside ? root : outside, "openclaw.json");
+      readConfigFileSnapshotMock.mockResolvedValue(
+        validConfig(
+          { gateway: { mode: "local" }, meta: { lastTouchedVersion: "9999.1.1" } },
+          { hash: "candidate", path: snapshotPath, raw: "{}" },
+        ),
+      );
+      await withEnvAsync(
+        {
+          ...buildUpdateRehearsalPathEnv(root),
+          OPENCLAW_UPDATE_IN_PROGRESS: "1",
+          OPENCLAW_SERVICE_REPAIR_POLICY: "external",
+          OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_SERVICE_REPAIR: "0",
+          OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION: "0",
+          OPENCLAW_COMPATIBILITY_HOST_VERSION: undefined,
+          OPENCLAW_SERVICE_MARKER: undefined,
+          OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: undefined,
+        },
+        () =>
+          withCliExitSpies(async (errorSpy) => {
+            if (inside) {
+              await runCli(cliArgs("gateway"));
+              await runGatewayBeforeHook();
+              expect(ensureCliExecutionBootstrapMock).toHaveBeenCalled();
+            } else {
+              await expect(runCli(cliArgs("gateway"))).rejects.toMatchObject({
+                name: "ExitError",
+                code: 1,
+              });
+              expect(errorSpy).toHaveBeenCalledWith(
+                expect.stringContaining("run gateway state preparation"),
+              );
+            }
+          }),
+      );
+    },
+  );
 
   it("blocks and revokes the destructive override when selected config declares service mode", async () => {
     readConfigFileSnapshotMock.mockResolvedValue(
