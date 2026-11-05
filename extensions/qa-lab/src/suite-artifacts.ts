@@ -37,8 +37,18 @@ export async function publishQaSuiteArtifactFiles(params: {
   }
 }
 
+export const QA_MOCK_PROVIDER_REQUESTS_ARTIFACT = path.join(
+  "artifacts",
+  "mock-openai-requests.json",
+);
+
 export async function invalidateQaSuiteArtifactGeneration(outputDir: string) {
-  for (const fileName of ["qa-suite-summary.json", QA_EVIDENCE_FILENAME, "qa-suite-report.md"]) {
+  for (const fileName of [
+    "qa-suite-summary.json",
+    QA_EVIDENCE_FILENAME,
+    "qa-suite-report.md",
+    QA_MOCK_PROVIDER_REQUESTS_ARTIFACT,
+  ]) {
     await fs.rm(path.join(outputDir, fileName), { force: true });
   }
 }

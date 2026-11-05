@@ -9,6 +9,7 @@ import {
 } from "./evidence-summary.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
 import type { QaLabServerHandle } from "./lab-server.types.js";
+import { startQaProviderServer } from "./providers/server-runtime.js";
 import type { writeQaSuiteArtifacts } from "./suite-artifacts.js";
 import { runQaFlowSuiteStandard } from "./suite-run-standard.js";
 import { makeQaSuiteTestScenario } from "./suite-test-helpers.js";
@@ -82,7 +83,8 @@ vi.mock("./providers/server-runtime.js", () => ({
 vi.mock("./runtime-parity.js", () => ({
   captureRuntimeParityCell: mocks.captureRuntimeParityCell,
 }));
-vi.mock("./suite-artifacts.js", () => ({
+vi.mock("./suite-artifacts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./suite-artifacts.js")>()),
   writeQaSuiteArtifacts: mocks.writeQaSuiteArtifacts,
 }));
 vi.mock("./suite-runtime-gateway.js", () => ({
@@ -599,6 +601,55 @@ describe("QA runtime parity scenario retry isolation", () => {
         String(message).startsWith("run complete"),
       ),
     ).toHaveLength(0);
+  });
+
+  it("captures only diagnostic Matrix mock request facts before provider shutdown", async () => {
+    const { runQaFlowSuiteCleanupPlan } =
+      await vi.importActual<typeof import("./suite.js")>("./suite.js");
+    mocks.runQaFlowSuiteCleanupPlan.mockImplementationOnce(runQaFlowSuiteCleanupPlan);
+    mocks.stopQaGatewayChild.mockResolvedValueOnce({
+      process: "unconfirmed",
+      errors: [new Error("Matrix Gateway shutdown failed")],
+    });
+    const diagnostic = path.join(testOutputDir, "artifacts", "mock-openai-requests.json");
+    const stop = vi.fn(async () => {
+      expect(JSON.parse(await fs.readFile(diagnostic, "utf8"))).toEqual({
+        status: "diagnostic-only",
+        requests: [{ cursor: 1, outcome: "success", rawByteLength: 400 }],
+      });
+    });
+    vi.mocked(startQaProviderServer).mockResolvedValueOnce({
+      baseUrl: "http://127.0.0.1:1234",
+      stop,
+    });
+    const fetchRequests = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        Response.json([
+          { cursor: 1, outcome: "success", rawByteLength: 400, instructions: "private" },
+        ]),
+      );
+    vi.stubGlobal("fetch", fetchRequests);
+    try {
+      await expect(
+        runQaFlowSuiteStandard(
+          { lab: makeRetryTestLab(), channelId: "matrix", channelDriver: "live" },
+          { ...makeRetryTestContext(), providerMode: "mock-openai" },
+          vi.fn<QaSuiteScenarioRunner>().mockResolvedValue(makeRetryTestResult("pass")),
+        ),
+      ).rejects.toThrow("Matrix Gateway shutdown failed");
+      expect(stop).toHaveBeenCalledOnce();
+      expect(fetchRequests).toHaveBeenCalledWith(
+        "http://127.0.0.1:1234/debug/requests",
+        expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) }),
+      );
+      expect(JSON.parse(await fs.readFile(diagnostic, "utf8"))).toMatchObject({
+        status: "diagnostic-only",
+      });
+      expect(mocks.writeQaSuiteArtifacts).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("skips connected-transport readiness for intentionally unhealthy startup", async () => {
