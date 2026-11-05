@@ -8,6 +8,17 @@ import { normalizeLegacyRuntimeModelRefs } from "./legacy-config-core-normalizer
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 
 describe("canonical model-reference migration", () => {
+  it("keeps the authored API default and legacy CLI heartbeat route separate", () => {
+    const defaults = {
+      model: "anthropic/claude-opus-5",
+      heartbeat: { model: "claude-cli/claude-opus-5" },
+    };
+    const raw: OpenClawConfig = { agents: { defaults } };
+    const result = normalizeCompatibilityConfigValues(raw);
+    expect(result.config.agents?.defaults?.model).toBe(defaults.model);
+    expect(result.config.agents?.defaults?.heartbeat?.model).toBe(defaults.heartbeat.model);
+  });
+
   it("keeps unpinned API and CLI refs as distinct fallbacks during Doctor normalization", () => {
     const model = {
       primary: "anthropic/claude-opus-4-7",
