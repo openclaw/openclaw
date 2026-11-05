@@ -1179,6 +1179,25 @@ describe("FRV continuation preflight", () => {
     },
   );
 
+  it("refuses an uncertain parent retry after admitted producer evidence changes", async () => {
+    const fixture = artifactFixture();
+    fixture.producer.run_attempt = 2;
+    fixture.client.rerunParent.mockImplementation(async () => {
+      fixture.producer.run_attempt = 3;
+      throw Object.assign(new Error("gh api failed"), {
+        stderr: "gh: request failed (HTTP 502)",
+      });
+    });
+    await withFastPolling(
+      () =>
+        expect(
+          continueFailed(fixture.plan, "77", { ...fixture.client, verify: async () => "{}" }),
+        ).rejects.toThrow("Artifact producer changed during recovery: 81"),
+      "5",
+    );
+    expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
+  });
+
   it.each(["before-verify", "after-verify", "after-seal"])(
     "does not accept changed npm producer evidence %s",
     async (boundary) => {

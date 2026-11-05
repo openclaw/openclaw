@@ -2551,6 +2551,9 @@ export async function continueFailed(plan, rootRunId, reader, options = {}) {
       operationDeadline,
       (run) => report(run, true),
       async () => {
+        await recheckArtifactProducers(artifactProducers, status, client, false, {
+          operationDeadline,
+        });
         const retryParent = exactTerminalRunState(
           await client.getRun(rootRunId, { operationDeadline }),
           rootRunId,
