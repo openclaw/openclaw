@@ -1,3 +1,4 @@
+import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
 import type { AgentIdentity } from "./identity-avatar-view.ts";
 import { acquireNativeOverlayCutouts } from "./native-overlay-occlusion.ts";
 import { listen } from "./reactive/listener.ts";
@@ -26,6 +27,7 @@ export type ToastOptions = {
   severity: ToastSeverity | undefined;
   /** Agent identity shown for session notifications, using the shared avatar loader. */
   avatar?: AgentIdentity;
+  mention?: MentionInboxItem;
   actionLabel?: string;
   actionHref?: string;
   /** Terracotta fill, reserved for the required next step (Review…, Try again). */

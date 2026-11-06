@@ -321,7 +321,10 @@ it("records a message addressed to people without an agent turn", async ({ signa
       expect.objectContaining({
         sessionKey: target,
         senderProfileId: alice.id,
-        excerpt: "Please make poster previews. cc @Bob",
+        excerpt: seedMessage,
+        excerptMentions: [
+          { start: seedMessage.indexOf("@Bob"), end: seedMessage.length, own: true },
+        ],
       }),
       expect.objectContaining({
         sessionKey: target,

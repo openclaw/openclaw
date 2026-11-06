@@ -122,9 +122,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     private readonly onChange: () => void,
   ) {
     // Load with the Inbox, but keep its profile state across presenter unmounts.
-    this.mentions = createMentionsCapability(sources.gateway, {
-      connectionBootstrap: sources.connectionBootstrap,
-    });
+    this.mentions = createMentionsCapability(sources.gateway, sources);
     this.loadedClient = null;
     // Reconcile owner scope and publish aggregate attention synchronously for downstream consumers.
     this.#stopSubscriptions = [

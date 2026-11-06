@@ -486,6 +486,63 @@ it.each(["dismissal", "new input"] as const)(
   },
 );
 
+it("centers each recipient's preview on their own selection across restart", () =>
+  withInbox(async (f) => {
+    // Two people share a label; Bob's selection sits past the old 2,048-character window.
+    const lead = "Ping **@Sam** and @Mina about **the plan**. ";
+    const filler = "x".repeat(3_000);
+    const tail = " ask @Sam to sign off on 🦞 deploy";
+    const excerpt = `${lead}${filler}${tail}`;
+    const carolStart = lead.indexOf("@Sam");
+    const bobStart = lead.length + filler.length + tail.indexOf("@Sam");
+    await f.post("shared-label-source", {
+      recipientProfileIds: [f.bob.id, f.carol.id],
+      excerpt,
+      mentionSpans: [
+        { profileId: f.carol.id, start: carolStart, end: carolStart + 4 },
+        { profileId: f.bob.id, start: bobStart, end: bobStart + 4 },
+        { profileId: f.bob.id, start: lead.indexOf("@Mina"), end: lead.indexOf("@Mina") + 5 },
+      ],
+    });
+    const highlighted = (item: {
+      excerpt?: string;
+      excerptMentions?: { start: number; end: number; own: boolean }[];
+    }) => {
+      const range = item.excerptMentions?.find((r) => r.own);
+      return item.excerpt && range
+        ? [
+            item.excerpt.slice(0, range.start),
+            item.excerpt.slice(range.start, range.end),
+            item.excerpt.slice(range.end),
+          ]
+        : [];
+    };
+    const [bob] = await f.items(f.bobClient);
+    const [carol] = await f.items(f.carolClient);
+    const [bobBefore, bobLabel, bobAfter] = highlighted(bob!)!;
+    expect([bobLabel, bobAfter]).toEqual(["@Sam", " to sign off on 🦞 deploy"]);
+    expect(bobBefore).toMatch(/^…x+ ask $/u);
+    expect(bob!.excerpt!.length).toBeLessThanOrEqual(280);
+    expect(highlighted(carol!)).toEqual([
+      "Ping ",
+      "@Sam",
+      expect.stringMatching(/^ and @Mina about the plan\. x+…$/u),
+    ]);
+    expect(
+      carol!.excerptMentions?.map((r) => [carol!.excerpt!.slice(r.start, r.end), r.own]),
+    ).toEqual([
+      ["@Sam", true],
+      ["@Mina", false],
+    ]);
+    const result = await f.call("mentions.list", {}, f.carolClient);
+    expect(result.ok && validateMentionsListResult(result.payload)).toBe(true);
+
+    await f.inbox.dispose();
+    const restarted = f.openInbox("restarted-gateway");
+    expect(await f.items(f.bobClient, restarted)).toEqual([bob]);
+    expect(await f.items(f.carolClient, restarted)).toEqual([carol]);
+  }));
+
 it("targets only the named person, synchronizes dismissal, and does not replay consumed input", () =>
   withInbox(async (f) => {
     for (const client of f.clients) {

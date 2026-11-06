@@ -20,6 +20,18 @@ const messageSchema = z.object({
     messageId: reference,
     createdAt: timestamp,
     excerpt: z.string().max(280).optional(),
+    /** Recipient-specific previews keyed by item id; the shared excerpt is their fallback. */
+    previews: z
+      .record(
+        reference,
+        z.object({
+          excerpt: z.string().max(280),
+          excerptMentions: z
+            .array(z.object({ start: timestamp, end: timestamp, own: z.boolean() }))
+            .max(MAX_HUMAN_MENTIONS),
+        }),
+      )
+      .optional(),
   }),
 });
 export const mentionStoreSourceSchema = z.object({

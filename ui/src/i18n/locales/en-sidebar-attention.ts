@@ -41,6 +41,8 @@ const enSidebarAttention = {
     },
     mentions: {
       from: "{sender} mentioned you",
+      notificationLabel: "{sender} mentioned you in {session}",
+      inSession: "in {session}",
       open: "Open",
       dismiss: "Dismiss",
       dismissing: "Dismissing…",

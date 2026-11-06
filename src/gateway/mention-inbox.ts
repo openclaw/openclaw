@@ -248,11 +248,11 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
     ) {
       return previous.value;
     }
-    const { content } = item.message;
+    const { previews, ...content } = item.message.content;
     const value: MentionInboxItem = {
       ...content,
       id: item.id,
-      excerpt: content.excerpt,
+      ...previews?.[item.id],
       expiresAt: item.source.expiresAt,
       senderProfileId: current.sender?.profileId ?? content.senderProfileId,
       senderLabel: humanMentionDisplayLabel(current.sender?.label, content.senderProfileId),
