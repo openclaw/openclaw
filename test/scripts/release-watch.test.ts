@@ -118,4 +118,59 @@ describe("release:watch", () => {
     });
     expect(runner.mock.calls.every(([bin, args]) => bin === "gh" && args.length === 2)).toBe(true);
   });
+
+  it.each(["docker-only", "skipped-marker", "missing-child", "regular-child"])(
+    "observes a completed %s publication against the exact parent attempt",
+    async (mode) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        const plugin = run(
+          901,
+          "plugin-npm-release.yml",
+          `Plugin NPM Release [default] ${"c".repeat(40)}`,
+        );
+        const marker =
+          mode === "docker-only" || mode === "skipped-marker"
+            ? [job(10, "record_docker_only_scope", mode === "docker-only" ? "success" : "skipped")]
+            : [];
+        const parentJobs = `repos/${repo}/actions/runs/900/attempts/2/jobs?per_page=100&page=1`;
+        const runner = vi.fn(async (_bin: string, args: string[]) => {
+          const endpoint = args[1] ?? "";
+          let payload: unknown;
+          if (endpoint.includes("/workflows/")) {
+            payload = {
+              workflow_runs:
+                mode === "regular-child" && endpoint.includes("/plugin-npm-release.yml/")
+                  ? [plugin]
+                  : [],
+            };
+          } else if (endpoint.endsWith("/pending_deployments")) {
+            payload = [];
+          } else if (endpoint.includes("/jobs?")) {
+            const list = endpoint === parentJobs ? marker : [];
+            payload = { total_count: list.length, jobs: list };
+          } else {
+            payload = endpoint.endsWith("/901") ? plugin : { ...parent, conclusion: "success" };
+          }
+          return { stdout: JSON.stringify(payload), stderr: "", exitCode: 0 };
+        });
+        const observation = runReleaseWatch(
+          { run: "900", repo, once: true, json: true, pollSeconds: 1, timeoutSeconds: 60 },
+          runner,
+        );
+        if (mode === "skipped-marker" || mode === "missing-child") {
+          await expect(observation).rejects.toThrow("no observable plugin npm child");
+        } else {
+          await expect(observation).resolves.toBe(0);
+          expect(runner).toHaveBeenCalledWith("gh", ["api", parentJobs], expect.anything());
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+            state: "success",
+            children: mode === "regular-child" ? [{ id: "901" }] : [],
+          });
+        }
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
 });
