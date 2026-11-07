@@ -737,10 +737,12 @@ export function* assembleOpenClawCodingTools(
       : []),
   ];
   const runGrant = options?.exactToolGrant;
+  const sessionEventToolsAllow = Object.assign(
+    options?.sessionEventToolsAllowRef ?? [],
+    runGrant ? sourceNames().filter(createExactToolMatcher(runGrant)) : sourceNames(),
+  );
   const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
-    toolsAllow: runGrant
-      ? exactToolGrant(sourceNames().filter(createExactToolMatcher(runGrant)))
-      : sourceNames(),
+    toolsAllow: runGrant ? exactToolGrant(sessionEventToolsAllow) : sessionEventToolsAllow,
   };
   return finalizedTools.map(
     createCodingToolsGatewayCaller({

@@ -64,6 +64,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
+    sessionEventToolsAllow,
     toolsEnabled,
     toolsRaw,
   } = params.preparedToolBase;
@@ -296,6 +297,13 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         executable,
         (tool) => getPluginToolMeta(tool),
       );
+      const bundledNames = new Set(normalizedBundledTools.map((tool) => tool.name));
+      const codingSurface = sessionEventToolsAllow.filter((name) => !bundledNames.has(name));
+      sessionEventToolsAllow.splice(0, sessionEventToolsAllow.length, ...codingSurface);
+      const bundledSurface = schemaProjection.tools
+        .map((tool) => tool.name)
+        .filter((name) => bundledNames.has(name) && !codingSurface.includes(name));
+      sessionEventToolsAllow.push(...bundledSurface);
       if (childToolPolicyCapture?.refresh || inheritedToolAllowlist?.length) {
         const finalTools = [
           ...executable,
