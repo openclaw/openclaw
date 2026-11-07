@@ -65,6 +65,7 @@ describe("Windows Gateway task supervisor", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     process.argv = [...argv];
     process.execArgv = [...execArgv];
     process.exitCode = exitCode;
@@ -147,8 +148,7 @@ describe("Windows Gateway task supervisor", () => {
   });
 
   it.each([
-    { exitCode: 23, exitSignal: null, reason: "exit", expectedCode: 23 },
-    { exitCode: null, exitSignal: "SIGTERM", reason: "signal", expectedCode: 1 },
+    { exitCode: 78, exitSignal: null, reason: "exit", expectedCode: 78 },
     { exitCode: 0, exitSignal: null, reason: "exit", expectedCode: 0 },
   ])("records child result $exitCode/$exitSignal and preserves its task result", async (result) => {
     const stderr = "Gateway failed to bind its configured port\n";
@@ -193,7 +193,7 @@ describe("Windows Gateway task supervisor", () => {
       input.onStderr?.(lastReason);
       return {
         cancel: vi.fn(),
-        wait: async () => ({ exitCode: 1, exitSignal: null, reason: "exit" }),
+        wait: async () => ({ exitCode: 78, exitSignal: null, reason: "exit" }),
         waitForExtinction: async () => {},
       };
     });
@@ -262,18 +262,27 @@ describe("Windows Gateway task supervisor", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it("does not mistake a conventional temporary-failure exit for a restart request", async () => {
-    spawn.mockResolvedValue({
-      cancel: vi.fn(),
-      wait: async () => ({ exitCode: 75, exitSignal: null, reason: "exit" }),
-      waitForExtinction: vi.fn(async () => {}),
-    });
-
+  it.each([
+    { exitCode: 75, exitSignal: null, expected: 75 },
+    { exitCode: null, exitSignal: "SIGTERM", expected: 1 },
+  ])("backs off and bounds restart of an unexpected child result: %j", async (result) => {
     const { runWindowsGatewayTaskSupervisor } = await import("./task-supervisor.js");
-    await runWindowsGatewayTaskSupervisor();
-
+    vi.useFakeTimers();
+    const waitForExtinction = vi.fn(async () => {});
+    spawn.mockResolvedValue({ cancel: vi.fn(), wait: async () => result, waitForExtinction });
+    const running = runWindowsGatewayTaskSupervisor();
+    await vi.advanceTimersByTimeAsync(999);
     expect(spawn).toHaveBeenCalledOnce();
-    expect(process.exitCode).toBe(75);
+    expect(waitForExtinction).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(spawn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await running;
+    expect(spawn).toHaveBeenCalledTimes(4);
+    expect(waitForExtinction).toHaveBeenCalledTimes(4);
+    expect(process.exitCode).toBe(result.expected);
   });
 
   it("does not replace a restarting child when shutdown arrives during extinction", async () => {
