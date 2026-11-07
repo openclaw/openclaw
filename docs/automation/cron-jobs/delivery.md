@@ -46,6 +46,8 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 When `gateway.publicOrigin` is configured and the Control UI is enabled, chat notifications include an `Inspect` link: command and script completions open the automation run, isolated agent announcements open the run's session. Telegram and Discord show a compact **Inspect run** link; other channels show `Inspect: <URL>`.
 
+Set `cron.announce.inspectLinks` to `errors` to include links only in failure alerts, or `never` to omit them from all chat notifications. The default is `always`.
+
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
 With `announce`, the chat that receives the result owns it. After the channel confirms delivery, OpenClaw writes the content actually sent as one assistant message in that chat's transcript, so the next reply can use it as context. Retries do not duplicate it. A destination chat created this way inherits the source session's required sandbox policy. A new visible result refreshes the destination's idle freshness; daily reset still uses the session start time.
@@ -195,7 +197,7 @@ A model run that finishes with a reply saying the task is blocked is a successfu
 - When delivery was requested, chat alerts say whether a message from the run reached its primary channel. A progress update counts as a message.
 - A permission refusal names the refusal, its reason, and the next step.
 - The "times in a row" count covers consecutive failures with the same cause; `failureAlert.after` still counts every consecutive failure.
-- Chat alerts show the run start time in the agent's user timezone and, with `gateway.publicOrigin` and the Control UI enabled, an `Inspect` link. Webhook text stays stable; read `runAtMs` for the instant.
+- Chat alerts show the run start time in the agent's user timezone and, with `gateway.publicOrigin` and the Control UI enabled, an `Inspect` link unless `cron.announce.inspectLinks` is `never`. Webhook text stays stable; read `runAtMs` for the instant.
 - Chat alerts show normalized causes. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks keep the structured raw error.
 - Billing failures ask the provider account owner to check billing. Service errors and runs without a usable reply point to automation history.
 - If tools could not be refreshed after a plugin reload, the alert says the script did not run.
