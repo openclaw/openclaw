@@ -44,7 +44,7 @@ Main-chat reminders can still reply to the last chat saved for that session even
 
 ### Chat results
 
-When `gateway.publicOrigin` is configured and the Control UI is enabled, chat notifications include an **Inspect** link to the run or its session.
+When `gateway.publicOrigin` is configured and the Control UI is enabled, chat notifications include an **Inspect** link to the run or its session. Set `cron.announce.inspectLinks` to `errors` to include links only in failure alerts, or `never` to omit them from all chat notifications. The default is `always`.
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
@@ -173,7 +173,7 @@ Jobs with a failure destination or primary announce target alert on the first fa
 - The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). Success clears the failure silently.
 - A reply reporting a blocked task counts as success and follows normal delivery without a failure alert. Provider failures and timeouts trigger alerts.
 - When delivery is requested, chat alerts say whether any message reached the primary channel. Progress updates count.
-- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the raw error and start time (`runAtMs`).
+- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the raw error and start time (`runAtMs`). With `gateway.publicOrigin` and the Control UI enabled, chat alerts include an `Inspect` link unless `cron.announce.inspectLinks` is `never`.
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
 - A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
