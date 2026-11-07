@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import { shouldIncludeCronInspectLink } from "../inspect-links.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import { createCronExecutionId } from "../run-id.js";
 import { normalizeCronRunErrorText } from "../service/execution-errors.js";
@@ -362,8 +363,8 @@ export async function dispatchCronDelivery(
         tts: { auto: params.ttsAuto },
         // Run history outlives the run's session alias, so a scheduler-claimed run links to its
         // recorded run; unclaimed synthetic jobs (hooks, plugin triggers) keep the session link.
-        inspectionUrl:
-          params.job.state?.runningAtMs === undefined
+        inspectionUrl: shouldIncludeCronInspectLink(params.cfgWithAgentDefaults, "completion")
+          ? params.job.state?.runningAtMs === undefined
             ? resolveControlUiSessionUrl(params.cfgWithAgentDefaults, {
                 sessionKey: params.runSessionKey,
                 fallbackAgentId: params.agentId,
@@ -372,7 +373,8 @@ export async function dispatchCronDelivery(
             : resolveControlUiAutomationRunUrl(params.cfgWithAgentDefaults, {
                 jobId: params.job.id,
                 runId: createCronExecutionId(params.job.id, params.job.state.runningAtMs),
-              }),
+              })
+          : undefined,
         abortSignal: params.abortSignal ?? new AbortController().signal,
         bestEffort: params.deliveryBestEffort,
         completion: {
