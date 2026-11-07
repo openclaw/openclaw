@@ -60,6 +60,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
+    sessionEventToolsAllow,
     toolsEnabled,
     toolsRaw,
   } = params.preparedToolBase;
@@ -281,6 +282,18 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         executable,
         (tool) => getPluginToolMeta(tool),
       );
+      // Exec completion turns continue under the producer's event-source cap,
+      // which the coding tools filled at construction. Append the bundled tools
+      // that survived final policy by exact name: a marker or glob would admit
+      // tools a sender-scoped or intersected cap kept from this run (#183589).
+      // A refresh replaces earlier bundled names, so a quarantined tool drops out.
+      const bundledNames = new Set(normalizedBundledTools.map((tool) => tool.name));
+      const codingSurface = sessionEventToolsAllow.filter((name) => !bundledNames.has(name));
+      sessionEventToolsAllow.splice(0, sessionEventToolsAllow.length, ...codingSurface);
+      const bundledSurface = schemaProjection.tools
+        .map((tool) => tool.name)
+        .filter((name) => bundledNames.has(name) && !codingSurface.includes(name));
+      sessionEventToolsAllow.push(...bundledSurface);
       if (inheritedToolAllowlist?.length) {
         // Runtime availability limits this turn; independently approved workspace
         // capabilities remain delegable under the same final runtime cap.
