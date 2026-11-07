@@ -147,6 +147,29 @@ describe("durable inbound reply delivery", () => {
     });
   });
 
+  it.each([
+    {
+      name: "post-hook text",
+      delivered: { text: "Model final", hookContent: "Hook-rewritten final", mediaUrls: [] },
+      expected: { content: "Hook-rewritten final" },
+    },
+    {
+      name: "media of an uncaptioned final",
+      delivered: { text: "", mediaUrls: ["/tmp/chart.png"] },
+      expected: { mediaUrls: ["/tmp/chart.png"] },
+    },
+  ])("reports the confirmed $name on a visible final", async ({ delivered, expected }) => {
+    mocks.send.mockImplementationOnce(async (params) => {
+      params.onDeliveredPayload(delivered);
+      return { status: "sent", receipt };
+    });
+    const result = await deliver();
+    expect(result).toMatchObject({
+      status: "handled_visible",
+      delivery: { ...expected, visibleReplySent: true },
+    });
+  });
+
   it("carries accepted text and routing into the partial-delivery error", async () => {
     const error = new Error("later chunk failed");
     mocks.send.mockResolvedValueOnce({

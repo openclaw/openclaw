@@ -285,6 +285,15 @@ export async function sendPayload(
     }
     if (durable.status === "handled_visible") {
       turn.deliveryState.markDelivered();
+      const transcriptMirror = hasReplyPayloadFinalDeliveryCapture(payload)
+        ? undefined
+        : createTelegramTranscriptMirror(turn, sourceTurn);
+      const { content, mediaUrls } = durable.delivery;
+      if (transcriptMirror && (content || mediaUrls?.length)) {
+        await transcriptMirror({ text: content, mediaUrls }).catch((err: unknown) => {
+          logVerbose(`telegram durable final transcriptMirror failed: ${formatErrorMessage(err)}`);
+        });
+      }
       return { ...durable.delivery, visibleReplySent: true };
     }
     if (durable.status === "handled_no_send") {
