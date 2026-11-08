@@ -5,7 +5,6 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
-import { createPermitPool } from "../shared/permit-pool.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -32,6 +31,7 @@ import type {
   UsageOverviewSqlViewer,
 } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
+import { acquireUsageCostRefreshPermit } from "./session-cost-usage-refresh-admission.js";
 import {
   prepareUsageCostWorker,
   resolveUsageCostWorkerDayBucket,
@@ -98,9 +98,6 @@ function memoryFailureKey(
 ): string {
   return JSON.stringify([databasePath, normalizeAgentId(agentId), storePath, file]);
 }
-
-// Bound independent per-agent queues before they reach the shared worker lanes.
-const usageCostRefreshPermits = createPermitPool(2);
 
 function isUsageCostRefreshQueued(databasePath: string): boolean {
   return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
@@ -792,32 +789,11 @@ async function runQueuedUsageCostRefresh(
       if (monotonicNow() < retryAt || usageCostRefreshDelay(state, monotonicNow()) > 0) {
         continue;
       }
-      let releasePermit: (() => void) | null = null;
-      if (state.readingSessionFiles.size === 0) {
-        const permitWait = new AbortController();
-        const abortForScope = () => permitWait.abort(signal?.reason);
-        const resumeForRead = () => {
-          if (state.readingSessionFiles.size > 0) {
-            permitWait.abort();
-          }
-        };
-        signal?.addEventListener("abort", abortForScope, { once: true });
-        state.resume = resumeForRead;
-        try {
-          releasePermit = await usageCostRefreshPermits.acquire({ signal: permitWait.signal });
-        } finally {
-          signal?.removeEventListener("abort", abortForScope);
-          if (state.resume === resumeForRead) {
-            state.resume = undefined;
-          }
-        }
-      }
-      if (signal?.aborted) {
-        releasePermit?.();
+      const admission = await acquireUsageCostRefreshPermit(state, signal);
+      if (admission.kind === "aborted") {
         return;
       }
-      // A report waiting on this refresh may pass the fleet-wide queue once.
-      if (!releasePermit && state.readingSessionFiles.size === 0) {
+      if (admission.kind === "retry") {
         continue;
       }
       let partialBatch = false;
@@ -1002,7 +978,7 @@ async function runQueuedUsageCostRefresh(
           state.pendingSessionFiles.set(file, null);
         }
       } finally {
-        releasePermit?.();
+        admission.releasePermit?.();
       }
     } while (hasWork());
   } finally {
