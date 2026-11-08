@@ -27,6 +27,7 @@ const { values } = parseArgs({
     output: { type: "string" },
     "owner-file": { type: "string" },
     "navigation-file": { type: "string" },
+    "navigation-owner-file": { type: "string" },
     reader: { type: "string", default: "model" },
     mode: { type: "string", default: "timing" },
     iterations: { type: "string", default: "2000" },
@@ -85,6 +86,17 @@ const sourceUrl = values["owner-file"]
   ? pathToFileURL(path.resolve(values["owner-file"]))
   : ownerUrl;
 const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
+const navigationOwnerUrl = new URL(
+  "../../src/config/sessions/session-model-context-pages.ts",
+  import.meta.url,
+);
+const navigationSourceUrl = values["navigation-owner-file"]
+  ? pathToFileURL(path.resolve(values["navigation-owner-file"]))
+  : navigationOwnerUrl;
+const wasNavigationOwnerReplaced = registerPerfOwnerReplacement(
+  navigationOwnerUrl.href,
+  values["navigation-owner-file"],
+);
 const navigationUrl = new URL("./session-accessor.sqlite-model-context-navigation.ts", ownerUrl);
 const navigationFile = values["navigation-file"];
 const wasNavigationReplaced = registerPerfOwnerReplacement(navigationUrl.href, navigationFile);
@@ -94,6 +106,10 @@ const {
   readSessionTranscriptContextSeed,
 } = await import("../../src/config/sessions/session-accessor.sqlite-model-context.js");
 assert(!values["owner-file"] || wasOwnerReplaced(), "Baseline owner substitution was not loaded");
+assert(
+  !values["navigation-owner-file"] || wasNavigationOwnerReplaced(),
+  "Baseline navigation owner substitution was not loaded",
+);
 assert(
   !navigationFile || wasNavigationReplaced(),
   "Baseline navigation substitution was not loaded",
@@ -314,6 +330,7 @@ try {
         sqliteReadSamples: probe ? sqliteReadSamples : undefined,
         limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,
         ownerSha256: hash("sha256", readFileSync(sourceUrl)),
+        navigationOwnerSha256: hash("sha256", readFileSync(navigationSourceUrl)),
         navigationSha256: hash("sha256", readFileSync(navigationFile ?? navigationUrl)),
         eventCount,
         statementCount,
