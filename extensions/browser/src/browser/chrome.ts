@@ -998,6 +998,18 @@ export async function launchOpenClawChrome(
       HOME: os.homedir(),
     };
     if (process.platform === "linux") {
+      // Gateway jemalloc background threads prevent Chromium's zygote from forking.
+      delete env.MALLOC_CONF;
+      if (env.LD_PRELOAD !== undefined) {
+        const preloads = env.LD_PRELOAD.split(/[\s:]+/u).filter(
+          (library) => library && !/(?:^|\/)libjemalloc\.so(?:\.\d+)*$/u.test(library),
+        );
+        if (preloads.length > 0) {
+          env.LD_PRELOAD = preloads.join(":");
+        } else {
+          delete env.LD_PRELOAD;
+        }
+      }
       const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
       env.XDG_CONFIG_HOME ??= chromiumStateDir;
       env.XDG_CACHE_HOME ??= chromiumStateDir;

@@ -732,6 +732,9 @@ describe("chrome.ts internal", () => {
       vi.stubEnv("NO_PROXY", "localhost");
       vi.stubEnv("XDG_CONFIG_HOME", undefined);
       vi.stubEnv("XDG_CACHE_HOME", undefined);
+      const preload = "/opt/libjemalloc.so.2 /opt/libexisting.so:libjemalloc.so";
+      vi.stubEnv("MALLOC_CONF", "background_thread:true");
+      vi.stubEnv("LD_PRELOAD", preload);
 
       // Set up a real HTTP server impersonating Chrome's /json/version.
       await withMockChromeCdpServer({
@@ -747,9 +750,13 @@ describe("chrome.ts internal", () => {
           expect(spawnOptions.env?.HTTPS_PROXY).toBeUndefined();
           expect(spawnOptions.env?.NO_PROXY).toBeUndefined();
           if (process.platform === "linux") {
+            expect(spawnOptions.env?.MALLOC_CONF).toBeUndefined();
+            expect(spawnOptions.env?.LD_PRELOAD).toBe("/opt/libexisting.so");
             expect(spawnOptions.env?.XDG_CONFIG_HOME).toEqual(expect.any(String));
             expect(spawnOptions.env?.XDG_CACHE_HOME).toEqual(expect.any(String));
           }
+          expect(process.env.MALLOC_CONF).toBe("background_thread:true");
+          expect(process.env.LD_PRELOAD).toBe(preload);
           // Cleanup.
           running.proc.kill?.("SIGTERM");
         },
