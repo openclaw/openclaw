@@ -512,23 +512,52 @@ describe("native hook relay CLI", () => {
     }
   });
 
-  it("rejects oversized hook input without touching the gateway", async () => {
+  it("returns no advisory output for oversized input without touching the gateway", async () => {
     const callGateway = vi.fn();
     const stderr = createWritableTextBuffer();
+    const stdout = createWritableTextBuffer();
 
     const exitCode = await runNativeHookRelayCliForTest(
       { ...relayOptions, event: "post_tool_use" },
       {
         stdin: createReadableTextStream("x".repeat(1024 * 1024 + 1)),
         stderr,
+        stdout,
         callGateway: callGateway as never,
       },
     );
 
-    expect(exitCode).toBe(1);
+    expect(exitCode).toBe(0);
+    expect(stdout.text()).toBe("");
     expect(stderr.text()).toContain("native hook input exceeds");
     expect(callGateway).not.toHaveBeenCalled();
   });
+
+  it.each(["pre_tool_use", "permission_request"] as const)(
+    "returns a native decision if the input stream cannot be read for %s",
+    async (event) => {
+      const stdout = createWritableTextBuffer();
+      const stderr = createWritableTextBuffer();
+      const callGateway = vi.fn();
+      const stdin = new Readable({
+        read() {
+          this.destroy(new Error("input stream closed"));
+        },
+      });
+      const code = await runNativeHookRelayCliForTest(
+        { ...relayOptions, event },
+        { stdin, stdout, stderr, callGateway },
+      );
+      expect(code).toBe(0);
+      const expected =
+        event === "pre_tool_use"
+          ? { hookEventName: "PreToolUse", permissionDecision: "deny" }
+          : { hookEventName: "PermissionRequest", decision: { behavior: "deny" } };
+      expect(JSON.parse(stdout.text())).toMatchObject({ hookSpecificOutput: expected });
+      expect(stderr.text()).toContain("failed to read native hook input");
+      expect(callGateway).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails closed for PermissionRequest when the gateway relay is unavailable", async () => {
     const callGateway = vi.fn(async () => {
