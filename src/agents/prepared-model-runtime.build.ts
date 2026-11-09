@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runAbortableTimeout } from "../node-host/with-timeout.js";
@@ -59,6 +60,7 @@ import {
   registerPreparedPluginLifetime,
   retainPreparedPluginRegistry,
 } from "./prepared-model-runtime.plugin-lifetime.js";
+import { withPreparedModelRuntimeReadBatch } from "./prepared-model-runtime.read-batch.js";
 import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
 import type {
@@ -197,23 +199,32 @@ async function buildSnapshotBatch(
     assertPreparedModelRuntimeInputCurrent(input, candidateByInput.get(input)!.isBuildCurrent);
   const preparedGenerations = new Set<PreparedModelRuntimePluginGeneration>();
   try {
-    const generations = groupRecords(candidates, (candidate) => candidate.pluginGeneration);
-    const fresh = generations.get(undefined) ?? [];
-    // Reusable generations precede fresh ones; preserve first-seen order within each group.
-    generations.delete(undefined);
-    generations.set(undefined, fresh);
-    const groups = [...generations].flatMap(([pluginGeneration, generationCandidates]) =>
-      [
-        ...groupRecords(generationCandidates, (candidate) => {
-          const workspace = preparedModelRuntimeWorkspaceFactsKey(candidate.input);
-          if (candidate.inspectRegistry) {
-            return `inspection\0${workspace}`;
-          }
-          const kind = candidate.prepareInboundPluginRegistry ? "configured" : "dynamic";
-          return pluginGeneration ? workspace : `${kind}\0${workspace}`;
-        }).values(),
-      ].map((groupCandidates) => ({ groupCandidates, pluginGeneration })),
-    );
+    const groups = withPreparedModelRuntimeReadBatch(() => {
+      const generations = groupRecords(candidates, (candidate) => candidate.pluginGeneration);
+      const fresh = generations.get(undefined) ?? [];
+      // Reusable generations precede fresh ones; preserve first-seen order within each group.
+      generations.delete(undefined);
+      generations.set(undefined, fresh);
+      return [...generations].flatMap(([pluginGeneration, generationCandidates]) =>
+        [
+          ...groupRecords(generationCandidates, (candidate) => {
+            const workspace = preparedModelRuntimeWorkspaceFactsKey(candidate.input);
+            if (candidate.inspectRegistry) {
+              return `inspection\0${workspace}`;
+            }
+            const kind = candidate.prepareInboundPluginRegistry ? "configured" : "dynamic";
+            return pluginGeneration ? workspace : `${kind}\0${workspace}`;
+          }).values(),
+        ].map((groupCandidates) => ({ groupCandidates, pluginGeneration })),
+      );
+    });
+    const configFingerprints = new WeakMap<OpenClawConfig, string>();
+    for (const candidate of candidates) {
+      const config = candidate.input.config;
+      if (!configFingerprints.has(config)) {
+        configFingerprints.set(config, hashRuntimeConfigValue(config));
+      }
+    }
     const preparedInputs = new Map<
       PreparedModelRuntimeInput,
       {
@@ -355,6 +366,7 @@ async function buildSnapshotBatch(
         const batch = await prepareConfiguredRuntimeFactsBatch({
           agentFacts: prepared.agentFacts,
           pluginGeneration: prepared.pluginGeneration,
+          configFingerprints,
           assertCurrent: assertBuildCurrent,
           registries: configuredModelRegistries,
           ownedCatalogProviders: new Map(

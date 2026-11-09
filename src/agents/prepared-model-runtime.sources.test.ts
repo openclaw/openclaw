@@ -10,6 +10,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../config/io.js";
+import * as runtimeSnapshot from "../config/runtime-snapshot.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/plugin-cache.js";
@@ -174,6 +175,38 @@ function persistedFixture() {
 }
 
 describe("prepared catalog source composition", () => {
+  it("hashes one config once per configured facts batch and refreshes for the next batch", async () => {
+    const { facts, generation } = fixture();
+    const agentFacts = Array.from({ length: 16 }, (_, index) => ({
+      ...facts,
+      input: { ...facts.input, agentId: `fleet-${index}` },
+    }));
+    const hashRuntimeConfig = vi.spyOn(runtimeSnapshot, "hashRuntimeConfigValue");
+
+    try {
+      const configFingerprints = new WeakMap<OpenClawConfig, string>();
+      await prepareConfiguredRuntimeFactsBatch({
+        agentFacts: agentFacts.slice(0, 8),
+        pluginGeneration: generation,
+        configFingerprints,
+      });
+      await prepareConfiguredRuntimeFactsBatch({
+        agentFacts: agentFacts.slice(8),
+        pluginGeneration: generation,
+        configFingerprints,
+      });
+      expect(hashRuntimeConfig).toHaveBeenCalledTimes(1);
+
+      hashRuntimeConfig.mockClear();
+      facts.input.config.models!.providers![providerId]!.baseUrl =
+        "https://changed.example.invalid/v1";
+      await prepareConfiguredRuntimeFactsBatch({ agentFacts, pluginGeneration: generation });
+      expect(hashRuntimeConfig).toHaveBeenCalledTimes(1);
+    } finally {
+      hashRuntimeConfig.mockRestore();
+    }
+  });
+
   it("leaves acquired provider inventory to its live owner while preserving authored and static rows", async () => {
     const { facts, generation } = persistedFixture();
     const registries: PreparedConfiguredModelRegistries = new Map();
