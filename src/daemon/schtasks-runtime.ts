@@ -208,6 +208,7 @@ export async function launchFallbackTaskScript(
   env: GatewayServiceEnv,
   installedCommand?: GatewayServiceCommandConfig | null,
   assertCurrent?: () => void,
+  beforeEffect?: () => void,
 ): Promise<void> {
   if (isUpdateOwnedGatewayServiceCommand()) {
     throw new Error(
@@ -273,7 +274,10 @@ export async function launchFallbackTaskScript(
     };
   }
   const child = await spawnAndWait({
-    assertCurrent,
+    assertCurrent: () => {
+      assertCurrent?.();
+      beforeEffect?.();
+    },
     argv,
     options: { detached: true, stdio: "ignore", windowsHide: true, ...options },
     spawnImpl: spawnOutsideRetainedProcessJob,
@@ -599,8 +603,9 @@ export async function startStartupEntry(
   stdout: NodeJS.WritableStream,
   onMutation?: () => void,
   assertCurrent?: () => void,
+  beforeEffect?: () => void,
 ): Promise<void> {
-  await launchFallbackTaskScript(env, undefined, assertCurrent);
+  await launchFallbackTaskScript(env, undefined, assertCurrent, beforeEffect);
   onMutation?.();
   stdout.write(`${formatLine("Started Windows login item", resolveTaskName(env))}\n`);
 }
