@@ -105,6 +105,25 @@ describe("DraftPlaceState agent selection", () => {
     expect(state.selectedAgent()).toBeUndefined();
     expect(state.workspacePath()).toBe("");
   });
+
+  it("restores a hidden agent's workspace through existing session", () => {
+    const { state, context } = createRepositoryFixture();
+    const hiddenWorker: GatewayAgentRow = {
+      id: "worker",
+      workspace: "/worker-tasks",
+      hidden: true,
+    };
+    const roster = context.agents.state.agentsList!;
+    roster.agents = [hiddenWorker];
+    state.applyPendingPlacement({ agentId: "worker", profileId: "" });
+
+    // Hidden agents can hold active sessions and are resolvable
+    expect(state.selectedAgent()).toBe(hiddenWorker);
+    expect(state.workspacePath()).toBe("/worker-tasks");
+
+    // But hidden agents are excluded from chat-facing pickers
+    expect(state.agents()).toEqual([]);
+  });
 });
 
 describe("DraftPlaceState repository selection", () => {
