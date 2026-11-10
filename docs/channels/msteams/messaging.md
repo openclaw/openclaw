@@ -134,12 +134,12 @@ Bots can send files in DMs using the built-in FileConsentCard flow. **Sending fi
 
 ### Sharing behavior
 
-| Context and permission                                                  | Sharing behavior                                          |
-| ----------------------------------------------------------------------- | --------------------------------------------------------- |
-| Standard channel or explicit `sharePointSiteId` + `Sites.ReadWrite.All` | Organization-wide sharing link (anyone in org can access) |
-| Private/shared channel, auto-discovered site + `Sites.ReadWrite.All`    | No sharing link; channel-site membership grants access    |
-| Group chat + `Sites.ReadWrite.All` + a supported chat-member read grant | Per-user sharing link (only chat members can access)      |
-| Group chat without a supported chat-member read grant                   | Send is blocked                                           |
+| Context and permission                                                               | Sharing behavior                                          |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| Standard channel or channel with explicit `sharePointSiteId` + `Sites.ReadWrite.All` | Organization-wide sharing link (anyone in org can access) |
+| Private/shared channel, auto-discovered site + `Sites.ReadWrite.All`                 | No sharing link; channel-site membership grants access    |
+| Group chat + `Sites.ReadWrite.All` + a supported chat-member read grant              | Per-user sharing link (only chat members can access)      |
+| Group chat without a supported chat-member read grant                                | Send is blocked                                           |
 
 If OpenClaw cannot look up the group chat's members, the send fails. It never falls back to an organization-wide link.
 
