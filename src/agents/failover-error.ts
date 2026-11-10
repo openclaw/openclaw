@@ -71,6 +71,9 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "CliHistoryOwnerChangedError",
   "SessionEntryChangedDuringReadError",
   "SessionTranscriptReadFenceError",
+  // A rebuilding transcript projection is session state, not a model verdict; every
+  // candidate fails identically while it rebuilds.
+  "SessionTranscriptProjectionUnavailableError",
   "SqliteWorkerError",
   "SqliteSessionMutationConflictError",
   "SessionEntryLifecycleUpsertConflictError",
