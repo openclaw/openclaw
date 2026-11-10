@@ -64,6 +64,7 @@ index from the memory sources and may re-embed them. See
     - Stored worker session placements with the retired worker-turn execution mode move to Gateway-owned turns (`remote-exec`). A placement with a turn in progress moves on a later run.
     - An explicit user-selected model and runtime is kept when the installed, enabled runtime supports that model. Doctor removes a runtime selection whose plugin is unavailable or that is invalid.
     - Missing historical session titles are filled from the first user request. Explicit names are kept; running, incognito, and native sub-agent sessions are skipped.
+    - Historical wake-generated display names are removed when the first transcript input corroborates the same wake and no explicit naming field overrides them. Unrelated names and names without that transcript evidence are unchanged.
     - Surrounding whitespace is removed from historical task run IDs and child session keys. If distinct IDs would collide, Doctor changes nothing and reports the conflict.
     - Missing workspace metadata on managed-worktree sessions is restored.
 
