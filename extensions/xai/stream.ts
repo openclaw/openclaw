@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveXaiFastModelId } from "./fast-mode.js";
+import { XAI_GROK_OAUTH_CLIENT_VERSION } from "./grok-oauth-client-version.js";
 import { XAI_BASE_URL } from "./model-definitions.js";
 import { isXaiGrokProxyBaseUrl } from "./provider-catalog.js";
 import { isXaiProviderId } from "./provider-id.js";
@@ -19,25 +20,17 @@ function isXaiEndpoint(model: Parameters<StreamFn>[0], endpoint: string): boolea
   return isXaiProviderId(model.provider) && model.baseUrl?.trim().replace(/\/+$/u, "") === endpoint;
 }
 
-function createXaiGrokOAuthHeadersWrapper(
-  baseStreamFn: StreamFn | undefined,
-  clientVersion: string | undefined,
-): StreamFn {
+function createXaiGrokOAuthHeadersWrapper(baseStreamFn: StreamFn | undefined): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
-  const normalizedClientVersion = clientVersion?.trim();
   return (model, context, options) => {
-    if (
-      !normalizedClientVersion ||
-      !isXaiProviderId(model.provider) ||
-      !isXaiGrokProxyBaseUrl(model.baseUrl)
-    ) {
+    if (!isXaiProviderId(model.provider) || !isXaiGrokProxyBaseUrl(model.baseUrl)) {
       return underlying(model, context, options);
     }
     const headers = new Headers(options?.headers);
     // The Grok OAuth proxy requires its CLI identity and a concrete catalog model.
     // Keep these proxy-only so ordinary xAI API-key traffic retains its public contract.
     headers.set("X-XAI-Token-Auth", "xai-grok-cli");
-    headers.set("x-grok-client-version", normalizedClientVersion);
+    headers.set("x-grok-client-version", XAI_GROK_OAUTH_CLIENT_VERSION);
     headers.set("x-grok-model-override", model.id);
     return underlying(model, context, {
       ...options,
@@ -244,19 +237,20 @@ function hasXaiFastModeParam(extraParams: Record<string, unknown> | undefined): 
   );
 }
 
-export function wrapXaiProviderStream(
-  ctx: ProviderWrapStreamFnContext,
-  runtime?: { clientVersion?: string },
-): StreamFn | undefined {
+export function wrapXaiProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   const extraParams = ctx.extraParams;
   const toolStreamEnabled = extraParams?.tool_stream !== false;
   return composeProviderStreamWrappers(
     ctx.streamFn,
-    (streamFn) => createXaiGrokOAuthHeadersWrapper(streamFn, runtime?.clientVersion),
+    (streamFn) => createXaiGrokOAuthHeadersWrapper(streamFn),
     createXaiToolPayloadCompatibilityWrapper,
     hasXaiFastModeParam(extraParams) &&
       ((streamFn) => createXaiFastModeWrapper(streamFn, () => resolveXaiFastMode(extraParams))),
     createPlainTextToolCallCompatWrapper,
     (streamFn) => createToolStreamWrapper(streamFn, toolStreamEnabled),
   );
+}
+
+export function wrapXaiSimpleCompletionStream(ctx: ProviderWrapStreamFnContext): StreamFn {
+  return createXaiGrokOAuthHeadersWrapper(ctx.streamFn);
 }

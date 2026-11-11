@@ -12,11 +12,12 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { XAI_GROK_OAUTH_CLIENT_VERSION } from "./grok-oauth-client-version.js";
 
 const XAI_PROVIDER_ID = "xai";
 const SUPERGROK_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const SUPERGROK_CLIENT_MODE = "cli";
-const SUPERGROK_CLIENT_VERSION = "1.0.4";
+
 const MAX_PLAN_CHARS = 128;
 const MAX_EXACT_INTEGER = 9_007_199_254_740_991;
 
@@ -199,7 +200,7 @@ export async function fetchXaiUsage(
         Authorization: `Bearer ${token}`,
         Accept: "application/json",
         "x-grok-client-mode": SUPERGROK_CLIENT_MODE,
-        "x-grok-client-version": SUPERGROK_CLIENT_VERSION,
+        "x-grok-client-version": XAI_GROK_OAUTH_CLIENT_VERSION,
       },
     },
     timeoutMs,

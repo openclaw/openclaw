@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { XAI_BASE_URL } from "./model-definitions.js";
 import { resolveFastModeSupport } from "./provider-policy-api.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
-import { wrapXaiProviderStream } from "./stream.js";
+import { wrapXaiProviderStream, wrapXaiSimpleCompletionStream } from "./stream.js";
 type XaiStreamApi = Extract<Api, "openai-completions" | "openai-responses">;
 
 function captureWrappedModelId(params: {
@@ -152,51 +152,51 @@ async function captureXaiResponsesPayloadWithThinking(
 }
 
 describe("xai stream wrappers", () => {
-  it.each([{ id: "grok-4.7", baseUrl: "https://cli-chat-proxy.grok.com/v1" }])(
-    "adds the Grok OAuth proxy request contract for $id at $baseUrl",
-    ({ id, baseUrl }) => {
-      let capturedHeaders: Record<string, string> | undefined;
-      let capturedModelId: string | undefined;
-      const baseStreamFn: StreamFn = (model, _context, options) => {
-        capturedModelId = model.id;
-        capturedHeaders = options?.headers;
-        return {} as ReturnType<StreamFn>;
-      };
-      const wrapped = wrapXaiProviderStream(
-        {
-          streamFn: baseStreamFn,
-          extraParams: { tool_stream: false },
-        } as never,
-        { clientVersion: "2026.7.2" },
-      );
+  it.each(
+    [wrapXaiProviderStream, wrapXaiSimpleCompletionStream].map((wrap) => ({
+      wrap,
+      id: "grok-4.7",
+      baseUrl: "https://cli-chat-proxy.grok.com/v1",
+    })),
+  )("adds the Grok OAuth proxy request contract for $id at $baseUrl", ({ wrap, id, baseUrl }) => {
+    let capturedHeaders: Record<string, string> | undefined;
+    let capturedModelId: string | undefined;
+    const baseStreamFn: StreamFn = (model, _context, options) => {
+      capturedModelId = model.id;
+      capturedHeaders = options?.headers;
+      return {} as ReturnType<StreamFn>;
+    };
+    const wrapped = wrap({
+      streamFn: baseStreamFn,
+      extraParams: { tool_stream: false },
+    } as never);
 
-      void wrapped?.(
-        {
-          api: "openai-responses",
-          provider: "xai",
-          id,
-          name: "Subscription default",
-          reasoning: true,
-          input: ["text"],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 500_000,
-          maxTokens: 64_000,
-          params: { canonicalModelId: "grok-fixture-unselected" },
-          baseUrl,
-        },
-        { messages: [] },
-        { headers: { "X-XAI-Token-Auth": "operator-value", "X-Existing": "kept" } },
-      );
+    void wrapped?.(
+      {
+        api: "openai-responses",
+        provider: "xai",
+        id,
+        name: "Subscription default",
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 500_000,
+        maxTokens: 64_000,
+        params: { canonicalModelId: "grok-fixture-unselected" },
+        baseUrl,
+      },
+      { messages: [] },
+      { headers: { "X-XAI-Token-Auth": "operator-value", "X-Existing": "kept" } },
+    );
 
-      expect(capturedModelId).toBe(id);
-      expect(capturedHeaders).toEqual({
-        "x-existing": "kept",
-        "x-grok-client-version": "2026.7.2",
-        "x-grok-model-override": id,
-        "x-xai-token-auth": "xai-grok-cli",
-      });
-    },
-  );
+    expect(capturedModelId).toBe(id);
+    expect(capturedHeaders).toEqual({
+      "x-existing": "kept",
+      "x-grok-client-version": "1.0.13",
+      "x-grok-model-override": id,
+      "x-xai-token-auth": "xai-grok-cli",
+    });
+  });
 
   it.each([["a lookalike host", "xai", "https://cli-chat-proxy.grok.com.example/v1"]])(
     "does not add Grok OAuth headers for %s",
@@ -206,13 +206,10 @@ describe("xai stream wrappers", () => {
         capturedHeaders = options?.headers;
         return {} as ReturnType<StreamFn>;
       };
-      const wrapped = wrapXaiProviderStream(
-        {
-          streamFn: baseStreamFn,
-          extraParams: { tool_stream: false },
-        } as never,
-        { clientVersion: "2026.7.2" },
-      );
+      const wrapped = wrapXaiProviderStream({
+        streamFn: baseStreamFn,
+        extraParams: { tool_stream: false },
+      } as never);
 
       void wrapped?.(
         {
