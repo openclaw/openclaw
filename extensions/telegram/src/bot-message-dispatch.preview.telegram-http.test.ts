@@ -26,6 +26,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
   it.each([
     ["partial", ""],
     ["block", ""],
+    ["progress", ""],
     ["partial", "[bot] "],
     ["block", "[bot] "],
   ] as const)(
@@ -44,10 +45,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           dispatcher.sendBlockReply({ text: chunk, textMode: "delta" });
           await dispatcher.waitForIdle();
           dispatcher.sendBlockReply({ text: first, textMode: "delta" });
-          await dispatcher.waitForIdle();
-          expect([...visibleMessages.values()]).toEqual([
-            (prefix + first + chunk + first).trimEnd(),
-          ]);
+          const streamed = mode === "progress" ? [] : [(prefix + first + chunk + first).trimEnd()];
+          expect((await dispatcher.waitForIdle())?.anyVisibleDelivered).toBe(streamed.length > 0);
+          expect([...visibleMessages.values()]).toEqual(streamed);
           dispatcher.sendFinalReply({ text: finalText });
           dispatcher.sendFinalReply({ text: "Separate status." });
           return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
