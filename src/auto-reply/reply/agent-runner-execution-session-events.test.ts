@@ -11,6 +11,7 @@ import { resolveCronSourceDeliveryPlan } from "../../cron/isolated-agent/source-
 import * as cronInference from "../../cron/run-inference.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { parseClaudeCliHistoryEntry } from "../../gateway/cli-session-history.claude.js";
+import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import {
@@ -84,6 +85,36 @@ function expectedCompletionEvidence(runtime: "embedded" | "cli") {
 }
 
 describe("ordinary session event execution", () => {
+  it("binds scheduled message admission to the policy session without changing the source key", async () => {
+    const policySessionKey = "agent:main:irc:default:direct:alice";
+    const automation = createScheduledAutomation();
+    automation.deliveryAttemptFence = { beforeAttempt: async () => {}, assertCurrent: vi.fn() };
+    const followupRun = createFollowupRun();
+    followupRun.run.scheduledAutomation = automation;
+    followupRun.run.internalEventExecution = createEventExecution();
+    let redeemed: unknown[] = [];
+    state.runEmbeddedAgentMock.mockImplementationOnce(
+      async (params: RunEmbeddedAgentInternalParams) => {
+        await params.onExecutionStarted?.();
+        const lookup = {
+          token: params.messageActionTurnCapability,
+          agentId: "main",
+          runId: params.runId!,
+          sessionId: "session",
+        };
+        redeemed = [policySessionKey, "agent:main:irc:default:direct:bob", "main"].map(
+          (sessionKey) => resolveMessageActionTurnAuthorization({ ...lookup, sessionKey }),
+        );
+        return { payloads: [{ text: "Done" }], meta: {} };
+      },
+    );
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      runtimePolicySessionKey: policySessionKey,
+    });
+    expect(redeemed[0]).toMatchObject({ sourceReplySessionKey: "main", deliveryAttempt: {} });
+    expect(redeemed.slice(1)).toEqual([undefined, undefined]);
+  });
   it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {
