@@ -213,6 +213,7 @@ it("carries a loopback tool's sign-in button to the CLI reply", () => {
     markMcpLoopbackToolCallFinished(capture);
     tracking.finalizeCapture(() => {});
   }
+});
 
 // Regression for #193958: a successful automations add over MCP must count toward
 // successfulCronAdds so the reminder guard does not append a false "I did not schedule"

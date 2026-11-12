@@ -44,8 +44,8 @@ import type { McpConnectAction } from "../mcp-connect-action.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
-import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import { isSuccessfulCliSchedulerAdd } from "./cli-scheduler-add-evidence.js";
+import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
   projectCliMessagingDeliveryEvidence,
