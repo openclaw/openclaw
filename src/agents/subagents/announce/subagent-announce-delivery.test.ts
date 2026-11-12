@@ -955,6 +955,17 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       },
     ],
     [
+      "a cron run holds the session turn after its agent attempt ends",
+      "thread",
+      {
+        sessionId: "finalizing-cron-session",
+        requesterSessionEntry: readyCronContinuationEntry("finalizing-cron-session"),
+        requesterSessionKey: "agent:main:cron:daily-text:run:run-finalizing",
+        sourceTool: "subagent_announce",
+        isActive: true,
+      },
+    ],
+    [
       "an isolated cron run is stale",
       "channel",
       {
@@ -983,7 +994,10 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       terminal: true,
       disposition: "intentional_non_delivery",
     });
-    expect(queueEmbeddedAgentMessageWithOutcome).not.toHaveBeenCalled();
+    // A live session turn can reject steering without an active agent attempt.
+    expect(queueEmbeddedAgentMessageWithOutcome).toHaveBeenCalledTimes(
+      options.isActive && !options.isCompletionOwnedByRequesterYield ? 1 : 0,
+    );
     expect(callGateway).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
   });
