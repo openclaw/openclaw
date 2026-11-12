@@ -1297,6 +1297,10 @@ process.stdout.write("PACKED_PLUGIN_CHANNEL_STATE_OK\\n");
       );
       writeJsonFile(join(packageDir, "package.json"), sourceManifest);
     }
+    if (bundling === "isolated") {
+      writeFileText(join(installedDir, "index.d.ts"), "declare const value: 2; export = value;\n");
+      fs.linkSync(join(installedDir, "index.d.ts"), join(installedDir, "index.d.mts"));
+    }
     const consumerDir = join(repoDir, "consumer");
     mkdirSync(consumerDir);
     const originalManifest = readFileSync(join(packageDir, "package.json"), "utf8");
@@ -1494,6 +1498,16 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
       );
       expect(packResult.files.some(({ path }) => path.endsWith(".tgz"))).toBe(false);
       expect(readFileSync(join(installedDir, "index.js"), "utf8")).toBe(installedSource);
+      if (bundling === "isolated") {
+        for (const file of ["index.d.ts", "index.d.mts"]) {
+          expect(
+            readFileSync(join(consumerPackage, "node_modules/local-runtime-dep", file), "utf8"),
+          ).toBe("declare const value: 2; export = value;\n");
+        }
+        expect(fs.statSync(join(installedDir, "index.d.ts")).ino).toBe(
+          fs.statSync(join(installedDir, "index.d.mts")).ino,
+        );
+      }
       expect(readFileSync(join(packageDir, "package.json"), "utf8")).toBe(originalManifest);
       expect(existsSync(join(packageDir, "package-lock.json"))).toBe(false);
     } finally {
