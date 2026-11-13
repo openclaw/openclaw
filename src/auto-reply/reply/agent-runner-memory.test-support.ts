@@ -222,5 +222,6 @@ export type CompactEmbeddedAgentSessionParams = {
   sessionEntry?: SessionEntry;
   sessionFile?: string;
   sessionId?: string;
+  skillsSnapshot?: import("../../skills/types.js").SkillSnapshot;
   trigger?: string;
 };

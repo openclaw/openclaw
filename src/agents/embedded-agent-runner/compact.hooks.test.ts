@@ -691,6 +691,35 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     );
   });
 
+  it("hydrates persisted skill metadata before choosing the compaction sandbox", async () => {
+    const workspaceDir = join(TEST_WORKSPACE_DIR, "skill-workspace");
+    await compactEmbeddedAgentSessionDirect({
+      sessionId: TEST_SESSION_ID,
+      sessionKey: TEST_SESSION_KEY,
+      sessionFile: TEST_SESSION_KEY,
+      workspaceDir,
+      config: {
+        session: { store: TEST_STORE_PATH },
+        agents: { defaults: { sandbox: { mode: "all" } } },
+      },
+      skillsSnapshot: {
+        prompt: "persisted selection",
+        skills: [{ name: "compaction-selected" }],
+        skillFilter: ["compaction-selected"],
+      },
+    });
+    expect(resolveSandboxContextMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir,
+        skillsSnapshot: expect.objectContaining({
+          // The fixture has no installed skill; a hydrated empty catalog is still
+          // distinct from the unresolved, persisted projection.
+          resolvedSkills: [],
+        }),
+      }),
+    );
+  });
+
   it("uses the independent compaction sandbox policy without host session reads", async () => {
     const { addSession, deleteSession } = await import("../bash-process-registry.js");
     const { resolveSandboxContext } = await import("../sandbox/context.js");
