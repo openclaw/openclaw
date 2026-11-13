@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
-import { createSignal } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMemo, createSignal, Loading } from "solid-js";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { CronCompactJob, CronJobsListResult } from "../../../api/types.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
@@ -126,6 +126,40 @@ afterEach(() => {
 });
 
 describe("Details compact automations", () => {
+  it("loads the committed automation scope while Details updates are pending", async () => {
+    const current = source(createGatewayRequestMock(async () => page([job()])));
+    const initial = { gateway: current.gateway, key: "agent:ops:task" };
+    const [details, setDetails] = createSignal(initial);
+    const held = createDeferred<string>();
+    const view = mountSolid(() => {
+      const frame = createMemo(() => (details() === initial ? "ready" : held.promise));
+      return (
+        <>
+          <Loading>{frame()}</Loading>
+          <ChatSummaryAutomations
+            gateway={details().key ? details().gateway : undefined}
+            sessionKey={details().key ? details().key : ""}
+            presented
+          />
+        </>
+      );
+    });
+    onTestFinished(view.unmount);
+    const element = view.container.querySelector<HTMLElement>("openclaw-chat-summary-automations")!;
+    await textReady(element, "Check the task");
+    setDetails({ ...initial });
+    flush();
+    try {
+      current.publishEvent({ type: "event", event: "cron", payload: { action: "updated" } });
+      expect(current.request).toHaveBeenCalledTimes(2);
+      expect(current.request).toHaveBeenLastCalledWith(
+        "cron.list",
+        expect.objectContaining({ sessionKey: initial.key }),
+      );
+    } finally {
+      held.resolve("ready");
+    }
+  });
   it("admits only presented session-scoped reads and uses the existing automation destination", async () => {
     const pending = createDeferred<CronJobsListResult<CronCompactJob>>();
     const current = source(createGatewayRequestMock(() => pending.promise));

@@ -115,15 +115,11 @@ export function ChatSummaryAutomations(props: Props) {
       const lifecycle = createGatewayConnectionLifecycle(source.snapshot);
       let identity = JSON.stringify(resolveUiConversationIdentity(source.snapshot, key));
       const unsubscribe = source.subscribe((snapshot) => {
-        if (untrack(() => props.gateway) !== source) {
+        // Gateway callbacks can run while a caller’s derived props are still staged.
+        if (untrack(gateway) !== source || untrack(sessionKey) !== key) {
           return;
         }
-        const nextIdentity = JSON.stringify(
-          resolveUiConversationIdentity(
-            snapshot,
-            untrack(() => props.sessionKey),
-          ),
-        );
+        const nextIdentity = JSON.stringify(resolveUiConversationIdentity(snapshot, key));
         const changed = lifecycle.transition(snapshot);
         if (changed || identity !== nextIdentity) {
           reset(identity === nextIdentity && snapshot.phase !== "connected");
@@ -134,7 +130,7 @@ export function ChatSummaryAutomations(props: Props) {
         }
       });
       const unsubscribeEvents = source.subscribeEvents((event) => {
-        if (untrack(() => props.gateway) === source && event.event === "cron") {
+        if (untrack(gateway) === source && untrack(sessionKey) === key && event.event === "cron") {
           dirty = true;
           void load();
         }
