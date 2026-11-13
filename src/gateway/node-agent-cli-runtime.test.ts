@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -9,24 +11,27 @@ const mocks = vi.hoisted(() => ({
   resolveNodeCommandAllowlist: vi.fn(() => new Set<string>()),
 }));
 
-vi.mock("../plugins/runtime/gateway-request-scope.js", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    context: {
-      getRuntimeConfig: mocks.getRuntimeConfig,
-      nodeRegistry: { get: mocks.get, invoke: mocks.invoke },
-    },
-  }),
-}));
-
 vi.mock("./node-command-policy.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./node-command-policy.js")>()),
   isNodeCommandAllowed: mocks.isNodeCommandAllowed,
   resolveNodeCommandAllowlist: mocks.resolveNodeCommandAllowlist,
 }));
 
-import { invokeNodeClaudeCliRun } from "./node-agent-cli-runtime.js";
+import { invokeNodeClaudeCliRun as invokeWithGateway } from "./node-agent-cli-runtime.js";
 import { NodeRegistry } from "./node-registry.js";
 import { makeClient } from "./node-registry.test-helpers.js";
+
+const gateway = {
+  getRuntimeConfig: mocks.getRuntimeConfig,
+  nodeRegistry: { get: mocks.get, invoke: mocks.invoke },
+} as unknown as GatewayRequestContext;
+
+function invokeNodeClaudeCliRun(params: Parameters<typeof invokeWithGateway>[0]) {
+  return withPluginRuntimeGatewayContextResolver(
+    () => gateway,
+    () => invokeWithGateway(params),
+  );
+}
 
 describe("invokeNodeClaudeCliRun", () => {
   beforeEach(() => {
