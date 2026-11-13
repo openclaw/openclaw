@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { repairAcpSessionMetaKeysForDoctor } from "../../acp/runtime/session-meta-doctor.js";
 import { buildAcpDatabaseSessionKey } from "../../acp/runtime/session-meta-keys.js";
@@ -6,6 +8,7 @@ import {
   writeAcpSessionMetaForMigration,
 } from "../../acp/runtime/session-meta.js";
 import { noteSessionTranscriptHealth } from "../../commands/doctor-session-transcripts.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -14,13 +17,19 @@ import {
   readAgentDatabaseAdmissionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../../state/agent-database-admission.js";
+import { completeAgentDeletionJournalInDatabase } from "../../state/agent-deletion-journal.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import * as stateReads from "../../state/openclaw-state-db-readonly.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../../state/openclaw-state-db.js";
+import { beginAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js";
 import { replaceSessionEntrySync } from "./session-accessor.js";
@@ -173,6 +182,64 @@ it("startup refuses unresolved ACP ownership even without a discovered agent sto
     await expect(
       runSessionStartupMigration({ cfg, env, log: { info() {}, warn() {} } }),
     ).rejects.toThrow("unresolved shared ACP owner");
+  });
+});
+
+it("starts with an old ACP database retained by agent deletion without mutating it", async () => {
+  await withOpenClawTestState({ scenario: "empty" }, async ({ env, writeConfig, statePath }) => {
+    const cfg = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
+    await writeConfig(cfg);
+    replaceSessionEntrySync(
+      { agentId: "main", env, sessionKey: "agent:main:main" },
+      { sessionId: "ready", updatedAt: 100 },
+    );
+    const key = "agent:retired:acp:legacy";
+    replaceSessionEntrySync(
+      { agentId: "retired", env, sessionKey: key },
+      { sessionId: "retired", lifecycleRevision: "retired-revision", updatedAt: 100 },
+    );
+    writeAcpSessionMetaForMigration({
+      env,
+      sessionKey: key,
+      lifecycleRevision: "retired-revision",
+      meta: {
+        backend: "fixture",
+        agent: "retired",
+        runtimeSessionName: "retired",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 100,
+      },
+      now: () => 100,
+    });
+    const pathname = resolveOpenClawAgentSqlitePath({ agentId: "retired", env });
+    await closeOpenClawAgentDatabaseByPathAsync(pathname);
+    const db = openNodeSqliteDatabase(pathname);
+    db.exec("PRAGMA user_version = " + String(OPENCLAW_AGENT_SCHEMA_VERSION - 1));
+    db.close();
+    const deletion = beginAgentDeletionJournal(
+      {
+        agentId: "retired",
+        operationId: "retained-acp-startup",
+        agentDir: path.dirname(pathname),
+        sessionsDir: statePath("agents", "retired", "sessions"),
+        workspaceDir: statePath("workspace-retired"),
+        deleteFiles: false,
+      },
+      { env },
+    );
+    runOpenClawStateWriteTransaction(
+      (database) =>
+        completeAgentDeletionJournalInDatabase(database, "retired", deletion.operationId),
+      { env },
+    );
+    const before = fs.readFileSync(pathname);
+    const handoffDatabase = vi.fn(async () => {});
+    await expect(
+      runSessionStartupMigration({ cfg, env, log: { info() {}, warn() {} }, handoffDatabase }),
+    ).resolves.toBeUndefined();
+    expect(handoffDatabase).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(pathname)).toEqual(before);
   });
 });
 
