@@ -184,6 +184,32 @@ describe("progress narration through reply options", () => {
     },
   );
 
+  it("stops retrying when visibility loses its plugin scope", async () => {
+    vi.useFakeTimers();
+    try {
+      let visible = false;
+      let closed = false;
+      const { narrator, generate } = createNarratorHarness({
+        isProgressDraftVisible: () => {
+          if (closed) throw new Error("Plugin invocation scope is closed");
+          return visible;
+        },
+      });
+      narrator.noteToolStart({ name: "exec", phase: "start" });
+      expect(vi.getTimerCount()).toBe(1);
+      closed = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(vi.getTimerCount()).toBe(0);
+      closed = false;
+      visible = true;
+      narrator.noteToolStart({ name: "read", phase: "start" });
+      await flushNarrations();
+      expect(generate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels retries at final and resets preamble freshness for a queued turn", async () => {
     vi.useFakeTimers();
     try {

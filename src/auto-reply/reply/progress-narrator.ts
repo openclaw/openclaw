@@ -227,7 +227,17 @@ function createProgressNarrator(params: {
       clearRetryTimer();
       return;
     }
-    if (params.isProgressDraftVisible?.() === false) {
+    let visible: boolean | undefined;
+    try {
+      visible = params.isProgressDraftVisible?.();
+    } catch (err) {
+      // A scheduled retry can outlive the plugin invocation scope that owns visibility.
+      disabled = true;
+      clearRetryTimer();
+      logVerbose(`progress-narrator: visibility check failed: ${String(err)}`);
+      return;
+    }
+    if (visible === false) {
       if (visibilityRetryCount < MAX_VISIBILITY_RETRIES) {
         visibilityRetryCount += 1;
         scheduleRetry(VISIBILITY_RETRY_MS, immediate);
