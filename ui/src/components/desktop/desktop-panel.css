@@ -842,26 +842,19 @@ openclaw-desktop-panel {
     width: 100%;
   }
   .desktop-touch-toolbar {
-    position: absolute;
-    z-index: 3;
-    right: 12px;
-    bottom: max(12px, env(safe-area-inset-bottom));
-    left: 12px;
+    /* Reserve layout space so noVNC fits above controls after rotation or IME resize. */
     display: flex;
+    flex: none;
     box-sizing: border-box;
-    width: max-content;
-    max-width: calc(100% - 24px);
+    width: 100%;
     flex-wrap: wrap;
     align-items: center;
     justify-content: center;
     gap: 4px;
-    margin: 0 auto;
-    padding: 5px;
-    border: 1px solid color-mix(in srgb, var(--text) 16%, transparent);
-    border-radius: var(--radius-lg);
-    background: color-mix(in srgb, var(--bg) 84%, transparent);
-    box-shadow: var(--overlay-shadow);
-    backdrop-filter: blur(16px);
+    padding: 5px max(12px, env(safe-area-inset-right)) max(5px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+    border-top: 1px solid var(--border);
+    background: var(--bg);
   }
   .desktop-touch-action {
     display: inline-flex;
@@ -920,16 +913,8 @@ openclaw-desktop-panel {
     .desktop-touch-action__label {
       display: none;
     }
-  }
-  @media (max-width: 400px) {
     .desktop-touch-toolbar {
-      display: grid;
-      width: calc(100% - 24px);
-      grid-template-columns: repeat(3, minmax(44px, 1fr));
-    }
-    .desktop-touch-toolbar .desktop-sizing {
-      box-sizing: border-box;
-      width: 100%;
+      gap: 2px;
     }
   }
 }

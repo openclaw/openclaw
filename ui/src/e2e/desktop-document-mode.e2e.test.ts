@@ -633,7 +633,7 @@ suite.define(() => {
     },
   );
 
-  it("keeps all six touch controls reachable at 320px, phone, and desktop widths", async () => {
+  it("keeps touch controls reachable outside the desktop in narrow and short viewports", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
         desktopObserve: { sequence: [observe("view", false), observe("control", true)] },
@@ -647,8 +647,23 @@ suite.define(() => {
       await button(panel, "Open desktop in Picture-in-Picture").waitFor();
       await button(panel, "Back").waitFor();
 
-      for (const width of [320, 390, 1280]) {
-        await page.setViewportSize({ width, height: 844 });
+      for (const [width, height] of [
+        [320, 844],
+        [390, 844],
+        [390, 300],
+        [844, 200],
+        [1280, 844],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        const surface = await panel.locator(".desktop-surface").boundingBox();
+        const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+        expect(surface, "desktop has layout space").not.toBeNull();
+        expect(toolbar, "touch controls have layout space").not.toBeNull();
+        expect(surface!.height).toBeGreaterThan(0);
+        expect(
+          surface!.y + surface!.height,
+          "controls must not obscure remote pixels",
+        ).toBeLessThanOrEqual(toolbar!.y);
         const actions = await touchActions.evaluateAll(
           (elements, viewportWidth) =>
             elements.map((element) => {
