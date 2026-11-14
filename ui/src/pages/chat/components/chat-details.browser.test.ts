@@ -458,6 +458,40 @@ describe("chat Details presentation", () => {
     },
   );
 
+  it("keeps same-pane tools independent while retaining outside and toast dismissal rules", async () => {
+    const { pane, conversation, trigger, panel } = await fixture();
+    const tools = document.createElement("div");
+    tools.className = "sidebar-region__right-runtime";
+    const closeTool = document.createElement("button");
+    tools.append(closeTool);
+    pane.append(tools);
+    const point = (target: EventTarget) => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true }));
+      flush();
+    };
+
+    trigger.click();
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.getAttribute("role")).toBe("dialog");
+    point(closeTool);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const toast = document.createElement("button");
+    toast.className = "app-toast-lane--top-right";
+    pane.append(toast);
+    point(toast);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    point(conversation);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+    const neighbor = document.createElement("div");
+    neighbor.className = "sidebar-region";
+    pane.append(neighbor);
+    neighbor.append(tools);
+    point(closeTool);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("automatically docks within the available pane, preserves intent, and releases its column", async () => {
     await page.viewport(1700, 900);
     const { update, updateChat, frame, conversation, footer, trigger, panel } = await fixture(
