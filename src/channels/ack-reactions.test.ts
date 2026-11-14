@@ -6,6 +6,21 @@ import {
   shouldAckReaction,
 } from "./ack-reactions.js";
 
+it("reports a synchronous failure in deferred ack removal", async () => {
+  const error = new Error("Plugin invocation scope is closed");
+  const onError = vi.fn();
+  removeAckReactionAfterReply({
+    removeAfterReply: true,
+    ackReactionPromise: Promise.resolve(true),
+    ackReactionValue: "👍",
+    remove: () => {
+      throw error;
+    },
+    onError,
+  });
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
+});
+
 const flushMicrotasks = async () => {
   await Promise.resolve();
 };

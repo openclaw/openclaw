@@ -180,6 +180,20 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expect(getDeliveredFinalTexts()[0]).not.toContain("\n-# ");
   });
 
+  it("stops narration when dispatch ends without a final reply", async () => {
+    const stopTurn = vi.fn();
+    createMockDraftStreamForTest();
+    dispatchInboundMessage.mockImplementationOnce(async (params?: DispatchInboundParams) => {
+      params?.replyOptions?.onProgressNarratorLifecycle?.({ beginTurn: vi.fn(), stopTurn });
+      return createNoQueuedDispatchResult();
+    });
+    const ctx = await createAutomaticDraftContext({
+      discordConfig: { streaming: { mode: "progress", progress: { toolProgress: true } } },
+    });
+    await runProcessDiscordMessage(ctx);
+    expect(stopTurn).toHaveBeenCalled();
+  });
+
   it("renders narration updates into the Discord progress draft", async () => {
     vi.useFakeTimers();
     const draftStream = createMockDraftStreamForTest();

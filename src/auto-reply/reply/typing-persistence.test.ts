@@ -25,6 +25,19 @@ describe("typing persistence bug fix", () => {
     vi.useRealTimers();
   });
 
+  it("seals cleanup before a retired plugin callback can throw", async () => {
+    await controller.startTypingLoop();
+    onCleanupSpy.mockImplementation(() => {
+      throw new Error("Plugin invocation scope is closed");
+    });
+    expect(() => controller.cleanup()).not.toThrow();
+    controller.cleanup();
+    await controller.startTypingLoop();
+    expect(onCleanupSpy).toHaveBeenCalledOnce();
+    expect(onReplyStartSpy).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps typing alive while keepalive ticks continue during long runs", async () => {
     const longRunCleanupSpy = vi.fn();
     const longRunController = createTypingController({
