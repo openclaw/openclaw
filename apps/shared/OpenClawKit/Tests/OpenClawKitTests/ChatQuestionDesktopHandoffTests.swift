@@ -37,7 +37,7 @@ struct ChatQuestionDesktopHandoffTests {
         let viewModel = OpenClawChatViewModel(sessionKey: "agent:main:main", transport: transport)
         defer { viewModel.detachTransport() }
         viewModel.input = "Keep this unsent draft"
-        viewModel.upsertQuestion(try self.record())
+        try viewModel.upsertQuestion(self.record())
         let handoff = try #require(viewModel.pendingDesktopHandoffs.first)
         #expect(handoff.requestID == "ask_desktop")
         #expect(handoff.questionID == "required_action")
@@ -62,7 +62,7 @@ struct ChatQuestionDesktopHandoffTests {
         let viewModel = OpenClawChatViewModel(
             sessionKey: "agent:main:parent", transport: TestChatTransport(historyResponses: []))
         defer { viewModel.detachTransport() }
-        viewModel.upsertQuestion(try self.record())
+        try viewModel.upsertQuestion(self.record())
         #expect(viewModel.pendingDesktopHandoffs.isEmpty)
 
         viewModel.syncSession(to: "agent:main:main")

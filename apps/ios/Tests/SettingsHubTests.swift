@@ -482,7 +482,11 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         self.finishLoad()
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: any Error)
+    {
         self.coordinator.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
         self.finishLoad()
     }

@@ -9,7 +9,9 @@ public struct OpenClawQuestionDesktopHandoff: Identifiable, Hashable, Sendable {
     public let runID: String?
     public let environmentID: String
 
-    public var id: String { self.requestID + "/" + self.questionID }
+    public var id: String {
+        self.requestID + "/" + self.questionID
+    }
 
     init?(record: QuestionRecord, question: Question) {
         // Inline schema objects are dictionaries in the generated Swift protocol. Decode once here.
@@ -28,7 +30,7 @@ public struct OpenClawQuestionDesktopHandoff: Identifiable, Hashable, Sendable {
 }
 
 extension EnvironmentValues {
-    @Entry public var openClawOpenQuestionDesktop: (@MainActor (OpenClawQuestionDesktopHandoff) -> Void)? = nil
+    @Entry public var openClawOpenQuestionDesktop: (@MainActor (OpenClawQuestionDesktopHandoff) -> Void)?
 }
 
 extension OpenClawQuestionCardModel {
