@@ -54,41 +54,43 @@ struct ChatProTab: View {
     let openSettings: () -> Void
 
     var body: some View {
-        self.content
-            .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
-            .environment(\.openClawChatIsObscured, self.isQuestionDesktopVisible)
-            .accessibilityHidden(self.isQuestionDesktopVisible)
-            .toolbar(self.isQuestionDesktopVisible ? .hidden : .visible, for: .navigationBar)
-            .overlay { self.questionDesktop }
-            .onAppear {
-                self.isChatVisible = true
-                self.presentPendingDesktopIfNeeded()
-            }
-            .onDisappear { self.isChatVisible = false }
-            .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
-                if let desktopHandoff, !handoffs.contains(desktopHandoff) {
-                    self.desktopHandoff = nil
-                    self.showsQuestionDesktop = false
-                }
-                self.presentPendingDesktopIfNeeded()
-            }
-            .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
+        ZStack {
+            self.content
+                .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
+                .environment(\.openClawChatIsObscured, self.isQuestionDesktopVisible)
+                .accessibilityHidden(self.isQuestionDesktopVisible)
+                .toolbar(self.isQuestionDesktopVisible ? .hidden : .visible, for: .navigationBar)
+            self.questionDesktop
+        }
+        .onAppear {
+            self.isChatVisible = true
+            self.presentPendingDesktopIfNeeded()
+        }
+        .onDisappear { self.isChatVisible = false }
+        .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
+            if let desktopHandoff, !handoffs.contains(desktopHandoff) {
                 self.desktopHandoff = nil
                 self.showsQuestionDesktop = false
-                self.lastAutomaticallyPresentedDesktop = nil
-                self.presentPendingDesktopIfNeeded()
             }
-            .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
-                if canPresent { self.presentPendingDesktopIfNeeded() }
-            }
-            .task {
-                if self.speech == nil {
-                    let gateway = self.appModel.operatorSession
-                    self.speech = OpenClawChatSpeechController { text in
-                        try await ChatMessageSpeechClient.synthesize(text: text, gateway: gateway)
-                    }
+            self.presentPendingDesktopIfNeeded()
+        }
+        .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
+            self.desktopHandoff = nil
+            self.showsQuestionDesktop = false
+            self.lastAutomaticallyPresentedDesktop = nil
+            self.presentPendingDesktopIfNeeded()
+        }
+        .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
+            if canPresent { self.presentPendingDesktopIfNeeded() }
+        }
+        .task {
+            if self.speech == nil {
+                let gateway = self.appModel.operatorSession
+                self.speech = OpenClawChatSpeechController { text in
+                    try await ChatMessageSpeechClient.synthesize(text: text, gateway: gateway)
                 }
             }
+        }
     }
 
     private var hasCurrentQuestionDesktop: Bool {
@@ -135,34 +137,44 @@ struct ChatProTab: View {
     @ViewBuilder
     private var questionDesktop: some View {
         if let desktopHandoff, self.hasCurrentQuestionDesktop {
+            let page = ControlUIHubPage.desktop(
+                source: desktopHandoff.environmentID, session: desktopHandoff.sessionKey)
             // Hide, rather than remove, this request's viewer when returning to chat.
             // This preserves page authentication and does not answer the question.
             NavigationStack {
-                ControlUIHubScreen(
-                    page: .desktop(source: desktopHandoff.environmentID, session: desktopHandoff.sessionKey),
-                    usesNativeNavigationChrome: true)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                self.showsQuestionDesktop = false
-                                UIApplication.shared.sendAction(
-                                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                            } label: {
-                                Label {
-                                    Text("Chat")
-                                        .font(OpenClawType.subheadSemiBold)
-                                } icon: {
-                                    Image(systemName: "chevron.left")
-                                }
+                VStack(spacing: 0) {
+                    // A nested toolbar can disappear with Chat's navigation bar. Ordinary
+                    // native content keeps the return action visible and accessible.
+                    HStack(spacing: 16) {
+                        Button {
+                            self.showsQuestionDesktop = false
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        } label: {
+                            Label {
+                                Text("Chat")
+                                    .font(OpenClawType.subheadSemiBold)
+                            } icon: {
+                                Image(systemName: "chevron.left")
                             }
-                            .accessibilityLabel("Return to Chat")
-                            .accessibilityIdentifier("QuestionDesktop.ReturnToChat")
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Return to Chat")
+                        .accessibilityIdentifier("QuestionDesktop.ReturnToChat")
+                        page.title
+                            .font(OpenClawType.headline)
+                            .frame(maxWidth: .infinity)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                    .background(.regularMaterial)
+                    ControlUIHubScreen(page: page)
+                }
             }
             // A new request for the same environment must still start a new, view-only viewer.
             .id(desktopHandoff.id)
-            .ignoresSafeArea(.container)
+            .ignoresSafeArea(.container, edges: .bottom)
             .opacity(self.isQuestionDesktopVisible ? 1 : 0)
             .allowsHitTesting(self.isQuestionDesktopVisible)
             .accessibilityHidden(!self.isQuestionDesktopVisible)
