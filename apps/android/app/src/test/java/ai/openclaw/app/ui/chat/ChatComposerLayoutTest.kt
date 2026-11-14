@@ -6433,8 +6433,15 @@ class ChatComposerLayoutTest {
     }
     composeRule.runOnIdle {
       val viewer = checkNotNull(WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::findViewer))
+      // Robolectric reports this WebView child as 0x0; its interop host owns the
+      // allocated native viewport. Actual WebView pixels are checked on the emulator.
+      val nativeHost = checkNotNull(viewer.parent as? View)
       val minimumViewerHeight = with(composeRule.density) { 80.dp.toPx() }
-      assertTrue("The desktop needs room for its 54dp controls and visible remote pixels", viewer.height >= minimumViewerHeight)
+      assertTrue(
+        "The desktop host needs room for its 54dp controls and visible remote pixels: " +
+          "host=${nativeHost.width}x${nativeHost.height}, root=${viewer.rootView.width}x${viewer.rootView.height}",
+        nativeHost.height >= minimumViewerHeight,
+      )
     }
     composeRule.onNode(hasText(nativeString("Ready to recheck")) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
     composeRule.onNode(hasText(nativeString("Submit")) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
