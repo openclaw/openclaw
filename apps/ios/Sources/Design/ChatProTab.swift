@@ -58,8 +58,8 @@ struct ChatProTab: View {
             .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
             .environment(\.openClawChatIsObscured, self.isQuestionDesktopVisible)
             .accessibilityHidden(self.isQuestionDesktopVisible)
-            .overlay { self.questionDesktop }
             .toolbar(self.isQuestionDesktopVisible ? .hidden : .visible, for: .navigationBar)
+            .overlay { self.questionDesktop }
             .onAppear {
                 self.isChatVisible = true
                 self.presentPendingDesktopIfNeeded()
