@@ -71,6 +71,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.activity.compose.LocalActivity
@@ -6389,28 +6390,7 @@ class ChatComposerLayoutTest {
   @Config(sdk = [31])
   fun pendingDesktopHandoffReopensWithFreshAuthenticationWithoutResolving() {
     showChat(viewportHeight = { 760.dp })
-    val prompt =
-      ChatQuestionPrompt(
-        Json.decodeFromString<QuestionRecord>(
-          """{
-            "id":"desktop-auth-recovery",
-            "sessionKey":"${controller.sessionKey.value}",
-            "agentId":"main",
-            "runId":"original-desktop-run",
-            "createdAtMs":1,
-            "expiresAtMs":9223372036854775807,
-            "status":"pending",
-            "questions":[{
-              "questionId":"required_action",
-              "header":"Manual step",
-              "question":"Complete the visible manual step, then return for a fresh check.",
-              "desktop":{"source":{"kind":"environment","environmentId":"desktop-proof"}},
-              "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],
-              "isOther":false
-            }]
-          }""",
-        ),
-      )
+    val prompt = desktopHandoffPrompt()
     // Seed Gateway-owned state at the native presentation boundary. Parser and settlement
     // behavior are covered through ChatController in ChatDesktopHandoffTest.
     composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(prompt) }
@@ -6433,6 +6413,61 @@ class ChatComposerLayoutTest {
       assertTrue(retained.promptOwner === prompt.promptOwner)
     }
   }
+
+  @Test
+  @Config(sdk = [31], qualifiers = "w900dp-h180dp-land")
+  fun pendingDesktopHandoffKeepsDesktopAndSubmitReachableInShortWindow() {
+    showChat()
+    val prompt = desktopHandoffPrompt()
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(prompt) }
+    composeRule.onNode(isDialog()).assertExists()
+
+    fun findViewer(view: View): WebView? {
+      if (view is WebView) return view
+      if (view is ViewGroup) {
+        for (index in 0 until view.childCount) {
+          findViewer(view.getChildAt(index))?.let { return it }
+        }
+      }
+      return null
+    }
+    composeRule.runOnIdle {
+      val viewer = checkNotNull(WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::findViewer))
+      val minimumViewerHeight = with(composeRule.density) { 80.dp.toPx() }
+      assertTrue("The desktop needs room for its 54dp controls and visible remote pixels", viewer.height >= minimumViewerHeight)
+    }
+    composeRule.onNode(hasText(nativeString("Ready to recheck")) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Submit")) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
+    composeRule.onNode(hasContentDescription(nativeString("Back")) and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.runOnIdle {
+      assertEquals(ChatQuestionStatus.Pending, controller.questions.value.single().status())
+      assertTrue(controller.questions.value.single().promptOwner === prompt.promptOwner)
+    }
+  }
+
+  private fun desktopHandoffPrompt(): ChatQuestionPrompt =
+    ChatQuestionPrompt(
+      Json.decodeFromString<QuestionRecord>(
+        """{
+          "id":"desktop-auth-recovery",
+          "sessionKey":"${controller.sessionKey.value}",
+          "agentId":"main",
+          "runId":"original-desktop-run",
+          "createdAtMs":1,
+          "expiresAtMs":9223372036854775807,
+          "status":"pending",
+          "questions":[{
+            "questionId":"required_action",
+            "header":"Manual step",
+            "question":"Complete the visible manual step, then return for a fresh check.",
+            "desktop":{"source":{"kind":"environment","environmentId":"desktop-proof"}},
+            "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],
+            "isOther":false
+          }]
+        }""",
+      ),
+    )
 
   private fun showChat(
     viewportWidth: Dp = 360.dp,

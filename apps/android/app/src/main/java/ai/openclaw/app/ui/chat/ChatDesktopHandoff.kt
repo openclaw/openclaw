@@ -13,10 +13,8 @@ import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -24,6 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 
 /** The shared renderer owns Take control; the existing question owns explicit settlement. */
@@ -49,22 +50,28 @@ internal fun ChatDesktopHandoff(
         decorFitsSystemWindows = false,
       ),
   ) {
-    Box(
+    BoxWithConstraints(
       Modifier
         .fillMaxSize()
         .background(ClawTheme.colors.surface)
         .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
+      // A header, touch toolbar, small image and one question action need about 240dp.
+      // Below that, use the width rather than collapsing the desktop above the IME.
+      val compact = maxHeight < 240.dp
       ControlUiScreenFrame(
         title = nativeString("Desktop"),
         icon = SettingsRoute.Desktop.icon,
         onBack = onDismiss,
         modifier = Modifier.imePadding(),
+        compact = compact,
       ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-          val questionHeight = maxHeight * 0.45f
-          Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) {
+        // Measure the same viewer/card children in either arrangement: resizing must not
+        // replace the WebView, lose keyboard focus, or create a new desktop observation.
+        Layout(
+          modifier = Modifier.fillMaxSize(),
+          content = {
+            Box {
               DesktopViewer(
                 page = page,
                 isConnected = connected,
@@ -72,9 +79,7 @@ internal fun ChatDesktopHandoff(
                 interactive = foreground,
               )
             }
-            // Keep long instructions and every declared choice reachable without remounting
-            // the renderer when this card, the IME, or the viewport changes size.
-            Box(Modifier.heightIn(max = questionHeight).verticalScroll(rememberScrollState())) {
+            Box(Modifier.verticalScroll(rememberScrollState())) {
               ChatQuestionCard(
                 prompt = prompt,
                 onDraftChanged = onDraftChanged,
@@ -83,6 +88,20 @@ internal fun ChatDesktopHandoff(
                 enabled = connected && foreground,
               )
             }
+          },
+        ) { measurables, constraints ->
+          val width = constraints.maxWidth
+          val height = constraints.maxHeight
+          val gap = if (compact) 8.dp.roundToPx() else 0
+          val viewerWidth = if (compact) ((width - gap).coerceAtLeast(0) * 0.6f).toInt() else width
+          val questionWidth = if (compact) (width - viewerWidth - gap).coerceAtLeast(0) else width
+          val questionHeight = if (compact) height else (height * 0.45f).toInt()
+          val card = measurables[1].measure(Constraints(minWidth = questionWidth, maxWidth = questionWidth, maxHeight = questionHeight))
+          val viewerHeight = if (compact) height else (height - card.height).coerceAtLeast(0)
+          val viewer = measurables[0].measure(Constraints.fixed(viewerWidth, viewerHeight))
+          layout(width, height) {
+            viewer.placeRelative(0, 0)
+            card.placeRelative(if (compact) viewerWidth + gap else 0, if (compact) 0 else viewerHeight)
           }
         }
       }
