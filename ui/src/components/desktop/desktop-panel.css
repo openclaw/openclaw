@@ -143,6 +143,9 @@ openclaw-desktop-panel {
   }
   .desktop-touch-toolbar .desktop-sizing {
     --settings-control-height: 44px;
+
+    /* Native touch typography needs the intrinsic option width, including its arrow. */
+    width: auto;
   }
   .desktop-sizing-menu__trigger {
     height: 28px;

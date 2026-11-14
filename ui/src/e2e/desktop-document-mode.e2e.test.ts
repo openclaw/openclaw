@@ -634,7 +634,7 @@ suite.define(() => {
   );
 
   it("keeps touch controls reachable outside the desktop in narrow and short viewports", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage({ serviceWorkers: "block", hasTouch: true }, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
         desktopObserve: { sequence: [observe("view", false), observe("control", true)] },
       });
