@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -30,7 +31,6 @@ import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js"
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { log } from "../embedded-agent-runner/logger.js";
-import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
@@ -49,6 +49,11 @@ import {
   transferCoreTtsToolResultProvenance,
 } from "../tools/tts-tool-result-provenance.js";
 import { bindHostToolSurface } from "./host-bound-tool.js";
+import type {
+  AgentHarnessHostApprovalResult,
+  AgentHarnessHostCapabilityParams,
+  HostToolSurfaceOptions,
+} from "./host-capability-internal.types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import {
   bindHostContinuationRetryCount,
@@ -78,24 +83,16 @@ import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { formatHarnessApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
 
-type AgentHarnessHostAttempt = Partial<EmbeddedRunAttemptInternalParams> &
-  Pick<EmbeddedRunAttemptInternalParams, "admittedRunContext" | "runId">;
-type AgentHarnessHostApprovalResult = NonNullable<
-  Awaited<ReturnType<AgentHarnessHostCapabilities["waitForApproval"]>>
->;
-type HostToolSurfaceOptions = Parameters<
-  NonNullable<AgentHarnessHostCapabilities["createToolSurfaceAsync"]>
->[0];
-
 /** Creates a closure-bound capability before plugin invocation. */
-export function createAgentHarnessHostCapabilities(params: {
-  attempt: AgentHarnessHostAttempt;
-  pluginId: string;
-  requiredNodeCommands?: readonly string[];
-  nativeModelPolicySupport?: "exact";
-  toolCalls?: "deny";
-}) {
+export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapabilityParams) {
   const attempt = params.attempt;
+  const hostConfig = attempt.config;
+  const workspaceRequired = attempt.requireWorkspaceOnly === true;
+  const readHostDelegationConfig = hostConfig ? createRuntimeConfigReader(hostConfig) : undefined;
+  const readToolDelegationConfig = (options: HostToolSurfaceOptions) =>
+    workspaceRequired || !options.config || options.config === hostConfig
+      ? readHostDelegationConfig
+      : createRuntimeConfigReader(options.config);
   // Set by host policy preparation; a plugin cannot widen continuation lifetime through options.
   let toolPolicyScope: "conversation" | "turn" | undefined;
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
@@ -398,12 +395,14 @@ export function createAgentHarnessHostCapabilities(params: {
     libraryEntries: readonly SkillEntry[],
     nativeLocalExecution?: true,
     assertCurrent: () => void = assertActive,
+    readDelegationConfig = readToolDelegationConfig(options),
   ) => {
     assertCurrent();
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
     return {
       options: {
         ...effectiveOptions,
+        readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
         githubPublicationAvailable,
         // Native harnesses own creation-time listings and have no embedded prompt pin.
@@ -521,6 +520,7 @@ export function createAgentHarnessHostCapabilities(params: {
       );
     },
     createToolSurfaceAsync: async (options, bindingOptions) => {
+      const readDelegationConfig = readToolDelegationConfig(options);
       const librarySelections = skillResourceSnapshot(options)?.librarySelections ?? [];
       const library = librarySelections.length
         ? await prepareHostSkillLibraryResources(librarySelections, assertActive)
@@ -530,6 +530,7 @@ export function createAgentHarnessHostCapabilities(params: {
         library?.entries ?? [],
         bindingOptions?.nativeLocalExecution,
         library?.assertCurrent,
+        readDelegationConfig,
       );
       const sourceTools = await withToolConstructionScope(() =>
         createOpenClawCodingToolsInternalAsync(

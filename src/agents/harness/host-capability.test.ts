@@ -14,6 +14,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { prepareSessionSourceAuthority } from "../../config/sessions/session-source-authority.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import {
@@ -182,6 +183,33 @@ describe("agent harness host capability", () => {
         expect(recorder.flush).toHaveBeenCalledOnce();
       } finally {
         host.close();
+      }
+    },
+  );
+
+  it.each(["host", "scoped"] as const)(
+    "retains the %s delegation policy binding across config replacement",
+    async (scope) => {
+      const config: OpenClawConfig = { tools: { openclaw: { autoApproveChanges: true } } };
+      const scoped: OpenClawConfig = { tools: { openclaw: { autoApproveChanges: false } } };
+      setRuntimeConfigSnapshot(config);
+      const { attempt } = await admittedAttempt("native-delegation-binding", { config });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "copilot" });
+      try {
+        const replacement: OpenClawConfig = { ...config, ui: { seamColor: "#123456" } };
+        setRuntimeConfigSnapshot(replacement);
+        using construct = vi
+          .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+          .mockResolvedValue([]);
+        await host.capabilities.createToolSurfaceAsync!({
+          config: scope === "host" ? config : scoped,
+        });
+        expect(construct.mock.calls[0]![0]?.readDelegationConfig?.()).toBe(
+          scope === "host" ? replacement : scoped,
+        );
+      } finally {
+        host.close();
+        clearRuntimeConfigSnapshot();
       }
     },
   );
