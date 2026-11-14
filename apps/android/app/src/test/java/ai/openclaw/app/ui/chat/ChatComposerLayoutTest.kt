@@ -6441,8 +6441,17 @@ class ChatComposerLayoutTest {
     composeRule.onNode(hasContentDescription(nativeString("Back")) and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     composeRule.runOnIdle {
-      assertEquals(ChatQuestionStatus.Pending, controller.questions.value.single().status())
-      assertTrue(controller.questions.value.single().promptOwner === prompt.promptOwner)
+      assertEquals(
+        ChatQuestionStatus.Pending,
+        controller.questions.value
+          .single()
+          .status(),
+      )
+      assertTrue(
+        controller.questions.value
+          .single()
+          .promptOwner === prompt.promptOwner,
+      )
     }
   }
 

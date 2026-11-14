@@ -88,7 +88,14 @@ class ControlUiWebViewTest {
     controller.get().setContent {
       OpenClawTheme(themeMode = AppearanceThemeMode.System) {
         Box(Modifier.height(height)) {
-          DesktopViewer(page = page, isConnected = true, source = source, interactive = interactive)
+          ControlUiScreenFrame(
+            title = "Desktop",
+            icon = SettingsRoute.Desktop.icon,
+            onBack = {},
+            compact = height < 240.dp,
+          ) {
+            DesktopViewer(page = page, isConnected = true, source = source, interactive = interactive)
+          }
         }
       }
     }
@@ -96,7 +103,7 @@ class ControlUiWebViewTest {
       idleMainLooper()
       val original = requireNotNull(findWebView(controller.get().window.decorView))
       assertTrue(original.url.orEmpty().startsWith("https://gateway.example.test/focus/desktop/source/desktop-proof"))
-      height = 280.dp
+      height = 180.dp
       interactive = false
       idleMainLooper()
       assertSame(original, findWebView(controller.get().window.decorView))
