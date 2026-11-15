@@ -110,7 +110,6 @@ function formatAgentTab(tab: unknown): Record<string, unknown> {
       : {}),
     type: source.type,
     ...(targetId ? { targetId } : {}),
-    ...(source.wsUrl ? { wsUrl: source.wsUrl } : {}),
   };
 }
 

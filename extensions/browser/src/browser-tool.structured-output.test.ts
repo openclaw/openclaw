@@ -50,3 +50,32 @@ it.each(["ai", "aria", "text"] as const)(
     expect(details).not.toHaveProperty("snapshot");
   },
 );
+
+it.each(["tabs", "open"] as const)(
+  "keeps connection metadata out of %s results",
+  async (action) => {
+    const page = {
+      targetId: "read-tab",
+      title: "Example",
+      url: "https://example.test/",
+      wsUrl: "wss://fixture.invalid/internal-channel",
+    };
+    mockSingleBrowserProxyNode();
+    gatewayMocks.callGatewayTool.mockResolvedValueOnce({
+      ok: true,
+      payload: {
+        result: action === "tabs" ? { running: true, tabs: [page] } : page,
+        route: { status: "resolved", profile: "openclaw", driver: "openclaw" },
+      },
+    });
+    const result = await createBrowserTool().execute("page-result", {
+      action,
+      target: "node",
+      profile: "openclaw",
+      ...(action === "open" ? { targetUrl: page.url } : {}),
+    });
+    expect(JSON.stringify(result)).toContain(page.url);
+    expect(JSON.stringify(result)).not.toContain(page.wsUrl);
+    expect(JSON.stringify(result)).not.toContain("wsUrl");
+  },
+);

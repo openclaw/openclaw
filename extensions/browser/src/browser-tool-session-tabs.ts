@@ -46,7 +46,12 @@ export function stripBrowserOpenInternalMetadata(value: unknown): unknown {
   if (!record) {
     return value;
   }
-  const { ownership: _ownership, resolvedProfile: _resolvedProfile, ...agentVisible } = record;
+  const {
+    ownership: _ownership,
+    resolvedProfile: _resolvedProfile,
+    wsUrl: _wsUrl,
+    ...agentVisible
+  } = record;
   return agentVisible;
 }
 
