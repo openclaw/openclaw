@@ -168,7 +168,7 @@ Filters:
 - `hasBoard`: whether the session has saved dashboard tabs, without returning dashboard content. An omitted value means unknown.
 - `activeOnly`: current queued/running work or an awaited background command on Gateway-backed inventories; unavailable in embedded mode without a live Gateway. `activeMinutes` is recency, not liveness. `excludeSubagents` omits subagent runs and ungrouped spawned sessions.
 - `kinds`, `label`, `agentId`, and `search`: classification, exact label/agent, and metadata-text filters. Kinds are `main`, `group`, `cron`, `hook`, `node`, and `other`.
-- `archived`: false or omitted selects unarchived sessions; true selects archived sessions; `"all"` includes both.
+- `archived`: false or omitted selects unarchived sessions; true selects archived sessions; `"all"` includes both. The strings `"true"` and `"false"` work like the booleans; any other value is rejected.
 
 `limit` defaults to 100. Each response returns at most 200 rows and reports the bound in `limitApplied`. `count` is the number of returned rows, not the inventory total. While `hasMore` is true, pass `nextOffset` as `offset` with the same filters; an empty page can still have a continuation. Each call reads at most five internal pages and returns at most 64 KiB; `truncationReason` is `scan-limit` or `byte-limit` for a partial result.
 

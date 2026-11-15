@@ -1,3 +1,4 @@
+import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { Type } from "typebox";
@@ -193,7 +194,10 @@ export function createSessionsListTool(opts?: {
         ? requesterAgentId
         : readToolStringParam(params, "agentId");
       const search = readToolStringParam(params, "search");
-      const archived = params.archived === "all" ? "all" : params.archived === true;
+      const archived = params.archived === "all" ? "all" : parseBoolean(params.archived ?? false);
+      if (archived === undefined) {
+        throw new Error('archived must be true, false, or "all"');
+      }
       const profileParams = opts?.sessionReadAgentOnly ? {} : params;
       const relationship = readToolStringParam(profileParams, "relationship", {
         required: profileParams.relationship !== undefined,
