@@ -117,6 +117,7 @@ it("names a forced collection slow enough to delay requests posted to the worker
   collectFor(2_400);
   scheduleWorkerIdleGc();
   await vi.advanceTimersByTimeAsync(1_000);
+  await vi.dynamicImportSettled();
   expect(collect).toHaveBeenCalledTimes(2);
   expect(warn).toHaveBeenCalledExactlyOnceWith(
     "slow idle worker garbage collection",
