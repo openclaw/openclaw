@@ -14,10 +14,6 @@ import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import type { SessionArchivedFilter, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { filterSessionRows } from "../../lib/sessions/navigation.ts";
-import {
-  resolveSessionPreferredFaceForKey,
-  sessionNavigationTarget,
-} from "../../lib/sessions/route-navigation.ts";
 import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
 import { normalizeSessionsGroupBy } from "../../lib/sessions/table-grouping.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
@@ -25,13 +21,13 @@ import {
   sessionAgentId,
   sessionAgentIds,
   sessionAgentIdentityById,
-  sessionPathAgentId,
   sessionTableNavigation,
 } from "./agent-scope.ts";
 import { createSessionsArchive } from "./archive-actions.ts";
 import { createSessionGroups } from "./custom-groups.ts";
 import { resolveSessionDeleteOutcome } from "./delete-outcome.ts";
 import { buildSessionsListQuery } from "./list-query.ts";
+import { navigateToSessionFromPage } from "./open-session-navigation.ts";
 import { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import { createSessionsRosterReadiness } from "./roster-readiness.ts";
@@ -643,17 +639,7 @@ export function createSessionsPage(
       },
       onNavigateToMessage: (options: ApplicationNavigationOptions) =>
         application.navigate("chat", options),
-      onNavigateToChat: (sessionKey: string) => {
-        const face = resolveSessionPreferredFaceForKey(application, sessionKey);
-        const target = sessionNavigationTarget({
-          context: application,
-          face,
-          sessionKey,
-          agentId: sessionPathAgentId(sessionKey, application),
-          preferenceDerivedFace: true,
-        });
-        application.navigate(face, target.options);
-      },
+      onNavigateToChat: (sessionKey: string) => navigateToSessionFromPage(application, sessionKey),
       onOpenSessionMenu: actions.openSessionMenu,
     };
   }
