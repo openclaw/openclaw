@@ -835,6 +835,9 @@ openclaw-desktop-panel {
   .desktop-document {
     position: fixed;
     inset: 0;
+    /* WebKit keeps the layout viewport behind the software keyboard. Reuse the
+       app's visual viewport cap so the reserved controls stay above it. */
+    max-height: var(--shell-viewport-height, 100%);
     display: flex;
     overflow: hidden;
     box-sizing: border-box;
@@ -898,8 +901,8 @@ openclaw-desktop-panel {
     stroke-width: 1.8;
   }
   .desktop-keyboard-input {
-    position: fixed;
-    bottom: 0;
+    position: absolute;
+    top: 0;
     left: 50%;
     width: 1px;
     height: 1px;
