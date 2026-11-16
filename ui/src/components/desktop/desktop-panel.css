@@ -906,6 +906,9 @@ openclaw-desktop-panel {
     left: 50%;
     width: 1px;
     height: 1px;
+    /* WKWebView can report a fine pointer; keep its focused input above the
+       auto-zoom threshold independently of the shared touch-control floor. */
+    font-size: 16px;
     border: 0;
     padding: 0;
     opacity: 0;

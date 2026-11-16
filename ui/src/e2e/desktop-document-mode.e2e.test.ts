@@ -738,49 +738,57 @@ suite.define(() => {
     });
   });
 
-  it("keeps desktop controls above a visual keyboard without resizing the layout viewport", async () => {
-    await suite.withPage({ serviceWorkers: "block", hasTouch: true }, async ({ page }) => {
-      const { gateway, panel } = await openDesktopDocument(
-        page,
-        "focus/desktop/control/source/gateway",
-        {
-          desktopObserve: observe("control", true),
-        },
-      );
-      await expectObserve(gateway, "gateway", true);
-      await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
-      await button(panel, "Keyboard").click();
-      // iOS keeps the landscape layout viewport behind its software keyboard.
-      // Resizing the browser alone does not exercise that visual viewport boundary.
-      await page.setViewportSize({ width: 844, height: 390 });
-      for (const offsetTop of [0, 24]) {
-        await page.evaluate((offset) => {
-          const viewport = window.visualViewport!;
-          for (const [key, value] of Object.entries({ height: 160, offsetTop: offset })) {
-            Object.defineProperty(viewport, key, { configurable: true, value });
-          }
-          viewport.dispatchEvent(new Event("resize"));
-          viewport.dispatchEvent(new Event("scroll"));
-        }, offsetTop);
-        await expect
-          .poll(async () => {
-            const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
-            const stage = await panel.locator(".desktop-stage").boundingBox();
-            return !!(
-              toolbar &&
-              stage &&
-              toolbar.y >= offsetTop &&
-              toolbar.y + toolbar.height <= offsetTop + 160 &&
-              stage.height > 0 &&
-              stage.y + stage.height <= toolbar.y
-            );
-          })
-          .toBe(true);
-        expect(await activeLabel(panel)).toBe("Remote desktop keyboard input");
-      }
-      await expectRequests(gateway, { "desktop.observe": 1 });
-    });
-  });
+  it.each([{ hasTouch: false }, { hasTouch: true }])(
+    "keeps desktop controls above a visual keyboard without resizing the layout viewport (touch=$hasTouch)",
+    async ({ hasTouch }) => {
+      await suite.withPage({ serviceWorkers: "block", hasTouch }, async ({ page }) => {
+        const { gateway, panel } = await openDesktopDocument(
+          page,
+          "focus/desktop/control/source/gateway",
+          {
+            desktopObserve: observe("control", true),
+          },
+        );
+        await expectObserve(gateway, "gateway", true);
+        await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
+        expect(
+          await panel
+            .locator(".desktop-keyboard-input")
+            .evaluate((input) => Number.parseFloat(getComputedStyle(input).fontSize)),
+        ).toBeGreaterThanOrEqual(16);
+        await button(panel, "Keyboard").click();
+        // iOS keeps the landscape layout viewport behind its software keyboard.
+        // Resizing the browser alone does not exercise that visual viewport boundary.
+        await page.setViewportSize({ width: 844, height: 390 });
+        for (const offsetTop of [0, 24]) {
+          await page.evaluate((offset) => {
+            const viewport = window.visualViewport!;
+            for (const [key, value] of Object.entries({ height: 160, offsetTop: offset })) {
+              Object.defineProperty(viewport, key, { configurable: true, value });
+            }
+            viewport.dispatchEvent(new Event("resize"));
+            viewport.dispatchEvent(new Event("scroll"));
+          }, offsetTop);
+          await expect
+            .poll(async () => {
+              const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+              const stage = await panel.locator(".desktop-stage").boundingBox();
+              return !!(
+                toolbar &&
+                stage &&
+                toolbar.y >= offsetTop &&
+                toolbar.y + toolbar.height <= offsetTop + 160 &&
+                stage.height > 0 &&
+                stage.y + stage.height <= toolbar.y
+              );
+            })
+            .toBe(true);
+          expect(await activeLabel(panel)).toBe("Remote desktop keyboard input");
+        }
+        await expectRequests(gateway, { "desktop.observe": 1 });
+      });
+    },
+  );
 
   it("applies the optional control segment as the initial control request", async () => {
     for (const [route, expected] of [
