@@ -26,6 +26,7 @@ struct ChatProTab: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(GatewayConnectionController.self) private var gatewayController
     @AppStorage("openclaw.webchat.showAssistantTrace")
     private var showsAssistantTrace = true
@@ -144,10 +145,15 @@ struct ChatProTab: View {
         if let desktopHandoff, self.hasCurrentQuestionDesktop {
             let page = ControlUIHubPage.desktop(
                 source: desktopHandoff.environmentID, session: desktopHandoff.sessionKey)
+            let compact = self.verticalSizeClass == .compact
+            // Change only layout, retaining the authenticated web view across rotation.
+            let layout = compact
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+                : AnyLayout(VStackLayout(spacing: 0))
             // Hide, rather than remove, this request's viewer when returning to chat.
             // This preserves page authentication and does not answer the question.
             NavigationStack {
-                VStack(spacing: 0) {
+                layout {
                     // A nested toolbar can disappear with Chat's navigation bar. Ordinary
                     // native content keeps the return action visible and accessible.
                     HStack(spacing: 16) {
@@ -156,23 +162,28 @@ struct ChatProTab: View {
                             UIApplication.shared.sendAction(
                                 #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         } label: {
-                            Label {
-                                Text("Chat")
-                                    .font(OpenClawType.subheadSemiBold)
-                            } icon: {
+                            HStack(spacing: 8) {
                                 Image(systemName: "chevron.left")
+                                if !compact {
+                                    Text("Chat")
+                                        .font(OpenClawType.subheadSemiBold)
+                                }
                             }
-                            .frame(minHeight: 44)
+                            .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Return to Chat")
                         .accessibilityIdentifier("QuestionDesktop.ReturnToChat")
-                        page.title
-                            .font(OpenClawType.headline)
-                            .frame(maxWidth: .infinity)
+                        if !compact {
+                            page.title
+                                .font(OpenClawType.headline)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, compact ? 4 : 16)
                     .padding(.vertical, 4)
+                    .frame(width: compact ? 52 : nil)
+                    .frame(maxHeight: compact ? .infinity : nil, alignment: .top)
                     .background(.regularMaterial)
                     ControlUIHubScreen(page: page)
                 }
