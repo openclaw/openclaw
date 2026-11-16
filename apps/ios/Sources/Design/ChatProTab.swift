@@ -54,13 +54,18 @@ struct ChatProTab: View {
     let openSettings: () -> Void
 
     var body: some View {
-        ZStack {
-            self.content
-                .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
-                .environment(\.openClawChatIsObscured, self.isQuestionDesktopVisible)
-                .accessibilityHidden(self.isQuestionDesktopVisible)
-                .toolbar(self.isQuestionDesktopVisible ? .hidden : .visible, for: .navigationBar)
-            self.questionDesktop
+        GeometryReader { proxy in
+            ZStack(alignment: .top) {
+                self.content
+                    .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
+                    .environment(\.openClawChatIsObscured, self.isQuestionDesktopVisible)
+                    .accessibilityHidden(self.isQuestionDesktopVisible)
+                    .toolbar(self.isQuestionDesktopVisible ? .hidden : .visible, for: .navigationBar)
+                self.questionDesktop
+            }
+            // Retained Chat can exceed the keyboard-safe height; keep the viewer's
+            // return header anchored to the available region instead of centering overflow.
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .onAppear {
             self.isChatVisible = true
