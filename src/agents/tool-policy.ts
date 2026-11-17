@@ -319,7 +319,8 @@ export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   policy: TPolicy | undefined,
   alsoAllow?: string[],
 ): TPolicy | undefined {
-  if (!policy?.allow || !Array.isArray(alsoAllow) || alsoAllow.length === 0) {
+  // An empty allowlist already permits every tool; extras would make it restrictive.
+  if (!policy?.allow?.length || !Array.isArray(alsoAllow) || alsoAllow.length === 0) {
     return policy;
   }
   return { ...policy, allow: uniqueStrings([...policy.allow, ...alsoAllow]) };

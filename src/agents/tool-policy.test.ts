@@ -18,10 +18,21 @@ import {
   couldNormalizeToolNamePrefixToAllowedTool,
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
   hasRestrictiveAllowPolicy,
+  mergeAlsoAllowPolicy,
   resolveToolProfilePolicy,
 } from "./tool-policy.js";
 
 describe("tool-policy", () => {
+  it("keeps empty and omitted allowlists unrestricted when runtime controls are added", () => {
+    expect(mergeAlsoAllowPolicy({ allow: [] }, ["tool_search", "dispatch_action"])?.allow).toEqual(
+      [],
+    );
+    expect(mergeAlsoAllowPolicy(undefined, ["tool_search"])).toBeUndefined();
+    expect(mergeAlsoAllowPolicy({ allow: ["read"] }, ["tool_search"])?.allow).toEqual([
+      "read",
+      "tool_search",
+    ]);
+  });
   it("keeps shipped dispatcher policies effective in runtime and sandbox matching", () => {
     expect(isToolAllowedByPolicyName("dispatch_action", { deny: ["tool_call"] })).toBe(false);
     expect(isToolAllowedByPolicyName("dispatch_action", { allow: ["tool_call"] })).toBe(true);
