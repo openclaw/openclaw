@@ -300,7 +300,7 @@ describe("loadProviderScopedThinkingCatalog", () => {
     },
   );
 
-  it.each(["ready", "retired", "failure"] as const)(
+  it.each(["ready", "retired", "failure", "timeout", "cancelled"] as const)(
     "preserves admitted native observations: %s",
     async (outcome) => {
       const config = {};
@@ -312,19 +312,24 @@ describe("loadProviderScopedThinkingCatalog", () => {
         reasoning: true,
       };
       let current = true;
-      const failure = new Error("native observation unavailable");
+      const failure = new Error(
+        outcome === "failure" ? "native observation unavailable" : "read timed out",
+      );
+      if (outcome === "cancelled") {
+        failure.name = "AbortError";
+      }
       const loadNativeModelCatalog = vi.fn(async () => {
         if (outcome === "retired") {
           current = false;
           throw new PreparedModelRuntimePublicationSupersededError("retired during observation");
         }
-        if (outcome === "failure") {
+        if (outcome !== "ready") {
           throw failure;
         }
         return { entries: [native], routeVariants: [native] };
       });
       const admitted = {
-        ...owner(config, outcome === "retired" ? [native] : [{ ...entry, reasoning: false }]),
+        ...owner(config, outcome === "ready" ? [{ ...entry, reasoning: false }] : [native]),
         isCurrent: () => current,
         loadNativeModelCatalog,
       };
@@ -338,7 +343,7 @@ describe("loadProviderScopedThinkingCatalog", () => {
           agentRuntime: "native-one",
         }),
       );
-      if (outcome === "failure") {
+      if (outcome === "failure" || outcome === "cancelled") {
         await expect(result).rejects.toBe(failure);
       } else {
         await expect(result).resolves.toEqual([native]);
