@@ -243,7 +243,7 @@ describe("runMemoryFlushIfNeeded", () => {
   ) {
     const sessionKey = overrides.sessionKey ?? "main";
     return await runMemoryFlushIfNeeded({
-      cfg: compactionConfig({ memoryFlush: {} }),
+      cfg: compactionConfig({ memoryFlush: {} }, rootDir),
       followupRun: createTestFollowupRun(),
       defaultModel: "anthropic/claude-opus-4-6",
       modelContextTokens: 100_000,
