@@ -48,6 +48,12 @@ browser dashboard. Reopen it later with `openclaw dashboard`.
 Docs: [Dashboard](/web/dashboard).
 </Info>
 
+<Tip>
+Using a saved password-manager API key or an existing Ollama server? See
+[Small-host setup](/start/small-host-setup) for credential entry, verification,
+and the next action after an interrupted step.
+</Tip>
+
 Detected connections and supported providers share one picker. Failure or
 cancellation never selects another provider automatically. In local onboarding,
 **Skip for now** prepares the agent's workspace and local Gateway configuration,
