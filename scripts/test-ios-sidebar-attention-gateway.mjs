@@ -17,6 +17,8 @@ const histories = {
     text: "Your planning notes are ready.",
   },
 };
+const planningKey = "agent:main:snooze-active";
+const planningDashboardPath = "/focus/dashboard/main/~key/snooze-active";
 const requests = [];
 let questions = [];
 let approvals = [];
@@ -25,9 +27,12 @@ let systemReviewID;
 let profileID = "reviewer";
 const reviewEvents = new EventEmitter();
 
-function reset() {
+let showsPlanningDashboard = false;
+
+function reset({ planningDashboard = false } = {}) {
   systemReviewID = undefined;
   created = Date.now();
+  showsPlanningDashboard = planningDashboard;
   questions = ["Which draft should we review first?", "Should the summary include a timeline?"].map(
     (question, index) => ({
       id: `attention-question-${index + 1}`,
@@ -250,8 +255,15 @@ async function denyFromPeer(id) {
   }
 }
 async function handleRequest(req, res) {
-  res.setHeader("content-type", "application/json");
   const path = new URL(req.url, `http://127.0.0.1:${port}`).pathname;
+  if (req.method === "GET" && showsPlanningDashboard && path === planningDashboardPath) {
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end(
+      '<!doctype html><html lang="en"><title>Planning dashboard</title><h1>Planning dashboard</h1></html>',
+    );
+    return;
+  }
+  res.setHeader("content-type", "application/json");
   if (req.method === "POST") {
     if (path === "/approvals/system" || path === "/approvals/system-short-lived") {
       reset();
@@ -297,6 +309,8 @@ async function handleRequest(req, res) {
       }
     } else if (path === "/reset") {
       reset();
+    } else if (path === "/reset-dashboard") {
+      reset({ planningDashboard: true });
     } else if (path === "/questions/answer") {
       settleQuestions("answered");
     } else if (path === "/questions/answer-oldest") {
@@ -397,7 +411,10 @@ wss.on("connection", (ws) => {
           type: "hello-ok",
           protocol: 3,
           server: { version: "synthetic-attention", connId: "synthetic" },
-          features: { methods, events },
+          features: {
+            methods: showsPlanningDashboard ? [...methods, "desktop.observe"] : methods,
+            events,
+          },
           snapshot: {
             presence: [],
             health: { ok: true },
@@ -439,11 +456,12 @@ wss.on("connection", (ws) => {
           defaults: {},
           sessions: [
             {
-              key: "agent:main:snooze-active",
+              key: planningKey,
               sessionId: "synthetic-snooze-active",
               displayName: "Planning notes",
               label: "Planning notes",
               kind: "direct",
+              ...(showsPlanningDashboard ? { boardFace: "dashboard", agentId: "main" } : {}),
               updatedAt: created,
             },
             {
