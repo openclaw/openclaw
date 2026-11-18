@@ -5,18 +5,15 @@ import { parse } from "yaml";
 
 const transport = vi.hoisted(() => ({ read: vi.fn(), sleep: vi.fn() }));
 vi.mock("node:child_process", async (importOriginal) => {
-  const { promisify } = await import("node:util");
   return {
     ...(await importOriginal<typeof import("node:child_process")>()),
     execFileSync: (...args: unknown[]) => transport.read(...args),
-    execFile: Object.assign(vi.fn(), {
-      [promisify.custom]: async (...args: unknown[]) => ({
-        stdout: transport.read(...args),
-        stderr: "",
-      }),
-    }),
   };
 });
+vi.mock("../../scripts/lib/plain-gh.mjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../scripts/lib/plain-gh.mjs")>()),
+  execGhReadAsync: async (...args: unknown[]) => transport.read("gh", ...args),
+}));
 vi.mock("node:timers/promises", () => ({ setTimeout: transport.sleep }));
 
 import {
@@ -62,6 +59,26 @@ afterEach(() => {
 });
 
 describe("release evidence API reads", () => {
+  it("reads a complete fresh artifact inventory once per authentication", () => {
+    let artifacts = Array.from({ length: 101 }, (_, index) => ({ id: index + 1 }));
+    transport.read.mockImplementation((_bin: string, args: string[]) => {
+      const query = new URLSearchParams((args[1] ?? "").split("?")[1]);
+      const start = (Number(query.get("page")) - 1) * 100;
+      return JSON.stringify({
+        total_count: artifacts.length,
+        artifacts: artifacts.slice(start, start + 100),
+      });
+    });
+    const client = createReleaseEvidenceClient("openclaw/openclaw");
+    expect(client.getRunArtifacts("42")).toEqual(artifacts);
+    expect(transport.read).toHaveBeenCalledTimes(2);
+    artifacts = artifacts.slice(1);
+    expect(client.getRunArtifacts("42")).toEqual(artifacts);
+    expect(transport.read).toHaveBeenCalledTimes(3);
+    artifacts = [{ id: 1 }, { id: 1 }];
+    expect(() => client.getRunArtifacts("42")).toThrow("incomplete or duplicated");
+  });
+
   it("reads only the named plugin artifact after a transient metadata failure", () => {
     vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
     transport.read.mockImplementationOnce(() => {
