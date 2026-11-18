@@ -415,19 +415,21 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
     continueRefresh: async () => {
       const discoveryGeneration = owner.sessionScopeGeneration;
       const scope = owner.sessionCatalogLive.refreshScope;
-      const discoveryClient = visibleSessionCatalogClient(owner);
-      if (!discoveryClient || !owner.isSessionDataHostConnected) {
-        if (owner.isSessionDataHostConnected && sessionCatalogDiscoveryPages(owner).length > 0) {
-          owner.sessionCatalogLive.skipHiddenRefresh();
-        }
-        return;
-      }
-      while (
+      const sweepCurrent = () =>
         discoveryGeneration === owner.sessionScopeGeneration &&
         scope === owner.sessionCatalogLive.refreshScope &&
-        discoveryClient === visibleSessionCatalogClient(owner) &&
-        owner.isSessionDataHostConnected
-      ) {
+        owner.isSessionDataHostConnected;
+      const keepUnreadPages = () => {
+        if (sweepCurrent() && sessionCatalogDiscoveryPages(owner).length > 0) {
+          owner.sessionCatalogLive.skipHiddenRefresh();
+        }
+      };
+      const discoveryClient = visibleSessionCatalogClient(owner);
+      if (!discoveryClient) {
+        keepUnreadPages();
+        return;
+      }
+      while (sweepCurrent() && discoveryClient === visibleSessionCatalogClient(owner)) {
         const pages = sessionCatalogDiscoveryPages(owner);
         if (pages.length === 0) {
           return;
@@ -442,6 +444,7 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
           return;
         }
       }
+      keepUnreadPages();
     },
     applyError: (error) => {
       withdrawFreshSessionCatalogs(owner, sessionCatalogRequestError(error));
