@@ -335,6 +335,13 @@ resolve_git_openclaw_ref() {
     local requested="${OPENCLAW_VERSION:-latest}"
     local resolved_version=""
 
+    # --beta must steer the git ref the same way it steers the npm and Bun engine
+    # channels, or a git install silently builds the stable release (or main)
+    # despite the user asking for the beta channel.
+    if [[ "${USE_BETA:-0}" == "1" && ( -z "$requested" || "$requested" == "latest" ) ]]; then
+        requested=beta
+    fi
+
     case "$requested" in
         ""|latest|next|beta)
             resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
@@ -344,6 +351,10 @@ resolve_git_openclaw_ref() {
                 installer_error "Could not find the requested OpenClaw release. Check your connection or specify a Git commit with --version." >&2
                 return 1
             elif [[ -z "$requested" || "$requested" == "latest" ]]; then
+                # npm is not installed yet (or the registry lookup failed): a
+                # git install has no release tag to pin. Surface that instead of
+                # silently checking out unreleased main.
+                printf 'Warning: could not resolve the latest release tag (npm registry lookup failed); falling back to the main branch.\n' >&2
                 echo "main"
             else
                 echo "$requested"
