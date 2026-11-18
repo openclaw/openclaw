@@ -15,6 +15,7 @@ import { yieldChatTask } from "../yield-chat-task.ts";
 import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
+  TranscriptReadPresentation,
   TranscriptRowKeyContext,
   type TranscriptContent,
   type TranscriptLayoutProps,
@@ -138,7 +139,7 @@ function TranscriptRowView(props: {
   );
 }
 
-function TranscriptRows(props: { snapshot: TranscriptLayoutProps }) {
+function TranscriptRows(props: { snapshot: TranscriptLayoutProps; readable: () => boolean }) {
   const entries = createMemo<RowEntry[]>((previous) => {
     const known = new Map(previous?.map((entry) => [entry.key, entry]));
     return mountedEntries(props.snapshot).map((entry) => {
@@ -176,12 +177,14 @@ function TranscriptRows(props: { snapshot: TranscriptLayoutProps }) {
               <div data-transcript-gap style={{ height: `${props.snapshot.window.gap}px` }} />
             }
           >
-            <TranscriptRowView
-              entry={entry()}
-              row={props.snapshot.rows[entry().index]}
-              retainedOffset={props.snapshot.retainedOffset}
-              getContent={getContent()}
-            />
+            <TranscriptReadPresentation value={() => props.readable() && !entry().retained}>
+              <TranscriptRowView
+                entry={entry()}
+                row={props.snapshot.rows[entry().index]}
+                retainedOffset={props.snapshot.retainedOffset}
+                getContent={getContent()}
+              />
+            </TranscriptReadPresentation>
           </Show>
         )}
       </For>
@@ -200,6 +203,7 @@ export class ChatTranscriptRenderer {
   private committed?: TranscriptLayoutProps;
   private lifecycle?: SolidRenderLifecycle<TranscriptLayoutProps>;
   private publishPresentation?: () => void;
+  private publishPositioned?: (value: boolean) => void;
   private disposeRoot?: () => void;
   private binding?: PresentationBinding;
   private stopPresentation?: () => void;
@@ -259,7 +263,9 @@ export class ChatTranscriptRenderer {
 
   syncInitialPosition(): void {
     if (this.element && this.accepted) {
-      this.element.style.visibility = this.accepted.initialPositionPending() ? "hidden" : "";
+      const positioned = !this.accepted.initialPositionPending();
+      this.element.style.visibility = positioned ? "" : "hidden";
+      this.publishPositioned?.(positioned);
     }
   }
 
@@ -353,6 +359,10 @@ export class ChatTranscriptRenderer {
           const [presented, setPresented] = createSignal(this.isPresented(), { ownedWrite: true });
           this.publishPresentation = () => setPresented(this.isPresented());
           const active = () => presented() && this.isPresented();
+          const [positioned, setPositioned] = createSignal(!next.initialPositionPending(), {
+            ownedWrite: true,
+          });
+          this.publishPositioned = setPositioned;
           const source = projectOwner(this, (owner) => {
             if (!owner.accepted) {
               throw new Error("Transcript render snapshot was read after disposal");
@@ -372,7 +382,7 @@ export class ChatTranscriptRenderer {
             <TranscriptMessageElementsContext value={next.messageElements}>
               <TranscriptMediaDisconnect value={this.mediaDisconnect}>
                 <ContentPresentation value={active}>
-                  <TranscriptRows snapshot={snapshot()} />
+                  <TranscriptRows snapshot={snapshot()} readable={() => active() && positioned()} />
                 </ContentPresentation>
               </TranscriptMediaDisconnect>
             </TranscriptMessageElementsContext>
@@ -407,6 +417,7 @@ export class ChatTranscriptRenderer {
     this.disposeRoot?.();
     this.disposeRoot = undefined;
     this.publishPresentation = undefined;
+    this.publishPositioned = undefined;
     this.lifecycle = undefined;
     this.accepted = undefined;
     this.contentSource = undefined;

@@ -199,7 +199,7 @@ Messages still waiting for their turn, and automations still waiting for a free 
 
 ## Mentions tab
 
-Open **Notifications → Mentions** to see messages addressed to you across all agents you can access. **Open** opens the session and removes the entry. **Dismiss** removes it without opening. Neither deletes the message.
+Open **Notifications → Mentions** to see messages addressed to you across all agents you can access. A mention clears when its message comes into view in a visible chat pane. Messages off-screen or in a hidden tab stay in the list. **Open** opens the session and clears that entry. **Dismiss** clears it without opening. Neither deletes the message.
 
 Entries are kept for **up to seven days**, with at most **100 per person** and **10,000 on the Gateway**. When a limit is reached, older entries go first. Sessions stay under **Involving me** after an entry is gone.
 
