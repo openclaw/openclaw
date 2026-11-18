@@ -48,6 +48,12 @@ browser dashboard. Reopen it later with `openclaw dashboard`.
 Docs: [Dashboard](/web/dashboard).
 </Info>
 
+<Tip>
+Using a saved password-manager API key or an existing Ollama server? See
+[Small-host setup](/start/small-host-setup) for credential entry, verification,
+and the next action after an interrupted step.
+</Tip>
+
 Run the classic wizard with `openclaw onboard --classic` for detailed
 model/auth, remote Gateway, channel pairing, daemon, skill, or import setup.
 `--install-daemon` also selects the classic flow and installs the background
