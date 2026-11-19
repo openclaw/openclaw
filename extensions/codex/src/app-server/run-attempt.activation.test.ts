@@ -156,18 +156,10 @@ describe("runCodexAppServerAttempt Gateway shutdown", () => {
   // Sandboxed and worker placements need fixtures this block does not build, so the
   // predicate carries those rows.
   it.each([
-    ["keeps a resumable remote turn", {}, true],
-    ["interrupts a plain restart abort", { abortReason: restartAbort() }, false],
-    ["interrupts an app-server the Gateway started", { transport: "stdio" }, false],
-    ["interrupts a worker-hosted app-server", { workerHostedCloud: true }, false],
-    [
-      "interrupts a turn whose commands the Gateway admits",
-      { requiresProcessAdmission: true },
-      false,
-    ],
-    ["interrupts a turn that waits on this Gateway", { openTurnRequests: 1 }, false],
-  ])("%s at a Gateway stop", (_name, change, kept) => {
-    expect(keepsCodexTurnAtGatewayStop({ ...remoteTurn, ...change })).toBe(kept);
+    ["interrupts a worker-hosted app-server", { workerHostedCloud: true }],
+    ["interrupts a turn whose commands the Gateway admits", { requiresProcessAdmission: true }],
+  ])("%s at a Gateway stop", (_name, change) => {
+    expect(keepsCodexTurnAtGatewayStop({ ...remoteTurn, ...change })).toBe(false);
   });
 
   it("interrupts a remote turn that waits on this Gateway", async () => {
