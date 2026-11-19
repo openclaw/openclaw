@@ -5,7 +5,7 @@ import { createXTestApi as createXApiClient } from "./test-support/api-client.js
 import { budgetApi, post } from "./test-support/events.js";
 import { createXTestSpend } from "./test-support/spend.js";
 
-const event = (payload: unknown, event_type = "post.mention.create") =>
+const streamEvent = (payload: unknown, event_type = "post.mention.create") =>
   JSON.stringify({ data: { event_type, payload } });
 
 function streamFixture({
@@ -226,7 +226,7 @@ describe("X event transport", () => {
           setImmediate(resolve);
         }).then(() => {
           if (hasData) {
-            test.send(event(post("20")));
+            test.send(streamEvent(post("20")));
           }
         });
         vi.advanceTimersByTime(27_800);
@@ -275,7 +275,7 @@ describe("X event transport", () => {
       expect(message).toContain('keys=["data","errors"]');
       expect(message).not.toContain("private content");
       expect(test.statuses.at(-1)?.message).toBe(message);
-      test.send(event(post("20")));
+      test.send(streamEvent(post("20")));
       await vi.advanceTimersByTimeAsync(0);
       expect(test.statuses).toContainEqual({ message: "activity stream connected" });
       test.send(bad, bad, "invalid JSON");
@@ -489,9 +489,9 @@ describe("X event transport", () => {
       });
       try {
         await firstConnected.promise;
-        streams[0]!.enqueue(encoder.encode(`${event(post("49"), "post.create")}\n`));
-        streams[0]!.enqueue(encoder.encode(`${event({ ...post("50"), entities: undefined })}\n`));
-        const message = event({ ...post("20"), entities });
+        streams[0]!.enqueue(encoder.encode(`${streamEvent(post("49"), "post.create")}\n`));
+        streams[0]!.enqueue(encoder.encode(`${streamEvent({ ...post("50"), entities: undefined })}\n`));
+        const message = streamEvent({ ...post("20"), entities });
         streams[0]!.enqueue(encoder.encode(`\n${message.slice(0, 15)}`));
         streams[0]!.enqueue(encoder.encode(`${message.slice(15)}\n\n`));
         await firstAdmitted.promise;
@@ -630,7 +630,7 @@ describe("X event transport", () => {
             if (reads === events) {
               controller.close();
             } else {
-              controller.enqueue(encoder.encode(`${event({ ...post(String(++reads)), text })}\n`));
+              controller.enqueue(encoder.encode(`${streamEvent({ ...post(String(++reads)), text })}\n`));
             }
           },
         },
