@@ -171,6 +171,32 @@ it("offers Models for a rejected sign-in instead of setup or chat commands", () 
   expect([opened, setup]).toEqual([["gemini"], []]);
 });
 
+it("does not treat an unsupported runtime as a configured model route", () => {
+  expect(
+    requiresChatModelSetup({
+      ...loaded,
+      agentModel: "example/model",
+      chatModelCatalog: [
+        {
+          id: "model",
+          name: "Model",
+          provider: "example",
+          available: false,
+          unavailableReason: "missing-auth",
+          runtimeChoices: [
+            {
+              agentRuntime: { id: "openclaw", source: "model" },
+              available: false,
+              unavailableReason: "unsupported-runtime",
+            },
+          ],
+        },
+      ],
+      modelAuthStatusResult: { ts: 1, providers: [] },
+    }),
+  ).toBe(true);
+});
+
 it.each(["auth-failed", "cooldown"] as const)(
   "preserves a configured route during %s despite an empty auth inventory",
   (unavailableReason) => {
