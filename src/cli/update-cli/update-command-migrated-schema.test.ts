@@ -300,3 +300,33 @@ it("refuses state inspection when activation leaves no known runtime root", asyn
     steps: [expect.objectContaining({ name: "state-schema-verification", exitCode: 1 })],
   });
 });
+
+it.each([false, true, undefined])(
+  "does not replace an activation failure without a candidate state open (%s)",
+  async (candidateOpenedState) => {
+    const { stateDir, env } = await fixture("update-unreadable-");
+    runOpenClawAgentWriteTransaction(() => {}, { agentId: "main", env });
+    closeOpenClawAgentDatabasesForTest();
+    const schemaVersions = await readUpdateStateSchemaVersions({ stateDir, config: {}, env });
+    const agent = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+    await fs.rm(agent + "-wal", { force: true });
+    await fs.rm(agent + "-shm", { force: true });
+    await fs.writeFile(agent, "not a SQLite database");
+    const result = updateResult({ root: candidateRoot, durationMs: 0, status: "error" });
+    result.reason = "package activation failed";
+    const blocked = await inspect({ result, schemaVersions, candidateOpenedState, env });
+    if (candidateOpenedState === false) {
+      expect(blocked).toBeUndefined();
+      expect(result.reason).toBe("package activation failed");
+      expect(result.recovery).toBeUndefined();
+      expect(result.steps.at(-1)).toMatchObject({
+        name: "state-schema-verification",
+        exitCode: 0,
+        advisory: { kind: "recoverable-maintenance" },
+      });
+    } else {
+      expect(blocked).toBe("rollback-state-unverified");
+      expect(result.recovery).toMatchObject({ serviceRestartSafe: false });
+    }
+  },
+);

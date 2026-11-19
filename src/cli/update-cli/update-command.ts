@@ -608,6 +608,7 @@ async function updateCommandInternal(
               root,
               packageUpdateNodeRunner,
               schemaVersions: execution.schemaVersions,
+              candidateOpenedState: execution.candidateOpenedState,
               candidateSchemaVersions: execution.candidateSchemaVersions,
               config: finalization.configSnapshot.config,
               env: ownedManagedUpdateContext?.env ?? run.env,

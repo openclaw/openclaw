@@ -703,6 +703,10 @@ export async function executeMutableUpdate(
     result,
     failure,
     mutationStarted,
+    // A package candidate may open state via Doctor or the no-restart boot check.
+    // Source updates are conservatively treated as having opened state.
+    candidateOpenedState:
+      params.updateInstallKind !== "package" || doctorEntered || !params.shouldRestart,
     preManagedServiceStop,
     ownedManagedUpdateContext,
     recoveryEnv,

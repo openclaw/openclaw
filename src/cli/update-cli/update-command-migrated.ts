@@ -64,6 +64,8 @@ export async function inspectActivatedUpdateState(
     config: OpenClawConfig;
     env: NodeJS.ProcessEnv;
     candidateSchemaVersions?: OpenClawSchemaVersions;
+    /** Unknown means a candidate may have opened state. */
+    candidateOpenedState?: boolean;
     timeoutMs?: number;
   },
 ): Promise<FinishUpdateParams["rollbackBlockedReason"]> {
@@ -146,6 +148,24 @@ export async function inspectActivatedUpdateState(
       ? undefined
       : "state-migrated-no-rollback";
   } catch (error) {
+    const recordedRisk =
+      result.recovery?.serviceRestartSafe === false && result.recovery.dataAtRisk;
+    if (params.candidateOpenedState === false && result.root && !recordedRisk) {
+      // An unreadable store is not evidence of a change by a candidate that never opened it.
+      const cause = formatErrorMessage(error).replace(/s+/g, " ");
+      result.steps.push({
+        name: "state-schema-verification",
+        command: "openclaw update",
+        cwd: result.root,
+        durationMs: 0,
+        exitCode: 0,
+        advisory: {
+          kind: "recoverable-maintenance",
+          message: `State schema check was inconclusive (${cause}). No new-version process had opened state.`,
+        },
+      });
+      return undefined;
+    }
     result.status = "error";
     result.reason = "rollback-state-unverified";
     result.steps.push({
