@@ -248,7 +248,6 @@ export type {
   ExecAutoReviewInput,
   ExecAutoReviewer,
 } from "../infra/exec-auto-review.js";
-export type { NormalizedUsage } from "../agents/usage.js";
 export type {
   AgentToolResultMiddleware,
   AgentToolResultMiddlewareContext,
@@ -282,6 +281,7 @@ export {
   isAgentRunResumableRestartAbortReason,
   resolveAgentRunAbortLifecycleFields,
 } from "../agents/run-termination.js";
+export { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 export { isHostScopedAgentToolActive } from "../agents/agent-tools.ring-zero-context.js";
 export { log as embeddedAgentLog } from "../agents/embedded-agent-runner/logger.js";
 export { buildAgentRuntimePlan } from "../agents/runtime-plan/build.js";
@@ -327,7 +327,7 @@ export {
   type ToolResultFailureKind,
 } from "../agents/tool-result-error.js";
 export { readToolOperatorHint } from "../agents/tool-operator-hint.js";
-export { normalizeUsage } from "../agents/usage.js";
+export { normalizeUsage, type NormalizedUsage } from "../agents/usage.js";
 export { resolveAgentDir, resolveDefaultAgentDir } from "../agents/agent-scope.js";
 export { resolveSessionAgentIds } from "./agent-scope-runtime.js";
 export { resolveModelAuthMode, resolveModelAuthModeAsync } from "../agents/model-auth.js";

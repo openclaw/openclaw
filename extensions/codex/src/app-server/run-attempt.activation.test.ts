@@ -5,6 +5,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as approvalBridge from "./approval-bridge.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
@@ -20,8 +21,17 @@ import {
 } from "./run-attempt-test-harness.js";
 import { keepsCodexTurnAtGatewayStop } from "./run-attempt-turn-state.js";
 
+const gateway = vi.hoisted(() => ({ draining: false }));
+vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>()),
+  isGatewayRestartDraining: () => gateway.draining,
+}));
+
 setupRunAttemptTestHooks();
-afterEach(() => clearRuntimeConfigSnapshot());
+afterEach(() => {
+  clearRuntimeConfigSnapshot();
+  gateway.draining = false;
+});
 
 // Core marks the shutdown abort of a session whose restart marker is written.
 const restartAbort = (resumesAfterRestart = false) =>
@@ -186,6 +196,27 @@ describe("runCodexAppServerAttempt Gateway shutdown", () => {
     controller.abort(restartAbort(true));
 
     await call;
+    expect(readAttemptTerminal(await run).aborted).toBe(true);
+    expect(cancellationRequests(harness)[0]).toEqual(interruptRequest);
+  });
+
+  it("interrupts a remote turn whose approval the stopping Gateway declined", async () => {
+    const operatorWait = createDeferred<{ decision: string }>();
+    vi.spyOn(approvalBridge, "handleCodexAppServerApprovalRequest").mockReturnValue(
+      operatorWait.promise,
+    );
+    const { harness, run, controller } = await startTurn(remoteAppServer);
+    const approval = harness.handleServerRequest({
+      id: "approval-1",
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "thread-1", turnId: "turn-1", itemId: "cmd-1", command: "touch f" },
+    });
+    // The stop ends the Gateway's approval waits before it aborts the run.
+    gateway.draining = true;
+    operatorWait.resolve({ decision: "decline" });
+    await expect(approval).resolves.toEqual({ decision: "decline" });
+    controller.abort(restartAbort(true));
+
     expect(readAttemptTerminal(await run).aborted).toBe(true);
     expect(cancellationRequests(harness)[0]).toEqual(interruptRequest);
   });

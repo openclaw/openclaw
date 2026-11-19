@@ -1,5 +1,6 @@
 import {
   inferToolMetaFromArgs,
+  isGatewayRestartDraining,
   projectAgentToolActivity,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
@@ -385,6 +386,7 @@ export function createCodexAttemptServerRequestController(
     } finally {
       if (requestCountsAsTurnActivity) {
         state.activeAppServerTurnRequests -= 1;
+        state.turnRequestEndedAtGatewayStop ||= isGatewayRestartDraining();
         noteProgress(`request:${request.method}:response`);
         scheduleTerminalDynamicToolReleaseCheck();
       }
