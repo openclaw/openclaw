@@ -59,7 +59,39 @@ describe.each(platforms)("legacy $platform maintenance", ({ platform, provable }
     } else {
       await expect(admission).rejects.toThrow("live or unverified owner");
       await expect(admission).rejects.toThrow("remove that file as the Gateway service account");
+      if (platform === "linux") {
+        await expect(admission).rejects.toThrow("run `openclaw gateway recover-lock`");
+      }
     }
     expect(fs.readFileSync(configLockPath, "utf8")).toBe(record);
   });
+});
+
+// Containers and service installs point TMPDIR into the state directory, so the historical lock is
+// the state-local one: no process is left to stop, and recover-lock inspects this very file.
+it("names recover-lock for an unverifiable record at the state-local lock path", async () => {
+  const root = tempDirs.make("gateway-legacy-state-local-");
+  const env = {
+    HOME: root,
+    OPENCLAW_STATE_DIR: path.join(root, "state"),
+    OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
+  };
+  vi.spyOn(os, "tmpdir").mockReturnValue(path.join(env.OPENCLAW_STATE_DIR, "tmp"));
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const { configLockPath } = resolveGatewayLockPaths(env);
+  fs.mkdirSync(path.dirname(configLockPath), { recursive: true });
+  fs.writeFileSync(
+    configLockPath,
+    JSON.stringify({
+      pid: 2_147_483_647,
+      startTime: 123,
+      createdAt: "2026-06-01T00:00:00.000Z",
+      configPath: env.OPENCLAW_CONFIG_PATH,
+    }),
+  );
+
+  const refusal = await assertLegacyGatewayStoppedForMaintenance(env).catch(String);
+  expect(refusal).toContain(`Legacy Gateway lock ${configLockPath}`);
+  expect(refusal).toContain("run `openclaw gateway recover-lock`");
+  expect(refusal).not.toContain("Stop that process");
 });
