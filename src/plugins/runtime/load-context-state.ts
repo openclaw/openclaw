@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { Model } from "../../llm/types.js";
 import type { NormalizePluginId } from "../config-normalization-shared.js";
 import type { DeclaredProviderOwnerIndex } from "../provider-owner-index.js";
 
@@ -8,6 +9,7 @@ export type PluginRuntimeLoadContextState = {
   controlPlaneFingerprint: string;
   registrationConfigKey: string;
   normalizePluginId?: NormalizePluginId;
+  fallbackRateLimitModels?: WeakMap<OpenClawConfig, Map<string, Model | undefined>>;
   loaderCacheIdentity?: Readonly<{ requestKey: string; resolvedKey: string }>;
   preferBuiltPluginArtifacts?: boolean;
   declaredProviderOwners: DeclaredProviderOwnerIndex;

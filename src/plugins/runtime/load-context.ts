@@ -79,6 +79,7 @@ export function setPluginRuntimeLoadContext(
   const capturedIdentity = previous?.loaderCacheIdentity ?? loaderCacheIdentity;
   const bound = {
     ...context,
+    fallbackRateLimitModels: new WeakMap(),
     environmentKey: context.environmentKey ?? captureEnvironmentKey(context.env),
     normalizePluginId: previous ? previous.normalizePluginId : context.normalizePluginId,
     activationInputFingerprint: activationInputFingerprint(context.rawConfig, context.env),
