@@ -141,54 +141,89 @@ describe("requester settle retry lifetime", () => {
     });
   });
 
-  it("reports a lost-run batch failure in the requester's current transcript", async () => {
-    await withSubagentCompletionWorkerState(async (database) => {
-      const input = armRequesterWake(records());
-      const requester = {
-        agentId: "main",
-        sessionKey: input.subagent.requesterSessionKey,
-        storePath: path.join(
-          path.dirname(database.path),
-          "agents",
-          "main",
-          "sessions",
-          "sessions.json",
-        ),
-      };
-      // A compaction successor replaced the transcript that admitted the yield.
-      await upsertSessionEntryCore(requester, {
-        sessionId: "successor",
-        lifecycleRevision: "rev-2",
-        updatedAt: Date.now(),
-      });
-      Object.assign(input.subagent, {
-        requesterStorePath: requester.storePath,
-        completionRequesterSessionId: "predecessor",
-        completionRequesterLifecycleRevision: "rev-1",
-      });
-      input.subagent.requesterSettleWake!.requesterYieldBatch = true;
-      const driver = seedDriver(database, input);
-      driver.wake.mockImplementation(async (params) => {
-        await params.completeBatch([params.settledEntry], 1, {
-          delivered: false,
-          path: "direct",
-          error: "requester turn failed",
+  it.each([true, false])(
+    "reports permanent parent delivery failure in the current transcript (yielded=%s)",
+    async (yielded) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        const requester = {
+          agentId: "main",
+          sessionKey: input.subagent.requesterSessionKey,
+          storePath: path.join(
+            path.dirname(database.path),
+            "agents",
+            "main",
+            "sessions",
+            "sessions.json",
+          ),
+        };
+        // A compaction successor replaced the transcript that admitted the yield.
+        await upsertSessionEntryCore(requester, {
+          sessionId: "successor",
+          lifecycleRevision: "rev-2",
+          updatedAt: Date.now(),
         });
-        return true;
+        Object.assign(input.subagent, {
+          requesterStorePath: requester.storePath,
+          completionRequesterSessionId: "predecessor",
+          completionRequesterLifecycleRevision: "rev-1",
+        });
+        input.subagent.completionTarget = "parent";
+        if (yielded) {
+          input.subagent.requesterSettleWake!.requesterYieldBatch = true;
+        }
+        const driver = seedDriver(database, input);
+        driver.wake.mockImplementation(async (params) => {
+          await params.completeBatch([params.settledEntry], 1, {
+            delivered: false,
+            path: "direct",
+            disposition: "permanent_failure",
+            error: "requester turn failed",
+          });
+          return true;
+        });
+        try {
+          await driver.run();
+          const events = await loadTranscriptEvents({ ...requester, sessionId: "successor" });
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: "custom_message",
+              customType: "run-failed-before-reply",
+              details: expect.objectContaining({ error: "requester turn failed" }),
+            }),
+          );
+        } finally {
+          driver.controller.clearRuntimeState();
+        }
       });
-      try {
-        await driver.run();
-        const events = await loadTranscriptEvents({ ...requester, sessionId: "successor" });
-        expect(events).toContainEqual(
-          expect.objectContaining({
-            type: "custom_message",
-            customType: "run-failed-before-reply",
-            details: expect.objectContaining({ error: "requester turn failed" }),
-          }),
-        );
-      } finally {
-        driver.controller.clearRuntimeState();
+    },
+  );
+
+  it("settles only the offered yielded cohort when wake preparation fails", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const first = records();
+      const other = records();
+      other.subagent.runId = "other-completion-run";
+      other.subagent.childSessionKey = "agent:main:subagent:other-completion";
+      armRequesterWake(first, [first.subagent.runId, other.subagent.runId]);
+      armRequesterWake(other);
+      first.subagent.requesterSettleWake!.requesterYieldBatch = true;
+      other.subagent.requesterSettleWake!.requesterYieldBatch = true;
+      for (const input of [first, other]) {
+        seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
       }
+      using driver = requesterWakeDriver([first]);
+      driver.wake.mockImplementation(async ({ settledEntry }) => {
+        if (settledEntry.runId === first.subagent.runId) {
+          throw new Error("requester unavailable");
+        }
+        // Release may independently wake the other cohort; it still owes its result.
+        return false;
+      });
+      expect(storedWake(other)).toEqual(other.subagent.requesterSettleWake);
+      await driver.run();
+      expect(storedWake(first)).toBeUndefined();
+      expect(storedWake(other)).toEqual(other.subagent.requesterSettleWake);
     });
   });
 
