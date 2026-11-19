@@ -183,3 +183,23 @@ it.each([
     );
   },
 );
+
+it("sends a panoramic aspect ratio for an explicitly selected Nano Banana 2.1 edit", async () => {
+  const fetchMock = installGoogleFetchMock();
+  const model = "gemini-nano-banana-2.1";
+  const buffer = Buffer.from("reference");
+  await generateImage({
+    model,
+    aspectRatio: "8:1",
+    inputImages: [{ buffer, mimeType: "image/png" }],
+  });
+  expectGenerationRequest(
+    fetchMock,
+    model,
+    [
+      { inlineData: { mimeType: "image/png", data: buffer.toString("base64") } },
+      { text: "draw a cat" },
+    ],
+    { aspectRatio: "8:1" },
+  );
+});

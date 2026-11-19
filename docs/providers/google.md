@@ -305,10 +305,10 @@ remain omitted.
 The bundled `google` image-generation provider defaults to
 `google/gemini-3.1-flash-image`.
 
-- Also supports `google/gemini-3-pro-image`
+- Also supports `google/gemini-nano-banana-2.1` and `google/gemini-3-pro-image`
 - Generate: up to 4 images per request
-- Edit mode: enabled, up to 5 input images
-- Geometry controls: `size`, `aspectRatio`, and `resolution`
+- Edit mode: enabled, up to 5 input images (up to 14 reference images on `google/gemini-nano-banana-2.1`)
+- Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on `google/gemini-nano-banana-2.1`), and `resolution` (`1K`, `2K`, `4K`)
 
 To use Google as the default image provider:
 
