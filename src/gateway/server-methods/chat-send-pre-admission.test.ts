@@ -15,6 +15,7 @@ import {
 import type { SubmittedInputWithSource } from "../../config/sessions/session-pending-input-source.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -413,6 +414,46 @@ it.each(["queued", "cancelled"] as const)(
         runId: params.session.clientRunId,
       },
     );
+  },
+);
+
+it.each(["settling", "queued", "consumed", "other-chat"] as const)(
+  "uses an exact pending Stop only for the same unconsumed steer (%s)",
+  async (state) => {
+    const { clientRunId } = params.session;
+    cacheSuccess(params, 100, params.request.requestIdentity);
+    params.context.chatRunState.getOrCreate(clientRunId).abortMarker = {
+      ...createChatAbortMarker(200),
+      pendingInputCancellation: {
+        chat: chatRef({
+          ...params.session,
+          sessionKey: state === "other-chat" ? "agent:main:other" : params.session.sessionKey,
+        }),
+        endCause: "user-stop",
+      },
+    };
+    if (state === "queued" || state === "consumed") {
+      submittedInput.mockResolvedValue(submittedMessage(params));
+      submittedSource.value = {
+        source: "pending",
+        disposition: {
+          inputId: "pending-id",
+          state: "queued",
+          consumed: state === "consumed",
+          userStopped: false,
+        },
+      };
+    }
+    expect(await retry(params)).toBe(true);
+    if (state === "consumed" || state === "other-chat") {
+      expectCached({ runId: clientRunId, status: "ok" }, { cached: true });
+    } else {
+      expectFailure(params.respond, {
+        code: "INVALID_REQUEST",
+        message: "Chat input was stopped before it ran. Use a new message ID to send again.",
+        details: { reason: "chat-input-cancelled", endCause: "user-stop" },
+      });
+    }
   },
 );
 

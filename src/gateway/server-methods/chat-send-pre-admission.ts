@@ -12,7 +12,7 @@ import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
-import { chatAbortMarkerTimestampMs } from "../server-chat-state.js";
+import { chatAbortMarkerTimestampMs, chatAbortPendingInputEndCause } from "../server-chat-state.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
 import {
@@ -227,36 +227,39 @@ export function respondChatSendRetry(
     return true;
   }
   const disposition = comparison?.disposition;
-  if (disposition && !disposition.consumed) {
-    if (disposition.state === "cancelled") {
-      respond(
-        false,
-        undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          disposition.userStopped
-            ? "Chat input was stopped before it ran. Use a new message ID to send again."
-            : "Chat input was cancelled before it ran. Use a new message ID to send again.",
-          {
-            details: {
-              reason: "chat-input-cancelled",
-              ...(disposition.userStopped ? { endCause: "user-stop" } : {}),
-            },
+  const abortMarker = context.chatRunState.runs.get(clientRunId)?.abortMarker;
+  const explicitlyStopped =
+    comparison?.source !== "transcript" &&
+    !disposition?.consumed &&
+    chatAbortPendingInputEndCause(abortMarker, session) === "user-stop";
+  if (explicitlyStopped || (disposition?.state === "cancelled" && !disposition.consumed)) {
+    const userStopped = explicitlyStopped || disposition?.userStopped;
+    respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        userStopped
+          ? "Chat input was stopped before it ran. Use a new message ID to send again."
+          : "Chat input was cancelled before it ran. Use a new message ID to send again.",
+        {
+          details: {
+            reason: "chat-input-cancelled",
+            ...(userStopped ? { endCause: "user-stop" } : {}),
           },
-        ),
-      );
-      return true;
-    }
-    if (disposition.state === "queued") {
-      return respondUnconsumedQueuedRetry(params, disposition.inputId);
-    }
+        },
+      ),
+    );
+    return true;
+  }
+  if (disposition?.state === "queued" && !disposition.consumed) {
+    return respondUnconsumedQueuedRetry(params, disposition.inputId);
   }
   const cached = readChatSendDedupeResponse(context.dedupe, clientRunId);
   if (cached) {
     respond(cached.ok, cached.payload, cached.error, { cached: true });
     return true;
   }
-  const abortMarker = context.chatRunState.runs.get(clientRunId)?.abortMarker;
   if (abortMarker !== undefined) {
     const abortedAt = chatAbortMarkerTimestampMs(abortMarker);
     const payload = buildAbortedChatSendPayload({ runId: clientRunId, endedAt: abortedAt });

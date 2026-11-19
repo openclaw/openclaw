@@ -744,14 +744,18 @@ describe("Gateway steer FIFO", () => {
   it(
     "withdraws a canceled CLI steer before the active run consumes it",
     async () => {
+      const steerMarker = "CANCELED_STEER_SENTINEL";
       const fixture = await createGatewayFixture("steer-cancellation", {
         cliMode: true,
         holdSecondResponse: true,
+        observeSteering: steerMarker,
       });
-      const { diagnosticsClient: client, modelServer, sessionKey } = fixture;
+      const { diagnosticsClient: client, modelServer, sessionKey, steeringAdmission } = fixture;
+      if (!steeringAdmission) {
+        throw new Error("steering admission observer was not configured");
+      }
       const firstRunId = "initial-held-turn";
       const steerRunId = "canceled-steer";
-      const steerMarker = "CANCELED_STEER_SENTINEL";
       const steerParams = {
         sessionKey,
         message: steerMarker,
@@ -790,12 +794,20 @@ describe("Gateway steer FIFO", () => {
           runId: steerRunId,
           status: "started",
         });
+        await vi.waitFor(
+          async () => expect(await readTrace(steeringAdmission.receiptPath)).toContain(steerMarker),
+          WAIT_OPTS,
+        );
         await historyWithoutSteer();
 
         expect(await client.request("chat.abort", { sessionKey, runId: steerRunId })).toEqual({
           ok: true,
           aborted: true,
           runIds: [steerRunId],
+        });
+        await expect(client.request("chat.send", steerParams)).rejects.toMatchObject({
+          gatewayCode: "INVALID_REQUEST",
+          details: { reason: "chat-input-cancelled", endCause: "user-stop" },
         });
         expect((await historyWithoutSteer()).sessionInfo).toMatchObject({
           hasActiveRun: true,
@@ -835,7 +847,7 @@ describe("Gateway steer FIFO", () => {
 
         await expect(client.request("chat.send", steerParams)).rejects.toMatchObject({
           gatewayCode: "INVALID_REQUEST",
-          details: { reason: "chat-input-cancelled" },
+          details: { reason: "chat-input-cancelled", endCause: "user-stop" },
           retryable: false,
         });
         modelServer.releaseSecond();
