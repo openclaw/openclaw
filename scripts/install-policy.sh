@@ -334,18 +334,22 @@ is_published_npm_version() {
 resolve_git_openclaw_ref() {
     local requested="${OPENCLAW_VERSION:-latest}"
     local resolved_version=""
+    local beta_channel=0
 
     # --beta must steer the git ref the same way it steers the npm and Bun engine
     # channels, or a git install silently builds the stable release (or main)
-    # despite the user asking for the beta channel.
+    # despite the user asking for the beta channel. Only the implicit --beta flag
+    # falls back to latest/main on a miss; an explicit OPENCLAW_VERSION=beta is a
+    # pinned channel ref the user chose and must pass through unchanged.
     if [[ "${USE_BETA:-0}" == "1" && ( -z "$requested" || "$requested" == "latest" ) ]]; then
         requested=beta
+        beta_channel=1
     fi
 
     case "$requested" in
         ""|latest|next|beta)
             resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
-            if ! is_published_npm_version "$resolved_version" && "$requested" == "beta"; then
+            if [[ "$beta_channel" == "1" ]] && ! is_published_npm_version "$resolved_version"; then
                 # Documented channel contract: --beta is "beta if available,
                 # else latest" — the same fallback the npm and Bun engine
                 # channels apply. Never hand checkout the literal "beta": no
@@ -360,7 +364,7 @@ resolve_git_openclaw_ref() {
             elif [[ -n "${1:-}" ]]; then
                 installer_error "Could not find the requested OpenClaw release. Check your connection or specify a Git commit with --version." >&2
                 return 1
-            elif [[ -z "$requested" || "$requested" == "latest" || "$requested" == "beta" ]]; then
+            elif [[ -z "$requested" || "$requested" == "latest" || "$beta_channel" == "1" ]]; then
                 # npm is not installed yet (or the registry lookup failed): a
                 # git install has no release tag to pin. Surface that instead of
                 # silently checking out unreleased main.
