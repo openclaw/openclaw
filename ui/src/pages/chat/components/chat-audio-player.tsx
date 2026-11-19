@@ -360,7 +360,15 @@ function ChatAudioPlayerContent(
       claimChatAudioPlayback(media, cancelPendingResume);
       const requestedSource = resolveWaveformCacheKey();
       const playback = media.play();
-      const failed = () => {
+      const failed = (error: unknown) => {
+        // Replacing src aborts the previous play request while the renewed seek owns the resume.
+        if (
+          error instanceof DOMException &&
+          error.name === "AbortError" &&
+          sourceController.willResumePlayback
+        ) {
+          return;
+        }
         releaseChatAudioPlayback(media);
         setState((draft) => Object.assign(draft, { playing: false }));
       };
