@@ -8,6 +8,7 @@ import pLimit from "p-limit";
 import type { BackupResourceInventory } from "../commands/backup-resource-inventory.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
 import type { ReportBackupProgress } from "./backup-progress.js";
+import { isSqliteClassifiedPath } from "./backup-sqlite-classified-path.js";
 import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { hasErrnoCode, ignoreMissingPath } from "./errno.js";
 import { isAppleDoubleMetadataFile, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
@@ -27,13 +28,7 @@ export function classifyBackupSqliteSource(
   hasSqliteHeader: (databasePath: string) => boolean,
 ): "excluded" | "sqlite" | "opaque" | "opaque-skip" | undefined {
   const resolved = path.resolve(sourcePath);
-  if (
-    (!isPathInside(inventory.stateDir, resolved) &&
-      !inventory.agentRoots.some(({ sourcePath: agentRoot }) =>
-        isPathInside(agentRoot, resolved),
-      )) ||
-    inventory.isPackageContent(resolved)
-  ) {
+  if (!isSqliteClassifiedPath(resolved, inventory)) {
     return undefined;
   }
   const databasePath = stripSqliteSidecarSuffix(resolved);
