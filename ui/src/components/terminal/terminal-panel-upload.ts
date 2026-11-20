@@ -369,14 +369,14 @@ export function createTerminalPanelUpload(host: {
       uploadFiles(Array.from(event.dataTransfer?.files ?? []));
     },
     handlePaste(event: ClipboardEvent): void {
-      const files = Array.from(event.clipboardData?.items ?? [])
-        .filter((item) => item.type.startsWith("image/"))
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => file !== null);
-      if (files.length) {
-        event.preventDefault();
-        uploadFiles(files);
+      // Clipboard images join the same staging owner as selected and dropped files.
+      // Text-only pastes carry no files and keep the input's own paste behavior.
+      const files = Array.from(event.clipboardData?.files ?? []);
+      if (files.length === 0) {
+        return;
       }
+      event.preventDefault();
+      uploadFiles(files);
     },
     insertCompleted(this: void): void {
       const batch = activeBatch;
