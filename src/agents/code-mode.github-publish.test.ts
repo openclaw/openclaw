@@ -19,6 +19,7 @@ afterEach(async () => {
 it.each(["node", "quickjs"] as const)(
   "%s returns a catchable publication timeout instead of an unbounded bridge wait",
   async (executor) => {
+    await import("./session-placement-admission.js");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const harness = createSubscribedCodeModeHarness({ name: "github-deadline", executor });
     const frontier = vi.spyOn(codeModeState, "waitForPendingBridgeSettlement");
@@ -65,6 +66,7 @@ it.each(["node", "quickjs"] as const)(
         ),
       );
       await vi.advanceTimersByTimeAsync(600_001);
+      expect(harness.replyOperation.abortSignal.reason).toBeUndefined();
       await vi.waitFor(() =>
         expect(result, JSON.stringify(result)).toMatchObject({ status: "completed" }),
       );
