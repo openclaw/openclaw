@@ -5,7 +5,10 @@ import type {
   SessionsCompanionResetResult,
   SessionsCompanionStateResult,
 } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import { SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS } from "../../../../packages/gateway-protocol/src/session-companion-contract.js";
+import {
+  SESSION_COMPANION_MAX_MS,
+  SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS,
+} from "../../../../packages/gateway-protocol/src/session-companion-contract.js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { FastMode } from "../../api/types.ts";
@@ -29,7 +32,7 @@ registerChatSessionEnglish();
 
 const COMPANION_BUSY_DETAIL_CODE = "SESSION_COMPANION_BUSY";
 const MAX_COMPANION_EXCHANGES = 24;
-const COMPANION_ASK_TIMEOUT_MS = 70_000;
+const COMPANION_ASK_TIMEOUT_MS = SESSION_COMPANION_MAX_MS + 10_000;
 const COMPANION_FAILURE_HINTS = new Map([
   ["context-unavailable", "history-unavailable"],
   ["session-missing", "missing"],

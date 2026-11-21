@@ -76,7 +76,7 @@ describe("ChatSessionCompanionThreads", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.companion.ask",
       { sessionKey: "one", agentId: "work", question: "Question" },
-      { timeoutMs: 70_000 },
+      { timeoutMs: 310_000 },
     );
   });
 
@@ -125,7 +125,7 @@ describe("ChatSessionCompanionThreads", () => {
         thinkingLevel: "high",
         fastMode: false,
       },
-      { timeoutMs: 70_000 },
+      { timeoutMs: 310_000 },
     );
   });
 
@@ -157,7 +157,7 @@ describe("ChatSessionCompanionThreads", () => {
         question: "Regarding the selection",
         selectionContext: expect.stringContaining("User comment:\nWhy does this matter?"),
       },
-      { timeoutMs: 70_000 },
+      { timeoutMs: 310_000 },
     );
     expect(request.mock.calls[0]?.[1]).toEqual(
       expect.objectContaining({

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SessionCompanionExchange } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import { SESSION_COMPANION_MAX_MS } from "../../packages/gateway-protocol/src/session-companion-contract.js";
 import {
   bindOperatorModelExecution,
   prepareSystemAgentRunAdmission,
@@ -9,15 +10,15 @@ import {
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { buildBtwCliPrompt } from "../agents/btw-prompts.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
+import { isFailoverError, isTimeoutError } from "../agents/failover/error.js";
 import { withSessionManagerWrite } from "../agents/sessions/session-manager-write-admission.js";
-import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../config/sessions/session-transcript-hydration-caller.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { Message, ImageContent } from "../llm/types.js";
+import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -41,6 +42,7 @@ import {
   formatObserverDigest,
   sanitizeAnswer,
   selectDeltaNotes,
+  toRunnerHistoryMessage,
   type SessionCompanionPromptMessage,
 } from "./session-companion-prompt.js";
 import {
@@ -53,7 +55,7 @@ import type { SessionObserverCompanionSnapshot } from "./session-observer-contra
 
 const companionLog = createSubsystemLogger("gateway/session-companion");
 
-const ASK_TIMEOUT_MS = 60_000;
+const ASK_PREPARATION_TIMEOUT_MS = 60_000;
 const MAX_CONCURRENT_ASKS = 6;
 const ASK_RATE_WINDOW_MS = 60_000;
 const MAX_ASKS_PER_RATE_WINDOW = 12;
@@ -74,6 +76,7 @@ type SessionCompanionRunParams = {
   followRegistration?: SessionEntryCreateWithTranscriptOptions["followRegistration"];
   assertInputCurrent?: () => void;
   signal: AbortSignal;
+  onExecutionStarted: () => void;
 };
 
 export type SessionCompanionAskDeps = {
@@ -104,27 +107,6 @@ type SessionCompanionActiveAsk = {
   cancellation?: SessionCompanionCancellationKind;
   controller: AbortController;
 };
-
-const EMPTY_USAGE = makeZeroUsageSnapshot();
-
-function toRunnerHistoryMessage(
-  message: SessionCompanionPromptMessage,
-  selection: { provider: string; modelId: string },
-): Message {
-  if (message.role === "user") {
-    return { role: "user", content: message.content, timestamp: message.ts };
-  }
-  return {
-    role: "assistant",
-    content: [{ type: "text", text: message.content }],
-    api: "openai-responses",
-    provider: selection.provider,
-    model: selection.modelId,
-    usage: EMPTY_USAGE,
-    stopReason: "stop",
-    timestamp: message.ts,
-  };
-}
 
 async function defaultRun(params: SessionCompanionRunParams): Promise<string> {
   params.assertSourceCurrent?.();
@@ -221,14 +203,15 @@ async function defaultRun(params: SessionCompanionRunParams): Promise<string> {
           ...(params.controls?.thinkLevel ? { thinkLevel: params.controls.thinkLevel } : {}),
           requesterModel: { provider: selectedModel.provider, model: selectedModel.modelId },
           disableTools: true,
-          timeoutMs: ASK_TIMEOUT_MS,
-          runTimeoutOverrideMs: ASK_TIMEOUT_MS,
+          timeoutMs: SESSION_COMPANION_MAX_MS,
+          runTimeoutOverrideMs: SESSION_COMPANION_MAX_MS,
           runId,
           authProfileId: selectedModel.profileId,
           abortSignal,
         });
         abortSignal.throwIfAborted();
         params.assertSourceCurrent?.();
+        params.onExecutionStarted();
         answer = (await executePreparedCliRun(prepared)).text;
       } finally {
         try {
@@ -296,8 +279,9 @@ async function defaultRun(params: SessionCompanionRunParams): Promise<string> {
       agentHarnessRuntimeOverride: "openclaw",
       authProfileId: selectedModel.profileId,
       authProfileIdSource: selectedModel.profileId ? "user" : undefined,
-      timeoutMs: ASK_TIMEOUT_MS,
-      runTimeoutOverrideMs: ASK_TIMEOUT_MS,
+      onExecutionStarted: params.onExecutionStarted,
+      timeoutMs: SESSION_COMPANION_MAX_MS,
+      runTimeoutOverrideMs: SESSION_COMPANION_MAX_MS,
       runId,
       abortSignal,
       extraSystemPrompt: params.systemPrompt,
@@ -312,6 +296,13 @@ async function defaultRun(params: SessionCompanionRunParams): Promise<string> {
       inputProvenance: { kind: "internal_system", sourceTool: "session-companion" },
     });
     modelExecution?.assertCurrent();
+    if (
+      result.meta.timeoutPhase ||
+      result.meta.modelFallbackStopReason === "idle_timeout_circuit_breaker" ||
+      result.meta.modelFallbackStopReason === "agent_run_terminal_timeout"
+    ) {
+      throw new SessionCompanionAskError("timeout", "Side chat timed out. Try again.");
+    }
     return (
       result.meta.finalAssistantVisibleText ??
       result.payloads
@@ -461,7 +452,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
         "rate-limited",
         "Side chat has reached its question limit. Try again shortly.",
         Math.max(
-          activeAsks.size >= MAX_CONCURRENT_ASKS ? ASK_TIMEOUT_MS : 0,
+          activeAsks.size >= MAX_CONCURRENT_ASKS ? ASK_RATE_WINDOW_MS : 0,
           globalRetryAfterMs,
           connectionRetryAfterMs,
         ),
@@ -485,7 +476,9 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
     } else {
       requestSignal?.addEventListener("abort", abortRequest, { once: true });
     }
-    const timeout = setTimeout(() => abort("timeout"), ASK_TIMEOUT_MS);
+    // Once the runner starts, its watchdog owns stalls. Keep a total cap across all attempts.
+    const preparationTimeout = setTimeout(() => abort("timeout"), ASK_PREPARATION_TIMEOUT_MS);
+    const timeout = setTimeout(() => abort("timeout"), SESSION_COMPANION_MAX_MS);
     const aborted = createDeferredCore<never>();
     const onAbort = () =>
       aborted.reject(new Error("session companion ask timed out or was cancelled"));
@@ -577,6 +570,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
         followRegistration: request.followRegistration,
         ...(request.assertInputCurrent ? { assertInputCurrent: request.assertInputCurrent } : {}),
         signal: controller.signal,
+        onExecutionStarted: () => clearTimeout(preparationTimeout),
       };
       let rawAnswer: string;
       mustSettleExecution = true;
@@ -672,10 +666,14 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
           "The selected session changed before Side chat could answer.",
         );
       }
+      const timedOut =
+        activeAsk.cancellation === "timeout" ||
+        (!activeAsk.cancellation &&
+          (isTimeoutError(error) || (isFailoverError(error) && error.reason === "timeout")));
       companionLog.warn("session companion ask failed", { sessionKey, error });
       throw new SessionCompanionAskError(
-        activeAsk.cancellation === "timeout" ? "timeout" : "unavailable",
-        activeAsk.cancellation === "timeout"
+        timedOut ? "timeout" : "unavailable",
+        timedOut
           ? "Side chat timed out. Try again."
           : activeAsk.cancellation === "explicit-reset"
             ? "The Side chat request was cancelled."
@@ -687,6 +685,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
       if (mustSettleExecution) {
         await execution.catch(() => undefined);
       }
+      clearTimeout(preparationTimeout);
       clearTimeout(timeout);
       controller.signal.removeEventListener("abort", onAbort);
       requestSignal?.removeEventListener("abort", abortRequest);

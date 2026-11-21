@@ -1,4 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { makeZeroUsageSnapshot } from "../agents/usage.js";
+import type { Message } from "../llm/types.js";
 import {
   selectSessionCompanionReferenceItems,
   type SessionCompanionThread,
@@ -7,6 +9,7 @@ import type { SessionObserverCompanionSnapshot } from "./session-observer-contra
 
 const ANSWER_MAX_CHARS = 1200;
 const DELTA_MAX_BYTES = 4 * 1024;
+const EMPTY_USAGE = makeZeroUsageSnapshot();
 
 export type SessionCompanionPromptMessage = {
   role: "user" | "assistant";
@@ -108,6 +111,25 @@ export function composePromptMessages(params: {
     ts: params.now,
   });
   return messages;
+}
+
+export function toRunnerHistoryMessage(
+  message: SessionCompanionPromptMessage,
+  selection: { provider: string; modelId: string },
+): Message {
+  if (message.role === "user") {
+    return { role: "user", content: message.content, timestamp: message.ts };
+  }
+  return {
+    role: "assistant",
+    content: [{ type: "text", text: message.content }],
+    api: "openai-responses",
+    provider: selection.provider,
+    model: selection.modelId,
+    usage: EMPTY_USAGE,
+    stopReason: "stop",
+    timestamp: message.ts,
+  };
 }
 
 export function sanitizeAnswer(value: string): string {

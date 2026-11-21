@@ -464,6 +464,26 @@ it("times out a pending context read and fences it from a replacement ask", asyn
   }
 });
 
+it("delivers a running answer beyond the preparation deadline and reports runner stalls", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createHarness();
+  harness.run.mockImplementationOnce(async () => {
+    await vi.advanceTimersByTimeAsync(75_000);
+    return { meta: { durationMs: 75_000, finalAssistantVisibleText: answer } };
+  });
+  try {
+    await expectAnswer(harness.ask("Which changes landed?"));
+    expectSaved(harness.service, "Which changes landed?");
+  } finally {
+    vi.useRealTimers();
+  }
+  harness.run.mockResolvedValueOnce({
+    meta: { durationMs: 1, modelFallbackStopReason: "idle_timeout_circuit_breaker" },
+  });
+  await expectFailure(harness.ask("What else?"), "timeout");
+  expectSaved(harness.service, "Which changes landed?");
+});
+
 it("keeps the RPC source and busy slot through timed-out execution cleanup, then permits retry", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createHarness();
@@ -497,6 +517,8 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
     const internalTarget = { agentId, sessionId, sessionKey, storePath };
     expect(loadExactSessionEntry(internalTarget)).toBeDefined();
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(run.abortSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(run.abortSignal?.aborted).toBe(true);
     // A deadline cancels execution, but must not retire its source facts before settlement.
     expect(() => run.preparedRunAdmission?.assertSourceCurrent()).not.toThrow();
