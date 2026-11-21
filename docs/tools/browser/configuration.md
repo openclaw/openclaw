@@ -230,6 +230,15 @@ Headless mode:
 - `openclaw browser --json status` reports `headlessSource` as `env`, `profile`,
   `config`, `request`, or `default`. For a running managed browser it also shows
   graphics details.
+- `headlessUserAgent` defaults to `"native"`. Set it to `"chrome"` to replace the
+  `HeadlessChrome` marker with `Chrome` while keeping the detected platform and
+  version. A profile setting overrides the global choice, even when set to
+  `"native"`. An explicit `--user-agent` in `browser.extraArgs` takes precedence.
+- This setting applies only to locally managed headless browsers. The `"chrome"`
+  mode adds a probe launch to read the native user-agent. [Restart the browser](/cli/browser#headless-user-agent-compatibility)
+  to apply the change across tabs and frames.
+- Chromium may reduce or omit User-Agent Client Hints when the user-agent changes.
+  Other headless behavior stays the same, and sites may still reject the browser.
 - Headless managed Chrome runs with `--disable-gpu`.
 - Headless browsers cannot show a passkey dialog. See
   [Passkeys in headless browsers](/tools/browser/profiles#passkeys-in-headless-browsers).

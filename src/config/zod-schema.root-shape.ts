@@ -68,6 +68,7 @@ const browserProfilesSchema = z.util.cached(() =>
             ])
             .optional(),
           headless: z.boolean().optional(),
+          headlessUserAgent: z.enum(["native", "chrome"]).optional(),
           executablePath: z.string().optional(),
           attachOnly: z.boolean().optional(),
         })
@@ -121,6 +122,7 @@ const browserProfilesSchema = z.util.cached(() =>
             "mcpCommand",
             "mcpArgs",
             "headless",
+            "headlessUserAgent",
             "executablePath",
           ] as const) {
             if (value[key] !== undefined) {
@@ -231,6 +233,7 @@ export const OpenClawSchemaShape = {
       cdpUrl: z.string().optional(),
       executablePath: z.string().optional(),
       headless: z.boolean().optional(),
+      headlessUserAgent: z.enum(["native", "chrome"]).optional(),
       noSandbox: z.boolean().optional(),
       attachOnly: z.boolean().optional(),
       defaultProfile: z.string().optional(),
