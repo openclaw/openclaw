@@ -41,4 +41,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.11",
     CONTROL_PLANE_WRITE,
   ],
+  ["push.web.send", "push", "operator.write", "2026.11"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];
