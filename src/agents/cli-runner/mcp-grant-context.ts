@@ -14,6 +14,7 @@ import {
   captureCronRequesterGrantIssuer,
 } from "../cron-creator-authority-context.js";
 import type { DelegationCapability } from "../delegation-capability.js";
+import { createAdmittedTurnReviewTranscript } from "../exec-auto-review-transcript.js";
 import {
   buildHarnessHostRequester,
   readCurrentUserInputProvenance,
@@ -40,6 +41,7 @@ export function finalizeCliMcpGrant(
     | "abortSignal"
     | "toolAuthorityFingerprint"
     | "replyOperation"
+    | "userTurnTranscriptRecorder"
   > = {},
 ) {
   if (!context) {
@@ -65,6 +67,7 @@ export function finalizeCliMcpGrant(
     abortSignal: source.abortSignal,
     assertCurrent: source.assertCurrent,
     ...(personalToolParticipants ? { personalToolParticipants } : {}),
+    reviewTranscript: createAdmittedTurnReviewTranscript(source.userTurnTranscriptRecorder),
   };
 }
 
