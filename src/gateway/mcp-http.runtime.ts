@@ -10,6 +10,7 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import type { ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
   loadPairedComputerUseAvailabilityForSurface,
@@ -92,6 +93,8 @@ type McpLoopbackScopeParams = {
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
+  /** Exec review evidence of the authenticating run-bound grant; cached per grant token. */
+  reviewTranscript?: ExecToolDefaults["reviewTranscript"];
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -371,6 +374,7 @@ async function constructMcpLoopbackTools(
           },
         }
       : {}),
+    reviewTranscript: params.reviewTranscript,
     toolsAllow,
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,

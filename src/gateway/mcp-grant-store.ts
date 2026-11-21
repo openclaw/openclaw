@@ -5,7 +5,7 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import type { ExecElevatedDefaults } from "../agents/bash-tools.exec-types.js";
+import type { ExecElevatedDefaults, ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
 import type { DelegationCapability } from "../agents/delegation-capability.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
@@ -192,6 +192,8 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   personalToolParticipants?: ReplyTurnParticipants;
   /** Minting request process custody, retained only in the host. */
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+  /** Exec auto-review evidence from the minting run's admitted user turn. */
+  reviewTranscript?: ExecToolDefaults["reviewTranscript"];
   /** The minting run's Gateway request scope; the process-owned listener has none of its own. */
   requestScope?: PluginRuntimeGatewayRequestScope;
   /** Trusted source-turn authority retained only by the host. */
@@ -350,6 +352,7 @@ export function mintMcpLoopbackClientGrant(
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
+    reviewTranscript: params.reviewTranscript,
     requestScope: getPluginRuntimeGatewayRequestScope(),
     withExecRequestTurn: bindExecRequestTurn(params.context),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
@@ -563,6 +566,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
       admittedRunContext: AdmittedRunContext;
       personalToolParticipants?: ReplyTurnParticipants;
+      reviewTranscript?: ExecToolDefaults["reviewTranscript"];
       requestScope?: PluginRuntimeGatewayRequestScope;
       withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       messageActionTurnCapability?: string;
@@ -616,6 +620,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
+    reviewTranscript: grant.reviewTranscript,
     requestScope: grant.requestScope,
     withExecRequestTurn: grant.withExecRequestTurn
       ? <T>(run: () => Promise<T>): Promise<T> => {
