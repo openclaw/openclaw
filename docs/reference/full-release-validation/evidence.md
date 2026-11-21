@@ -170,6 +170,13 @@ policy, obtain an exact approved grant on Q and start a fresh admission.
 Historical composite hashes remain verified against their original job projection;
 step narrowing uses authenticated attempt evidence, not a rewritten receipt.
 
+Plain-output native extension batches in CI retain separate invocation streams and emit a
+completion receipt only after every planned invocation and its descendants settle.
+An ordinary test failure does not skip later planned batches. Historical logs
+without that framing remain incomplete; never synthesize receipts or infer missing
+signatures from a later replay. Blank lines between a native failure header and
+its error are accepted, but unrelated errors and inconsistent counts still block.
+
 Child receipts record execution at their producer Q, not at the current Q. With
 `reuse_evidence=true`, eligible raw successful or failed child receipts may be
 reused across Q after authenticating the producer and reevaluating the raw results
