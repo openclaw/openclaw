@@ -87,6 +87,7 @@ const MODEL_MEMORY_FAILURE_COPY =
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
 const ITEM_CONFLICT_USER_TEXT =
   "⚠️ The AI service could not recover saved conversation state (item_conflict). Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.";
+const MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "malformed_tool_call_arguments";
 
 const ASSISTANT_REQUEST_FAILURE_COPY = {
   auth: "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
@@ -287,6 +288,35 @@ export function renderAssistantFormatFailureCopy(
   return undefined;
 }
 
+/** Render only the content-free diagnostics created for terminal malformed tool arguments. */
+export function renderMalformedToolCallFailureCopy(message: {
+  errorCode?: unknown;
+  errorBody?: unknown;
+}): string | undefined {
+  if (
+    message.errorCode !== MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
+    typeof message.errorBody !== "string"
+  ) {
+    return undefined;
+  }
+  const details = safeParseJsonRecord(message.errorBody);
+  const argumentChars = details?.argumentChars;
+  const argumentHash = details?.argumentHash;
+  const repairAttempted = details?.repairAttempted;
+  if (
+    details?.code !== MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
+    typeof argumentChars !== "number" ||
+    !Number.isSafeInteger(argumentChars) ||
+    argumentChars < 0 ||
+    typeof argumentHash !== "string" ||
+    !/^[a-z0-9]{1,14}$/u.test(argumentHash) ||
+    typeof repairAttempted !== "boolean"
+  ) {
+    return undefined;
+  }
+  return `⚠️ The model returned malformed tool-call arguments (${argumentChars} characters; diagnostic hash ${argumentHash}; repair attempted: ${repairAttempted ? "yes" : "no"}). This call was rejected before execution. ${ERROR_DETAILS_HINT}`;
+}
+
 /** Render loading facts without trusting provider diagnostics or recovery instructions. */
 export function renderModelLoadFailureCopy(
   message: {
@@ -336,6 +366,10 @@ export function renderRecordedAssistantFailureCopy(
   },
   options?: FailureCopyOptions,
 ): string | undefined {
+  const malformedToolCallCopy = renderMalformedToolCallFailureCopy(message);
+  if (malformedToolCallCopy) {
+    return malformedToolCallCopy;
+  }
   const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
   const info = parseApiErrorInfo(raw);
   const code = typeof message.errorCode === "string" ? message.errorCode : info?.code;

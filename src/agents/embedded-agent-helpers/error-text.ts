@@ -31,6 +31,7 @@ import {
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderFormatErrorCopy,
+  renderMalformedToolCallFailureCopy,
   renderModelLoadFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
 import {
@@ -367,6 +368,10 @@ export function formatUserFacingAssistantError(
   );
   if (modelLoadCopy) {
     return { text: modelLoadCopy, modelLoadFailure: true };
+  }
+  const malformedToolCallCopy = renderMalformedToolCallFailureCopy(msg);
+  if (malformedToolCallCopy) {
+    return malformedToolCallCopy;
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
