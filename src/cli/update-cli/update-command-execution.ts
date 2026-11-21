@@ -57,6 +57,7 @@ import {
 } from "./update-command-result.js";
 import {
   assertNodeServiceReleasesUpdateState,
+  assertPendingMigrationsAdmitted,
   captureUpdateActivationSchemas,
 } from "./update-command-schema.js";
 import {
@@ -442,7 +443,7 @@ export async function executeMutableUpdate(
       originalServiceVerdict?.kind === "owned" && originalServiceVerdict.requiresInstallRootRefresh
         ? originalServiceVerdict.root
         : params.root;
-    ({ previousSchemaVersions, schemaVersions } = await captureUpdateActivationSchemas({
+    const activationSchemas = await captureUpdateActivationSchemas({
       root: previousRoot,
       env,
       config,
@@ -450,7 +451,8 @@ export async function executeMutableUpdate(
       candidateSchemaVersions,
       gatewayRestartCompletion,
       timeoutMs: params.updateStepTimeoutMs,
-    }));
+    });
+    ({ previousSchemaVersions, schemaVersions } = activationSchemas);
     if (!mutationStarted) {
       // Doctor cannot take the state from a node service the updater leaves running.
       await assertNodeServiceReleasesUpdateState({ env, timeoutMs: updateStepTimeoutMs });
@@ -511,6 +513,20 @@ export async function executeMutableUpdate(
       await stopManagedServiceBeforeMutableUpdate(roots);
       // Preparation can hold Windows recovery custody without stopping a process.
       servicePrepared = true;
+    }
+    // A running owned service was stopped above, or its supervisor restarts it on the new package.
+    if (
+      params.updateInstallKind === "package" &&
+      !(
+        preManagedServiceStop?.serviceUpdateVerdict?.kind === "owned" &&
+        preManagedServiceStop.running
+      )
+    ) {
+      await assertPendingMigrationsAdmitted({
+        pendingMigrations: activationSchemas.pendingMigrations,
+        env,
+        timeoutMs: activationTimeoutMs,
+      });
     }
     const postStopStartedAt = Date.now();
     await waitForCurrent();
