@@ -140,6 +140,25 @@ describe("resolveRunFailoverDecision", () => {
     expect(decide(run)).not.toEqual(fallback("model_not_found"));
     expect(performance.now() - started).toBeLessThan(500);
   });
+
+  it("routes a replay-safe malformed tool-call rejection to a configured model fallback", () => {
+    expect(
+      resolveAssistantDecision({
+        malformedToolCallArguments: true,
+        failoverFailure: false,
+      }),
+    ).toEqual(fallback("format"));
+  });
+
+  it("leaves malformed tool-call repair to terminal recovery when no fallback exists", () => {
+    expect(
+      resolveAssistantDecision({
+        malformedToolCallArguments: true,
+        fallbackConfigured: false,
+        failoverFailure: false,
+      }),
+    ).toEqual(normal);
+  });
 });
 
 describe("mergeRetryFailoverReason", () => {
