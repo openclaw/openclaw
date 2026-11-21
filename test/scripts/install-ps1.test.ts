@@ -152,3 +152,14 @@ runWithPowerShell("restores a conflicted pull before continuing a Git install", 
   ]);
   expect(result.status, result.stdout + result.stderr).toBe(0);
 });
+
+it("recognizes only the stable Git wrapper, including legacy doubled separators", () => {
+  const match = body("Test-PreviousGitWrapper").match(/-match '([^']+)'/u)?.[1];
+  expect(match).toBeTypeOf("string");
+  const owned = new RegExp(match ?? "", "iu");
+  const wrapper = (entry: string) => ["@echo off", 'node "' + entry + '" %*', ""].join("\r\n");
+  expect(owned.test(wrapper("C:\\source\\dist\\entry.js"))).toBe(true);
+  expect(owned.test(wrapper("C:\\source\\dist\\\\entry.js"))).toBe(true);
+  expect(owned.test(wrapper("C:\\source\\git-install\\openclaw-launcher.mjs"))).toBe(false);
+  expect(owned.test(wrapper("C:\\source\\dist\\entry.js") + "echo custom action")).toBe(false);
+});
