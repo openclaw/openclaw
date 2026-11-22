@@ -25,6 +25,10 @@ function isPrimaryTrackedBrowserSessionKey(sessionKey: string): boolean {
   );
 }
 
+function isCapTrackedBrowserSessionKey(sessionKey: string): boolean {
+  return !isCronSessionKey(sessionKey) && !isAcpSessionKey(sessionKey);
+}
+
 function resolveBrowserTabCleanupRuntimeConfig(): ResolvedBrowserTabCleanupConfig {
   const cfg = getRuntimeConfig();
   return resolveBrowserConfig(cfg.browser, cfg).tabCleanup;
@@ -66,6 +70,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
         maxTabsPerSession: cleanup.enabled ? cleanup.maxTabsPerSession : undefined,
         ordinaryCleanup: cleanup.enabled,
         sessionFilter: isPrimaryTrackedBrowserSessionKey,
+        capSessionFilter: isCapTrackedBrowserSessionKey,
         ...params,
       });
     })()

@@ -65,6 +65,7 @@ function selectStaleTrackedTabs(params: {
   idleMs?: number;
   maxTabsPerSession?: number;
   sessionFilter?: (sessionKey: string) => boolean;
+  capSessionFilter?: (sessionKey: string) => boolean;
 }): TrackedTab[] {
   const selected = new Map<string, TrackedTab>();
   const activeBySession = new Map<string, TrackedTab[]>();
@@ -109,7 +110,11 @@ function selectStaleTrackedTabs(params: {
       }
       continue;
     }
-    if (params.sessionFilter && !params.sessionFilter(tab.sessionKey)) {
+    const idleEligible = !params.sessionFilter || params.sessionFilter(tab.sessionKey);
+    const capEligible = params.capSessionFilter
+      ? params.capSessionFilter(tab.sessionKey)
+      : idleEligible;
+    if (!idleEligible && !capEligible) {
       continue;
     }
     if (
@@ -128,10 +133,15 @@ function selectStaleTrackedTabs(params: {
       (left, right) =>
         effectiveLastUsedAt(left) - effectiveLastUsedAt(right) || left.trackedAt - right.trackedAt,
     );
-    const limit = params.maxTabsPerSession;
+    const first = tabs[0];
+    const sessionIdle = !first || !params.sessionFilter || params.sessionFilter(first.sessionKey);
+    const sessionCap =
+      !first || (params.capSessionFilter ? params.capSessionFilter(first.sessionKey) : sessionIdle);
+    const limit = sessionCap ? params.maxTabsPerSession : undefined;
     let remaining = tabs.length;
     for (const tab of tabs) {
       const idle =
+        sessionIdle &&
         params.idleMs &&
         params.idleMs > 0 &&
         params.now - effectiveLastUsedAt(tab) >= params.idleMs;
@@ -382,6 +392,7 @@ export async function sweepTrackedBrowserTabs(
     maxTabsPerSession?: number;
     ordinaryCleanup?: boolean;
     sessionFilter?: (sessionKey: string) => boolean;
+    capSessionFilter?: (sessionKey: string) => boolean;
   },
 ): Promise<number> {
   const params = {
@@ -408,6 +419,7 @@ export async function sweepTrackedBrowserTabs(
           idleMs: params.idleMs,
           maxTabsPerSession: params.maxTabsPerSession,
           sessionFilter: params.sessionFilter,
+          capSessionFilter: params.capSessionFilter,
         });
     return (
       dashboardClosed +
