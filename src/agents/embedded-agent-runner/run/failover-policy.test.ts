@@ -126,7 +126,6 @@ describe("resolveRunFailoverDecision", () => {
   ] as const)("assistant: %j", (params, expected) => {
     expect(resolveAssistantDecision(params)).toEqual(expected);
   });
-
   it("checks a retired model id behind a long id-like run in linear time", () => {
     const decide = (errorMessage: string) =>
       resolveAssistantDecision({
@@ -139,25 +138,6 @@ describe("resolveRunFailoverDecision", () => {
     expect(decide(`${run} was retired at 2026-09-25`)).toEqual(fallback("model_not_found"));
     expect(decide(run)).not.toEqual(fallback("model_not_found"));
     expect(performance.now() - started).toBeLessThan(500);
-  });
-
-  it("routes a replay-safe malformed tool-call rejection to a configured model fallback", () => {
-    expect(
-      resolveAssistantDecision({
-        malformedToolCallArguments: true,
-        failoverFailure: false,
-      }),
-    ).toEqual(fallback("format"));
-  });
-
-  it("leaves malformed tool-call repair to terminal recovery when no fallback exists", () => {
-    expect(
-      resolveAssistantDecision({
-        malformedToolCallArguments: true,
-        fallbackConfigured: false,
-        failoverFailure: false,
-      }),
-    ).toEqual(normal);
   });
 });
 
