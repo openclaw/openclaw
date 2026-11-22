@@ -33,7 +33,7 @@ export function createMeetingRealtimeEngineBindings(params: {
     };
   };
   fullConfig: OpenClawConfig;
-  runtime: PluginRuntime;
+  runtime: Pick<PluginRuntime, "agent">;
   logger: RuntimeLogger;
 }): {
   platform: MeetingRuntimePlatform;
@@ -147,7 +147,7 @@ async function consultMeetingAgent(
   params: {
     surface: MeetingAgentConsultSurface;
     config: OpenClawConfig;
-    runtime: PluginRuntime;
+    runtime: Pick<PluginRuntime, "agent">;
     logger: RuntimeLogger;
     agentId?: string;
     toolPolicy: RealtimeVoiceAgentConsultToolPolicy;
@@ -157,7 +157,8 @@ async function consultMeetingAgent(
     ? normalizeAgentId(params.agentId)
     : resolveDefaultAgentId(params.config);
   const requesterSessionKey = normalizeOptionalString(params.requesterSessionKey);
-  const sessionKey = `agent:${agentId}:subagent:${params.surface.id}:${params.meetingSessionId}`;
+  const toolFree = params.toolPolicy === "none";
+  const sessionKey = `agent:${agentId}:subagent:${params.surface.id}:${toolFree ? "tool-free:" : ""}${params.meetingSessionId}`;
   return await consultRealtimeVoiceAgent({
     cfg: params.config,
     agentRuntime: params.runtime.agent,
@@ -168,7 +169,7 @@ async function consultMeetingAgent(
     lane: params.surface.lane,
     runIdPrefix: `${params.surface.id}:${params.meetingSessionId}`,
     spawnedBy: requesterSessionKey ?? `agent:${agentId}:main`,
-    contextMode: requesterSessionKey ? "fork" : "isolated",
+    contextMode: toolFree || !requesterSessionKey ? "isolated" : "fork",
     runner: "agent-turn",
     args: params.args,
     transcript: params.transcript,
