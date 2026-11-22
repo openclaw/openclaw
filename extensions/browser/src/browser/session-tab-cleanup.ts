@@ -26,7 +26,7 @@ function isPrimaryTrackedBrowserSessionKey(sessionKey: string): boolean {
 }
 
 function isCapTrackedBrowserSessionKey(sessionKey: string): boolean {
-  return !isCronSessionKey(sessionKey) && !isAcpSessionKey(sessionKey);
+  return isPrimaryTrackedBrowserSessionKey(sessionKey) || isSubagentSessionKey(sessionKey);
 }
 
 function resolveBrowserTabCleanupRuntimeConfig(): ResolvedBrowserTabCleanupConfig {
