@@ -126,6 +126,36 @@ export async function loadCachedLifecycleMonitorModule(key: string): Promise<Mon
   return await cachedMonitorModules.get(key)!;
 }
 
+// Zalo delivers both transports through the durable per-chat ingress queue, so every
+// lifecycle monitor (webhook or polling) needs an isolated state dir and queue factory.
+export async function ensureLifecycleIngressQueue(core: PluginRuntime) {
+  if (!lifecycleStateDir) {
+    const createdDir = await fs.mkdtemp(
+      path.join(resolvePreferredOpenClawTmpDir(), "openclaw-zalo-lifecycle-"),
+    );
+    lifecycleStateDir = await fs.realpath(createdDir);
+    previousLifecycleStateDir = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = lifecycleStateDir;
+  }
+  const stateDir = lifecycleStateDir;
+  core.state.openChannelIngressQueue = (<T>(options: { accountId?: string }) =>
+    createChannelIngressQueueForTests<T>({
+      channelId: "zalo",
+      accountId: options.accountId ?? "default",
+      stateDir,
+    })) as PluginRuntime["state"]["openChannelIngressQueue"];
+}
+
+// Resolves once the active ingress monitor has drained everything it admitted.
+export async function waitForLifecycleIngress() {
+  await vi.waitFor(() => {
+    if (!waitForLifecycleIngressIdle) {
+      throw new Error("waiting for Zalo ingress monitor");
+    }
+  });
+  await waitForLifecycleIngressIdle?.();
+}
+
 export async function startWebhookLifecycleMonitor(params: {
   account: ResolvedZaloAccount;
   config: OpenClawConfig;
@@ -133,18 +163,7 @@ export async function startWebhookLifecycleMonitor(params: {
 }) {
   const { account, config, cacheKey } = params;
   const core = getZaloRuntimeMock() as PluginRuntime;
-  const stateDir = await fs.realpath(
-    await fs.mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-zalo-lifecycle-")),
-  );
-  previousLifecycleStateDir = process.env.OPENCLAW_STATE_DIR;
-  lifecycleStateDir = stateDir;
-  process.env.OPENCLAW_STATE_DIR = stateDir;
-  core.state.openChannelIngressQueue = (<T>(options: { accountId?: string }) =>
-    createChannelIngressQueueForTests<T>({
-      channelId: "zalo",
-      accountId: options.accountId ?? "default",
-      stateDir,
-    })) as PluginRuntime["state"]["openChannelIngressQueue"];
+  await ensureLifecycleIngressQueue(core);
   const registry = createEmptyPluginRegistry();
   setActivePluginRegistry(registry);
   const abort = new AbortController();

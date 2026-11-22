@@ -6,7 +6,13 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { expect, vi } from "vitest";
 import type { monitorZaloProvider } from "../monitor.js";
 import type { ResolvedZaloAccount } from "../types.js";
-import { getUpdatesMock, loadCachedLifecycleMonitorModule } from "./monitor-mocks-test-support.js";
+import {
+  ensureLifecycleIngressQueue,
+  getUpdatesMock,
+  getZaloRuntimeMock,
+  loadCachedLifecycleMonitorModule,
+  waitForLifecycleIngress,
+} from "./monitor-mocks-test-support.js";
 
 type Channel = PluginRuntime["channel"];
 
@@ -192,7 +198,8 @@ export function queueLifecycleUpdate(
 ) {
   const processed = Promise.withResolvers<void>();
   getUpdatesMock.mockResolvedValueOnce({ ok: true, result }).mockImplementation(() => {
-    processed.resolve();
+    // Polling now only admits updates, so wait for the ingress to deliver them too.
+    void waitForLifecycleIngress().then(processed.resolve, processed.reject);
     return new Promise(() => {});
   });
   return processed.promise;
@@ -205,6 +212,7 @@ export async function startPollingLifecycleMonitor(
     token: "zalo-token",
   },
 ) {
+  await ensureLifecycleIngressQueue(getZaloRuntimeMock() as PluginRuntime);
   const { monitorZaloProvider } = await loadCachedLifecycleMonitorModule(cacheKey);
   const abort = new AbortController();
   const runtime = createRuntimeEnv();
@@ -216,6 +224,7 @@ export async function startPollingLifecycleMonitor(
   });
   return {
     runtime,
+    waitForIdle: waitForLifecycleIngress,
     stop: async () => {
       abort.abort();
       await run;
