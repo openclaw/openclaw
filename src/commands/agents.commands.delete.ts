@@ -66,28 +66,35 @@ import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.j
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { findAgentEntryIndex, listAgentEntries, pruneAgentConfig } from "./agents.config.js";
-import { moveToTrashResult } from "./cleanup-utils.js";
 import { requireValidConfigForWrite } from "./config-validation.js";
 import { describeHeldAgentStores } from "./doctor-agent-deletion-held.js";
+import { moveToTrashResult } from "./trash-utils.js";
 
 type AgentsDeleteOptions = {
   id: string;
   force?: boolean;
+  permanent?: boolean;
   json?: boolean;
 };
 
 type AgentDeleteRemovedPath = NonNullable<AgentsDeleteResult["removed"]>[number];
 type AgentDeleteFailedPath = NonNullable<AgentsDeleteResult["failed"]>[number];
 
-/** A retired agent's prompt names every path still on disk before anything moves to Trash. */
-function formatRetiredAgentDeletePrompt(agentId: string, paths: string[]): string {
+/** A retired agent's prompt names every path still on disk before anything moves to Trash or is erased. */
+function formatRetiredAgentDeletePrompt(
+  agentId: string,
+  paths: string[],
+  permanent: boolean,
+): string {
   const existing = [...new Set(paths)].filter((pathname) => fs.existsSync(pathname));
   return existing.length === 0
     ? `Agent "${agentId}" is not configured and none of its files were found on disk. Remove its database registration?`
     : [
-        `Agent "${agentId}" is not configured, but these paths still exist and will be moved to Trash:`,
+        `Agent "${agentId}" is not configured, but these paths still exist and will be ${permanent ? "permanently erased" : "moved to Trash"}:`,
         ...existing.map((pathname) => `  ${pathname}`),
-        `Delete agent "${agentId}" and its remaining files?`,
+        permanent
+          ? `Permanently erase agent "${agentId}" and its remaining files? This cannot be undone.`
+          : `Delete agent "${agentId}" and its remaining files?`,
       ].join("\n");
 }
 
@@ -213,15 +220,21 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     }
     const prompter = createClackPrompter();
     const question = retired
-      ? formatRetiredAgentDeletePrompt(agentId, [
-          agentDir,
-          ...(findOverlappingWorkspaceAgentIds(cfg, agentId, workspaceDir).length > 0
-            ? []
-            : [workspaceDir]),
-          sessionsDir,
-          ...registeredDatabasePaths,
-        ])
-      : `Delete agent "${agentId}" and prune workspace/state?`;
+      ? formatRetiredAgentDeletePrompt(
+          agentId,
+          [
+            agentDir,
+            ...(findOverlappingWorkspaceAgentIds(cfg, agentId, workspaceDir).length > 0
+              ? []
+              : [workspaceDir]),
+            sessionsDir,
+            ...registeredDatabasePaths,
+          ],
+          opts.permanent === true,
+        )
+      : opts.permanent
+        ? `Permanently erase agent "${agentId}", its workspace, credentials, and transcripts? This cannot be undone.`
+        : `Delete agent "${agentId}" and prune workspace/state?`;
     const confirmed = await prompter.confirm({
       message: heldNotice ? `${heldNotice}\n${question}` : question,
       initialValue: false,
@@ -268,6 +281,14 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           `Warning: session-store purge failed for deleted agent "${agentId}"; source data was retained. Retry deletion after resolving the storage error.`,
         );
       }
+      const keptInTrash = opts.permanent
+        ? (cleanup.removed ?? []).filter((entry) => entry.method === "trash")
+        : [];
+      for (const entry of keptInTrash) {
+        runtime.error(
+          `Warning: ${entry.path} was moved to Trash but could not be erased; empty Trash to finish.`,
+        );
+      }
       for (const failure of cleanup.failed ?? []) {
         runtime.error(
           `Warning: path could not be moved to Trash: ${failure.reason}; remove it manually at ${failure.path}`,
@@ -284,7 +305,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       config: cfg,
       expectUrl: url,
       method: "agents.delete",
-      params: { agentId, deleteFiles: true },
+      params: { agentId, deleteFiles: true, ...(opts.permanent ? { permanent: true } : {}) },
       mode: GATEWAY_CLIENT_MODES.CLI,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       requiredMethods: ["agents.delete"],
@@ -414,7 +435,13 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     const removed: AgentDeleteRemovedPath[] = [];
     const failed: AgentDeleteFailedPath[] = [];
     const removePath = async (pathname: string) => {
-      const outcome = await moveToTrashResult(pathname, quietRuntime, deletion.assertCurrentFinal);
+      const outcome = await moveToTrashResult(
+        pathname,
+        quietRuntime,
+        deletion.assertCurrentFinal,
+        undefined,
+        { permanent: opts.permanent === true },
+      );
       await deletion.assertCurrentAsync();
       if ("removed" in outcome) {
         removed.push(outcome.removed);
