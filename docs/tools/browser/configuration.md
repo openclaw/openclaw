@@ -76,7 +76,10 @@ never closes tabs that were already open or that you opened outside OpenClaw.
 - Tabs close when their session is reset or ends. This includes subagent, cron,
   and ACP sessions.
 - `browser.tabCleanup` also closes idle tabs, and tabs above the per-session cap,
-  in primary sessions. Turning it off does not stop cleanup when a session ends.
+  in primary sessions. In running subagent sessions it closes only tabs above
+  the cap, never idle ones, because a parent may still be waiting on them. Cron
+  and ACP sessions get neither. Turning it off does not stop cleanup when a
+  session ends.
 - Managed Chrome keeps at most about eight page tabs, regardless of
   `browser.tabCleanup`. Remote and attach-only profiles have no such cap.
 
