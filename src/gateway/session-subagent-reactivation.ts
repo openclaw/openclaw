@@ -13,6 +13,7 @@ import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
+import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -46,6 +47,13 @@ export async function reactivateCompletedSubagentSession(params: {
     params.sessionKey,
     (entry) => entry.pauseReason === "sessions_yield",
   );
+  if (
+    !paused &&
+    admittedEntry &&
+    isVisibleSpawnedSession(params.sessionKey, { entry: admittedEntry })
+  ) {
+    return false;
+  }
   if (params.continuesPausedTask && (!paused || paused.killIntent || paused.killReconciliation)) {
     return false;
   }
