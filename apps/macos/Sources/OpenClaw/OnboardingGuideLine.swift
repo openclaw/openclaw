@@ -104,8 +104,8 @@ enum OnboardingGuideLine: CaseIterable {
             String(localized: "Follow the steps in the window that opened. I’ll wait right here.")
         case .aiTestFailed:
             String(localized: """
-            That one didn’t answer. The note below says why. Pick another, or fix it and try \
-            it again.
+            That AI test didn’t pass. The note below says why. Pick another, or fix it and try \
+            again.
             """)
         case .aiKeyFailed:
             String(localized: "That key didn’t work. Check that you copied all of it, then click Connect again.")

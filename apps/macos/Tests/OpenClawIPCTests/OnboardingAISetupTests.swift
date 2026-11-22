@@ -1488,6 +1488,10 @@ struct OnboardingAISetupTests {
                     "AI setup was cancelled. No inference route was selected. Choose a connection to try again.")
                 #expect(failure.detail == nil)
             } else if let rejectionStatus {
+                if !manual, !ownerReplaced {
+                    #expect(model.detectError == failure)
+                    #expect(OnboardingView.aiIssue(for: model) == .testFailed)
+                }
                 let label = manual ? "OpenAI API key" : "Codex CLI"
                 let summary = switch rejectionStatus {
                 case "auth": "\(label) is installed, but the login didn’t work. Sign in again, then retry."
@@ -4357,6 +4361,7 @@ struct OnboardingAISetupTests {
         #expect(view.aiSetup.phase == .ready)
         #expect(view.aiSetup.configuredGatewayProbeUnavailable)
         #expect(view.aiSetup.detectError != nil)
+        #expect(OnboardingView.aiIssue(for: view.aiSetup) == .gatewayUnavailable)
         #expect(!isPending(defaults))
     }
 

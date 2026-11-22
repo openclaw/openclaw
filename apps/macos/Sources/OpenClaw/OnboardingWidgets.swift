@@ -216,7 +216,10 @@ extension OnboardingView {
     static func aiIssue(for aiSetup: OnboardingAISetupModel) -> AIIssue? {
         guard !aiSetup.connected else { return nil }
         if aiSetup.configuredGatewayAuthIssue != nil { return .gatewayAuth }
-        if aiSetup.detectError != nil { return .gatewayUnavailable }
+        if let failure = aiSetup.detectError {
+            // A detected account’s activation failure also appears in the page-level error card.
+            return aiSetup.statuses.values.contains(.failed(failure)) ? .testFailed : .gatewayUnavailable
+        }
         if aiSetup.manualError != nil { return .keyFailed }
         let candidateFailed = aiSetup.statuses.values.contains { status in
             if case .failed = status { return true }

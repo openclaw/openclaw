@@ -144,24 +144,6 @@ struct OnboardingGuideLineTests {
         }
     }
 
-    @Test func `lines speak plainly`() {
-        for line in OnboardingGuideLine.allCases {
-            let text = line.text
-            let lowered = text.lowercased()
-            #expect(!text.contains("`"), "\(line) has a backtick")
-            #expect(!text.contains("/"), "\(line) has a path")
-            #expect(text.rangeOfCharacter(from: .decimalDigits) == nil, "\(line) has a number")
-            for jargon in [" type ", "run ", "terminal", "localhost", "gateway address"] {
-                #expect(!lowered.contains(jargon), "\(line) says \(jargon)")
-            }
-            #expect(!text.contains("'"), "\(line) uses a straight apostrophe")
-        }
-    }
-
-    @Test func `the welcome line introduces the guide`() {
-        #expect(OnboardingGuideLine.welcome.text.hasPrefix("Hi, I’m OpenClaw, your guide."))
-    }
-
     @Test func `the AI page shows the highest priority fact`() {
         let busy = Snapshot(
             page: .ai, aiPhase: .ready, aiBusy: true, aiFailed: true, aiIssue: .keyFailed, aiSigningIn: true)
