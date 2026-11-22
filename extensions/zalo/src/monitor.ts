@@ -703,6 +703,30 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
     fetcher,
   };
 
+  // Both transports hand updates to the durable ingress so a running turn never blocks
+  // reading the next update (otherwise a /stop sent mid-turn waits for the turn to finish).
+  const startIngress = async () => {
+    const spool = await import("./webhook-spool.js");
+    const ingress = spool.zaloWebhookIngressRuntime.createZaloWebhookIngress({
+      accountId: account.accountId,
+      runtime,
+      deliver: async (update, turnAdoptionLifecycle) => {
+        statusSink?.({ lastInboundAt: Date.now() });
+        await processUpdate({
+          ...processingContext,
+          update,
+          turnAdoptionLifecycle,
+        });
+      },
+    });
+    ingress.start();
+    stopIngress = ingress.stop;
+    return {
+      accept: ingress.accept,
+      isMalformedUpdateError: (err: unknown) => err instanceof spool.ZaloWebhookPayloadError,
+    };
+  };
+
   try {
     if (hostedMediaRoutePath) {
       const unregisterHostedMediaRoute = registerPluginHttpRoute({
@@ -723,8 +747,6 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       const { registerZaloWebhookTarget, handleZaloWebhookRequest } = (
         await import("./monitor.webhook.js")
       ).zaloWebhookRuntime;
-      const { createZaloWebhookIngress } = (await import("./webhook-spool.js"))
-        .zaloWebhookIngressRuntime;
       if (!effectiveWebhookUrl || !webhookSecret) {
         throw new Error("Zalo webhookUrl and webhookSecret are required for webhook mode");
       }
@@ -743,20 +765,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       runtime.log?.(
         `[${account.accountId}] Zalo configuring webhook path=${path} target=${describeWebhookTarget(effectiveWebhookUrl)}`,
       );
-      const ingress = createZaloWebhookIngress({
-        accountId: account.accountId,
-        runtime,
-        deliver: async (update, turnAdoptionLifecycle) => {
-          statusSink?.({ lastInboundAt: Date.now() });
-          await processUpdate({
-            ...processingContext,
-            update,
-            turnAdoptionLifecycle,
-          });
-        },
-      });
-      ingress.start();
-      stopIngress = ingress.stop;
+      const ingress = await startIngress();
       const unregister = registerZaloWebhookTarget(
         {
           account,
@@ -837,6 +846,8 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       `[${account.accountId}] Zalo polling loop started timeout=${String(pollTimeout)}s`,
     );
 
+    const ingress = await startIngress();
+
     const poll = async (): Promise<void> => {
       if (abortSignal.aborted) {
         return undefined;
@@ -855,11 +866,18 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
           statusSink?.(channelReadyPatch());
         }
         if (response.ok && response.result) {
-          statusSink?.({ lastInboundAt: Date.now() });
-          await processUpdate({
-            update: response.result,
-            ...processingContext,
-          });
+          // Admit only; the ingress delivers per chat lane, so this loop keeps polling
+          // while a turn runs and an abort text (/stop) is read and dispatched mid-turn.
+          try {
+            await ingress.accept(JSON.stringify(response.result));
+          } catch (err) {
+            if (!ingress.isMalformedUpdateError(err)) {
+              throw err;
+            }
+            runtime.error?.(
+              `[${account.accountId}] Zalo polling skipped malformed update: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
       } catch (err) {
         if (err instanceof ZaloApiError && err.isPollingTimeout) {
