@@ -12,6 +12,7 @@ import { createMockFollowupRun, createMockReplyOperation } from "./test-helpers.
 
 function recover(overrides: Partial<Parameters<typeof resolveStrandedReplyRecovery>[0]> = {}) {
   return resolveStrandedReplyRecovery({
+    cfg: {},
     base: createMockFollowupRun({ prompt: "question" }),
     payloads: [],
     finalText: "The answer is ready.",
