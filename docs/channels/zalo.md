@@ -76,13 +76,16 @@ Groups always require an @mention. This cannot be changed. Group policy also app
 
 - `channels.zalo.groupPolicy`: `open` | `allowlist` | `disabled`.
 - `channels.zalo.groupAllowFrom` restricts which sender IDs can trigger the bot in groups. Falls back to `allowFrom` when unset.
-- `channels.zalo.groups` limits which groups the bot answers in, keyed by group ID (the inbound `chat.id`, for example `zgr-<group-id>`). Once the map has any entry, groups that are not listed are dropped under every `groupPolicy`, and `"*"` matches any group. Each entry accepts `enabled` (`false` turns that group off) and `tools` (a per-group tool policy). `requireMention` is not available because Zalo only delivers group messages that mention the bot.
-- Under `groupPolicy: "allowlist"`, a group listed by its own ID admits any member while no sender allowlist is in effect (`groupAllowFrom` and its `allowFrom` fallback both empty). When a sender allowlist is in effect, the sender must also match it, and a `"*"` match never skips that check. To admit every member of a listed group while `allowFrom` is set for DMs, set `groupAllowFrom: ["*"]`. Under `open`, listed groups admit any member.
-- `accounts.<id>.groups` replaces the channel-level `groups` map as a whole instead of merging with it. An account without `groups` inherits the channel map. Control commands still need an authorized sender in any admitted group.
+- `channels.zalo.groups` limits which groups the bot answers in. Keys are group IDs: the `chat.id` value of inbound group messages. Keys match `chat.id` without regard to case. Once the map has any entry, groups that are not listed are dropped under every `groupPolicy`, and `"*"` matches any group. Each entry accepts `enabled` (`false` turns that group off) and `tools` (a per-group tool policy). `requireMention` is not available because Zalo only delivers group messages that mention the bot. An empty map (`groups: {}`) behaves like no map.
+- Under `groupPolicy: "allowlist"`, a group listed by its own ID admits any member only while no sender allowlist is in effect, meaning `groupAllowFrom` and its `allowFrom` fallback are both empty. Once either list has entries, the sender must also match it, and a `"*"` match never skips that check. Under `open`, listed groups admit any member.
+- `accounts.<id>.groups` replaces the channel-level `groups` map as a whole instead of merging with it. An account without `groups` inherits the channel map. An account with `groups: {}` inherits the channel map when `channels.zalo.accounts` has one entry, and clears it when `accounts` has several entries. Disabled entries count toward that, and the implicit default account from a top-level `botToken` does not.
+- Control commands such as `/new` still need an authorized sender (`groupAllowFrom` or `allowFrom`), even in an admitted group.
 - When `groupPolicy` is unset, it is `open` if `channels.zalo` is configured. Without a `channels.zalo` block, it is `allowlist`.
 - Some Marketplace bots cannot be added to a group at all. That is a Zalo restriction; check the bot's Zalo Bot Platform settings.
 
-Allow one group and admit all of its members:
+To find a group's ID, start the gateway with `--verbose` (or set `logging.level: "debug"`) and mention the bot in that group. A dropped group message logs `zalo: drop group <group-id> (...)`, which `openclaw logs --follow` shows.
+
+Allow one group and admit every member, with no `allowFrom` or `groupAllowFrom` set:
 
 ```json5
 {
@@ -90,12 +93,14 @@ Allow one group and admit all of its members:
     zalo: {
       groupPolicy: "allowlist",
       groups: {
-        "zgr-<group-id>": {},
+        "<group-id>": {},
       },
     },
   },
 }
 ```
+
+The setup wizard writes `allowFrom` when you allowlist DM senders. With `allowFrom` set and `groupAllowFrom` empty, the example above admits only the `allowFrom` senders in that group, because `groupAllowFrom` falls back to `allowFrom`. To admit every member while keeping `allowFrom`, add `groupAllowFrom: ["*"]`. Every member of the admitted groups is then an authorized sender, so any of them can also run control commands such as `/new`.
 
 ## Long-polling vs webhook
 
