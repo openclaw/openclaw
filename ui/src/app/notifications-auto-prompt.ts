@@ -38,7 +38,7 @@ function markAutoPrompted(storage: Storage): void {
   }
 }
 
-/** `afterReply`: the sent turn streams its reply on screen, so the Mac app waits for it to end. */
+/** When `afterReply` is true, the Mac app waits for the streaming reply to finish before asking. */
 export function autoPromptNotificationsOnSend(
   context: NotificationsContext,
   options: { afterReply: boolean },
@@ -71,9 +71,9 @@ export function autoPromptNotificationsOnSend(
       request();
       return;
     }
-    // The macOS dialog is a system window that would cover the reply while it streams. The
-    // native request needs no user gesture, so it waits until a reply ends. Closing the app
-    // first leaves the request to Settings, like any other one-shot ask.
+    // The macOS dialog is a system window that would cover the streaming reply. Native
+    // requests do not need a user gesture, so wait until a reply ends; if the app closes
+    // before then, the one-shot ask is already marked done and Settings remains the fallback.
     const stop = context.gateway.subscribeEvents((event) => {
       const state = (event.payload as { state?: unknown } | undefined)?.state;
       if (
@@ -81,7 +81,7 @@ export function autoPromptNotificationsOnSend(
         (state === "final" || state === "aborted" || state === "error")
       ) {
         stop();
-        // A denial made meanwhile must not reopen System Settings on its own.
+        // Re-check permission so a denial made while waiting cannot reopen System Settings.
         if (nativeNotifications.snapshot.permission === "notDetermined") {
           request();
         }

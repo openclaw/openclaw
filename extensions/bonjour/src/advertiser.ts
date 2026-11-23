@@ -188,16 +188,16 @@ export async function startGatewayBonjourAdvertiser(
   ) {
     return { stop: async () => {} };
   }
-  // Multicast makes macOS ask for Local Network access. A minimal beacon for a loopback-only
-  // Gateway is usable from another device only over SSH, so skip it when this host accepts no
-  // SSH. Remote Login turned on later is picked up at the next Gateway start.
+  // Multicast triggers the macOS Local Network prompt. Other devices can reach a loopback-only
+  // Gateway in minimal mode only over SSH, so skip advertising when SSH is not listening.
+  // If Remote Login is turned on later, the next Gateway start picks it up.
   if (
     opts.minimal &&
     !opts.gatewayDirectReachable &&
     !(await acceptsLoopbackConnections(opts.sshPort ?? 22))
   ) {
     logger.info(
-      "bonjour: not advertising on the local network: the Gateway accepts only local connections and SSH is off",
+      "bonjour: not advertising on the local network because the Gateway only accepts local connections and SSH is off",
     );
     return { stop: async () => {} };
   }
