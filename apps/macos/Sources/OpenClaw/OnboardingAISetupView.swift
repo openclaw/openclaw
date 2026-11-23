@@ -20,6 +20,30 @@ enum OnboardingProviderAuthLink {
     }
 }
 
+/// Claude Code's own sign-in, started in Terminal. Launch Services opens the `.command`
+/// file in a new Terminal window, so no Automation permission prompt appears.
+enum ClaudeCodeSignIn {
+    @MainActor
+    static func openInTerminal() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-claude-sign-in", isDirectory: true)
+        let file = directory.appendingPathComponent("Sign in to Claude Code.command")
+        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+        else { return }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            // A login shell finds `claude` where the person's own Terminal does.
+            try "#!/bin/sh\nexec \"${SHELL:-/bin/zsh}\" -ilc 'claude auth login'\n"
+                .write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        } catch {
+            // The card already names the command, so a failed shortcut leaves a manual path.
+            return
+        }
+        AppActivation.shared.open([file], withApplicationAt: terminal)
+    }
+}
+
 private struct OnboardingRecommendedInstallCard: View {
     let install: OnboardingAISetupModel.RecommendedInstall
     @State private var hovered = false
@@ -255,6 +279,22 @@ struct OnboardingAISetupView: View {
                 secondaryTitle: card.secondaryTitle,
                 secondary: { self.retryConfiguredGatewayProbe(.startSetup) },
                 retry: self.returnToGatewayAuthentication)
+        } else if let detectError = model.detectError, detectError.claudeCodeSignIn {
+            // Claude Code owns its login; on this Mac, open its sign-in in Terminal.
+            OnboardingErrorCard(
+                title: "Sign in to Claude Code",
+                message: detectError.summary,
+                docsSlug: "start/onboarding",
+                retryTitle: self.model.gatewayIsRemote ? "Try again" : "Open Terminal",
+                secondaryTitle: self.model.gatewayIsRemote ? nil : "Try again",
+                secondary: { self.model.retryFromScratch() },
+                retry: {
+                    if self.model.gatewayIsRemote {
+                        self.model.retryFromScratch()
+                    } else {
+                        ClaudeCodeSignIn.openInTerminal()
+                    }
+                })
         } else if let detectError = model.detectError {
             OnboardingErrorCard(
                 title: "Couldn’t check which AI you can use",

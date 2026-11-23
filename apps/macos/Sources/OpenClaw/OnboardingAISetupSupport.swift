@@ -256,6 +256,8 @@ extension OnboardingAISetupModel {
     struct Failure: Equatable {
         let summary: String
         let detail: String?
+        /// Claude Code failed authentication during the test; recover with its own login command.
+        var claudeCodeSignIn = false
 
         var copyText: String {
             self.detail ?? self.summary
@@ -536,12 +538,12 @@ extension OnboardingAISetupModel {
             : 150_000
     }
 
-    static func activationFailure(_ error: Error, label: String) -> Failure {
+    static func activationFailure(_ error: Error, label: String, kind: String? = nil) -> Failure {
         switch error {
         case OnboardingAISetupError.activationCancelled:
             Failure(summary: error.localizedDescription, detail: nil)
         case let OnboardingAISetupError.activationRejected(status, detail):
-            self.failure(label: label, status: status, error: detail)
+            self.failure(label: label, status: status, error: detail, kind: kind)
         default:
             self.transportFailure(error.localizedDescription)
         }
@@ -610,8 +612,12 @@ extension OnboardingAISetupModel {
 
     /// Keep the exact Gateway-sanitized error available behind the friendly
     /// summary so users can copy it into support or diagnostics.
-    static func failure(label: String, status: String?, error: String?) -> Failure {
+    static func failure(label: String, status: String?, error: String?, kind: String? = nil) -> Failure {
         let detail = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == "claude-cli", status == "auth", let detail, !detail.isEmpty {
+            // The Gateway asks Claude Code whether it is signed in and names the next step.
+            return Failure(summary: detail, detail: nil, claudeCodeSignIn: true)
+        }
         return Failure(
             summary: self.friendlyFailure(label: label, status: status, error: detail),
             detail: detail?.isEmpty == false ? detail : nil)

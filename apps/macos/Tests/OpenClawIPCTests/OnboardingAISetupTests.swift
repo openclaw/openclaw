@@ -1055,6 +1055,21 @@ struct OnboardingAISetupTests {
         #expect(failure.copyText == "Codex login expired (request 42)")
     }
 
+    @Test func `claude code sign-in failure shows the gateway's next step`() {
+        let notSignedIn = "Claude Code isn’t signed in. Run claude auth login, then try again."
+        let rejected = OnboardingAISetupError.activationRejected(status: "auth", error: notSignedIn)
+        let failure = OnboardingAISetupModel.activationFailure(rejected, label: "Claude Code", kind: "claude-cli")
+
+        #expect(failure.summary == notSignedIn)
+        #expect(failure.detail == nil)
+        #expect(failure.claudeCodeSignIn)
+        // Other providers and other Claude failures keep the generic summary.
+        #expect(!OnboardingAISetupModel.activationFailure(rejected, label: "Codex CLI", kind: "codex-cli")
+            .claudeCodeSignIn)
+        #expect(!OnboardingAISetupModel.failure(
+            label: "Claude Code", status: "timeout", error: "slow", kind: "claude-cli").claudeCodeSignIn)
+    }
+
     @Test func `candidate failure omits empty detail`() {
         let failure = OnboardingAISetupModel.failure(
             label: "Codex CLI",
