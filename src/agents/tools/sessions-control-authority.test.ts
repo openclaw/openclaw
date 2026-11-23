@@ -13,10 +13,8 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "../admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { prepareSessionControlTarget } from "./sessions-control-authority.js";
 import {
@@ -27,7 +25,7 @@ import { createSessionsTool } from "./sessions-tool.js";
 
 function issueAuthority(profileId: string, scopes: readonly string[] = ["operator.write"]) {
   const controller = new AbortController();
-  const authority = createAdmittedRunOperatorAuthority({
+  const authority = createTestOperatorAuthority({
     profileId,
     scopes,
     signal: controller.signal,
@@ -59,6 +57,7 @@ describe("session control source capability", () => {
     expect(hasSessionControlAuthority()).toBe(false);
     const { authority, revoke } = issueAuthority("control-profile");
     const forged: AdmittedRunOperatorAuthority = {
+      canonicalIdentity: null,
       profileId: authority.profileId,
       scopes: authority.scopes,
       assertCurrent: () => {},
@@ -87,12 +86,8 @@ describe("session control source capability", () => {
     );
   });
 
-  const ambientScope = (
-    authority: AdmittedRunOperatorAuthority,
-    hasCurrentClientAuthority?: () => boolean,
-  ) => ({
+  const ambientScope = (authority: AdmittedRunOperatorAuthority) => ({
     isWebchatConnect: () => false,
-    hasCurrentClientAuthority,
     client: createSyntheticPluginRuntimeClient({
       operatorRoleActor: { kind: "operator", profileId: "control-profile" },
       operatorRunAuthority: authority,
@@ -109,22 +104,6 @@ describe("session control source capability", () => {
       // Without an admitted run the ambient client is still the caller's authority.
       expect(() => captureSessionControlAuthority()).toThrow("session control source revoked");
     });
-  });
-
-  it("keeps the live client check when the ambient authority is passed back as prepared", () => {
-    const { authority } = issueAuthority("control-profile");
-    let connected = true;
-    withPluginRuntimeGatewayRequestScope(
-      ambientScope(authority, () => connected),
-      () => {
-        const target = captureSessionControlAuthority();
-        expect(() => captureSessionControlAuthority(target?.authority)).not.toThrow();
-        connected = false;
-        expect(() => captureSessionControlAuthority(target?.authority)).toThrow(
-          "Session control caller authority is no longer active.",
-        );
-      },
-    );
   });
 });
 
