@@ -136,13 +136,14 @@ See [AI connection options](/start/onboarding#ai-connection-options) below for l
 local models, and custom endpoints.
 </Step>
 <Step title="Start chatting">
-A newly verified primary model opens your agent's chat, ready for your first
-message. A utility-only model cannot run the agent, so OpenClaw help opens to
-add a primary model. An already configured model opens the normal dashboard.
-Setup stays complete even if the chat window cannot open: click the OpenClaw
-menu bar icon to continue without connecting your AI again.
+After verifying a primary model, OpenClaw opens your agent's chat so you can
+send your first message. A utility-only model cannot run the agent, so **Ask
+OpenClaw** opens to help you add one. If you already had a model configured,
+the normal dashboard opens instead. If the chat window cannot open, your setup
+is still saved; click the OpenClaw menu bar icon to continue without
+reconnecting your AI.
 
-Optional setup stays available later:
+You can set up optional features later:
 
 - **Connect channels:** open **Settings → Channels**.
 - **Import memory (optional):** setup never asks. When you want it, open
