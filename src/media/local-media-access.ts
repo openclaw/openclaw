@@ -266,7 +266,7 @@ export async function openLocalMediaFile(
       throw new FsSafeError(
         "too-large",
         `file exceeds limit of ${options.maxBytes} bytes (got ${opened.stat.size})`,
-        { details: { sizeBytes: opened.stat.size } },
+        { details: { sizeBytes: opened.stat.size, maxBytes: options.maxBytes } },
       );
     }
     readScope?.assertCurrent();
