@@ -24,8 +24,24 @@ import type { GatewayClient } from "./client.js";
 
 /** Keeps strict provider proofs scoped to their admitted agent and child runs. */
 export function isolateLiveGatewayConfig(cfg: OpenClawConfig): OpenClawConfig {
+  const workshop = cfg.plugins?.entries?.["skill-workshop"];
+  const autonomous = workshop?.config?.autonomous;
   return {
     ...cfg,
+    plugins: {
+      ...cfg.plugins,
+      entries: {
+        ...cfg.plugins?.entries,
+        "skill-workshop": {
+          ...workshop,
+          config: {
+            ...workshop?.config,
+            // Detached reviews can reuse the foreground model with a separate effort.
+            autonomous: { ...(isRecord(autonomous) ? autonomous : {}), mode: "off" },
+          },
+        },
+      },
+    },
     gateway: {
       ...cfg.gateway,
       controlUi: {

@@ -31,6 +31,29 @@ vi.mock("../agents/live-provider-owner.js", () => {
 });
 
 describe("isolateLiveGatewayConfig", () => {
+  it("disables detached Workshop reviews without changing other plugin settings", () => {
+    const config = isolateLiveGatewayConfig({
+      plugins: {
+        allow: ["openai", "skill-workshop"],
+        entries: {
+          "skill-workshop": {
+            enabled: true,
+            config: { autonomous: { mode: "auto", channelNotices: true }, maxSkillBytes: 12345 },
+          },
+        },
+      },
+    });
+    expect(config.plugins).toEqual({
+      allow: ["openai", "skill-workshop"],
+      entries: {
+        "skill-workshop": {
+          enabled: true,
+          config: { autonomous: { mode: "off", channelNotices: true }, maxSkillBytes: 12345 },
+        },
+      },
+    });
+  });
+
   it("disables independent session-observer model traffic", () => {
     expect(
       isolateLiveGatewayConfig({
