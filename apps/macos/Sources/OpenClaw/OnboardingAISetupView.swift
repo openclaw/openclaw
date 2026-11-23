@@ -281,20 +281,17 @@ struct OnboardingAISetupView: View {
                 retry: self.returnToGatewayAuthentication)
         } else if let detectError = model.detectError, detectError.claudeCodeSignIn {
             // Claude Code owns its login; on this Mac, open its sign-in in Terminal.
+            // Try again tests Claude Code again; nothing else on the page changed.
+            let remote = self.model.gatewayIsRemote
+            let retest = { self.model.userSelect(kind: "claude-cli") }
             OnboardingErrorCard(
-                title: "Sign in to Claude Code",
+                title: remote ? "Sign in to Claude Code on the Gateway" : "Sign in to Claude Code",
                 message: detectError.summary,
                 docsSlug: "start/onboarding",
-                retryTitle: self.model.gatewayIsRemote ? "Try again" : "Open Terminal",
-                secondaryTitle: self.model.gatewayIsRemote ? nil : "Try again",
-                secondary: { self.model.retryFromScratch() },
-                retry: {
-                    if self.model.gatewayIsRemote {
-                        self.model.retryFromScratch()
-                    } else {
-                        ClaudeCodeSignIn.openInTerminal()
-                    }
-                })
+                retryTitle: remote ? "Try again" : "Open Terminal",
+                secondaryTitle: remote ? nil : "Try again",
+                secondary: retest,
+                retry: remote ? retest : { ClaudeCodeSignIn.openInTerminal() })
         } else if let detectError = model.detectError {
             OnboardingErrorCard(
                 title: "Couldn’t check which AI you can use",
@@ -712,7 +709,8 @@ struct OnboardingAISetupView: View {
             .buttonStyle(.plain)
             .disabled(!self.model.canSelectCandidate(kind: candidate.kind))
 
-            if case let .failed(failure) = status {
+            // The sign-in card already shows the Gateway's whole message.
+            if case let .failed(failure) = status, !failure.claudeCodeSignIn {
                 OnboardingErrorDetails(text: failure.copyText)
                     .padding(.leading, 38)
                     .padding(.top, 6)

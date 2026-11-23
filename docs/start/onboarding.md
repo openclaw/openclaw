@@ -222,7 +222,7 @@ If Claude Code is installed but not signed in, or its sign-in expired or was
 revoked, OpenClaw tells you which when you test it. For a local Gateway,
 choose **Open Terminal** to run `claude auth login`. For a remote Gateway,
 run `claude auth login` on the Gateway host. After signing in, choose
-**Try again** and select Claude Code.
+**Try again** to test Claude Code.
 
 ### Other connections
 
