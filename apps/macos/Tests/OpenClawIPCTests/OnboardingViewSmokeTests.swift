@@ -225,7 +225,7 @@ struct OnboardingViewSmokeTests {
 
         #expect(foreign.subtitle ==
             "Port 55636 already in use (node pid 1402). Choose a different Gateway port for profile p2380.")
-        #expect(managed.subtitle == "Existing gateway detected (node pid 2380). Will attach.")
+        #expect(managed.subtitle == "OpenClaw is already running here. Setup will use it.")
         #expect(inactiveUnexpected.subtitle == "Port 18789 already in use (python pid 3301). Will attach.")
     }
 
