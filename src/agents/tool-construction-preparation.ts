@@ -10,6 +10,7 @@ import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import {
   captureTemplateInstallSchemaVersionFacts,
   prepareTemplateInstallSchemaVersions,
@@ -30,6 +31,7 @@ type CapturedToolConstruction = {
   cwd: string;
   statePath: string;
   admitStateRead: () => void;
+  refreshStateReadAdmission: (context: OpenClawStateWorkerContext) => void;
   assertCurrent: () => void;
 };
 
@@ -68,10 +70,13 @@ function captureToolConstructionScope(
   const capturedConfig = config ? captureRuntimeConfig(config) : undefined;
   const statePath = path.resolve(cwd, resolveOpenClawStateSqlitePath(env));
   let assertStateCurrent: (() => void) | undefined;
-  const assertCurrent = () => {
+  const assertInvocationCurrent = () => {
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
     options.reader?.assertCurrent();
+  };
+  const assertCurrent = () => {
+    assertInvocationCurrent();
     assertStateCurrent?.();
   };
   assertCurrent();
@@ -85,6 +90,23 @@ function captureToolConstructionScope(
       assertStateCurrent ??= captureOpenClawStateWorkerContext({ path: statePath, env }).admission
         .assertCurrent;
       assertCurrent();
+    },
+    refreshStateReadAdmission: (context) => {
+      assertInvocationCurrent();
+      if (path.resolve(context.admission.databasePath) !== statePath) {
+        throw new Error("Tool construction state admission changed to a different database");
+      }
+      // The retried snapshot may retire its own read admission while releasing
+      // the worker. Capture the caller's freshness fence after that read ends.
+      const refreshedContext = captureOpenClawStateWorkerContext({ path: statePath, env });
+      if (
+        refreshedContext.admission.identity.key !== context.admission.identity.key ||
+        refreshedContext.admission.identity.birthtime !== context.admission.identity.birthtime
+      ) {
+        throw new Error("Tool construction state identity changed during admission refresh");
+      }
+      refreshedContext.admission.assertCurrent();
+      assertStateCurrent = refreshedContext.admission.assertCurrent;
     },
     assertCurrent,
   };
@@ -122,6 +144,7 @@ export async function withPreparedToolConstruction<T>(
         env,
         cwd,
         reader: options.reader,
+        refreshStateReadAdmission: scope.refreshStateReadAdmission,
         loadExecApprovals: async () => {
           assertPreparedCurrent();
           const approvals = await loadToolConstructionExecApprovals(scope);

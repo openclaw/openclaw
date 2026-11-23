@@ -47,7 +47,9 @@ export async function withPreparedExecDefaults<T>(
       if (!source) {
         throw new Error("Exec approval source is unavailable");
       }
-      const read = await source.withCurrent(prepareExecApprovalsCurrentRead);
+      const read = await source.withCurrent((context) =>
+        prepareExecApprovalsCurrentRead(context, shared.refreshStateReadAdmission),
+      );
       return () => preparation.resolve(read());
     });
   });
