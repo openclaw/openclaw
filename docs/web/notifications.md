@@ -216,7 +216,7 @@ A row already in the Inbox when the Gateway starts is not sent again, so a resta
 
 ## Enable notifications in the macOS app
 
-The macOS app also asks automatically on your first chat send, but only while permission is **Not requested**. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.
+The macOS app also asks automatically after the reply to your first chat message ends, or right away when you start a session in the background, but only while permission is **Not requested**. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.
 
 1. Open **Settings → Notifications** in the OpenClaw macOS app.
 2. Select **Enable notifications** while the permission shows **Not requested**.

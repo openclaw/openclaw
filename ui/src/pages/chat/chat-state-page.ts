@@ -355,7 +355,7 @@ export function createPageState(
         isCommand,
       })
     ) {
-      autoPromptNotificationsOnSend(context);
+      autoPromptNotificationsOnSend(context, { afterReply: true });
     }
     return handleSendChat(state, messageOverride, options, submissionAction);
   };

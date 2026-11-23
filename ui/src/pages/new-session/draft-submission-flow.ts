@@ -480,6 +480,7 @@ export class DraftSubmissionFlow {
         input.message,
         Boolean(input.apiAttachments?.length),
         !startup && !input.pendingPlacement,
+        background,
       );
       const remoteProject =
         !this.place.hostedEnvironment &&

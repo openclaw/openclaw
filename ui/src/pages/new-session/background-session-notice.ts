@@ -202,6 +202,7 @@ export function promptNewSessionNotifications(
   message: string,
   hasAttachments: boolean,
   direct: boolean,
+  background: boolean,
 ) {
   if (
     shouldAutoPromptNotificationsOnSend({
@@ -212,6 +213,7 @@ export function promptNewSessionNotifications(
       isCommand: parseSlashCommand(message) !== null,
     })
   ) {
-    autoPromptNotificationsOnSend(context);
+    // A background session reports its result in a notification, so ask before it finishes.
+    autoPromptNotificationsOnSend(context, { afterReply: !background });
   }
 }

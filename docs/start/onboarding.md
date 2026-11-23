@@ -54,9 +54,11 @@ app. Click **Open** to continue.
 macOS may ask whether **OpenClaw** or **bun** may find devices on your local
 network. Connecting to a Gateway on this Mac does not require Local Network
 access. macOS may ask when you choose **Nearby** or connect directly to a
-Gateway on your local network. It may also ask separately for **bun**, the
-runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if you
-want to find or connect to a Gateway on your local network.
+Gateway on your local network, or when this Mac's Gateway lets other devices
+find it: when it listens on your local network or **Remote Login** is on. It
+may also ask separately for **bun**, the runtime included with OpenClaw.app's
+bundled Gateway. Choose **Allow** if you want to find or connect to a Gateway
+on your local network.
 
 A separate firewall prompt may ask whether **bun** can accept incoming network
 connections. **Allow** permits incoming connections subject to your Gateway's

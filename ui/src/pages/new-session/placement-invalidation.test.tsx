@@ -151,7 +151,8 @@ function submitFromClick(flow: DraftSubmissionFlow, background = false) {
 
 it.each([
   ["web", true],
-  ["native", false],
+  ["web", false],
+  ["native", true],
 ] as const)(
   "prompts %s synchronously and only once (background=%s)",
   async (surface, background) => {
@@ -171,6 +172,14 @@ it.each([
     expect(permissionGestures).toHaveLength(1);
   },
 );
+
+it("leaves the Mac app's ask until the reply ends when the new session opens in front", async () => {
+  const { flow, permissionGestures } = notificationFixture("native");
+
+  await submitFromClick(flow, false);
+
+  expect(permissionGestures).toEqual([]);
+});
 
 it.each(["programmatic", "empty", "command", "blocked"] as const)(
   "does not prompt on %s submission",

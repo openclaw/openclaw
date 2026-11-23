@@ -2,7 +2,7 @@ import type { ApplicationContext } from "./context.ts";
 
 const NOTIFICATIONS_AUTO_PROMPT_KEY = "openclaw.control.notificationsAutoPrompt.v1";
 
-type NotificationsContext = Pick<ApplicationContext, "nativeNotifications" | "webPush">;
+type NotificationsContext = Pick<ApplicationContext, "gateway" | "nativeNotifications" | "webPush">;
 
 type NotificationsAutoPromptCandidate = {
   connected: boolean;
@@ -38,7 +38,11 @@ function markAutoPrompted(storage: Storage): void {
   }
 }
 
-export function autoPromptNotificationsOnSend(context: NotificationsContext): void {
+/** `afterReply`: the sent turn streams its reply on screen, so the Mac app waits for it to end. */
+export function autoPromptNotificationsOnSend(
+  context: NotificationsContext,
+  options: { afterReply: boolean },
+): void {
   let storage: Storage;
   try {
     storage = localStorage;
@@ -56,12 +60,33 @@ export function autoPromptNotificationsOnSend(context: NotificationsContext): vo
       return;
     }
     markAutoPrompted(storage);
-    // Keep the permission request in the user-gesture tick for Safari transient activation.
-    try {
-      nativeNotifications.requestPermission();
-    } catch {
-      // Notification prompting must never interrupt chat sending.
+    const request = () => {
+      try {
+        nativeNotifications.requestPermission();
+      } catch {
+        // Notification prompting must never interrupt chat sending.
+      }
+    };
+    if (!options.afterReply) {
+      request();
+      return;
     }
+    // The macOS dialog is a system window that would cover the reply while it streams. The
+    // native request needs no user gesture, so it waits until a reply ends. Closing the app
+    // first leaves the request to Settings, like any other one-shot ask.
+    const stop = context.gateway.subscribeEvents((event) => {
+      const state = (event.payload as { state?: unknown } | undefined)?.state;
+      if (
+        event.event === "chat" &&
+        (state === "final" || state === "aborted" || state === "error")
+      ) {
+        stop();
+        // A denial made meanwhile must not reopen System Settings on its own.
+        if (nativeNotifications.snapshot.permission === "notDetermined") {
+          request();
+        }
+      }
+    });
     return;
   }
 
