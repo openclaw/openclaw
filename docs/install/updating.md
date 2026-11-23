@@ -124,6 +124,11 @@ state readers and retained file handles. Standalone respawns finish process
 cleanup and a final state closure before spawning; the retiring process observes
 readiness over HTTP with captured configuration, without reopening SQLite.
 
+The candidate Doctor keeps deferred advisory inspection selectors in its final
+retirement-only receipt. Shipped updaters read that receipt and run those
+inspections after Gateway readiness; the narrow pass keeps the list without
+running the inspections during activation.
+
 Native service start and restart capture the service command and configuration
 before activation. An operator-scope warning reports when credentials are needed
 to inspect detailed readiness; it does not replace listener ownership checks.
