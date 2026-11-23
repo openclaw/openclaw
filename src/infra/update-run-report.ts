@@ -321,9 +321,30 @@ export function renderUpdateRunReport(
   switch (run.status) {
     case "succeeded": {
       // A skipped post-swap step keeps the version change; the headline must not read as clean.
+      // Supplemental failures need attention without changing a successful core outcome.
+      let attentionCount = warnings.length;
+      for (const step of run.steps) {
+        if (
+          step.status !== "failed" ||
+          PHASES.has(step.step) ||
+          owed.some(({ id }) => id === step.step)
+        ) {
+          continue;
+        }
+        const warningStep = `warning:${step.step}`;
+        const warned = run.steps.some(
+          (warning) =>
+            warning.step === warningStep &&
+            warning.status === "completed" &&
+            Boolean(warning.detail),
+        );
+        if (!warned) {
+          attentionCount++;
+        }
+      }
       const attention =
-        warnings.length > 0
-          ? `; ${warnings.length} warning${warnings.length === 1 ? " needs" : "s need"} attention`
+        attentionCount > 0
+          ? `; ${attentionCount} warning${attentionCount === 1 ? " needs" : "s need"} attention`
           : "";
       headline = repairRun
         ? `✅ OpenClaw repair completed${after ? ` for ${after}` : ""}${attention}.`

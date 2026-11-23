@@ -135,6 +135,28 @@ it("bounds the repaired update lead alongside long pending-repair guidance", () 
   expect(report.lines[0]).toBe(`Repaired update: ${detail}`);
 });
 
+it.each([false, true])(
+  "counts a failed supplemental step once (warning recorded: %s)",
+  (warned) => {
+    const report = render({
+      status: "succeeded",
+      steps: [
+        failedStep("plugins"),
+        ...(warned
+          ? [
+              {
+                step: "warning:plugins",
+                status: "completed" as const,
+                detail: "Plugin maintenance needs a retry.",
+              },
+            ]
+          : []),
+      ],
+    });
+    expect(report.headline).toContain("1 warning needs attention");
+  },
+);
+
 it("reports repeated database-path advisories once across Doctor phases", () => {
   const detail =
     "Skipped agent database path repair for 1 registration(s) during update Doctor. Run openclaw doctor --fix to repair agent database paths.";
@@ -705,7 +727,11 @@ it.each<[string | null, string[], string]>([
 });
 
 it.each<[UpdateRunRecord["status"], string | null, string]>([
-  ["succeeded", null, "✅ OpenClaw updated to 2026.9.2 (from 2026.9.1)."],
+  [
+    "succeeded",
+    null,
+    "✅ OpenClaw updated to 2026.9.2 (from 2026.9.1); 1 warning needs attention.",
+  ],
   ["running", null, "⬆️ OpenClaw update in progress: verifying."],
   ["skipped", null, "ℹ️ OpenClaw update skipped: unknown reason."],
   ["rolled-back", null, "↩️ OpenClaw update rolled back to 2026.9.2: unknown reason."],
@@ -719,7 +745,7 @@ it.each<[UpdateRunRecord["status"], string | null, string]>([
     "still-starting",
     "ℹ️ OpenClaw 2026.9.2 installed; Gateway still starting; readiness unverified; recovery backups retained.",
   ],
-])("keeps %s headline despite failed children (%s)", (status, reason, headline) => {
+])("preserves the %s outcome when a supplemental step failed (%s)", (status, reason, headline) => {
   const report = render({
     status,
     reason,
