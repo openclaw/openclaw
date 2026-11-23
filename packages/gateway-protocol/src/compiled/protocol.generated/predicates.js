@@ -1147,7 +1147,7 @@ var External = [
     /(^serverName$)/u,
     /(^sessionId$|^answer$)/u,
     /(^sessionId$|^closeInput$)/u,
-    /(^text$)/u,
+    /(^text$|^sessionKey$)/u,
     /(^sessionKey$|^sessionAgentId$|^includeDisabled$|^limit$|^offset$|^query$|^enabled$|^scheduleKind$|^lastRunStatus$|^trigger$|^sortBy$|^sortDir$|^agentId$|^compact$|^includeDeliveryPreviews$)/u,
     /(^id$|^failedAtMs$)/u,
     /(^id$|^adopt$)/u,
@@ -10752,7 +10752,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_1026, unique_1027) => External[524].test(unique_1026) || check_2(value[unique_1026]),
     ) &&
-    check_6(value.text),
+    check_6(value.text) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_65(value.sessionKey)),
   check_1592 = (value) => check_648(value),
   check_1593 = (value) => check_1594(value),
   check_1594 = (value) =>
