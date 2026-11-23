@@ -15,6 +15,8 @@ Settings for one agent under `agents.entries`, and the `bindings` that decide wh
 
 Each key under `agents.entries` is a stable agent id. Settings here override `agents.defaults` for that agent.
 
+Chat clients can use an agent's [voice override](/tools/tts#per-agent-voice-overrides) by passing the chat's `sessionKey` to `tts.speak`.
+
 ```json5
 {
   agents: {

@@ -28,6 +28,11 @@ import {
   synthesizeSpeech,
   textToSpeech,
 } from "../../tts/tts.js";
+import {
+  getSessionRowProjection,
+  requireSessionRowProjection,
+} from "../session-row-projection-access.js";
+import { withPreparedSessionResolve } from "../sessions-resolve.js";
 import { formatForLog } from "../ws-log.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { inferSpeechMimeType } from "./speech-mime.js";
@@ -164,7 +169,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
       respondError(respond, ErrorCodes.UNAVAILABLE, result.error ?? "TTS conversion failed");
     });
   },
-  "tts.speak": async ({ params, respond, context }) => {
+  "tts.speak": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateTtsSpeakParams, "tts.speak", respond)) {
       return;
     }
@@ -175,7 +180,31 @@ export const ttsHandlers: GatewayRequestHandlers = {
     }
     try {
       const cfg = context.getRuntimeConfig();
-      const maxTextLength = resolveTtsConfig(cfg).maxTextLength;
+      let agentId: string | undefined;
+      if (params.sessionKey) {
+        const projection = requireSessionRowProjection(context);
+        const session = await withPreparedSessionResolve(
+          {
+            projection,
+            client,
+            p: { key: params.sessionKey },
+            isCurrent: () => getSessionRowProjection(context) === projection,
+          },
+          (resolved) => resolved,
+        );
+        if (!session.ok || !("agentId" in session)) {
+          respond(
+            false,
+            undefined,
+            session.ok
+              ? errorShape(ErrorCodes.INVALID_REQUEST, `No session found: ${params.sessionKey}`)
+              : session.error,
+          );
+          return;
+        }
+        agentId = session.agentId;
+      }
+      const maxTextLength = resolveTtsConfig(cfg, agentId).maxTextLength;
       if (text.length > maxTextLength) {
         respondError(
           respond,
@@ -185,7 +214,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
         return;
       }
       assertSecretOwnerAvailable("capability", "tts");
-      const result = await synthesizeSpeech({ text, cfg });
+      const result = await synthesizeSpeech({ text, cfg, agentId });
       const provider = normalizeOptionalString(result.provider);
       if (!result.success || !result.audioBuffer || result.audioBuffer.length === 0 || !provider) {
         const primary = result.attempts?.[0];

@@ -20,6 +20,7 @@ artifacts, and environments.
 labels, models, voices, modes, transports, and readiness. It never returns secrets. Chat
 clients should send `sessionKey`, so readiness matches that session's agent; an unknown or
 inaccessible session is rejected.
+Speech readiness uses the shared `tts` settings.
 
 - `ready` is advisory. The real check happens when you create a session. Treat a missing `ready` as unknown.
 - `UNAVAILABLE` with `details.reason: "talk-catalog-warming"` means the catalog is still loading. Retry after `retryAfterMs`.
@@ -87,6 +88,11 @@ does not start or stop Talk on a device.
 | `tts.status`                       | Shows whether TTS is on, the active and fallback providers, and their config state.                                                                                                                                                    |
 | `tts.providers`, `tts.setProvider` | List providers and set the preferred one.                                                                                                                                                                                              |
 | `tts.enable`, `tts.disable`        | Turn TTS on or off.                                                                                                                                                                                                                    |
+
+Pass the chat's `sessionKey` to `tts.speak` to use its agent's `agents.entries.*.tts` overrides.
+The text limit uses the same resolved settings. Unknown or inaccessible sessions return
+`INVALID_REQUEST`. Omitting `sessionKey` uses the shared `tts` settings. Older Gateways reject
+the field as an unexpected property.
 
 ### Relay output cancellation
 
