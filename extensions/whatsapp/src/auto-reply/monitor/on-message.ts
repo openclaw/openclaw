@@ -95,6 +95,7 @@ export function createWebOnMessageHandler(params: {
   replyLogger: ReturnType<(typeof import("openclaw/plugin-sdk/runtime-env"))["getChildLogger"]>;
   buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
+  onDirectDispatch?: () => void;
 }) {
   const withDirectSenderPeer = (
     msg: AdmittedWebInboundMessage,

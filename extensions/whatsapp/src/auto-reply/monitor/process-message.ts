@@ -116,6 +116,8 @@ export async function processMessage(params: {
   preflightAudioTranscript?: string | null;
   buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
+  /** Called once the agent has handled a direct message; observed or failed turns never call it. */
+  onDirectDispatch?: () => void;
 }) {
   const admission = params.msg.admission;
   if (admission.ingress.admission !== "dispatch" && admission.ingress.admission !== "observe") {
@@ -494,5 +496,11 @@ export async function processMessage(params: {
       },
     },
   });
-  return turnResult.dispatched ? (finalizeReply?.(turnResult.dispatchResult) ?? false) : false;
+  if (!turnResult.dispatched) {
+    return false;
+  }
+  if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
+    params.onDirectDispatch?.();
+  }
+  return finalizeReply?.(turnResult.dispatchResult) ?? false;
 }
