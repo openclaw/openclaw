@@ -377,6 +377,36 @@ describe("Codex ordinary MCP elicitation adapter", () => {
     },
   );
 
+  it("preserves the standalone browser link but escapes the surrounding question", async () => {
+    const params = createParams();
+    const gateway = createControlledGateway();
+    const bridge = createBridge({ params, gatewayCall: gateway.call });
+    const url = "https://example.com/connector_5f3c8c41";
+    const response = bridge.handleElicitationRequest({
+      id: "url",
+      params: formParams({
+        mode: "url",
+        message: `Reconnect <Drive> at ${url}.`,
+        requestedSchema: undefined,
+        url,
+        elicitationId: "auth-1",
+      }),
+    });
+    const body = `Reconnect &lt;Drive&gt; at https://example.com/connector\uff3f5f3c8c41.\n\n${url}\n\n`;
+    try {
+      await vi.waitFor(() => expect(params.onBlockReply).toHaveBeenCalledOnce());
+      const payload = vi.mocked(params.onBlockReply!).mock.calls[0]?.[0];
+      expect(payload?.text).toContain(body);
+      expect(payload?.presentation?.blocks[0]).toMatchObject({
+        type: "text",
+        text: expect.stringContaining(body),
+      });
+    } finally {
+      await bridge.cancelPending();
+      await response;
+    }
+  });
+
   it("rejects inherited and accessor thread correlation without invoking getters", async () => {
     const gateway = createAnsweringGateway([]);
     const bridge = createBridge({ gatewayCall: gateway.call });
