@@ -242,7 +242,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: settled execution lifecycle classifiers for plugin subscribers (#192413).
       // +1: shared Decisions HTTP execution subpath (#195641), captured in the feature cut.
       // +1: read-only host resource-profile subpath (#202478).
-      164,
+      // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
+      165,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -340,7 +341,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +4: provider auth failure class, reason, recovery, and OAuth failure converter (#203394).
       // +1: shipped reply session-init conflict classifier (#201363).
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
-      3920,
+      // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
+      3922,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -405,7 +407,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: OAuth failure converter; ProviderAuthFailure is construct-only (#203394).
       // +1: shipped reply session-init conflict classifier (#201363).
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
-      2256,
+      // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
+      2257,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
