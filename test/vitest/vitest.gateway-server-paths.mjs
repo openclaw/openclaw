@@ -667,7 +667,6 @@ export const gatewayMethodsTestInclude = [
 ];
 // Gateway server tests that need private process state or a private module graph.
 export const gatewayServerIsolatedTestFiles = [
-  "src/gateway/session-restart-resume.visible-chat.product.test.ts",
   // Real provider and subagent lifecycle registrations must survive the whole scenario.
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",
@@ -696,6 +695,7 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/server.chat-attachment-recovery.product.test.ts",
   "src/gateway/server.chat-membership-authority.product.test.ts",
   "src/gateway/server.chat-workspace-readiness.product.test.ts",
+  "src/gateway/session-restart-resume.queued-input.product.test.ts",
   "src/gateway/session-restart-resume.workspace.test.ts",
   "src/gateway/server.chat-queued-followup-operator-authority.product.test.ts",
   "src/gateway/server-chat.retired-projection.test.ts",
