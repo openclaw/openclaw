@@ -1746,6 +1746,46 @@ describe("agentCommand", () => {
     });
   });
 
+  it("uses the parent-selected model for an internal child-session turn", async () => {
+    await withTempHome(async (home) => {
+      const store = path.join(home, "sessions.json");
+      const parentSessionKey = "agent:main:dashboard:inherit-parent";
+      const sessionKey = "agent:main:dashboard:inherit-child";
+      await writeSessionStoreSeed(store, {
+        [parentSessionKey]: {
+          sessionId: "inherit-parent",
+          updatedAt: Date.now(),
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-4-6",
+          modelOverrideSource: "user",
+          modelOverrideRouteResolution: "resolved",
+        },
+        [sessionKey]: { sessionId: "inherit-child", updatedAt: Date.now(), parentSessionKey },
+      });
+      mockConfig(home, store, {
+        model: { primary: "openai/gpt-4.1-mini" },
+        models: { "openai/gpt-4.1-mini": {}, "anthropic/claude-opus-4-6": {} },
+      });
+      mockModelCatalogOnce([
+        { provider: "openai", id: "gpt-4.1-mini", name: "GPT-4.1 Mini" },
+        { provider: "anthropic", id: "claude-opus-4-6", name: "Opus" },
+      ]);
+
+      await agentCommand(
+        {
+          message: "Continue",
+          sessionKey,
+          inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+        },
+        runtime,
+      );
+      expectLastRunProviderModel("anthropic", "claude-opus-4-6");
+      const entry = readSessionStore<SessionEntry>(store)[sessionKey];
+      expect(entry?.providerOverride).toBeUndefined();
+      expect(entry?.modelOverride).toBeUndefined();
+    });
+  });
+
   it("clears disallowed stored override fields", async () => {
     await withTempHome(async (home) => {
       const clearStore = path.join(home, "sessions-clear-overrides.json");
