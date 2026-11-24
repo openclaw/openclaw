@@ -62,7 +62,7 @@ export function buildMessagingSection(params: {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   silentReplyPromptMode?: SilentReplyPromptMode;
-  delegationSectionRenders: boolean;
+  hasSpawnGuidance: boolean;
   inTurnCollectionGuidance?: string;
 }) {
   const messageToolOnly = params.sourceReplyDeliveryMode === "message_tool_only";
@@ -108,7 +108,7 @@ export function buildMessagingSection(params: {
   const completionEventGuidance = suppressSilentTokenGuidance
     ? "- Completion event requesting update: rewrite in normal voice; send. Never forward raw metadata or silent placeholder."
     : `- Completion event requesting update: rewrite in normal voice; send. Never forward raw metadata or default to ${SILENT_REPLY_TOKEN}.`;
-  const subagentOrchestrationGuidance = params.delegationSectionRenders
+  const subagentOrchestrationGuidance = params.hasSpawnGuidance
     ? ""
     : hasSessionsSpawn
       ? [

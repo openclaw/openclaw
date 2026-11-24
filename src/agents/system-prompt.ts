@@ -314,6 +314,8 @@ export function buildAgentSystemPrompt(params: {
   runtimeInfo?: SystemPromptRuntimeInfo;
   messageToolHints?: string[];
   toolSchemaDirectoryPrompt?: string;
+  /** Session tools are the worker-placed variants, whose `sessions_spawn` takes only `task`, `label`, `agentId`, `model` and `runTimeoutSeconds`. */
+  workerPlacement?: boolean;
   /** Deferred directory tools can be invoked by name in the embedded harness. */
   deferredToolsDirectlyCallable?: boolean;
   /** Guidance published by the MCP servers backing this prompt's visible tools. */
@@ -354,7 +356,7 @@ export function buildAgentSystemPrompt(params: {
   const acpEnabled = params.acpEnabled === true;
   const promptSurface = params.promptSurface ?? "openclaw_main";
   const sandboxedRuntime = params.sandboxInfo?.enabled === true;
-  const acpSpawnRuntimeEnabled = acpEnabled && !sandboxedRuntime;
+  const acpSpawnRuntimeEnabled = acpEnabled && !sandboxedRuntime && !params.workerPlacement;
   // Preserve first caller casing; sparse tool arrays skip absent entries.
   const visibleTools = new Map<string, string>();
   (params.toolNames ?? []).forEach((tool) => {
@@ -439,7 +441,7 @@ export function buildAgentSystemPrompt(params: {
   const collapsibleDetailsSupported = runtimeCapabilitiesLower.has("markdowndetails");
   const threadBoundAcpSpawnEnabled = runtimeCapabilitiesLower.has("threadbound-acp-spawn");
   const proactiveSubagentOrchestration = params.proactiveSubagentOrchestration === true;
-  const { inTurnCollectionGuidance, delegationSection: subagentDelegationPreferenceSection } =
+  const { inTurnCollectionGuidance, delegationSection, sessionsSpawnHint } =
     buildSubagentPromptGuidance({
       mode: proactiveSubagentOrchestration
         ? "suggest"
@@ -448,6 +450,7 @@ export function buildAgentSystemPrompt(params: {
       availableTools,
       sessionKey: runtimeInfo?.sessionKey,
       resolveToolName,
+      workerPlacement: params.workerPlacement,
     });
   const sourceMessageToolOnly = params.sourceReplyDeliveryMode === "message_tool_only";
   const messageChannelOptions = availableTools.has("message")
@@ -609,11 +612,14 @@ export function buildAgentSystemPrompt(params: {
     !hasSeparateRuntimeCwd && workspaceGuidance,
     renderOpenClawToolWorkflowHints && [
       waitHints.length > 0 && `Wait: end turn if exit wakes you, else ${waitHints.join(" or ")}.`,
-      hasSessionsSpawn && [
-        "Execute work directly by default. Delegate a bounded, independent task only when parallel execution or an independent review provides a concrete benefit. Keep dependent steps with the same owner.",
-        '`sessions_spawn`: clean context => `context:"isolated"`; transcript needed => `context:"fork"`. Follow the accepted completion mode.',
-        "Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work.",
-      ],
+      hasSessionsSpawn &&
+        (params.workerPlacement
+          ? sessionsSpawnHint
+          : [
+              "Execute work directly by default. Delegate a bounded, independent task only when parallel execution or an independent review provides a concrete benefit. Keep dependent steps with the same owner.",
+              '`sessions_spawn`: clean context => `context:"isolated"`; transcript needed => `context:"fork"`. Follow the accepted completion mode.',
+              "Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work.",
+            ]),
       availableTools.has("screen") &&
         "`screen` present: web/app turn may drive UI; messaging turn: don't.",
       // The repeat is noticed during ordinary work, not while reading the
@@ -728,7 +734,7 @@ export function buildAgentSystemPrompt(params: {
       enabled: proactiveSubagentOrchestration,
       hasSessionsSpawn,
     }),
-    ...subagentDelegationPreferenceSection,
+    ...delegationSection,
     params.sandboxInfo?.enabled && elevated
       ? elevated.allowed && elevated.fullAccessAvailable
         ? `Current elevated level: ${elevated.defaultLevel} (ask runs exec on host with approvals; full auto-approves).`
@@ -810,7 +816,7 @@ export function buildAgentSystemPrompt(params: {
       sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       requireExplicitMessageTarget: params.requireExplicitMessageTarget,
       silentReplyPromptMode,
-      delegationSectionRenders: subagentDelegationPreferenceSection.includes("## Delegation"),
+      hasSpawnGuidance: !!params.workerPlacement || delegationSection.includes("## Delegation"),
       inTurnCollectionGuidance,
     }),
     // Capability-gated reply guidance stays below the cache boundary so channel changes
