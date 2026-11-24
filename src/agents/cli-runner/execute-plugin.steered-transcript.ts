@@ -5,6 +5,7 @@ import {
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
+import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import type { CliBackendMessageInjection } from "../../plugins/cli-backend.types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type {
@@ -12,6 +13,7 @@ import type {
   ReplyBackendQueueMessageOptions,
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
+import type { NativeSteerInputIdentity } from "../../sessions/user-turn-transcript.types.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { cliBackendLog } from "./log.js";
@@ -22,6 +24,7 @@ export function createSteeredCliMessageInjection(params: {
   signal: AbortSignal;
   assertCurrent: SessionSourceAssertion;
   cwd: string;
+  backendId: string;
   /** Native owns the steered input; reset only this input's reply state. */
   onInputSubmitted?: () => void;
 }): ReplyBackendMessageInjectionV2 {
@@ -36,6 +39,7 @@ export function createSteeredCliMessageInjection(params: {
       throw new Error("CLI plugin runtime does not accept input during its turn.");
     }
     const cwd = params.cwd;
+    let nativeInput: NativeSteerInputIdentity | undefined;
     let accepted = false;
     let failure: Error | undefined;
     let result: ReplyBackendQueueMessageResult | undefined;
@@ -67,6 +71,13 @@ export function createSteeredCliMessageInjection(params: {
           }
         },
         {
+          ...(message && readPersistedMediaFacts(message)?.some(isMeaningfulMediaFact)
+            ? {
+                onNativeInputAccepted: (identity) => {
+                  nativeInput = { ...identity, importedFrom: params.backendId };
+                },
+              }
+            : {}),
           ...(isHostGeneratedInputProvenance(message?.provenance)
             ? { promptOrigin: "host" as const }
             : {}),
@@ -96,6 +107,9 @@ export function createSteeredCliMessageInjection(params: {
             errorMessage: "steered CLI user turn transcript commitment could not be confirmed",
           };
         }
+      }
+      if (nativeInput && recorder?.hasPersisted()) {
+        options?.onNativeInputCommitted?.(nativeInput);
       }
     } catch (error) {
       failure = toErrorObject(error, "CLI steering failed.");

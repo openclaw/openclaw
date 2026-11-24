@@ -474,6 +474,7 @@ export async function executePluginOwnedProcess(params: {
         signal,
         assertCurrent,
         cwd: run.cwd ?? run.workspaceDir,
+        backendId: params.context.backendResolved.id,
         onInputSubmitted: params.mcpCapture?.onInputSubmitted,
       }),
     },

@@ -5,6 +5,7 @@ import type {
   CliBackendExecuteContext,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
+  CliBackendMessageInjection,
   CliBackendToolPermissionResult,
 } from "openclaw/plugin-sdk/cli-backend";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
@@ -74,6 +75,7 @@ type ClaudeCliSession = {
   currentTurn?: ClaudeCliTurn;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasInputLifecycle: boolean;
+  nativeSessionId?: string;
   closed: boolean;
   // Tasks outlive inputs; false marks subagent work with no parent-stream query.
   taskOwners: Map<string, string | false>;
@@ -243,23 +245,6 @@ async function handleRequest(
   throw new Error("Unknown Claude CLI hook callback.");
 }
 
-function createUserInput(
-  context: CliBackendExecuteContext,
-  text: string,
-  uuid: string,
-  hostGenerated = false,
-) {
-  return {
-    type: "user",
-    message: { role: "user", content: text },
-    parent_tool_use_id: null,
-    uuid,
-    // Claude saves synthetic input as a meta row: the model reads it, history never shows it.
-    ...(hostGenerated ? { isSynthetic: true } : {}),
-    ...(context.sessionId ? { session_id: context.sessionId } : {}),
-  };
-}
-
 function rejectInjectedInputs(turn: ClaudeCliTurn, error: Error) {
   for (const input of turn.injectedInputs.values()) {
     input.started.reject(error);
@@ -275,7 +260,7 @@ async function injectInput(
   turn: ClaudeCliTurn,
   text: string,
   withCurrent: (submit: () => void) => Promise<void>,
-  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext">,
+  options?: Parameters<CliBackendMessageInjection["queueMessage"]>[2],
 ): Promise<void> {
   const uuid = randomUUID();
   const started = createDeferred<void>();
@@ -290,7 +275,7 @@ async function injectInput(
     turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
-      createUserInput(turn.context, text, uuid, options?.promptOrigin === "host"),
+      promptHooks.createUserInput(turn.context, text, uuid, options?.promptOrigin === "host"),
     );
     // Host admission cleanup may await after the synchronous write.
     void written.catch(() => {});
@@ -305,6 +290,10 @@ async function injectInput(
     throw error;
   }
   await started.promise;
+  const { nativeSessionId: cliSessionId } = session;
+  if (cliSessionId) {
+    options?.onNativeInputAccepted?.({ cliSessionId, externalId: uuid });
+  }
 }
 
 function closeSession(session: ClaudeCliSession, error?: unknown) {
@@ -377,6 +366,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       );
       return;
     }
+    // The input can name a fork parent; only native output identifies the new transcript.
+    session.nativeSessionId =
+      typeof message.session_id === "string" ? message.session_id : undefined;
     session.hasInputLifecycle =
       Array.isArray(message.capabilities) && message.capabilities.includes("msg_lifecycle_v1");
   }
@@ -746,7 +738,9 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
-      await transport.send(createUserInput(context, context.prompt, turn.inputUuid, hostGenerated));
+      await transport.send(
+        promptHooks.createUserInput(context, context.prompt, turn.inputUuid, hostGenerated),
+      );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
         queueMessage: (text, withCurrent, options) =>

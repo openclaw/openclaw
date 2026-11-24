@@ -79,7 +79,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     appendFileSync("received.ndjson", JSON.stringify(text) + "\n");
     appendFileSync("received-origins.ndjson", JSON.stringify(message.isSynthetic === true) + "\n");
     inputs.set(message.uuid, { text, initial });
-    if (initial) send({ type: "system", subtype: "init", capabilities: ["msg_lifecycle_v1"] });
+    if (initial) send({ type: "system", subtype: "init", session_id: "native-child-session", capabilities: ["msg_lifecycle_v1"] });
+    if (text === "guidance") appendFileSync("document-uuid", message.uuid);
+    if (text === "refuse-document") {
+      send({ type: "command_lifecycle", state: "refused", command_uuid: message.uuid });
+      continue;
+    }
     send({ type: "command_lifecycle", state: "started", command_uuid: message.uuid });
     send({ type: "control_request", request_id: message.uuid, request: {
       subtype: "hook_callback", callback_id: "UserPromptSubmit",
@@ -397,6 +402,20 @@ it("steers configured, session and explicit inputs through current authority int
       expect(refusal).toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
       vi.restoreAllMocks();
+      const deniedRecorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "refuse-document",
+          idempotencyKey: "refuse-document",
+          media: [{ kind: "document", fileName: "refused.md", contentType: "text/markdown" }],
+        },
+        target: createTestUserTurnTranscriptTarget({ sessionKey, sessionId, cwd: root }),
+      });
+      const denied = await beginReplyMessageInjectionTarget(target, "refuse-document", {
+        userTurnTranscriptRecorder: deniedRecorder,
+      });
+      await expect(denied.acceptance).resolves.toBe(false);
+      await expect(denied.outcome).resolves.toMatchObject({ status: "rejected" });
+      expect(deniedRecorder.hasPersisted()).toBe(false);
       rejectSourceCleanup = true;
       const uncertain = await beginReplyMessageInjectionTarget(target, "post-submit-cleanup");
       await expect(uncertain.acceptance).resolves.toBe(true);
@@ -414,6 +433,7 @@ it("steers configured, session and explicit inputs through current authority int
       expect(await readInputs()).toEqual([
         "initial",
         ...routeInputs,
+        "refuse-document",
         "post-submit-cleanup",
         "started-exit",
       ]);
@@ -541,6 +561,15 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
+    const guidanceRecorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: "guidance",
+        requesterOrigin,
+        idempotencyKey: "guidance",
+        media: [{ kind: "document", fileName: "field.md", contentType: "text/markdown" }],
+      },
+      target: createTestUserTurnTranscriptTarget({ sessionKey: childKey, sessionId }),
+    });
     // The sessions_send steering request, as its delivery owner builds it.
     const steer = (
       text: string,
@@ -556,15 +585,23 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
           steeringMode: "all",
           debounceMs: 0,
           waitForTranscriptCommit: true,
-          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-            input: { text, requesterOrigin: origin, idempotencyKey: text },
-            target: createTestUserTurnTranscriptTarget({ sessionKey: childKey, sessionId }),
-          }),
+          userTurnTranscriptRecorder:
+            text === "guidance"
+              ? guidanceRecorder
+              : createUserTurnTranscriptRecorder({
+                  input: { text, requesterOrigin: origin, idempotencyKey: text },
+                  target: createTestUserTurnTranscriptTarget({ sessionKey: childKey, sessionId }),
+                }),
         },
       });
     try {
       await ready.promise;
       await expect(steer("guidance")).resolves.toMatchObject({ status: "accepted" });
+      expect(guidanceRecorder.getPersistedMessage?.()?.["__openclaw"]).toMatchObject({
+        importedFrom: "claude-cli",
+        cliSessionId: "native-child-session",
+        externalId: await readFile(path.join(root, "document-uuid"), "utf8"),
+      });
       expect(await readInputs()).toEqual(["initial", "guidance"]);
       await expect(
         steer("other human", { ...requesterOrigin, operatorProfileId: "guest" }),

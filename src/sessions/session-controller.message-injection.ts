@@ -41,6 +41,7 @@ import {
 } from "./session-controller.state.js";
 import { messageAdmissionsByAttachment } from "./session-controller.storage.js";
 import { bindCapturedReplyToolAuthorityCallerRead } from "./session-controller.tool-authority.js";
+import type { NativeSteerInputIdentity } from "./user-turn-transcript.types.js";
 
 export { canInjectReplyMessageTarget } from "./session-controller.message-injection-backend.js";
 
@@ -584,6 +585,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     acceptance.resolve(accepted);
     queueOptions?.onQueueAccepted?.(accepted);
   };
+  let nativeInputIdentity: NativeSteerInputIdentity | undefined;
   const runtimeQueueOptions: ReplyBackendQueueMessageOptions = {
     ...queueOptions,
     // Preserve the admitted human reply even when it cannot answer the incumbent's question.
@@ -598,6 +600,9 @@ async function beginPreparedReplyMessageInjectionTarget(
             : {}),
         }
       : {}),
+    onNativeInputCommitted: (identity) => {
+      nativeInputIdentity = identity;
+    },
     onQueueAccepted: (accepted) => {
       // Refuse only after ruling out uncertain question dispatch, which retains replay custody.
       if (accepted) {
@@ -630,8 +635,15 @@ async function beginPreparedReplyMessageInjectionTarget(
         if (result?.transcriptCommit === "unconfirmed") {
           return { status: "indeterminate", errorMessage: result.errorMessage };
         }
-        if (targetRunId && queueOptions?.waitForTranscriptCommit === true) {
-          await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(targetRunId);
+        if (targetRunId) {
+          if (nativeInputIdentity) {
+            await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(
+              targetRunId,
+              nativeInputIdentity,
+            );
+          } else if (queueOptions?.waitForTranscriptCommit === true) {
+            await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(targetRunId);
+          }
         }
         return { status: "accepted" };
       })

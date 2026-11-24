@@ -658,6 +658,7 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                     toolAuthorityFingerprint: prepared.toolAuthorityFingerprint,
                   });
                   handle.messageInjectionV2 = createSteeredCliMessageInjection({
+                    backendId: "claude-cli",
                     cwd: state.workspaceDir,
                     signal: source.signal,
                     assertCurrent: () => source.signal.throwIfAborted(),

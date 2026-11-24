@@ -217,7 +217,10 @@ export type CliBackendMessageInjection = {
     text: string,
     withCurrent: (submit: () => void) => Promise<void>,
     /** Per-input attribution and private context; never inherit the initial turn's. */
-    options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext">,
+    options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
+      /** Report the exact native transcript identity after the runtime acknowledges this input. */
+      onNativeInputAccepted?: (identity: { cliSessionId: string; externalId: string }) => void;
+    },
   ): Promise<void>;
 };
 

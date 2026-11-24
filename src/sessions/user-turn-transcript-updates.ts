@@ -8,11 +8,9 @@ import {
   prepareModelPromptProjection,
   readModelPromptProjection,
 } from "./user-turn-transcript.message.js";
-import {
-  normalizePersistedSteerTargetRunId,
-  rewritePersistedSteerTargetRunId,
-} from "./user-turn-transcript.metadata.js";
+import { normalizePersistedSteerTargetRunId } from "./user-turn-transcript.metadata.js";
 import type {
+  NativeSteerInputIdentity,
   PersistedUserTurnMessage,
   PreparedModelPromptProjection,
   UserTurnTranscriptAdmissionReceipt,
@@ -21,6 +19,7 @@ import type {
 export async function confirmPersistedSteerTargetRunId(params: {
   admission: UserTurnTranscriptAdmissionReceipt;
   targetRunId: string;
+  nativeInputIdentity?: NativeSteerInputIdentity;
 }): Promise<
   | {
       admission: UserTurnTranscriptAdmissionReceipt;
@@ -32,12 +31,26 @@ export async function confirmPersistedSteerTargetRunId(params: {
     if (!isUserMessage(message)) {
       return undefined;
     }
-    const currentTarget = normalizePersistedSteerTargetRunId(
-      message["__openclaw"]?.steerTargetRunId,
-    );
-    return currentTarget === params.targetRunId
-      ? undefined
-      : rewritePersistedSteerTargetRunId(message, params.targetRunId);
+    const metadata = message["__openclaw"];
+    const currentTarget = normalizePersistedSteerTargetRunId(metadata?.steerTargetRunId);
+    const identity = params.nativeInputIdentity;
+    let changed = currentTarget !== params.targetRunId;
+    if (identity) {
+      for (const key of ["importedFrom", "cliSessionId", "externalId"] as const) {
+        const existing = metadata?.[key];
+        if (existing !== undefined && existing !== identity[key]) {
+          throw new Error("Accepted native identity conflicts with the committed user turn");
+        }
+        changed ||= existing === undefined;
+      }
+    }
+    if (!changed) {
+      return undefined;
+    }
+    return {
+      ...message,
+      __openclaw: { ...metadata, steerTargetRunId: params.targetRunId, ...identity },
+    };
   });
   if (!rewritten) {
     return undefined;

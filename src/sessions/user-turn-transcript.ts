@@ -602,9 +602,12 @@ export function createUserTurnTranscriptRecorder(
       resolvedMessagePromise = undefined;
       admissionOwner.invalidateSubmittedText();
     },
-    confirmSteerTargetRunIdForPersistence: async (targetRunId) => {
+    confirmSteerTargetRunIdForPersistence: async (targetRunId, nativeInputIdentity) => {
       const normalizedTargetRunId = normalizePersistedSteerTargetRunId(targetRunId);
-      if (!normalizedTargetRunId || confirmedSteerTargetRunId === normalizedTargetRunId) {
+      if (
+        !normalizedTargetRunId ||
+        (confirmedSteerTargetRunId === normalizedTargetRunId && !nativeInputIdentity)
+      ) {
         return;
       }
       confirmedSteerTargetRunId = normalizedTargetRunId;
@@ -621,6 +624,7 @@ export function createUserTurnTranscriptRecorder(
         const confirmed = await confirmPersistedSteerTargetRunId({
           admission: admissionReceipt,
           targetRunId: normalizedTargetRunId,
+          nativeInputIdentity,
         });
         if (!confirmed) {
           return;
