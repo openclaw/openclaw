@@ -21,6 +21,7 @@ import {
 import * as cliOutputLifecycle from "./cli-output-lifecycle.js";
 import { createClaudeNativeReplies } from "./cli-output-native-replies.js";
 import {
+  claudeSnapshotEndsAtTool,
   decodeCliRecords,
   isClaudeStreamJsonDialect,
   isClaudeSyntheticNoResponse,
@@ -619,17 +620,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         // current wire offset is not the call's boundary; don't claim it.
         const atToolBoundary =
           claudeStreamJson &&
-          (!snapshot ||
-            (Array.isArray(snapshot.content) &&
-              snapshot.content.findLast(
-                (block: unknown) =>
-                  isRecord(block) &&
-                  (block.id === tool.toolCallId || (block.type === "text" && block.text)),
-              )?.id === tool.toolCallId));
+          (!snapshot || claudeSnapshotEndsAtTool(snapshot.content, tool.toolCallId));
         if (atToolBoundary) {
           nativeReplies.startSegment();
         }
-        params.onToolUseStart?.(tool);
+        const followsText = atToolBoundary && !classifyClaudeCommentary && !pendingMessageSeparator;
+        params.onToolUseStart?.(
+          followsText && currentClaudeMessageText ? { ...tool, followsAssistantText: true } : tool,
+        );
       };
       dispatchClaudeCliStreamingToolEvent({
         backend: params.backend,
