@@ -1,6 +1,7 @@
 /** Owns captured destinations and cancellation for background exec completion notifications. */
 import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
@@ -13,6 +14,7 @@ import {
 import { logWarn } from "../logger.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   listFinishedSessions,
   listRunningSessions,
@@ -293,11 +295,15 @@ async function notifyOnExit(
     }
     try {
       // Admission resolves the chat by key: a deleted chat refuses the wake.
-      const receipt = enqueueExecExitNotification(
-        eventText,
-        session.notifySessionTarget,
-        processSessionInstanceId(session),
-        { ...eventOptions, sourceRunId: session.startedByRunId },
+      const target = session.notifySessionTarget;
+      // A detached completion outlives the producing turn's actor and work scope.
+      const receipt = runOutsideAsyncWorkScope(() =>
+        runWithoutSessionActorStorage(() =>
+          enqueueExecExitNotification(eventText, target, processSessionInstanceId(session), {
+            ...eventOptions,
+            sourceRunId: session.startedByRunId,
+          }),
+        ),
       );
       recordNotifyOnExitRemoval(session, receipt.cancel);
       const wake = { agentId, sessionKey: eventSessionKey };
