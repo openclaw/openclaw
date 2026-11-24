@@ -223,7 +223,7 @@ describe("catalog compare released publish gate", () => {
 
 describe("catalog compare released --check", () => {
   // Fake releases that list no provider plugins and ship only v1/v2 readers.
-  function runCheck(schemaVersion: number, args: string[]) {
+  function runCheck(schemaVersion: number, args: string[], refreshSource?: string) {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "catalog-check-test-")));
     const bin = path.join(root, "bin");
     fs.mkdirSync(bin);
@@ -236,6 +236,23 @@ exit 0
 `,
       { mode: 0o755 },
     );
+    if (refreshSource) {
+      fs.writeFileSync(path.join(root, "reader.mjs"), refreshSource);
+      fs.writeFileSync(
+        path.join(bin, "npm"),
+        [
+          "#!/bin/sh",
+          '[ "$1" = install ] || exit 0',
+          "dest=node_modules/openclaw",
+          'mkdir -p "$dest/dist/plugin-sdk"',
+          'cp "$MOCK_READER" "$dest/dist/listing.mjs"',
+          'echo \'{"type":"module","version":"2099.1.1"}\' > "$dest/package.json"',
+          "echo 'export {};' > \"$dest/dist/plugin-sdk/llm.js\"",
+          "exit 0",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+    }
     const bundle = path.join(root, "bundle.json");
     fs.writeFileSync(bundle, JSON.stringify({ schemaVersion, providers: {}, models: [{}] }));
     const result = spawnSync(
@@ -249,12 +266,50 @@ exit 0
           OPENCLAW_HOME: root,
           OPENCLAW_STATE_DIR: path.join(root, "state"),
           TMPDIR: path.join(root, "tmp"),
+          MOCK_READER: path.join(root, "reader.mjs"),
         },
       },
     );
     fs.rmSync(root, { recursive: true, force: true });
     return result;
   }
+
+  it.skipIf(process.platform === "win32")(
+    "lets the stable reader reach its own native broker",
+    () => {
+      const reader = `import fs from "node:fs";
+// official-external-provider-catalog.json: synthetic release has no external providers.
+import { randomBytes } from "node:crypto";
+import net from "node:net";
+import path from "node:path";
+import os from "node:os";
+function validateAndSanitizeRemoteModelCatalogBundleV3(e) { return e; }
+function captureRuntimeConfigAsyncReader() { return async () => ({}); }
+async function refreshRemoteModelCatalog() {
+  const name = "oc-br-" + randomBytes(16).toString("hex");
+  const candidate = path.join(os.tmpdir(), name, "resource.sock");
+  const endpoint = Buffer.byteLength(candidate) <= 103 ? candidate : path.join("/tmp", name, "resource.sock");
+  fs.mkdirSync(path.dirname(endpoint), { mode: 0o700 });
+  const broker = net.createServer((socket) => socket.on("data", (bytes) => socket.end("echo " + bytes)));
+  await new Promise((resolve, reject) => broker.once("error", reject).listen(endpoint, resolve));
+  try {
+    const reply = await new Promise((resolve, reject) => {
+      let text = "";
+      net.connect(endpoint).on("data", (chunk) => (text += chunk)).on("end", () => resolve(text)).on("error", reject).end("ping");
+    });
+    if (reply !== "echo ping") throw new Error("broker socket reply: " + reply);
+    return { status: "updated", models: 1 };
+  } finally {
+    await new Promise((resolve) => broker.close(resolve));
+    fs.rmdirSync(path.dirname(endpoint));
+  }
+}
+export { refreshRemoteModelCatalog, captureRuntimeConfigAsyncReader };`;
+      const result = runCheck(3, ["--releases", "2099.1.1"], reader);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("v3 on openclaw@2099.1.1: updated, 1/1 rows");
+    },
+  );
 
   it("skips releases without a reader for the candidate's wire version, by name", () => {
     const result = runCheck(3, ["--releases", "2099.1.1"]);

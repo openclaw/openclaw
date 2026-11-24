@@ -26,6 +26,18 @@ type Args = {
   refreshOnly?: boolean;
 };
 
+// Keep the failed reader message in the parent log tail without dumping its registry.
+process.on("uncaughtException", (error) => {
+  const report: unknown[] = [];
+  let cause: unknown = error;
+  while (cause) {
+    report.push(cause instanceof Error ? cause.stack : cause);
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  console.error(report.join("\n[cause] "));
+  process.exit(1);
+});
+
 const args = JSON.parse(process.argv[2] ?? "{}") as Args;
 const configPath = assertSandboxed(args.sandbox);
 
@@ -97,21 +109,39 @@ async function releasedExport(name: string, marker?: string): Promise<unknown> {
   );
 }
 
-// Every socket except this process's own fake upstream goes to the fake upstream:
-// the release builds requests for its real base URLs, nothing leaves the machine,
-// and no local service (such as a running Gateway) is reachable.
+// TCP always stays on the fake upstream. Only the release-owned native resource
+// broker path can bypass that interception; other local sockets stay unreachable.
 const captured: CapturedCall[] = [];
 const ports = { http: 0, https: 0 };
 type ConnectOptions = {
   host?: string;
   port?: number | string;
+  path?: string;
   servername?: string;
   socket?: unknown;
 };
 const connectOptions = (input: unknown[]): ConnectOptions =>
   typeof input[0] === "object" && input[0] !== null
     ? (input[0] as ConnectOptions)
-    : { port: input[0] as number, host: typeof input[1] === "string" ? input[1] : undefined };
+    : typeof input[0] === "string" && !(Number(input[0]) >= 0)
+      ? { path: input[0] }
+      : { port: input[0] as number, host: typeof input[1] === "string" ? input[1] : undefined };
+const isNativeBrokerSocket = (endpoint: string | undefined): boolean => {
+  if (endpoint && process.platform === "win32") {
+    const prefix = "\\\\.\\pipe\\oc-br-";
+    return endpoint.startsWith(prefix) && /^[0-9a-f]{64}$/.test(endpoint.slice(prefix.length));
+  }
+  if (!endpoint || !path.isAbsolute(endpoint) || path.normalize(endpoint) !== endpoint) {
+    return false;
+  }
+  const directory = path.dirname(endpoint);
+  const root = path.dirname(directory);
+  return (
+    path.basename(endpoint) === "resource.sock" &&
+    /^oc-br-[0-9a-f]{32}$/.test(path.basename(directory)) &&
+    (root === path.resolve(os.tmpdir()) || root === "/tmp")
+  );
+};
 const isFakeUpstream = ({ host, port }: ConnectOptions) =>
   host === "127.0.0.1" && (Number(port) === ports.http || Number(port) === ports.https);
 // Redirected TLS trusts only the fake upstream's self-signed certificate, pinned by
@@ -120,10 +150,12 @@ const fakeUpstreamCert = fs.readFileSync(args.cert);
 const fakeUpstreamFingerprint = new crypto.X509Certificate(fakeUpstreamCert).fingerprint256;
 const realNetConnect = net.connect;
 const realTlsConnect = tls.connect;
-const redirectNet = (...input: unknown[]) =>
-  isFakeUpstream(connectOptions(input))
+const redirectNet = (...input: unknown[]) => {
+  const options = connectOptions(input);
+  return isNativeBrokerSocket(options.path) || isFakeUpstream(options)
     ? Reflect.apply(realNetConnect, net, input)
     : realNetConnect({ host: "127.0.0.1", port: ports.http });
+};
 net.connect = redirectNet as typeof net.connect;
 net.createConnection = redirectNet as typeof net.createConnection;
 tls.connect = ((...input: unknown[]) => {
@@ -131,7 +163,7 @@ tls.connect = ((...input: unknown[]) => {
   if (isFakeUpstream(options)) {
     return Reflect.apply(realTlsConnect, tls, input);
   }
-  const { socket: _socket, ...rest } = options;
+  const { socket: _socket, path: _path, ...rest } = options;
   const callback = input.find((value) => typeof value === "function") as (() => void) | undefined;
   return realTlsConnect(
     {
