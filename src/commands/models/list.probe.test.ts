@@ -224,6 +224,24 @@ describe("runAuthProbes", () => {
     });
   });
 
+  it("discovers the requested provider's live catalog when no probe model is configured", async () => {
+    await withProbeRuntime("profile", async ({ probe, runner, readCatalog }) => {
+      readCatalog.mockResolvedValue([{ provider: "openai", id: "catalog-model" }]);
+      const input = probeInput({
+        modelCandidates: [],
+        options: { provider: "openai", profileIds: ["openai:profile"] },
+      });
+      expect((await probe.runAuthProbes(input)).results[0]?.status).toBe("ok");
+      expect(readCatalog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerDiscoveryProviderIds: ["openai"],
+          scopedLiveProviderDiscovery: true,
+        }),
+      );
+      expect(runner).toHaveBeenCalledWith(expect.objectContaining({ model: "catalog-model" }));
+    });
+  });
+
   it("keeps the existing raw OpenClaw transport for stored credentials", async () => {
     await withProbeRuntime("profile", async ({ probe, runner }) => {
       const input = probeInput({

@@ -314,7 +314,10 @@ export async function buildProbeTargets(params: {
   const profileFilter = new Set(normalizeUniqueStringEntries(options.profileIds));
   const refResolveCache: SecretRefResolveCache = {};
   const candidates = buildProbeCandidateMap(modelCandidates);
-  const providersNeedingCatalog = providers.filter(
+  const requestedProviders = providerFilterKey
+    ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
+    : providers;
+  const providersNeedingCatalog = requestedProviders.filter(
     (provider) => !candidates.has(normalizeProviderId(provider)),
   );
   const catalog = providersNeedingCatalog.length
@@ -324,6 +327,7 @@ export async function buildProbeTargets(params: {
         ...(agentDir ? { agentDir } : {}),
         ...(workspaceDir ? { workspaceDir } : {}),
         readOnly: true,
+        scopedLiveProviderDiscovery: true,
         providerDiscoveryProviderIds: providersNeedingCatalog,
       })
     : [];
@@ -337,12 +341,9 @@ export async function buildProbeTargets(params: {
     }
   };
 
-  for (const provider of providers) {
+  for (const provider of requestedProviders) {
     const providerKey = normalizeProviderId(provider);
     const authProviderKey = resolveProviderIdForAuth(providerKey, authAliasLookupParams);
-    if (providerFilterKey && providerKey !== providerFilterKey) {
-      continue;
-    }
 
     const model = selectProbeModel({
       provider: providerKey,
