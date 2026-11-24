@@ -91,7 +91,8 @@ does not start or stop Talk on a device.
 
 Pass the chat's `sessionKey` to `tts.speak` to use its agent's `agents.entries.*.tts` overrides.
 The text limit uses the same resolved settings. Unknown or inaccessible sessions return
-`INVALID_REQUEST`. Omitting `sessionKey` uses the shared `tts` settings. Older Gateways reject
+`INVALID_REQUEST`. An agent's main conversation can be used before it starts if the caller
+may start it. Omitting `sessionKey` uses the shared `tts` settings. Older Gateways reject
 the field as an unexpected property.
 
 ### Relay output cancellation
