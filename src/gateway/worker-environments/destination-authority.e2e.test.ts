@@ -275,7 +275,7 @@ process.stdin.pipe(child.stdin);
               });
               let config: OpenClawConfig = {
                 agents: {
-                  defaults: { workspace: source },
+                  defaults: { workspace: source, model: { primary: "test-provider/test-model" } },
                   entries: { main: { workspace: source } },
                 },
                 cloudWorkers: {
