@@ -1,4 +1,5 @@
 // Msteams tests cover reply dispatcher plugin behavior.
+import path from "node:path";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -767,6 +768,35 @@ describe("createMSTeamsReplyDispatcher", () => {
       messageIds: ["id-1"],
       content: "hello",
     });
+  });
+
+  it("hands the configured agent workspace to the Teams media loader", async () => {
+    const workspace = path.resolve("synthetic-teams-agent-workspace");
+    const mediaFile = path.join(workspace, "reply.png");
+    renderReplyPayloadsToMessagesMock.mockReturnValue([{ mediaUrl: mediaFile }]);
+    sendMSTeamsMessagesMock.mockResolvedValue(["activity-1"]);
+    const dispatcher = createDispatcher(
+      "groupchat",
+      {},
+      {
+        cfg: {
+          agents: { list: [{ id: "agent", workspace }] },
+          channels: { msteams: { streaming: { block: { enabled: false } } } },
+        },
+      },
+    );
+    const result = await dispatcher.delivery.deliver({ mediaUrls: [mediaFile] }, { kind: "final" });
+    await dispatcher.dispatcherOptions.onSettled?.();
+    await expect(result?.finalization).resolves.toMatchObject({
+      visibleReplySent: true,
+      messageIds: ["activity-1"],
+    });
+    expect(sendMSTeamsMessagesMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaLocalRoots: expect.arrayContaining([workspace]),
+        messages: [{ mediaUrl: mediaFile }],
+      }),
+    );
   });
 
   it("preserves a never-dispatched queued failure for core event suppression", async () => {

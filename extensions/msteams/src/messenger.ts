@@ -1,4 +1,5 @@
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import {
   isSilentReplyText,
   SILENT_REPLY_TOKEN,
@@ -11,7 +12,6 @@ import {
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import type { MarkdownTableMode, MSTeamsReplyStyle } from "../runtime-api.js";
 import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import type { MSTeamsSdkCloudOptions } from "./cloud.js";
@@ -152,7 +152,10 @@ async function buildActivity(
   tokenProvider?: MSTeamsAccessTokenProvider,
   sharePointSiteId?: string,
   mediaMaxBytes?: number,
-  options?: { feedbackLoopEnabled?: boolean } & MSTeamsSendHandoff,
+  options?: {
+    feedbackLoopEnabled?: boolean;
+    mediaLocalRoots?: readonly string[];
+  } & MSTeamsSendHandoff,
 ): Promise<Record<string, unknown>> {
   const activity: Record<string, unknown> = buildMSTeamsMessageActivity(msg.text);
 
@@ -168,7 +171,10 @@ async function buildActivity(
 
     if (isLocalPath(msg.mediaUrl)) {
       const maxBytes = mediaMaxBytes ?? MSTEAMS_MAX_MEDIA_BYTES;
-      const media = await loadWebMedia(msg.mediaUrl, maxBytes);
+      const media = await loadOutboundMediaFromUrl(msg.mediaUrl, {
+        maxBytes,
+        mediaLocalRoots: options?.mediaLocalRoots,
+      });
       contentType = media.contentType ?? contentType;
       fileName = media.fileName ?? fileName;
 
@@ -265,6 +271,7 @@ export async function sendMSTeamsMessages(
     sharePointSiteId?: string;
     /** Max media size in bytes. Default: 100MB. */
     mediaMaxBytes?: number;
+    mediaLocalRoots?: readonly string[];
     /** Enable the Teams feedback loop (thumbs up/down) on sent messages. */
     feedbackLoopEnabled?: boolean;
     serviceUrlBoundary?: MSTeamsSdkCloudOptions;
@@ -300,6 +307,7 @@ export async function sendMSTeamsMessages(
             params.mediaMaxBytes,
             {
               feedbackLoopEnabled: params.feedbackLoopEnabled,
+              mediaLocalRoots: params.mediaLocalRoots,
               assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
             },
           );
