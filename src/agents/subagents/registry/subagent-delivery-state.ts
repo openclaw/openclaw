@@ -87,6 +87,9 @@ export function projectSubagentRunForSessionList(entry: SubagentRunRecord): Suba
     ...(entry.cleanupCompletedAt !== undefined
       ? { cleanupCompletedAt: entry.cleanupCompletedAt }
       : {}),
+    ...(entry.requesterSettleWake?.afterRequesterYield
+      ? { requesterSettleWake: { afterRequesterYield: true as const } }
+      : {}),
     ...(entry.delivery
       ? {
           delivery: {
@@ -359,7 +362,7 @@ export function completeRequesterSettleWakeState(entry: SubagentRunRecord): bool
 }
 
 export function isDeliveryTerminalForRequesterSettle(
-  entry: Pick<SubagentRunRecord, "delivery" | "pauseReason">,
+  entry: Pick<SubagentRunReadRecord, "delivery" | "pauseReason" | "requesterSettleWake">,
 ): boolean {
   return (
     isDeliverySuspended(entry) ||
@@ -368,6 +371,8 @@ export function isDeliveryTerminalForRequesterSettle(
     entry.delivery?.status === "discarded" ||
     entry.delivery?.disposition === "delivered" ||
     entry.delivery?.disposition === "intentional_non_delivery" ||
-    entry.delivery?.disposition === "permanent_failure"
+    entry.delivery?.disposition === "permanent_failure" ||
+    // The yielded batch now owns delivery; an older in-flight per-child attempt is not a blocker.
+    entry.requesterSettleWake?.afterRequesterYield === true
   );
 }
