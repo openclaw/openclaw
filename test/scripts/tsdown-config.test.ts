@@ -1919,6 +1919,7 @@ console.log("relocated session card renders with bundled fonts");
     for (const config of [receiverConfig, relayConfig, anchorConfig]) {
       expect(config?.alias).toBeUndefined();
       expect(config?.plugins).toEqual([
+        expect.objectContaining({ name: "openclaw:empty-runtime-chunks" }),
         expect.objectContaining({ name: "openclaw:standalone-source-module-urls" }),
       ]);
       expect(config?.outputOptions).toEqual({ codeSplitting: false });
