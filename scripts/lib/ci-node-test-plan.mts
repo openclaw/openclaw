@@ -4668,10 +4668,16 @@ export function createSelectedNodeTestShardBundles(
     const pretestBuildMode = mergeVitestPretestBuildModes(
       groups.map((group) => group.pretestBuildMode),
     );
+    // The whole-config timeout does not apply to projected exact-file groups.
+    const { timeoutMinutes, ...job } = shard;
+    const keepsTimeout =
+      timeoutMinutes !== COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES ||
+      groups.some((group) => !group.includePatterns);
     return groups.length
       ? [
           {
-            ...shard,
+            ...job,
+            ...(keepsTimeout && timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
             checkName: `checks-node-changed-${shard.shardName}`,
             shardName: `changed-${shard.shardName}`,
             groups,
