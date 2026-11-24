@@ -225,7 +225,8 @@ export function createContext(overrides?: {
       }>
     >()
     .mockImplementation(
-      (channelId) => overrides?.resolveChannelName?.(channelId) ?? Promise.resolve({}),
+      (channelId) =>
+        overrides?.resolveChannelName?.(channelId) ?? Promise.resolve({ type: "channel" as const }),
     );
   const ctx = {
     app,
