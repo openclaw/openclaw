@@ -63,7 +63,8 @@ describe("Zalo polling stop interrupt", () => {
   const dispatchReply = vi.fn<(params: DispatchParams) => Promise<void>>();
   const monitors: Array<{ stop: () => Promise<void> }> = [];
 
-  const dispatchedBodies = () => dispatchReply.mock.calls.map(([params]) => params.ctx.BodyForAgent);
+  const dispatchedBodies = () =>
+    dispatchReply.mock.calls.map(([params]) => params.ctx.BodyForAgent);
   const dispatchedIds = () => dispatchReply.mock.calls.map(([params]) => params.ctx.MessageSid);
 
   async function startMonitor() {
