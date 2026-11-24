@@ -64,7 +64,7 @@ suite.define(() => {
             email: "home-owner@example.test",
             name: "Home Owner",
             role: "owner",
-            scopes: ["operator.read", "operator.write", "operator.admin"],
+            scopes: [...CONTROL_UI_OPERATOR_SCOPES],
           },
           {
             email: "home-reader@example.test",
