@@ -111,6 +111,13 @@ describe("shared ip helpers", () => {
     expect(isPrivateOrLoopbackIpAddress("2001:4860:4860::8888")).toBe(false);
   });
 
+  it("keeps special-use outbound classification separate from inbound locality", () => {
+    const protocolAssigned = ipv6("2001:3::1");
+    expect(isBlockedSpecialUseIpv6Address(protocolAssigned)).toBe(true);
+    expect(isPrivateOrLoopbackIpAddress(protocolAssigned.toString())).toBe(false);
+    expect(isBlockedSpecialUseIpv6Address(ipv6("2001:4860:4860::8888"))).toBe(false);
+  });
+
   it("normalizes canonical IP strings and loopback detection", () => {
     expect(normalizeIpAddress("[::FFFF:127.0.0.1]")).toBe("127.0.0.1");
     expect(normalizeIpAddress("  [2001:DB8::1]  ")).toBe("2001:db8::1");
