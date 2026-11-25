@@ -522,9 +522,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
             senderId: channelIdentity.senderId,
           }) ||
             operatorScopeSatisfied("operator.admin", scopes))
-        : facts.kind === "gateway" && facts.source && facts.source.kind !== "gateway"
-          ? principal?.kind !== "member"
-          : operatorScopeSatisfied("operator.admin", scopes);
+        : operatorScopeSatisfied("operator.admin", scopes);
     const authority = createAdmittedRunOperatorAuthority({
       profileId,
       canonicalIdentity: identity ? { profileId } : null,
