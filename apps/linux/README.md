@@ -227,11 +227,10 @@ stack.
 On Linux, microphone requests from the active Gateway dashboard open a native
 consent dialog. The default is **Deny**; **Allow** permits that audio request.
 Camera and display capture are not granted by this prompt. Navigation or closing
-the dashboard cancels a pending prompt. Realtime Talk additionally requires a
-WebRTC-capable browser runtime. Microphone permission does not supply missing
-WebRTC support; use the Gateway dashboard in a regular browser when the embedded
-runtime lacks it. The regression below verifies microphone consent, not a
-complete Realtime Talk session.
+the dashboard cancels a pending prompt. [Talk](https://docs.openclaw.ai/nodes/talk)
+over the WebRTC transport requires a WebRTC-capable browser runtime. Gateway
+relay and provider WebSocket use Web Audio for microphone input and require a
+compatible provider. The regression below verifies microphone consent.
 
 Run the native microphone regression with a display (synthetic capture devices
 only; no real microphone is recorded):

@@ -141,10 +141,11 @@ are not granted by this microphone prompt; embedded reading tabs and widgets
 do not receive it. Browser secure-context requirements still apply: use HTTPS
 or a loopback Gateway address.
 
-[Talk mode](/nodes/talk) also requires WebRTC support in the system WebKitGTK
-runtime. Microphone permission alone does not provide it. If the embedded
-runtime lacks `RTCPeerConnection`, use the Gateway dashboard in a WebRTC-capable
-browser for Realtime Talk.
+[Talk mode](/nodes/talk) over the WebRTC transport requires WebRTC support in the
+system WebKitGTK runtime. Gateway relay and provider WebSocket use Web Audio
+for microphone input and require a compatible provider. To use the WebRTC
+transport on a runtime without `RTCPeerConnection`, open the Gateway dashboard
+in a WebRTC-capable browser.
 
 The desktop connects as a Gateway operator and uses the local CLI to share this
 computer's desktop with its Primary Gateway. Its app-owned node exposes desktop

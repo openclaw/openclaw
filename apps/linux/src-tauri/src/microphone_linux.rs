@@ -74,7 +74,9 @@ pub fn install(view: &webkit2gtk::WebView, admit: impl Fn(&Url) -> bool + 'stati
                 request.deny();
             }
             pending.borrow_mut().take();
-            dialog.close();
+            // SAFETY: The pending owner released the dialog, and no code queries it
+            // after destruction. Closing would emit another GTK response.
+            unsafe { dialog.destroy() };
         });
         *active.borrow_mut() = Some(dialog.clone());
         dialog.show_all();
@@ -161,11 +163,18 @@ mod tests {
             window.show_all();
             let prompted = Rc::new(Cell::new(false));
             let seen = prompted.clone();
+            let delete_events = Rc::new(Cell::new(0));
+            let observed = delete_events.clone();
             let responder = gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
                 for window in gtk::Window::list_toplevels() {
                     if let Ok(dialog) = window.downcast::<gtk::MessageDialog>() {
                         if dialog.title().as_deref() == Some("Microphone access") {
                             seen.set(true);
+                            let observed = observed.clone();
+                            dialog.connect_delete_event(move |_, _| {
+                                observed.set(observed.get() + 1);
+                                gtk::glib::Propagation::Proceed
+                            });
                             dialog.response(answer);
                         }
                     }
@@ -194,6 +203,11 @@ mod tests {
             window.close();
             assert_eq!(outcome.borrow().as_deref(), Some(expected));
             assert_eq!(prompted.get(), admitted && audio && !video);
+            assert_eq!(
+                delete_events.get(),
+                0,
+                "permission response triggered another GTK delete event"
+            );
         }
     }
 }
