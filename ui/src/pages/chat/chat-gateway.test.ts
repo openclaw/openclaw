@@ -898,6 +898,27 @@ describe("handleChatGatewayEvent", () => {
     },
   );
 
+  it.each([
+    {
+      kind: "auth_refresh",
+      payload: { errorDetail: { providerRuntimeFailureKind: "auth_refresh" } },
+    },
+    { kind: "stop", payload: { stopReason: "aborted-partial-persistence-failed" } },
+    { kind: "state_contention", payload: { errorKind: "state_contention" } },
+  ] as const)(
+    "adopts $kind recovery after history publishes the same failure",
+    ({ kind, payload }) => {
+      const summary = "The operation failed.";
+      const state = createState({
+        chatRunId: "run-1",
+        chatRunError: { runId: "run-1", summary },
+      });
+      seedTerminal(state, "error", { errorMessage: summary });
+      receive(state, "error", { errorMessage: summary, ...payload });
+      expect(state.chatRunError).toMatchObject({ runId: "run-1", kind });
+    },
+  );
+
   it("adds bounded OAuth facts to live errors without changing the summary", () => {
     const summary =
       "⚠️ Your refresh token has already been used to generate a new access token. Please try signing in again.";
