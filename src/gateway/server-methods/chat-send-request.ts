@@ -38,15 +38,12 @@ import {
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
-import {
-  isBrowserCopilotClient,
-  isBrowserOperatorUiClient,
-  isOperatorUiClient,
-} from "../../utils/message-channel.js";
+import { isBrowserCopilotClient, isBrowserOperatorUiClient } from "../../utils/message-channel.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { supportsGatewayTaskSuggestions } from "../task-suggestion-eligibility.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
 import {
@@ -164,10 +161,7 @@ export function normalizeChatSendRequest(params: {
       ? readQueuedChatInputAdmission(params.params.idempotencyKey)
       : undefined;
   const clientInfo = client?.connect?.client;
-  const supportsTaskSuggestions =
-    (isOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) &&
-    params.client?.connect?.scopes?.includes("operator.admin") === true &&
-    hasGatewayClientCap(params.client?.connect?.caps, GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS);
+  const supportsTaskSuggestions = supportsGatewayTaskSuggestions(client, client?.connect.caps);
   const controlUiReconnectResume = resolveControlUiReconnectResumeParams(params.params, clientInfo);
   if (!validateChatSendParams(controlUiReconnectResume.params)) {
     return reject(

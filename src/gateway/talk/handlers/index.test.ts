@@ -1822,51 +1822,66 @@ describe("talk.client.toolCall handler", () => {
     );
   });
 
-  it("retains the original human authority through the Talk chat client copy", async () => {
-    const connId = "conn-command-authority";
-    onTestFinished(() => forgetLegacyVoiceBinding(connId, "main", "voice-test"));
-    const client: GatewayClient = {
-      connId,
-      authenticatedUserId: "ada@example.test",
-      authenticatedUserProfile: gatewayProfile("profile-ada", "Ada"),
-      connect: {
-        minProtocol: 1,
-        maxProtocol: 1,
-        client: { id: "openclaw-control-ui", version: "test", platform: "test", mode: "webchat" },
-        scopes: ["operator.write"],
-        caps: ["tool-events", "task-suggestions"],
-      },
-    };
-    let forwardedClient: GatewayClient | null | undefined;
-    mocks.chatSend.mockImplementationOnce(async (request: GatewayRequestHandlerOptions) => {
-      forwardedClient = request.client;
-      request.respond(true, { runId: "run-voice-1" }, undefined);
-    });
-    await callTalkHandler("talk.client.toolCall", {
-      params: {
-        sessionKey: "main",
-        callId: "call-owned",
-        name: "openclaw_agent_consult",
-        args: { question: "Check status" },
-      },
-      client,
-      respond: vi.fn(),
-      context: { getRuntimeConfig: () => ({}) },
-    });
-    const copiedClient = expectDefined(forwardedClient, "Talk consult must dispatch its client");
-    expect(copiedClient).not.toBe(client);
-    const ctx = resolveChatSendCallerContext(copiedClient);
-    const authorize = () =>
-      resolveCommandAuthorization({
-        ctx,
-        cfg: { commands: { ownerAllowFrom: ["profile-ada"], allowFrom: { "*": ["profile-ada"] } } },
-        commandAuthorized: false,
+  it.each([
+    {
+      id: "openclaw-control-ui",
+      mode: "webchat",
+      scopes: ["operator.write"],
+      ownerAfterInvalidation: false,
+    },
+    { id: "gateway-client", mode: "ui", scopes: ["operator.admin"], ownerAfterInvalidation: true },
+  ] as const)(
+    "retains human authority but strips task suggestions from the Talk %s client copy",
+    async ({ id, mode, scopes, ownerAfterInvalidation }) => {
+      const connId = `conn-command-authority-${id}`;
+      onTestFinished(() => forgetLegacyVoiceBinding(connId, "main", "voice-test"));
+      const client: GatewayClient = {
+        connId,
+        authenticatedUserId: "ada@example.test",
+        authenticatedUserProfile: gatewayProfile("profile-ada", "Ada"),
+        connect: {
+          minProtocol: 1,
+          maxProtocol: 1,
+          client: { id, version: "test", platform: "test", mode },
+          role: "operator",
+          scopes: [...scopes],
+          caps: ["tool-events", "task-suggestions"],
+        },
+      };
+      let forwardedClient: GatewayClient | null | undefined;
+      mocks.chatSend.mockImplementationOnce(async (request: GatewayRequestHandlerOptions) => {
+        forwardedClient = request.client;
+        request.respond(true, { runId: "run-voice-1" }, undefined);
       });
-    expect(authorize().senderIsOwner).toBe(true);
-    client.invalidated = true;
-    expect(authorize().senderIsOwner).toBe(false);
-    expect(copiedClient.connect.caps).toEqual(["tool-events"]);
-  });
+      await callTalkHandler("talk.client.toolCall", {
+        params: {
+          sessionKey: "main",
+          callId: "call-owned",
+          name: "openclaw_agent_consult",
+          args: { question: "Check status" },
+        },
+        client,
+        respond: vi.fn(),
+        context: { getRuntimeConfig: () => ({}) },
+      });
+      const copiedClient = expectDefined(forwardedClient, "Talk consult must dispatch its client");
+      expect(copiedClient).not.toBe(client);
+      const ctx = resolveChatSendCallerContext(copiedClient);
+      const authorize = () =>
+        resolveCommandAuthorization({
+          ctx,
+          cfg: {
+            commands: { ownerAllowFrom: ["profile-ada"], allowFrom: { "*": ["profile-ada"] } },
+          },
+          commandAuthorized: false,
+        });
+      expect(authorize().senderIsOwner).toBe(true);
+      client.invalidated = true;
+      // Identity-backed authority retires; an already captured admin scope remains a turn fact.
+      expect(authorize().senderIsOwner).toBe(ownerAfterInvalidation);
+      expect(copiedClient.connect.caps).toEqual(["tool-events"]);
+    },
+  );
 
   it.each(["closed", "relay"] as const)(
     "keeps legacy consults usable after rejecting an explicit %s voice record",

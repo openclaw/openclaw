@@ -4976,6 +4976,17 @@ describe("chat.send local operator client sender context", () => {
 
   it.each([
     {
+      name: "delivers task suggestions from the native Windows operator UI",
+      id: "native-windows",
+      message: "hello from native Windows",
+      clientId: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+      mode: GATEWAY_CLIENT_MODES.UI,
+      platform: "win32",
+      scopes: ["operator.admin"],
+      caps: [GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS],
+      expected: "gateway",
+    },
+    {
       name: "withholds task suggestions from operator UI clients that cannot accept them",
       id: "write-only-tui",
       message: "hello from a write-only tui",
@@ -5004,6 +5015,7 @@ describe("chat.send local operator client sender context", () => {
       client: {
         connect: {
           client: { id: clientId, mode, version: "dev", platform },
+          role: "operator",
           caps,
           scopes,
         },

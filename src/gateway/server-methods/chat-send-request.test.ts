@@ -54,6 +54,23 @@ async function expectError(
   expect(await normalize(overrides, client)).toEqual({ ok: false, error });
 }
 
+it("enables the task-suggestion sink for the native Windows operator identity", async () => {
+  const client = humanClient();
+  client.connect.client = {
+    id: "gateway-client",
+    mode: "ui",
+    version: "test",
+    platform: "win32",
+  };
+  client.connect.role = "operator";
+  client.connect.scopes = ["operator.admin"];
+  client.connect.caps = ["task-suggestions"];
+
+  const request = await normalizeValue({}, client);
+
+  expect(request.supportsTaskSuggestions).toBe(true);
+});
+
 const participationCeiling = {
   kind: "send" as const,
   profileId: "guest",

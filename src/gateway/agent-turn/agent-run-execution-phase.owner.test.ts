@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { prepareEmbeddedSessionState } from "../../agents/command/session-preparation.js";
+import { createOpenClawTools } from "../../agents/openclaw-tools.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -488,6 +489,56 @@ describe("startAgentRunExecution Gateway ownership", () => {
       clearAgentRunContext(runId);
     }
   });
+
+  it.each([
+    { mode: "ui", role: "operator", admin: true, capable: true, expected: true },
+    { mode: "ui", role: "operator", admin: false, capable: true, expected: false },
+    { mode: "ui", role: "operator", admin: true, capable: false, expected: false },
+    { mode: "backend", role: "operator", admin: true, capable: true, expected: false },
+    { mode: "ui", role: "node", admin: true, capable: true, expected: false },
+    { mode: "ui", role: "operator", admin: true, capable: true, synthetic: true, expected: false },
+  ] as const)(
+    "assembles the native Windows task tool from admitted agent ingress: %j",
+    async (testCase) => {
+      const execution = createExecution();
+      execution.params.resolvedSessionKey = "agent:main:windows-task-tools";
+      execution.params.client = {
+        connect: {
+          minProtocol: 4,
+          maxProtocol: 4,
+          client: { id: "gateway-client", mode: testCase.mode, platform: "win32", version: "test" },
+          role: testCase.role,
+          scopes: testCase.admin ? ["operator.admin"] : ["operator.write"],
+          caps: testCase.capable ? ["task-suggestions"] : [],
+        },
+        ...("synthetic" in testCase ? { internal: { syntheticClient: true } } : {}),
+      };
+      let names: string[] | undefined;
+      dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
+        try {
+          const tools = createOpenClawTools({
+            config: { agents: { entries: { main: {} } } },
+            agentSessionKey: dispatch.ingressOpts.sessionKey,
+            cwd: dispatch.ingressOpts.cwd,
+            taskSuggestionDeliveryMode: dispatch.ingressOpts.taskSuggestionDeliveryMode,
+            disableMessageTool: true,
+            disablePluginTools: true,
+            wrapBeforeToolCallHook: false,
+          });
+          names = tools.map((tool) => tool.name);
+        } finally {
+          await dispatch.cleanupAbortController();
+        }
+      });
+
+      await startAgentRunExecution(execution.params);
+
+      expect(dispatchAgentRunFromGateway).toHaveBeenCalledOnce();
+      expect(names).toBeDefined();
+      expect(names?.includes("suggest_task")).toBe(testCase.expected);
+      expect(names?.includes("dismiss_task")).toBe(testCase.expected);
+    },
+  );
 
   it("dispatches with the runtime generation frozen at admission", async () => {
     const execution = createExecution();
