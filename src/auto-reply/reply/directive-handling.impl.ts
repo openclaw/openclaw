@@ -191,6 +191,7 @@ export async function handleDirectiveOnly(
         agentId: activeAgentId,
         workspaceDir: params.workspaceDir,
         provider: resolvedProvider,
+        previousProvider: provider,
         model: resolvedModel,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,

@@ -504,11 +504,12 @@ function* projectSessionPatchSteps(
   }
   if ("model" in patch) {
     const statusModelPatch = isSessionStatusModelPatchOrigin();
+    const previousModel = resolveSessionModelRef(cfg, next, sessionAgentId);
     const agentModelFallback = isAgentSessionModelPatchOrigin()
       ? next.modelFallback?.source === "agent-patch"
         ? { ...next.modelFallback, ts: Math.max(now, next.modelFallback.ts + 1) }
         : createAgentPatchedSessionModelFallback({
-            ...resolveSessionModelRef(cfg, next, sessionAgentId),
+            ...previousModel,
             entry: next,
             ts: now,
           })
@@ -580,6 +581,7 @@ function* projectSessionPatchSteps(
       const runtime = resolveModelRuntimeDirective({
         cfg,
         provider: selection.provider,
+        previousProvider: previousModel.provider,
         rawRuntime: patch.agentRuntime ?? undefined,
         sessionEntry: next,
       });
