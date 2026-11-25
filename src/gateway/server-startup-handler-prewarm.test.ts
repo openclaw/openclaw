@@ -372,7 +372,7 @@ it("refreshes dependency templates between sessions without overlapping preparat
 it.each([false, true])(
   "reserves constrained memory for requests (low memory: %s)",
   async (skipped) => {
-    vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(skipped);
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(skipped);
     const handles = scheduleGatewayPrewarm(prewarmOptions());
     sidecars.push(...handles);
     expect(handles).toHaveLength(skipped ? 0 : 2);
@@ -419,7 +419,7 @@ it.each(["close", "restart"] as const)(
 );
 
 it("skips handler warmups when readiness arrives under pressure and retries templates after recovery", async () => {
-  const lowMemory = vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   const ready = createDeferred();
   scheduleDependencyPreparation({ waitForPostReadyWork: () => ready.promise });
   await vi.advanceTimersByTimeAsync(0);
@@ -438,7 +438,7 @@ it("skips handler warmups when readiness arrives under pressure and retries temp
 });
 
 it("skips delayed context preparation when memory falls after history was warmed", async () => {
-  const lowMemory = vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   schedule();
   await vi.advanceTimersByTimeAsync(4_999);
   expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
@@ -449,7 +449,7 @@ it("skips delayed context preparation when memory falls after history was warmed
 });
 
 it("checks memory between dependency template preparations", async () => {
-  const lowMemory = vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   vi.spyOn(hostIo, "createHostIoPressureProbe").mockReturnValue(async () => false);
   let deferred: boolean | undefined;
   mocks.prewarmLocalWorkspaceTemplates.mockImplementationOnce(async ({ shouldDefer }) => {

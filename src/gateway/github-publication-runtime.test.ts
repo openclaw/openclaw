@@ -450,7 +450,7 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     );
     const runtime = createRecoveryRuntime();
     await runtime.ready;
-    const lowMemory = vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(true);
+    const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
     const shared = vi.spyOn(publicationStore, "listSharedGitHubPublicationsAsync");
     const repository = vi.spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync");
     const transport = githubPublicationTestMocks().runCommand;

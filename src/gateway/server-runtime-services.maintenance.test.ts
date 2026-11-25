@@ -57,7 +57,7 @@ describe("post-ready maintenance scheduling", () => {
 
   it.each(["recovery", "memory pressure"])("defers optional work during %s", async (cause) => {
     const lowMemory = vi
-      .spyOn(hostMemory, "isConstrainedProcessLowOnMemory")
+      .spyOn(hostMemory, "isMemoryPressureHigh")
       .mockReturnValue(cause === "memory pressure");
     const clock = createGatewaySchedulerClock();
     const scheduler = createTestGatewayScheduler(clock.clock);

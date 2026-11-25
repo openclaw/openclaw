@@ -43,7 +43,7 @@ it.each([
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     resetGatewayWorkAdmission();
     setRuntimeConfigSnapshot({});
-    vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     const now = Date.now();
     const clock = createGatewaySchedulerClock(now);
     const scheduler = createTestGatewayScheduler(clock.clock);
