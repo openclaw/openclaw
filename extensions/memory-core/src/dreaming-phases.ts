@@ -1160,14 +1160,17 @@ export async function runDreamingSweepPhases(
   async function runPhase<TConfig extends LightDreamingConfig | RemDreamingConfig>(
     phase: "light" | "rem",
     config: TConfig,
-    prepare: (params: DreamingPhaseRunParams<TConfig>) => Promise<DreamingPhasePreparation>,
-  ): Promise<void> {
+    prepare?: (params: DreamingPhaseRunParams<TConfig>) => Promise<DreamingPhasePreparation>,
+  ): Promise<boolean> {
     if (!config.enabled || config.limit <= 0) {
-      return;
+      return true;
     }
     try {
       const phaseParams = { ...params, config, nowMs: sweepNowMs, admissionPolicy };
-      await ingestDreamingPhaseSignals(phaseParams);
+      if (!prepare) {
+        await ingestDreamingPhaseSignals(phaseParams);
+        return true;
+      }
       // Keep source selection and report publication inside the forget boundary;
       // model work runs outside it and revalidates its inputs before publication.
       const data = await withMemoryWorkspaceLock(params.workspaceDir, async () => {
@@ -1193,6 +1196,7 @@ export async function runDreamingSweepPhases(
       if (data) {
         narratives.push({ data, timezone: config.timezone, model: config.execution?.model });
       }
+      return true;
     } catch (err) {
       await appendFailedDreamingEvent({
         workspaceDir: params.workspaceDir,
@@ -1204,11 +1208,17 @@ export async function runDreamingSweepPhases(
       });
       params.logger.error(`memory-core: ${phase} dreaming failed: ${formatErrorMessage(err)}`);
       failed = true;
+      return false;
     }
   }
-  await runPhase("light", resolveMemoryLightDreamingConfig(params), prepareLightDreaming);
-  if (!failed) {
-    await runPhase("rem", resolveMemoryRemDreamingConfig(params), prepareRemDreaming);
+  const light = resolveMemoryLightDreamingConfig(params);
+  const rem = resolveMemoryRemDreamingConfig(params);
+  // Both phases ingest before either selects inputs, so a later ingestion cannot
+  // evict recall entries an earlier phase already staged for the diary.
+  const lightIngested = await runPhase("light", light);
+  const remIngested = lightIngested && (await runPhase("rem", rem));
+  if (lightIngested && (await runPhase("light", light, prepareLightDreaming)) && remIngested) {
+    await runPhase("rem", rem, prepareRemDreaming);
   }
   return { narratives, failed };
 }
