@@ -107,7 +107,7 @@ export async function prepareAgentRunDispatch(
     return undefined;
   }
 
-  const { resolvedRuntime, ...modelSelection } = resolveAgentRunAdmissionModel(params);
+  const { resolvedRuntime, ...modelSelection } = await resolveAgentRunAdmissionModel(params);
   const { lifecycleStorePath } = modelSelection;
   let timeoutSeconds: number | undefined;
   let preparing = true;

@@ -37,6 +37,7 @@ import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
+import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { resolveGatewayModelSupportsImages, resolveSessionModelRef } from "../session-utils.js";
 import { formatForLog } from "../ws-log.js";
 import { AgentRequestReservationEndedError } from "./agent-dedupe.js";
@@ -181,6 +182,7 @@ export async function prepareAgentContentPhase(params: {
   if (params.normalizedAttachments.length > 0) {
     let session: Awaited<ReturnType<typeof readAcpSessionEntryAsync>> = null;
     let catalogAgentId = agentId;
+    let modelTarget: ReturnType<typeof resolveSessionStoreIdentity> | undefined;
     const attachmentSessionKey = requestedSessionKey ?? params.requestedSessionKeyRaw;
     if (attachmentSessionKey) {
       const target = resolveSessionStoreIdentity({
@@ -196,12 +198,20 @@ export async function prepareAgentContentPhase(params: {
       });
       params.assertAdmissionCurrent?.();
       catalogAgentId = target.agentId;
+      modelTarget = target;
     }
-    const baseModel = resolveSessionModelRef(
-      session?.cfg ?? params.cfg,
-      session?.entry,
-      catalogAgentId,
-    );
+    const modelConfig = session?.cfg ?? params.cfg;
+    const baseModel =
+      modelTarget && (!params.providerOverride?.trim() || !params.modelOverride?.trim())
+        ? (
+            await resolveGatewaySessionTurnModelRef({
+              cfg: modelConfig,
+              agentId: modelTarget.agentId,
+              sessionKey: modelTarget.canonicalKey,
+              entry: session?.entry,
+            })
+          ).modelRef
+        : resolveSessionModelRef(modelConfig, session?.entry, catalogAgentId);
     const model = params.modelOverride
       ? (resolvePersistedOverrideModelRef({
           defaultProvider: params.providerOverride ?? baseModel.provider,
