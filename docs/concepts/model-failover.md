@@ -307,7 +307,7 @@ Model-scoped cooldowns still allow other models on the same profile. After a rat
 
 A model-silent or request timeout puts the profile in cooldown only when another profile or a model fallback is available.
 
-A provider plugin can declare `managesOwnAvailability: true` in `openclaw.plugin.json` when its upstream gateway handles capacity. This skips only rate-limit and overload cooldowns (`rate_limit` and `overloaded`) for the plugin's providers. ClawRouter, OpenRouter, and Kilo Gateway use it. Billing, authentication, and subscription blocks still apply. There is no user setting.
+A provider plugin can declare `managesOwnAvailability: true` in `openclaw.plugin.json` when its upstream gateway handles capacity. This skips only rate-limit and overload cooldowns (`rate_limit` and `overloaded`) for the plugin's providers. ClawRouter, LiteLLM, OpenRouter, and Kilo Gateway use it. Billing, authentication, and subscription blocks still apply. There is no user setting.
 
 For CLI-backed runtimes, a terminal credential failure cools down the selected profile before model fallback, and a successful run clears stale failures.
 
