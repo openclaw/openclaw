@@ -83,7 +83,9 @@ vi.mock("../agents/worktrees/git.js", async (importOriginal) => {
     ...actual,
     worktreePathExists: (target: string) =>
       actual.worktreePathExists(
-        target === "/repo/worktree" ? path.join(root, "synthetic-worktree") : target,
+        ["/repo/worktree", "/repo/delegated-worktree", "/repo/other-worktree"].includes(target)
+          ? path.join(root, `synthetic-${path.basename(target)}`)
+          : target,
       ),
   };
 });
@@ -512,7 +514,9 @@ export function installGitHubPublicationTestHarness(
     const syntheticIndex = path.join(root, "synthetic-index");
     await fs.writeFile(syntheticIndex, "synthetic Git transport index");
     if (!realWorktree) {
-      await fs.mkdir(path.join(root, "synthetic-worktree"));
+      for (const name of ["worktree", "delegated-worktree", "other-worktree"]) {
+        await fs.mkdir(path.join(root, `synthetic-${name}`));
+      }
       await insertRegistryWorktree(process.env, registryPublicationWorktree());
     }
     commands = [];
