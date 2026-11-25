@@ -77,6 +77,17 @@ vi.mock("./github-oauth-lifecycle.js", () => ({
   requestCurrentPersonalGitHubRefresh: mocks.refreshIdentity,
 }));
 
+vi.mock("../agents/worktrees/git.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/worktrees/git.js")>();
+  return {
+    ...actual,
+    worktreePathExists: (target: string) =>
+      actual.worktreePathExists(
+        target === "/repo/worktree" ? path.join(root, "synthetic-worktree") : target,
+      ),
+  };
+});
+
 vi.mock("../agents/worktrees/git-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/worktrees/git-lock.js")>()),
   lockWorktreeForProcess: vi.fn(async (record: { repoRoot: string; path: string }) => {
@@ -501,6 +512,7 @@ export function installGitHubPublicationTestHarness(
     const syntheticIndex = path.join(root, "synthetic-index");
     await fs.writeFile(syntheticIndex, "synthetic Git transport index");
     if (!realWorktree) {
+      await fs.mkdir(path.join(root, "synthetic-worktree"));
       await insertRegistryWorktree(process.env, registryPublicationWorktree());
     }
     commands = [];
