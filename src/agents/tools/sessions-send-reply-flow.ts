@@ -23,6 +23,7 @@ import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
 } from "./gateway-caller-context.js";
+import { readRetainedRequesterToolCaller } from "./gateway-retained-requester.js";
 import {
   callAgentToolGatewayRequest,
   runWithGatewayToolContinuationContext,
@@ -50,7 +51,7 @@ export function startSessionsSendReplyFlow(
     params.replyMode === "peer"
       ? runWithGatewayToolContinuationContext(run, { retainRequester: true })
       : completion
-        ? completion.request.custody.run(run)
+        ? completion.request.custody.runWithRequester(run)
         : runWithGatewayToolContinuationContext(run);
   const run = async () => {
     const settledReply = params.reply ?? (await completion?.take());
@@ -103,7 +104,7 @@ export function startSessionsSendReplyFlow(
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
-              agentToolCaller: params.requester,
+              agentToolCaller: params.requester ?? readRetainedRequesterToolCaller(),
               expectFinal: true,
               onAccepted: (payload) => {
                 const receipt = asOptionalRecord(payload);

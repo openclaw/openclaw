@@ -3,6 +3,7 @@ import {
   getCanonicalGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
+import { hasSameRequesterOrigin } from "../../requester-origin.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import type { SubagentCompletionCustody } from "./subagent-registry-memory.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -40,15 +41,30 @@ export function selectCompletionAuthorityBatch(
   });
 }
 
+/** A shared operator source does not make different channel requesters interchangeable. */
+function hasSharedRequester(
+  sources: readonly (SubagentCompletionCustody["authority"] | undefined)[],
+): boolean {
+  const first = sources[0]?.requesterOrigin;
+  return sources.every((source) =>
+    first && source?.requesterOrigin
+      ? hasSameRequesterOrigin(first, source.requesterOrigin)
+      : first === source?.requesterOrigin,
+  );
+}
+
 /** The registry remains the custody owner; this policy only admits its current batch. */
 export function runWithSubagentCompletionBatchAuthority<T>(
   params: {
     batch: readonly SubagentRunRecord[];
     custodies: ReadonlyMap<object, SubagentCompletionCustody>;
     assertCurrent: (entry: SubagentRunRecord) => void;
-    runWithAuthority: (entry: SubagentRunRecord, run: () => T) => T;
+    runWithAuthority: (
+      entry: SubagentRunRecord,
+      run: (authority?: SubagentCompletionCustody["authority"]) => T,
+    ) => T;
   },
-  run: () => T,
+  run: (authority?: SubagentCompletionCustody["authority"]) => T,
 ): T {
   const { batch, custodies } = params;
   batch.forEach(params.assertCurrent);
@@ -73,7 +89,7 @@ export function runWithSubagentCompletionBatchAuthority<T>(
       return run();
     }
     sources.forEach((source) => source?.assertCurrent());
-    return first.run(run);
+    return first.run(() => run(hasSharedRequester(sources) ? first : undefined));
   }
   const firstCustody = custodies.get(getSubagentRunRuntimeKey(resultEntry));
   const first = firstCustody?.authority.operatorAuthority;
@@ -91,5 +107,13 @@ export function runWithSubagentCompletionBatchAuthority<T>(
       isDeepStrictEqual(custody.authority.scopes, firstCustody?.authority.scopes)
     );
   });
-  return shared ? params.runWithAuthority(resultEntry, run) : run();
+  if (!shared) {
+    return run();
+  }
+  const sameRequester = hasSharedRequester(
+    batch.map((entry) => custodies.get(getSubagentRunRuntimeKey(entry))?.authority),
+  );
+  return params.runWithAuthority(resultEntry, (authority) =>
+    run(sameRequester ? authority : undefined),
+  );
 }
