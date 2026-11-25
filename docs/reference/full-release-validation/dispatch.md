@@ -91,6 +91,27 @@ recovery without source admission. Registry-admitted parents supply authenticate
 planning summaries instead of two local registry sweeps. Preparation/publication
 compare actual operands: changing the command cannot turn normal admission into prepared.
 
+## Check the hosted npm source and package build
+
+For all-group Full Release Validation (FRV), follow the admitted **Prepare npm
+artifacts** child when it exists. Verify its exact run and attempt, the selected
+Code SHA (C), and the reviewed Tooling SHA (Q) from the parent dispatch evidence.
+
+Before FRV, use a standalone npm preflight only as a diagnostic. In
+.github/workflows/openclaw-npm-release.yml, use the full C as the tag input,
+select preflight_only, and use the protected tooling tag for Q. Record the run
+ID and reconcile an uncertain dispatch before retrying. The run title marks
+a standalone preflight as parent=manual/1; it is not the admitted FRV child.
+
+For either caller, confirm the reusable npm preflight workflow ran at Q. Match
+the exact attempt and record **Check npm release source** and **Prepare publishable
+npm package** only when both jobs complete successfully. If the source check is
+split, inspect the aggregate result. Keep failed or unfinished work unverified.
+
+These jobs are not the full npm qualification: **Qualify prepared npm package**
+owns that result. Standalone diagnostics can inform a fix handoff but do not
+replace FRV admission or its evidence reuse requirements.
+
 ## Recover qualification tooling without changing the candidate
 
 Use executable tooling recovery only for diagnosed qualification/orchestration
