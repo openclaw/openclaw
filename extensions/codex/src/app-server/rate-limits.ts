@@ -218,6 +218,14 @@ export function summarizeCodexAccountRateLimits(
   ];
 }
 
+export function readCodexWorkspaceCreditDepletion(value: unknown): string | undefined {
+  return collectCodexRateLimitSnapshots(value).find(
+    ({ rateLimitReachedType }) =>
+      rateLimitReachedType === "workspace_owner_credits_depleted" ||
+      rateLimitReachedType === "workspace_member_credits_depleted",
+  )?.rateLimitReachedType;
+}
+
 export function resolveCodexUsageLimitResetAtMs(
   value: JsonValue | undefined,
   nowMs = Date.now(),

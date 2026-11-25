@@ -15,6 +15,7 @@ import {
 } from "./rate-limit-cache.js";
 import {
   formatCodexUsageLimitErrorMessage,
+  readCodexWorkspaceCreditDepletion,
   resolveCodexUsageLimitResetAtMs,
   shouldRefreshCodexRateLimitsForUsageLimitMessage,
 } from "./rate-limits.js";
@@ -30,12 +31,20 @@ type CodexUsageLimitErrorSource = {
 
 type CodexUsageLimitErrorResult = {
   message: string;
+  promptError: CodexUsageLimitPromptError;
   rateLimitsForProfile?: JsonValue;
 };
 
 // HTTP 429 alone is not subscription exhaustion and must not inherit its reset cooldown.
 export class CodexUsageLimitPromptError extends Error {
   readonly status = 429;
+
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
 }
 
 export function resolveCodexPromptError(
@@ -43,7 +52,10 @@ export function resolveCodexPromptError(
 ): string | Error | undefined {
   const usageLimitMessage = formatCodexUsageLimitErrorMessage(source);
   if (usageLimitMessage) {
-    return new CodexUsageLimitPromptError(usageLimitMessage);
+    return new CodexUsageLimitPromptError(
+      usageLimitMessage,
+      readCodexWorkspaceCreditDepletion(source.rateLimits),
+    );
   }
   // Native retry exhaustion is not a permanent model/configuration failure.
   // Preserve the provider facts before terminal projection drops the native envelope.
@@ -125,7 +137,7 @@ export async function resolveCodexTurnStartError(params: {
   );
   const usageLimit = await refreshCodexUsageLimitError({ ...params, source });
   if (usageLimit) {
-    return { ...usageLimit, promptError: new CodexUsageLimitPromptError(usageLimit.message) };
+    return usageLimit;
   }
   // Startup RPC errors carry the same provider facts as terminal notifications.
   // Normalize them before the generic runner loses the native error envelope.
@@ -172,6 +184,11 @@ async function refreshCodexUsageLimitError(params: {
   return message
     ? {
         message,
+        promptError: new CodexUsageLimitPromptError(
+          message,
+          readCodexWorkspaceCreditDepletion(params.source.rateLimits) ??
+            readCodexWorkspaceCreditDepletion(rateLimits),
+        ),
         ...(rateLimits || params.source.rateLimitsTrustedForProfile
           ? { rateLimitsForProfile: rateLimits || params.source.rateLimits }
           : {}),

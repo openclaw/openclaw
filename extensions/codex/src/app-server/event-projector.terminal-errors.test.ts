@@ -100,6 +100,33 @@ describe("CodexAppServerEventProjector terminal errors", () => {
   const compaction = (phase: "started" | "completed", id: string) =>
     forCurrentTurn(`item/${phase}`, { item: { type: "contextCompaction", id } });
   const snapshot = (projector: Projector) => projector.buildResult(buildEmptyToolTelemetry());
+  it("preserves typed workspace credit exhaustion for provider failover", async () => {
+    const projector = await createProjector(undefined, {
+      readRecentRateLimits: () => ({
+        rateLimits: {
+          limitId: "premium",
+          credits: { hasCredits: false },
+          planType: "team",
+          rateLimitReachedType: "workspace_owner_credits_depleted",
+        },
+      }),
+    });
+    await projector.handleNotification(
+      terminalError(
+        {
+          message: "Your workspace is out of credits. Add credits to continue.",
+          codexErrorInfo: "usageLimitExceeded",
+        },
+        "turn/completed",
+      ),
+    );
+    const { promptError } = readAttemptTerminal(snapshot(projector));
+    expect(expectUsageLimitPromptError(promptError)).toMatchObject({
+      code: "workspace_owner_credits_depleted",
+      status: 429,
+    });
+  });
+
   const refusalDetails = (projector: Projector) =>
     snapshot(projector).currentAttemptAssistant?.diagnostics?.[0]?.details;
   const review = (projector: Projector) => refusalDetails(projector)?.review;

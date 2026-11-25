@@ -222,7 +222,13 @@ export async function finalizeCodexAttempt(
         authProfileId: startupAuthProfileId,
         rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
       });
-      enrichedPromptError = new CodexUsageLimitPromptError(refreshedUsageLimitPromptError.message);
+      enrichedPromptError =
+        enrichedPromptError instanceof CodexUsageLimitPromptError && enrichedPromptError.code
+          ? new CodexUsageLimitPromptError(
+              refreshedUsageLimitPromptError.message,
+              enrichedPromptError.code,
+            )
+          : refreshedUsageLimitPromptError.promptError;
     } else if (
       enrichedPromptError instanceof CodexUsageLimitPromptError &&
       state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
