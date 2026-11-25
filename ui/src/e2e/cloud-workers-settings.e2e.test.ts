@@ -266,10 +266,12 @@ suite.define(() => {
       await exactButton(page, "Edit: build-fleet").click();
       await expect.poll(() => machineClass.inputValue()).toBe("standard");
       const setup = page.getByLabel("Setup command", { exact: true });
+      const lifetime = page.getByLabel("Max lifetime", { exact: true });
+      const originalLifetimeInput = await lifetime.elementHandle();
       await fillForm(page, [
         [machineClass, "batch/ARM64.v2"],
         [page.getByLabel("Crabbox backend"), "daytona"],
-        [page.getByLabel("Max lifetime"), "12h"],
+        [lifetime, "12h"],
         [page.getByRole("switch", { name: "Desktop", exact: true }), true],
         [page.getByLabel("Crabbox binary"), "/opt/bin/crabbox-draft"],
         [page.getByLabel("Warm images", { exact: true }), "off", "select"],
@@ -284,6 +286,9 @@ suite.define(() => {
         0,
       );
       expect(await machineClass.getAttribute("list")).toBeNull();
+      expect(
+        await lifetime.evaluate((input, original) => input === original, originalLifetimeInput),
+      ).toBe(true);
       const saveButton = exactButton(page, "Save");
       // Wait for the applied revision so its background config.get cannot
       // consume the notification refresh gate.
@@ -316,6 +321,10 @@ suite.define(() => {
       const editRequestCount = (await gateway.getRequests("config.patch")).length;
       await saveButton.click();
       const editPatch = await waitForConfigPatch(gateway, editRequestCount);
+      expect(await lifetime.isDisabled()).toBe(true);
+      expect(
+        await lifetime.evaluate((input, original) => input === original, originalLifetimeInput),
+      ).toBe(true);
       const editedSettings = {
         provider: "daytona",
         class: "batch/ARM64.v2",
