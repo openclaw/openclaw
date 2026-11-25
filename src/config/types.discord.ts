@@ -47,6 +47,8 @@ export type DiscordGuildEntry = Pick<
   | "roles"
 > & {
   slug?: string;
+  /** IDs paused by Doctor, by bot account, while this rule is keyed by server name. */
+  doctorPausedGuildIds?: Record<string, string[]>;
   reactionNotifications?: DiscordReactionNotificationMode;
   presenceEvents?: {
     enabled?: boolean;
