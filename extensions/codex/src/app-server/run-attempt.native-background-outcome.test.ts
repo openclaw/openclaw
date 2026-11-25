@@ -1,5 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
+import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { retainCodexAppServerLiveThread } from "./client-runtime.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
@@ -14,6 +15,7 @@ setupRunAttemptTestHooks();
 describe("native background command outcomes", () => {
   it.each([
     ["retained", "52627"],
+    ["silent retained", "52627"],
     ["foreign item", "52627"],
     ["foreign process", "52627"],
     ["completion during inventory", "52627"],
@@ -112,7 +114,7 @@ describe("native background command outcomes", () => {
               id: "answer",
               type: "agentMessage",
               phase: "final_answer",
-              text: "Retained handle 52627.",
+              text: scenario === "silent retained" ? "NO_REPLY" : "Retained handle 52627.",
             },
           ],
         }),
@@ -121,7 +123,8 @@ describe("native background command outcomes", () => {
       const tool = result.messagesSnapshot.find(
         (message) => message.role === "toolResult" && message.toolCallId === command.id,
       );
-      if (scenario === "retained") {
+      if (scenario === "retained" || scenario === "silent retained") {
+        expect(readAttemptTerminal(result).promptError).toBeNull();
         expect(tool).toMatchObject({
           isError: false,
           content: [{ type: "text", text: expect.stringContaining("still running") }],
