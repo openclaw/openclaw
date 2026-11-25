@@ -497,9 +497,17 @@ export class ChatComposerPersistence {
           signature: this.currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
             this.forceDurableOwnerRestore = false;
+            // Retry an actual local edit, including a clear, not a snapshot adopted on restore.
+            const last = this.lastPersisted;
+            const retryLocalEdit =
+              last?.draftRevision === baseline.draftRevision &&
+              last.draftRevision > last.expectedDraftRevision &&
+              isChatComposerOwnerCurrent(state, last.owner) &&
+              this.isUnchanged(state);
             if (
               baseline.durable &&
-              (state.chatMessage ||
+              (retryLocalEdit ||
+                state.chatMessage ||
                 state.chatGoalDraftMode ||
                 state.chatReplyTarget ||
                 (state.chatAttachments?.length ?? 0) > 0)
