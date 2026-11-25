@@ -39,6 +39,7 @@ type ClaudeCliTurn = {
   promptSubmitted: boolean;
   promptInputUuid: string;
   sawTerminalResult: boolean;
+  awaitingContinuation?: boolean;
   interrupted: boolean;
   promptIds: Set<string>;
   childLaunches: Map<string, string>;
@@ -329,7 +330,14 @@ async function emitHeldInterimResult(turn: ClaudeCliTurn) {
     return;
   }
   turn.heldResult = undefined;
-  if (!turn.events.write({ ...heldResult, openclaw_interim_result: true })) {
+  turn.awaitingContinuation = false;
+  if (
+    !turn.events.write({
+      ...heldResult,
+      openclaw_interim_result: true,
+      openclaw_continuation_wait: false,
+    })
+  ) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
 }
@@ -500,6 +508,18 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       turn.taskNotifications.set(taskId, "queued");
     }
   }
+  if (
+    turn.awaitingContinuation &&
+    message.parent_tool_use_id == null &&
+    ((message.type !== "system" && message.type !== "result") ||
+      (message.subtype === "task_notification" &&
+        taskId &&
+        !parentRuns &&
+        message.status !== "stopped" &&
+        session.taskOwners.get(taskId) === turn.inputUuid))
+  ) {
+    turn.awaitingContinuation = false;
+  }
   let completesTurn = false;
   let holdsForInput = false;
   let priorInputResult = false;
@@ -541,6 +561,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       turn.sawTerminalResult = true;
       completesTurn = (turn.pendingBackgroundTaskIds.size === 0 && !queuedContinuation) || failed;
       holdsForInput = completesTurn && !failed && turn.injectedInputs.size > 0;
+      turn.awaitingContinuation = !completesTurn;
     }
   }
   if (holdsForInput) {
@@ -555,7 +576,14 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
           usage: priorInputResult ? undefined : message.usage,
         }
       : message;
-  if (!turn.events.write(outputMessage)) {
+  const hostMessage =
+    turn.awaitingContinuation === undefined
+      ? outputMessage
+      : {
+          ...outputMessage,
+          openclaw_continuation_wait: turn.awaitingContinuation,
+        };
+  if (!turn.events.write(hostMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
   if (completesTurn) {
