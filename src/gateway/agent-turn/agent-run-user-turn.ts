@@ -14,11 +14,7 @@ import type { ExecElevatedDefaults } from "../../agents/bash-tools.exec-types.js
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../../agents/reply-completion.js";
-import {
-  captureRequesterOrigin,
-  resolveRequesterPrincipalKey,
-  type RequesterOrigin,
-} from "../../agents/requester-origin.js";
+import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { isSubagentAnnounceCompletionHandoff } from "../../agents/subagents/announce/subagent-announce-handoff.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-auth.js";
@@ -54,7 +50,6 @@ import {
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
-import { hasGatewayAdminScope } from "../operator-scopes.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
@@ -182,6 +177,8 @@ export async function prepareAgentRunUserTurn(params: {
   inputProvenance?: InputProvenance;
   runId: string;
   client: AgentTurnPrincipal | null;
+  /** The retained admission decision, before input is recorded. */
+  senderIsOwner: boolean;
   context: AgentTurnContext;
 }): Promise<PreparedAgentRunUserTurn> {
   const caller = params.client?.internal?.agentToolCaller;
@@ -196,14 +193,6 @@ export async function prepareAgentRunUserTurn(params: {
             operatorAuthority?.profileId ?? params.client?.authenticatedUserProfile?.profileId,
         })
       : undefined;
-  const resolveRuntimeSenderIsOwner = () =>
-    hasGatewayAdminScope(params.client) &&
-    (!requesterOrigin ||
-      Boolean(requesterOrigin.operatorProfileId) ||
-      ((!requesterOrigin.messageProvider ||
-        requesterOrigin.messageProvider === INTERNAL_MESSAGE_CHANNEL) &&
-        !resolveRequesterPrincipalKey({ requesterOrigin }) &&
-        params.client?.internal?.operatorRoleActor?.kind === "system"));
   const execApprovalFollowupHandoffClaimId = randomUUID();
   let claimedExecApprovalFollowupHandoffId: string | undefined;
   let createdMediaIds: string[] = [];
@@ -247,7 +236,6 @@ export async function prepareAgentRunUserTurn(params: {
       throw new Error("exec approval followup runtime handoff is unavailable");
     }
 
-    let senderIsOwner = resolveRuntimeSenderIsOwner();
     const settleWakeReplay = params.settleWakeReplay;
     if (
       settleWakeReplay &&
@@ -389,7 +377,7 @@ export async function prepareAgentRunUserTurn(params: {
         timestamp: Date.now(),
         idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
         ...senderFields,
-        senderIsOwner,
+        senderIsOwner: params.senderIsOwner,
         requesterOrigin,
         ...(params.inputProvenance ? { provenance: params.inputProvenance } : {}),
         ...(media.length > 0 ? { media } : {}),
@@ -461,6 +449,7 @@ export async function prepareAgentRunUserTurn(params: {
       requesterOrigin = readUserTurnRequesterOrigin(recorder) ?? requesterOrigin;
     }
 
+    // An asserted channel owner has no grant; its child turns keep the `ownerAllowFrom` match.
     const requesterOwner =
       requesterOrigin?.messageProvider &&
       requesterOrigin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
@@ -473,10 +462,7 @@ export async function prepareAgentRunUserTurn(params: {
           })
         : undefined;
     params.assertCurrent();
-    if (requesterOrigin && !requesterOrigin.operatorProfileId) {
-      senderIsOwner =
-        requesterOwner?.isCurrent(params.cfg) === true || resolveRuntimeSenderIsOwner();
-    }
+    const senderIsOwner = params.senderIsOwner || requesterOwner?.isCurrent(params.cfg) === true;
 
     let releaseProcessingAbortObserver: (() => void) | undefined;
     if (trackRequesterCompletion && recorder && !recorder.getProcessingCompletion?.()) {
