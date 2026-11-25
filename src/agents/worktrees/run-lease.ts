@@ -331,7 +331,7 @@ async function acquireWorktreeRunLeaseInScope(
         startTime,
         now: Date.now(),
         observed,
-        ...(opts.exclusive || opts.allowMissingCheckout ? { exclusive: true } : {}),
+        ...(opts.exclusive ? { exclusive: true } : {}),
       },
       (kind) => {
         cleanup.admissionSettled = kind !== "unknown";
