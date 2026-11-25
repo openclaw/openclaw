@@ -267,7 +267,8 @@
   co-author is missing from that PR's `Thanks @...` credit, or unsupported
   credit appears in its record or represented editorial bullet. It also fails
   before history collection when `--base` is not an ancestor of `--target`
-  (except beta release tags normalized to merge-base plus shipped-record subtraction),
+  (except a divergent shipped release tag explicitly supplied as `--shipped-ref`;
+  its canonical shipped PRs are subtracted without changing the recorded base),
   when `### Highlights` violates the selected stable (5-8) or beta (0-8)
   top-level bullet budget, or when the existing prose/record names a PR outside the source
   range. Only an explicit `--seed-ref` may add historical PR inventory; an
