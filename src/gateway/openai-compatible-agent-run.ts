@@ -12,11 +12,16 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveAssistantResultText } from "./agent-event-assistant-text.js";
+import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
 import type { AuthorizedGatewayHttpRequest } from "./http-auth-utils.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
+import { ADMIN_SCOPE } from "./method-scopes.js";
 import { resolveOpenAiCompatError, type OpenAiCompatError } from "./openai-compat-errors.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import {
+  captureGatewayOperatorRunAuthority,
+  isGatewayHttpSharedSecretOwner,
+} from "./operator-run-authority.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { areGatewayUploadsEnabled, GATEWAY_UPLOADS_DISABLED_MESSAGE } from "./upload-policy.js";
@@ -141,6 +146,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
   });
   // Tunnel owners also retain their authenticated device, not just owner-profile attribution.
   const requiresOperatorContext =
+    isGatewayHttpSharedSecretOwner(params.requestAuth) ||
     params.requestAuth.openclawIdPrincipal !== undefined ||
     resolveGatewayOperatorRoleActor(client)?.kind === "operator";
   const gatewayContext = requiresOperatorContext ? params.resolveGatewayContext?.() : undefined;
@@ -150,6 +156,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
   const captured = gatewayContext
     ? await captureGatewayOperatorRunAuthority({
         client,
+        httpRequestAuth: params.requestAuth,
         context: {
           getRuntimeConfig: gatewayContext.getRuntimeConfig,
           getCommittedRuntimeConfig: gatewayContext.getCommittedRuntimeConfig,
@@ -180,7 +187,9 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         runId: params.runId,
         deliver: false,
         messageChannel: params.messageChannel,
-        senderIsOwner: params.senderIsOwner,
+        senderIsOwner: usesSharedSecretGatewayMethod(params.requestAuth.authMethod)
+          ? captured?.authority.scopes.includes(ADMIN_SCOPE) === true
+          : params.senderIsOwner,
         bestEffortDeliver: false,
         allowModelOverride: params.modelOverride !== undefined,
         abortSignal,

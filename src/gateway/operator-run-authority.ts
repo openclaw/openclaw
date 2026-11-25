@@ -40,6 +40,8 @@ import {
   readGatewayDeviceReconnectSourceIdentity,
   retainGatewayDeviceRevocation,
 } from "./device-revocation.js";
+import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
+import type { AuthorizedGatewayHttpRequest } from "./http-auth-utils.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,
@@ -275,9 +277,21 @@ export function captureChannelOperatorRunAuthority(input: {
   });
 }
 
+/** A shared HTTP credential must have been attributed to the canonical owner by HTTP auth. */
+export function isGatewayHttpSharedSecretOwner(request: AuthorizedGatewayHttpRequest): boolean {
+  return (
+    usesSharedSecretGatewayMethod(request.authMethod) &&
+    request.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID &&
+    request.openclawIdPrincipal === undefined &&
+    request.hasCurrentClientAuthority !== undefined
+  );
+}
+
 /** Transfers the original operator restriction into accepted work, independently of its request. */
 export async function captureGatewayOperatorRunAuthority(input: {
   client: GatewayClient | null;
+  /** Only HTTP ingress supplies the request returned by its credential authorizer. */
+  httpRequestAuth?: AuthorizedGatewayHttpRequest;
   context: Pick<
     GatewayRequestContext,
     "getRuntimeConfig" | "getCommittedRuntimeConfig" | "resolveGatewayContext"
@@ -322,6 +336,13 @@ export async function captureGatewayOperatorRunAuthority(input: {
   const actor = resolveGatewayOperatorRoleActor(params.client);
   const client = params.client;
   const ingressPrincipal = client?.internal?.remoteIngressPrincipal;
+  const httpRequestAuth = params.httpRequestAuth;
+  const isHttpSharedSecretOwner = () =>
+    client?.internal?.syntheticClient === true &&
+    httpRequestAuth !== undefined &&
+    client.authenticatedUserProfile === httpRequestAuth.authenticatedUserProfile &&
+    isGatewayHttpSharedSecretOwner(httpRequestAuth) &&
+    httpRequestAuth.hasCurrentClientAuthority?.() === true;
   // An HTTP adapter carries a host-authenticated OCID source and its current request check.
   const isHttpOwner = () =>
     client?.internal?.syntheticClient === true &&
@@ -340,15 +361,18 @@ export async function captureGatewayOperatorRunAuthority(input: {
     Boolean(client.connId) &&
     Boolean(client.authenticatedUserProfile?.profileId) &&
     isOpenClawIdTunnelPrincipalCurrent(client.internal.openclawIdPrincipal);
-  // Other owner subjects require a real socket or the host-bound ingress grant.
-  // Autonomous/synthetic system callers must not acquire the owner profile.
+  // Other owner subjects require a real socket, host-bound ingress grant, or the
+  // authenticated HTTP request. Synthetic system callers alone grant nothing.
   // Ephemeral shared-secret sockets attest the owner without display attribution.
   const isAuthenticatedOwner = (currentActor: typeof actor) =>
     client?.internal !== undefined &&
-    (client.internal.authenticatedOperator === true || isHttpOwner()) &&
+    (client.internal.authenticatedOperator === true ||
+      isHttpOwner() ||
+      isHttpSharedSecretOwner()) &&
     (currentActor === undefined || currentActor.kind === "system") &&
     client.connect.role === "operator" &&
     (isHttpOwner() ||
+      isHttpSharedSecretOwner() ||
       Boolean(client.connId) ||
       (ingressPrincipal !== undefined &&
         client.internal.remoteIngressPrincipal === ingressPrincipal &&
@@ -356,7 +380,7 @@ export async function captureGatewayOperatorRunAuthority(input: {
         ingressPrincipal.authenticatedUserProfile.profileId === GATEWAY_OWNER_PROFILE_ID)) &&
     !client.invalidated &&
     !client.connectionSignal?.aborted &&
-    (!client.internal.syntheticClient || isHttpOwner()) &&
+    (!client.internal.syntheticClient || isHttpOwner() || isHttpSharedSecretOwner()) &&
     !client.internal.agentRuntimeIdentity &&
     !client.internal.agentToolCaller &&
     (client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID ||

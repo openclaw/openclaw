@@ -317,12 +317,14 @@ async function invokeGatewayToolWithSignal(
   const authenticatedUserProfile = isNamedOperatorRoleEnforcementEnabled(params.cfg)
     ? params.authenticatedUserProfile
     : undefined;
-  // HTTP and RPC auth boundaries supply authority independently of profile attribution.
+  const operatorAuthority = sourceClient?.internal?.operatorRunAuthority;
+  const legacyOwner = params.senderIsOwner && !operatorAuthority;
   const client = createSyntheticPluginRuntimeClient({
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     operatorRoleActor: params.operatorRoleActor,
     openclawIdPrincipal: params.openclawIdPrincipal ?? sourceClient?.internal?.openclawIdPrincipal,
-    scopes: params.senderIsOwner ? [ADMIN_SCOPE] : [...(params.operatorScopes ?? [])],
+    operatorRunAuthority: operatorAuthority,
+    scopes: legacyOwner ? [ADMIN_SCOPE] : [...(params.operatorScopes ?? [])],
   });
   const sessionEntry = params.preparedSession
     ? params.preparedSession.entry

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
+import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
 import {
   readJsonBodyOrError,
   sendJson,
@@ -17,7 +18,12 @@ import {
   getHeader,
   resolveOpenAiCompatibleHttpSenderIsOwner,
 } from "./http-utils.js";
+import { ADMIN_SCOPE } from "./method-scopes.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
+import {
+  captureGatewayOperatorRunAuthority,
+  isGatewayHttpSharedSecretOwner,
+} from "./operator-run-authority.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { invokeGatewayTool, type ToolsInvokeInput } from "./tools-invoke-shared.js";
@@ -70,6 +76,7 @@ export async function handleToolsInvokeHttpRequest(
     ? AbortSignal.any([abortController.signal, operatorAccessAuthority.signal])
     : abortController.signal;
   const stopWatchingDisconnect = watchClientDisconnect(req, res, abortController);
+  let releaseAdmission: (() => void) | undefined;
 
   try {
     const bodyUnknown = await readJsonBodyOrError(
@@ -90,17 +97,18 @@ export async function handleToolsInvokeHttpRequest(
     const accountId = normalizeOptionalString(getHeader(req, "x-openclaw-account-id"));
     const agentTo = normalizeOptionalString(getHeader(req, "x-openclaw-message-to"));
     const agentThreadId = normalizeOptionalString(getHeader(req, "x-openclaw-thread-id"));
-    const senderIsOwner = resolveOpenAiCompatibleHttpSenderIsOwner(req, requestAuth);
-    const client = createSyntheticPluginRuntimeClient({
+    const principal = {
       authenticatedUserProfile: requestAuth.authenticatedUserProfile,
       operatorRoleActor: requestAuth.operatorRoleActor,
       openclawIdPrincipal: requestAuth.openclawIdPrincipal,
       operatorAccessAuthority,
       scopes: operatorScopes,
-    });
+    };
+    const client = createSyntheticPluginRuntimeClient(principal);
     const context = opts.resolveGatewayContext?.();
     if (
-      (requestAuth.openclawIdPrincipal !== undefined ||
+      (isGatewayHttpSharedSecretOwner(requestAuth) ||
+        requestAuth.openclawIdPrincipal !== undefined ||
         resolveGatewayOperatorRoleActor(client)?.kind === "operator") &&
       !context
     ) {
@@ -109,9 +117,25 @@ export async function handleToolsInvokeHttpRequest(
       });
       return true;
     }
+    const admitted =
+      context && isGatewayHttpSharedSecretOwner(requestAuth)
+        ? await captureGatewayOperatorRunAuthority({
+            client,
+            httpRequestAuth: requestAuth,
+            context: { ...context, resolveGatewayContext: opts.resolveGatewayContext },
+            sourceAuthority: operatorAccessAuthority,
+          })
+        : undefined;
+    releaseAdmission = admitted?.release;
+    const authority = admitted?.authority;
+    const senderIsOwner = usesSharedSecretGatewayMethod(requestAuth.authMethod)
+      ? authority?.scopes.includes(ADMIN_SCOPE) === true
+      : resolveOpenAiCompatibleHttpSenderIsOwner(req, requestAuth);
     const outcome = await withPluginRuntimeGatewayRequestScope(
       {
-        client,
+        client: authority
+          ? createSyntheticPluginRuntimeClient({ ...principal, operatorRunAuthority: authority })
+          : client,
         context,
         resolveGatewayContext: opts.resolveGatewayContext,
         signal,
@@ -135,7 +159,10 @@ export async function handleToolsInvokeHttpRequest(
           conversationReadOrigin: "direct-operator",
           toolCallIdPrefix: "http",
           signal,
-          assertInvocationCurrent: () => assertGatewayHttpRequestCurrent(requestAuth),
+          assertInvocationCurrent: () => {
+            assertGatewayHttpRequestCurrent(requestAuth);
+            authority?.assertCurrent();
+          },
         }),
     );
     if (signal.aborted) {
@@ -152,6 +179,7 @@ export async function handleToolsInvokeHttpRequest(
     }
   } finally {
     stopWatchingDisconnect();
+    releaseAdmission?.();
     abortController.abort(new Error("HTTP tool invocation authority ended"));
   }
 

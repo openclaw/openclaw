@@ -450,6 +450,46 @@ describe("OpenAI-compatible operator run authority", () => {
     });
   });
 
+  it("carries the admitted owner authority from a shared-secret HTTP request", async () => {
+    await withOpenClawTestState({ label: "compat-http-shared-owner" }, async () => {
+      const fixture = createOperatorRunFixture();
+      const req = createGatewayRequest({ path: "/v1/chat/completions", method: "POST" });
+      req.headers.authorization = "Bearer test-token";
+      const res = new ServerResponse(req);
+      try {
+        const authenticated = await authorizeScopedGatewayHttpRequestOrReply({
+          req,
+          res,
+          auth: { mode: "token", token: "test-token", allowTailscale: false },
+          cfg: fixture.cfg,
+          getRuntimeConfig: () => fixture.cfg,
+          operatorMethod: "agent",
+        });
+        assert(authenticated);
+        fixture.params.requestAuth = authenticated.requestAuth;
+        fixture.params.operatorScopes = authenticated.operatorScopes;
+        fixture.params.hasCurrentClientAuthority =
+          authenticated.requestAuth.hasCurrentClientAuthority;
+        vi.mocked(agentCommandFromGatewayIngress).mockImplementationOnce(async (options) => {
+          expect(options.operatorAuthority).toMatchObject({
+            profileId: "gateway-owner",
+            scopes: expect.arrayContaining(["operator.admin"]),
+            gatewayAccessGrant: null,
+          });
+          expect(options.operatorAuthority?.recoverySnapshot).toBeUndefined();
+          expect(options.senderIsOwner).toBe(true);
+          return completedResult;
+        });
+        await expect(runOpenAiCompatibleAgentCommand(fixture.params)).resolves.toBe(
+          completedResult,
+        );
+      } finally {
+        res.destroy();
+        req.destroy();
+      }
+    });
+  });
+
   it.each(["owner", "system"] as const)(
     "preserves %s authority without requiring a person-bound Gateway capture",
     async (actor) => {
