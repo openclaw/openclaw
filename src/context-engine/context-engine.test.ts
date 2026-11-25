@@ -931,36 +931,29 @@ describe("Invalid engine fallback", () => {
     },
   );
 
-  it("quarantines subagent preparation failures while failing the active spawn closed", async () => {
-    const engineId = uniqueEngineId("prepare-subagent-fail");
-    await registerTestContextEngine(engineId, () =>
-      createEngine(engineId, {
-        async prepareSubagentSpawn() {
-          throw new Error("child context projection failed");
-        },
-      }),
-    );
-
-    const engine = await resolveContextEngine(configWithSlot(engineId));
-
-    await expect(
-      engine.prepareSubagentSpawn?.({
-        parentSessionKey: "agent:main",
-        childSessionKey: "agent:child",
-        contextMode: "isolated",
-      }),
-    ).rejects.toThrow("child context projection failed");
-
-    const nextEngine = await resolveContextEngine(configWithSlot(engineId));
-    expect(nextEngine.info.id).toBe("legacy");
-    expect(await listContextEngineQuarantines()).toEqual([
-      expect.objectContaining({
-        engineId,
-        operation: "prepareSubagentSpawn",
-        reason: "child context projection failed",
-      }),
-    ]);
-  });
+  it.each(["prepareSubagentSpawn", "onSubagentEnded"] as const)(
+    "reports %s failures without quarantining the engine",
+    async (hook) => {
+      const engineId = uniqueEngineId("subagent-hook-fail");
+      const failure = new Error("child context projection failed");
+      const fail = vi.fn<() => Promise<never>>().mockRejectedValue(failure);
+      await registerTestContextEngine(engineId, () => createEngine(engineId, { [hook]: fail }));
+      const engine = await resolveContextEngine(configWithSlot(engineId));
+      const call = () =>
+        hook === "prepareSubagentSpawn"
+          ? engine.prepareSubagentSpawn?.({
+              parentSessionKey: "agent:main",
+              childSessionKey: "agent:child",
+              contextMode: "isolated",
+            })
+          : engine.onSubagentEnded?.({ childSessionKey: "agent:child", reason: "completed" });
+      await expect(call()).rejects.toBe(failure);
+      await expect(call()).rejects.toBe(failure);
+      expect(fail).toHaveBeenCalledTimes(2);
+      expect((await resolveContextEngine(configWithSlot(engineId))).info.id).toBe(engineId);
+      expect(await listContextEngineQuarantines()).toEqual([]);
+    },
+  );
 
   it("throws when the default engine itself is not registered", async () => {
     const engines = requireActivePluginRegistry().contextEngines;
