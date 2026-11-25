@@ -16,6 +16,7 @@ export const ModelsAuthStatusParamsSchema = closedObject({
 export const ModelsAuthRefreshParamsSchema = closedObject({
   operation: Type.Union([Type.Literal("login"), Type.Literal("logout"), Type.Literal("update")]),
   agentId: Type.Optional(Type.String()),
+  clearTransientCooldowns: Type.Optional(Type.Boolean()),
 });
 
 /** Saves a model-provider API key without changing model selection. */
