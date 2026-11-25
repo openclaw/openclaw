@@ -395,9 +395,6 @@ export async function executePluginOwnedProcess(params: {
       context: params.context,
       abortSignal: signal,
     });
-    // This watchdog owns the suspension-adjusted execution budget. A second wall-clock
-    // deadline can stop the attempt before this timer credits a host pause.
-    run.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(undefined);
     watchdog = createCliPluginWatchdog({
       provider: run.provider,
       model: params.context.modelId,
@@ -460,6 +457,7 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
+    run.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(undefined);
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
