@@ -113,7 +113,7 @@ type FencedAutomaticContext = FenceContext & {
   sourcePlan: Extract<ProviderModelAuthSourcePlan, { kind: "automatic" }>;
 };
 
-export function isAutomaticProviderModelRouteFenced(
+function isAutomaticProviderModelRouteFenced(
   params: FenceContext,
 ): params is FencedAutomaticContext {
   return (
@@ -272,7 +272,7 @@ export function resolveProviderModelRouteAccountEntitlement(
     modelId?: string;
     resolution: Extract<ProviderModelRouteResolution, { kind: "routes" }>;
     decision: ProviderModelRouteAuthDecision;
-    accountListedModelIds: CreateModelAuthAvailabilityResolverParams["accountListedModelIds"];
+    accountListsModel: CreateModelAuthAvailabilityResolverParams["accountListsModel"];
   },
 ):
   | {
@@ -286,15 +286,15 @@ export function resolveProviderModelRouteAccountEntitlement(
     resolution.routes.length < 2 ||
     decision.kind !== "selected" ||
     decision.selection.kind !== "selected" ||
-    decision.selection.route.authRequirement !== "subscription"
+    decision.selection.route.authRequirement !== "subscription" ||
+    params.accountListsModel?.(
+      provider,
+      decision.selection.source.kind === "profile"
+        ? decision.selection.source.profileId
+        : undefined,
+      normalizeLowercaseStringOrEmpty(params.modelId),
+    ) !== false
   ) {
-    return undefined;
-  }
-  const listed = params.accountListedModelIds?.(
-    provider,
-    decision.selection.source.kind === "profile" ? decision.selection.source.profileId : undefined,
-  );
-  if (!listed || listed.has(normalizeLowercaseStringOrEmpty(params.modelId))) {
     return undefined;
   }
   // Preserve unfenced API-key backup when the subscription listing does not entitle this id.

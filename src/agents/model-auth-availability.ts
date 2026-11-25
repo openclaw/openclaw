@@ -1089,7 +1089,7 @@ export function createModelAuthAvailabilityResolver(
       sourcePlan,
       decision: routeAuthDecision,
       configuredAuthMode: automaticRouteAuthMode,
-      accountListedModelIds: params.accountListedModelIds,
+      accountListsModel: params.accountListsModel,
     });
     if (accountEntitlement) {
       return accountEntitlement;
