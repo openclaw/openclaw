@@ -33,6 +33,7 @@ export function createReplyInputAdmission(params: {
   sessionKey?: string;
   storePath?: string;
   sourceTurnId?: string;
+  queuedRunId?: string;
   setEntry(entry: SessionEntry): void;
 }) {
   const { replyOperation, followupRun, sessionKey, storePath } = params;
@@ -121,6 +122,10 @@ export function createReplyInputAdmission(params: {
           },
           expectedSessionId: entry.sessionId,
           expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
+          // Stop can save partial output only for the run that owns the writer claim.
+          sessionLifecyclePatch: params.queuedRunId
+            ? { activeWriterRunId: params.queuedRunId }
+            : undefined,
         });
         if (persisted?.sessionEntry) {
           params.setEntry(persisted.sessionEntry);
