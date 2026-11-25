@@ -548,4 +548,36 @@ describe("CronService failure repair", () => {
       "failure-repair",
     ]);
   });
+
+  it(
+    "groups failures that differ only in per-run tokens and alerts on a different unknown-reason error",
+    repairCase(async (f) => {
+      const fail = (error: string) =>
+        f.runIsolatedAgentJob.mockResolvedValueOnce({
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "unknown" },
+        });
+      const job = await f.addJob("report sync", owned);
+      fail("2026-11-25T10:00:00Z sync helper (pid=4120, req=550e8400) failed after 12.4s");
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 0);
+
+      // The repair did not help, so the next failure reaches the user.
+      vi.setSystemTime(Date.now() + 60_000);
+      fail("2026-11-25T10:01:00Z sync helper (pid=9811, req=6ba7b810) failed after 3.1s");
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 1);
+
+      vi.setSystemTime(Date.now() + 60_000);
+      fail("2026-11-25T10:02:00Z sync helper (pid=7744, req=123e4567) failed after 4.8s");
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 1);
+
+      vi.setSystemTime(Date.now() + 60_000);
+      fail("SyntaxError: unexpected token in helper.mjs");
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 2);
+    }),
+  );
 });
