@@ -11,6 +11,9 @@ Record the exception separately from a pass, keeping raw outcomes unchanged.
 See [#204382](https://github.com/openclaw/openclaw/pull/204382): cancellation in
 [Performance 45327586533](https://github.com/openclaw/openclaw/actions/runs/45327586533)
 blocked [FRV 45326913251](https://github.com/openclaw/openclaw/actions/runs/45326913251).
+Before committing a grant, stage the waiver ledger in Q and run
+`node "$REVIEWED_TOOLING/scripts/lib/release-validation-waivers.mjs" --check-staged`
+from that checkout. Require the success message; older tooling can exit silently.
 For grant-only edits, reuse the policy tests; add cases only for new matching or
 validation behavior. Keep new reasons to one sentence and authorization details
 in the release handoff, not public Q data or published docs ([#199776](https://github.com/openclaw/openclaw/pull/199776)).
