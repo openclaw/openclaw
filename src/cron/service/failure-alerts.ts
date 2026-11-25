@@ -33,6 +33,7 @@ import {
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { normalizeCronFailureSignatureCause } from "../failure-signature.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
@@ -758,8 +759,14 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  const cause =
-    params.errorReason ?? params.failureNotificationDetail ?? cronFailureHashInput(params.error);
+  // A specific classified cause ignores changing provider prose; a generic reason yields to the
+  // producer detail, then to the error text with per-run tokens replaced. Operator-refusal text
+  // keeps its established hash preimage.
+  const cause = normalizeCronFailureSignatureCause({
+    error: cronFailureHashInput(params.error),
+    errorReason: params.errorReason,
+    failureNotificationDetail: params.failureNotificationDetail,
+  });
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
