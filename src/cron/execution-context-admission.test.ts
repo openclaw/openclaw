@@ -28,8 +28,11 @@ const { buildScheduledParentPauseNotice } = await import("./scheduled-occurrence
 const { sessionChanges } = await import("../sessions/session-row-changes.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
-// The admission reads only the restored authority's live assertion.
-const RESTORED_OPERATOR = { assertCurrent: vi.fn() } as unknown as AdmittedRunOperatorAuthority;
+const RESTORED_OPERATOR: AdmittedRunOperatorAuthority = {
+  profileId: "profile-1",
+  scopes: ["operator.admin"],
+  assertCurrent: vi.fn(),
+};
 
 function job(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
   return {
@@ -296,6 +299,16 @@ describe("admitScheduledOccurrence", () => {
     ).toMatchObject({
       status: "ready",
       facts: { authority: { owner: true, basis: "operator-source" } },
+    });
+    expect(
+      occurrence.mint({
+        ...RUN,
+        runSessionKey,
+        operatorAuthority: { ...RESTORED_OPERATOR, scopes: ["operator.cron"] },
+      }).result,
+    ).toMatchObject({
+      status: "ready",
+      facts: { authority: { owner: false, basis: "operator-source" } },
     });
     occurrence.release();
   });

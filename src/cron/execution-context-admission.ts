@@ -367,9 +367,7 @@ export async function admitScheduledOccurrence(
           parentRow,
           operatorSourceRequester
             ? run.operatorAuthority !== undefined &&
-                (job.operatorSource?.source.kind === "gateway"
-                  ? operatorScopeSatisfied("operator.admin", run.operatorAuthority.scopes)
-                  : run.operatorAuthority.openclawIdPrincipal?.kind !== "member")
+                operatorScopeSatisfied("operator.admin", run.operatorAuthority.scopes)
             : // A fired condition can wait long for a run slot after admission, so the
               // requester's owner bit is read again for each run, not reused.
               (requesterOwner?.isOwner?.(selectLiveRuntimeConfig(run.cfg)) ??
