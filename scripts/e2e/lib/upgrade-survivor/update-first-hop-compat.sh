@@ -390,7 +390,7 @@ run_missing_path_admission() {
   # Standalone Doctor can restart an offline service; join it before hashing profile artifacts.
   systemctl --user stop openclaw-gateway.service
   node scripts/e2e/lib/upgrade-survivor/update-admission-entry-probe.mjs \
-    "$(package_root)" "$ARTIFACT_DIR/$lane-entry-probe.json"
+    "$(package_root)" "$ARTIFACT_DIR/$lane-entry-probe.json" legacy
   record_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt"
   assert_no_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt"
   stop_lane
