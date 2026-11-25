@@ -31,7 +31,7 @@ const PARENT_KEY = "agent:main:dashboard:parent";
 const RESTORED_OPERATOR: AdmittedRunOperatorAuthority = {
   profileId: "profile-1",
   scopes: ["operator.admin"],
-  assertCurrent: vi.fn(),
+  assertCurrent() {},
 };
 
 function job(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
