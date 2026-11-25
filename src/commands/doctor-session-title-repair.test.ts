@@ -8,6 +8,7 @@ import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
+import { createGatewaySession } from "../gateway/session-create-service.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   changedStoreFiles,
@@ -154,32 +155,66 @@ it.each(Object.entries(INTERNAL_WAKE_TRANSCRIPT_PROMPTS))(
   },
 );
 
-it("repairs retained internal-wake titles without changing explicit names or session activity", async () => {
-  const marker = "[OpenClaw session event]";
-  await withSession(
-    async (params) => {
-      await sessionAccessor.patchSessionEntryCore(params, () => ({ displayName: marker }));
-      const before = expectDefined(sessionAccessor.loadSessionEntry(params), params.sessionKey);
-      const preview = await repairLegacySessionTitles({ cfg, env: process.env, apply: false });
-      expect(preview).toMatchObject({ found: 1, repaired: 0 });
-      expect(sessionAccessor.loadSessionEntry(params)).toEqual(before);
-      await repair();
-      const { displayName: _displayName, ...expected } = before;
-      expect(sessionAccessor.loadSessionEntry(params)).toEqual(expected);
-      await repair();
-      expect(sessionAccessor.loadSessionEntry(params)).toEqual(expected);
-      for (const mutation of [
-        { displayName: marker, label: "Personal main chat" },
-        { displayName: "My session event notes", label: undefined },
-      ]) {
-        await sessionAccessor.patchSessionEntryCore(params, () => mutation);
-        const named = sessionAccessor.loadSessionEntry(params);
+it.each([
+  ["event", INTERNAL_WAKE_TRANSCRIPT_PROMPTS.event, INTERNAL_WAKE_TRANSCRIPT_PROMPTS.event],
+  [
+    "exec",
+    INTERNAL_WAKE_TRANSCRIPT_PROMPTS.exec,
+    "[OpenClaw exec completion] Disable automatic completion…",
+  ],
+])(
+  "repairs retained %s wake titles without changing explicit names or session activity",
+  async (_kind, content, marker) => {
+    await withSession(
+      async (params) => {
+        await sessionAccessor.patchSessionEntryCore(params, () => ({ displayName: marker }));
+        const before = expectDefined(sessionAccessor.loadSessionEntry(params), params.sessionKey);
+        const preview = await repairLegacySessionTitles({ cfg, env: process.env, apply: false });
+        expect(preview).toMatchObject({ found: 1, repaired: 0 });
+        expect(sessionAccessor.loadSessionEntry(params)).toEqual(before);
         await repair();
-        expect(sessionAccessor.loadSessionEntry(params)).toEqual(named);
-      }
+        const { displayName: _displayName, ...expected } = before;
+        expect(sessionAccessor.loadSessionEntry(params)).toEqual(expected);
+        await repair();
+        expect(sessionAccessor.loadSessionEntry(params)).toEqual(expected);
+        for (const mutation of [
+          { displayName: marker, label: "Personal main chat" },
+          { displayName: "My session event notes", label: undefined },
+        ]) {
+          await sessionAccessor.patchSessionEntryCore(params, () => mutation);
+          const named = sessionAccessor.loadSessionEntry(params);
+          await repair();
+          expect(sessionAccessor.loadSessionEntry(params)).toEqual(named);
+        }
+      },
+      [user(content)],
+      "agent:main:main",
+    );
+  },
+);
+
+it("preserves an explicitly created wake-marker display name without transcript evidence", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", label: "doctor-explicit-marker" },
+    async (state) => {
+      setRuntimeConfigSnapshot(cfg);
+      const sessionKey = "agent:main:dashboard:explicit-marker";
+      const created = await createGatewaySession({
+        cfg,
+        key: sessionKey,
+        displayName: INTERNAL_WAKE_TRANSCRIPT_PROMPTS.event,
+        commandSource: "test",
+        operatorRoleActor: { kind: "system" },
+      });
+      expect(created.ok).toBe(true);
+      const scope = {
+        sessionKey,
+        storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
+      };
+      const before = expectDefined(sessionAccessor.loadSessionEntry(scope));
+      await repair();
+      expect(sessionAccessor.loadSessionEntry(scope)).toEqual(before);
     },
-    [user(marker)],
-    "agent:main:main",
   );
 });
 
