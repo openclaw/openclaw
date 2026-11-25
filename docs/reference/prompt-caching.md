@@ -656,6 +656,8 @@ keys on prefix-binding Claude models, native OpenAI Responses), otherwise a
 user-role note. A tool that the session has not sent before extends the tool
 pin once.
 
+Reordering existing `##` sections appends a complete current system prompt in the new order, even when their text is unchanged. Ordinary edits still append only changed sections; the pinned prefix and earlier messages remain unchanged.
+
 The session prompt rebuilds only at these points:
 
 - A new session: the first request, `/new`, or `/reset`.
