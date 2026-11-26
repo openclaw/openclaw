@@ -21,6 +21,7 @@ import {
   resolveAuthProfileDatabasePath,
   runAuthProfileWriteTransaction,
   writePersistedAuthProfileStateRaw,
+  writePersistedAuthProfileStoreRaw,
 } from "../agents/auth-profiles/sqlite.js";
 import {
   loadAuthProfileStoreWithoutExternalProfiles,
@@ -348,30 +349,71 @@ describe("secrets apply", () => {
     expect(nextAuthStore.profiles["openai:bot"].tokenRef).toEqual(OPENAI_API_KEY_ENV_REF);
   });
 
-  it("scrubs malformed auth-profile ref residue during provider scrub", async () => {
-    await writeJsonFile(fixture.authStorePath, {
-      version: 1,
-      profiles: {
-        "openai:default": {
-          type: "api_key",
-          provider: "openai",
-          key: "sk-openai-plaintext", // pragma: allowlist secret
-          keyRef: "secretref-managed", // pragma: allowlist secret
+  it("preserves an auth-profile key without a valid replacement ref", async () => {
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          "openai:default": {
+            type: "api_key",
+            provider: "openai",
+            key: "sk-openai-plaintext", // pragma: allowlist secret
+            keyRef: "secretref-managed", // pragma: allowlist secret
+          },
         },
       },
-    });
+      fixture.agentDir,
+    );
     const plan = createPlan({
       targets: [createOpenAiProviderTarget()],
       options: createOneWayScrubOptions(),
     });
 
-    await runSecretsApply({ plan, env: fixture.env, write: true });
+    const result = await runSecretsApply({ plan, env: fixture.env, write: true });
 
-    const nextAuthStore = (await readAuthStore(fixture)) as unknown as {
-      profiles: { "openai:default": { key?: string; keyRef?: unknown } };
-    };
-    expect(nextAuthStore.profiles["openai:default"].key).toBeUndefined();
-    expect(nextAuthStore.profiles["openai:default"].keyRef).toBeUndefined();
+    expect((await readAuthStore(fixture)).profiles["openai:default"]).toMatchObject({
+      key: "sk-openai-plaintext", // pragma: allowlist secret
+    });
+    expect(result.warnings).toEqual([expect.stringContaining("has no valid keyRef")]);
+  });
+
+  it("preserves another agent's distinct plaintext key while explicitly migrating the main profile", async () => {
+    const otherDir = path.join(fixture.stateDir, "agents", "other", "agent");
+    const otherProfile = {
+      type: "api_key",
+      provider: "openai",
+      key: "fake-other-account-key",
+    } as const;
+    saveAuthProfileStore(
+      createAuthProfileStoreFixture({ "openai:default": otherProfile }),
+      otherDir,
+      { filterExternalAuthProfiles: false, syncExternalCli: false },
+    );
+    const plan = createPlan({
+      targets: [
+        createOpenAiProviderTarget(),
+        {
+          type: "auth-profiles.api_key.key",
+          path: "profiles.openai:default.key",
+          pathSegments: ["profiles", "openai:default", "key"],
+          agentId: "main",
+          ref: OPENAI_API_KEY_ENV_REF,
+        },
+      ],
+      options: createOneWayScrubOptions(),
+    });
+    const result = await runSecretsApply({ plan, env: fixture.env, write: true });
+
+    expect((await readAuthStore(fixture)).profiles["openai:default"]).toEqual({
+      type: "api_key",
+      provider: "openai",
+      keyRef: OPENAI_API_KEY_ENV_REF,
+    });
+    expect(
+      (await readAuthStore({ ...fixture, agentDir: otherDir })).profiles["openai:default"],
+    ).toEqual(otherProfile);
+    expect(result.warnings).toEqual([expect.stringContaining(otherDir)]);
+    expect(result.warnings[0]).not.toContain(otherProfile.key);
   });
 
   it("keeps shared and implicit agent writes inside the explicitly routed state root", async () => {
@@ -445,6 +487,7 @@ describe("secrets apply", () => {
         "openai:target-shared": {
           type: "api_key",
           provider: "openai",
+          key: "sk-target-shared",
         },
       },
     });

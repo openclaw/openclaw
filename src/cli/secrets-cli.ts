@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { danger } from "../globals.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
@@ -248,8 +249,8 @@ export function registerSecretsCli(program: Command): void {
               `Preflight: changed=${configured.preflight.changed}, files=${configured.preflight.changedFiles.length}, warnings=${configured.preflight.warningCount}.`,
             );
             if (configured.preflight.warningCount > 0) {
-              for (const warning of configured.preflight.warnings) {
-                defaultRuntime.log(`- warning: ${warning}`);
+              for (const warning of new Set(configured.preflight.warnings)) {
+                defaultRuntime.log(`- warning: ${sanitizeTerminalText(warning)}`);
               }
             }
             if (
@@ -301,6 +302,11 @@ export function registerSecretsCli(program: Command): void {
               allowExec: Boolean(opts.allowExec),
             });
             if (!opts.json) {
+              for (const warning of new Set(result.warnings)) {
+                if (!configured.preflight.warnings.includes(warning)) {
+                  defaultRuntime.log(`- warning: ${sanitizeTerminalText(warning)}`);
+                }
+              }
               defaultRuntime.log(
                 result.changed
                   ? `Secrets applied. Updated ${result.changedFiles.length} file(s).`
@@ -359,6 +365,9 @@ export function registerSecretsCli(program: Command): void {
       );
       if (opts.json) {
         return;
+      }
+      for (const warning of new Set(result.warnings)) {
+        defaultRuntime.log(`- warning: ${sanitizeTerminalText(warning)}`);
       }
       if (opts.dryRun) {
         defaultRuntime.log(

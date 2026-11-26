@@ -410,18 +410,20 @@ function scrubAuthStoresForProviderTargets(params: {
         continue;
       }
       if (profile.kind === "api_key" || profile.kind === "token") {
+        // A provider target does not select a replacement credential for every account.
+        if (coerceSecretRef(profile.refValue, params.nextConfig.secrets?.defaults) === null) {
+          if (isNonEmptyString(profile.value)) {
+            params.warnings.push(
+              `Auth profile "${profile.profileId}" for provider "${provider}" in ${authStorePath} retains its plaintext credential because it has no valid ${profile.refField}. Add an explicit auth-profile target to migrate this account.`,
+            );
+          }
+          continue;
+        }
         if (isNonEmptyString(profile.value)) {
           params.scrubbedValues.add(profile.value.trim());
         }
         if (profile.valueField in profile.profile) {
           delete profile.profile[profile.valueField];
-          mutated = true;
-        }
-        if (
-          profile.refField in profile.profile &&
-          coerceSecretRef(profile.refValue, params.nextConfig.secrets?.defaults) === null
-        ) {
-          delete profile.profile[profile.refField];
           mutated = true;
         }
         continue;
