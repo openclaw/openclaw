@@ -45,6 +45,7 @@ import { getCurrentSessionControllerOwner } from "../../sessions/session-control
 import { finishReplyOperationBackend } from "../../sessions/session-controller.state.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isCronWithinActiveHours } from "../active-hours.js";
+import { resolveCronConfigurationRefusal } from "../configuration-refusal.js";
 import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
@@ -59,9 +60,13 @@ import {
   resolveCronAbortReasonText,
 } from "../service/execution-errors.js";
 import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
-import type { CronAgentExecutionPhaseUpdate, CronFailureNotificationDetail } from "../types.js";
+import type { CronAgentExecutionPhaseUpdate } from "../types.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
-import { finalizeCronRun, resolveCronRecoveryClassification } from "./run-finalize.js";
+import {
+  finalizeCronRun,
+  resolveCronRecoveryClassification,
+  resolveCronRecoveryFailureDetail,
+} from "./run-finalize.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
 import { prepareCronRunContext, type PreparedCronRunContext } from "./run-prepare.js";
 import type { MutableCronSession } from "./run-session-state.js";
@@ -597,6 +602,9 @@ async function runCronIsolatedAgentTurnInTrace(
               const errorReason = findErrorProperty(err, (candidate) =>
                 isFailoverError(candidate) ? candidate.reason : undefined,
               );
+              const configurationRefusal = resolveCronConfigurationRefusal(
+                isCronLaneTimeout ? undefined : err,
+              );
               outcome = "error";
               outcomeError = error;
               const admissionDisposition =
@@ -625,22 +633,17 @@ async function runCronIsolatedAgentTurnInTrace(
                 // history and chat alert. Restart precedence is preserved: when the
                 // failure was an interrupted restart, errorClassification already wins
                 // and we omit the stall detail.
-                ...(!interruptedByRestart &&
-                recoveryClassification &&
-                recoveryClassification.trim().length > 0
-                  ? {
-                      failureNotificationDetail: {
-                        kind: "agent-stall",
-                        classification: recoveryClassification,
-                      } satisfies CronFailureNotificationDetail,
-                    }
-                  : {}),
-                ...(!isCronLaneTimeout &&
-                !interruptedByRestart &&
-                executionStarted &&
-                !admissionDisposition
-                  ? { agentTerminal: readAgentTerminalSnapshot(err) }
-                  : {}),
+                failureNotificationDetail: interruptedByRestart
+                  ? undefined
+                  : (configurationRefusal?.failureNotificationDetail ??
+                    resolveCronRecoveryFailureDetail(recoveryClassification)),
+                agentTerminal:
+                  !isCronLaneTimeout &&
+                  !interruptedByRestart &&
+                  executionStarted &&
+                  !admissionDisposition
+                    ? readAgentTerminalSnapshot(err)
+                    : undefined,
                 interruptedByRestart,
                 errorClassification:
                   err instanceof CronOperatorSourceError
@@ -649,7 +652,11 @@ async function runCronIsolatedAgentTurnInTrace(
                       ? { kind: "session-conflict" }
                       : interruptedByRestart || lifecycleAbortController.signal.aborted
                         ? { kind: "aborted" }
-                        : resolveCronAgentErrorClassification(terminalOutcome, errorReason),
+                        : resolveCronAgentErrorClassification(
+                            terminalOutcome,
+                            errorReason,
+                            configurationRefusal?.errorClassification,
+                          ),
                 executionStarted,
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),

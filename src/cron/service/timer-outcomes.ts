@@ -341,7 +341,9 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource)
+      (isPluginCommandCronJob(job) || job.operatorSource) &&
+      // Missing account configuration does not revoke the job creator's authority.
+      result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
     ) {
       // A retired plugin or unusable continuation source cannot recover through retries.
       job.enabled = false;
