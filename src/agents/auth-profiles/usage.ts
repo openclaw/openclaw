@@ -16,6 +16,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
 import { sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
@@ -578,6 +579,7 @@ export async function markAuthProfileFailure(params: {
     return;
   }
 
+  const providerManagesAvailability = resolveProviderManagesOwnAvailability(profile.provider);
   const shouldProbeWham = shouldProbeWhamForFailure(profile, reason);
   // A detail-less provider failure carries no credential-health evidence.
   // Only Codex subscription OAuth can disambiguate it with the canonical WHAM probe.
@@ -607,6 +609,7 @@ export async function markAuthProfileFailure(params: {
         retryAfterMs: params.retryAfterMs,
         whamResult,
         probeEligible: shouldProbeWham,
+        providerManagesAvailability,
         observedProfile: observed?.credential,
         blockGeneration,
       });

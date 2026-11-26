@@ -10,7 +10,11 @@ import type {
   ProfileUsageStats,
 } from "./types.js";
 import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-failure-state.js";
-import { isBlockedWindowActiveForModel } from "./usage-state.js";
+import {
+  isActiveUnusableWindow,
+  isBlockedWindowActiveForModel,
+  isProviderManagedCooldownReason,
+} from "./usage-state.js";
 
 export type WhamCooldownProbeResult = {
   available?: true;
@@ -147,6 +151,7 @@ export type AuthProfileFailureReduction = {
   retryAfterMs?: number;
   whamResult: WhamCooldownProbeResult | null;
   probeEligible: boolean;
+  providerManagesAvailability?: boolean;
   observedProfile?: AuthProfileCredential;
   blockGeneration?: ProfileUsageStats;
 };
@@ -200,10 +205,17 @@ export function reduceAuthProfileFailure(
   if (reason === "no_error_details" && !currentWhamResult) {
     return undefined;
   }
+  const stored =
+    previousStats &&
+    input.providerManagesAvailability &&
+    isProviderManagedCooldownReason(previousStats.cooldownReason) &&
+    isActiveUnusableWindow(previousStats.cooldownUntil, now)
+      ? { ...previousStats, cooldownUntil: now }
+      : previousStats;
   const existing =
-    currentWhamResult?.available && previousStats?.blockedReason === "subscription_limit"
-      ? reconcileWhamBlock(previousStats, currentWhamResult, now)
-      : (previousStats ?? {});
+    currentWhamResult?.available && stored?.blockedReason === "subscription_limit"
+      ? reconcileWhamBlock(stored, currentWhamResult, now)
+      : (stored ?? {});
   const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
   return currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
