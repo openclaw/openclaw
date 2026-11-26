@@ -20,7 +20,11 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { isNativeCommandTurn } from "../command-turn-context.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
-import { markCommandReplyForDelivery, type ReplyPayload } from "../reply-payload.js";
+import {
+  markCommandReplyForDelivery,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import {
   DispatchReplyOperationAbortedError,
   runWithDispatchAbortSignal,
@@ -143,6 +147,10 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     let queuedFinal = false;
     let routedFinalCount = 0;
     if (!suppressDelivery && fast.payload) {
+      const contextFreeCommand = fast.logKind === "fast_approve";
+      if (contextFreeCommand) {
+        setReplyPayloadMetadata(fast.payload, { commandReply: true, contextFreeCommand: true });
+      }
       const selectedModel = resolveSessionModelRef(cfg, sessionStoreEntry.entry, sessionAgentId);
       const modelSelection = {
         ...selectedModel,
@@ -167,6 +175,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
               expectedSessionId: sessionStoreEntry.entry?.sessionId,
               commandText: ctx.commandText,
               commandId,
+              ...(contextFreeCommand ? { contextFreeCommand: true as const } : {}),
               text: fast.payload.text,
               preferText: true,
               idempotencyKey: `${fast.logKind}:${commandId}`,
