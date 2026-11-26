@@ -26,10 +26,10 @@ import {
   TSDOWN_UNIFIED_CONFIG_GROUP,
   TSDOWN_UNIFIED_DTS_CONFIG_GROUPS,
 } from "../../scripts/lib/tsdown-config-groups.mts";
+import { describeInsufficientTsdownHeap } from "../../scripts/lib/tsdown-memory-admission.mts";
 import {
   cleanTsdownOutputRoots,
   createTsdownOutputScanner,
-  describeInsufficientTsdownHeap,
   listTsdownOutputRoots,
   prepareTsdownBuildExecution,
   pruneStaleRootChunkFiles,
