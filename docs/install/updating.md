@@ -129,6 +129,10 @@ retirement-only receipt. Shipped updaters read that receipt and run those
 inspections after Gateway readiness; the narrow pass keeps the list without
 running the inspections during activation.
 
+Packaged bundled plugins belong to the selected core release. Channel
+synchronization retires stale compiled-bundle records without displacing
+explicit local links, npm installs, or source-checkout selections.
+
 Native service start and restart capture the service command and configuration
 before activation. An operator-scope warning reports when credentials are needed
 to inspect detailed readiness; it does not replace listener ownership checks.
