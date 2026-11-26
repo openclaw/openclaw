@@ -150,7 +150,14 @@ function isolated(
     messageId: "message-1",
   },
 ) {
+  const unsubscribeUsage = vi.fn();
   const session = {
+    on: vi.fn(
+      (
+        _type: "assistant.usage",
+        _listener: (event: Extract<SessionEvent, { type: "assistant.usage" }>) => void,
+      ) => unsubscribeUsage,
+    ),
     abort: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
     sendAndWait: vi.fn().mockResolvedValue({ type: "assistant.message", data }),
@@ -168,6 +175,7 @@ function isolated(
     harness,
     createSession,
     resumeSession,
+    unsubscribeUsage,
     complete: (extra: Partial<IsolatedParams> = {}) =>
       harness.runIsolatedCompletionV2?.({ ...ISOLATED, ...extra }),
   };
@@ -205,6 +213,44 @@ describe("Copilot harness", () => {
     mocks.pool.mockReset().mockImplementation(poolMock);
   });
   afterEach(resetGlobalHookRunner);
+
+  it("records only root usage and unsubscribes when an isolated completion settles", async () => {
+    const f = isolated();
+    f.session.sendAndWait.mockImplementation(async () => {
+      const listener = f.session.on.mock.calls[0]?.[1];
+      expect(listener).toBeDefined();
+      const event = {
+        type: "assistant.usage" as const,
+        data: {
+          model: "gpt-4.1",
+          inputTokens: 100,
+          outputTokens: 12,
+          cacheReadTokens: 40,
+          cacheWriteTokens: 5,
+        },
+        id: "fixture-usage",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00Z",
+        ephemeral: true,
+      };
+      listener?.(event);
+      listener?.({
+        ...event,
+        agentId: "child-agent",
+        data: { model: "gpt-4.1", inputTokens: 999 },
+      });
+      return { type: "assistant.message", data: { content: "answer", messageId: "usage-answer" } };
+    });
+    const result = await f.complete();
+    expect(result?.assistant.usage).toMatchObject({
+      input: 100,
+      output: 12,
+      cacheRead: 40,
+      cacheWrite: 5,
+      totalTokens: 157,
+    });
+    expect(f.unsubscribeUsage).toHaveBeenCalledOnce();
+  });
 
   it.each([
     [{ provider: "github-copilot", requestedRuntime: "auto" }, false],
