@@ -324,7 +324,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // Decisions HTTP replaces the unshipped OpenAI executor: +3 net (#195641).
       // Gateway person principal and access-refresh classifier: +2 (#196276, #176886).
       // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
-      3889,
+      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
+      3890,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -382,7 +383,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +7 net: the callable subset of the same source-audited feature-cut exports.
       // Harness +2, transcript replay +1, binding inspection +1, Decisions +1 net, Gateway +2.
       // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
-      2244,
+      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
+      2245,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
