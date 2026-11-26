@@ -335,9 +335,13 @@ export async function createLmstudioEmbeddingProvider(
     });
   };
 
+  let initialPreparation: LmstudioPreparedModel | undefined;
   // Resolve the canonical embedding/cache identity before returning the provider.
   if (providerConfig?.params?.preload !== false) {
-    await withLocalServiceLease(undefined, async () => await preloadModel(undefined, true));
+    initialPreparation = await withLocalServiceLease(
+      undefined,
+      async () => await preloadModel(undefined, true),
+    );
   } else if (model.includes("@")) {
     // Variant aliases are not accepted by LM Studio's inference routes. Resolve
     // only the stable wire/cache identity here; JIT still owns the actual load.
@@ -404,6 +408,10 @@ export async function createLmstudioEmbeddingProvider(
   };
   const provider: MemoryEmbeddingProvider = {
     ...remoteProvider,
+    // Leave space for framing so indexing does not silently truncate a chunk.
+    maxInputTokens: initialPreparation
+      ? Math.max(1, initialPreparation.contextLength - 4)
+      : undefined,
     embed,
     embedBatch,
   };

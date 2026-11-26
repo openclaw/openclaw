@@ -266,6 +266,7 @@ it.each(["documents", "queries", "cancelled"] as const)(
       requests.length = 0;
       await expect(provider.embedBatch([])).resolves.toEqual([]);
       expect(requests).toEqual([]);
+      expect(provider.maxInputTokens).toBe(2044);
       const aborted = AbortSignal.abort(new Error("cancelled before preload"));
       await expect(provider.embed("cancelled", { signal: aborted })).rejects.toThrow(
         "cancelled before preload",
