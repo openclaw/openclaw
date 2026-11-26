@@ -22,6 +22,28 @@ import { GOOGLE_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-tran
 
 const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
 
+type GeminiThinkingConfig = { thinkingLevel?: string; thinkingBudget?: number };
+
+// Maps tools.media providerOptions.google.{thinkingLevel,thinkingBudget} onto
+// generationConfig.thinkingConfig. Other keys are ignored.
+function resolveGeminiThinkingConfig(
+  query: AudioTranscriptionRequest["query"],
+): GeminiThinkingConfig | undefined {
+  const thinkingLevel =
+    typeof query?.thinkingLevel === "string" ? query.thinkingLevel.trim() : undefined;
+  const thinkingBudget =
+    typeof query?.thinkingBudget === "number" && Number.isFinite(query.thinkingBudget)
+      ? query.thinkingBudget
+      : undefined;
+  if (!thinkingLevel && thinkingBudget === undefined) {
+    return undefined;
+  }
+  return {
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
+  };
+}
+
 async function generateGeminiInlineDataText(params: {
   buffer: Buffer;
   mime?: string;
@@ -32,6 +54,7 @@ async function generateGeminiInlineDataText(params: {
   model?: string;
   prompt?: string;
   language?: string;
+  query?: AudioTranscriptionRequest["query"];
   timeoutMs: number;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
@@ -61,11 +84,19 @@ async function generateGeminiInlineDataText(params: {
   const instruction = params.prompt?.trim() || params.defaultPrompt;
   const prompt =
     language && !transcribe ? `${instruction}\nTranscription language: ${language}.` : instruction;
+  const thinkingConfig = resolveGeminiThinkingConfig(params.query);
+  const audioTranscriptionConfig =
+    transcribe && language && language !== "auto" ? { languageCodes: [language] } : undefined;
+  const generationConfig =
+    audioTranscriptionConfig || thinkingConfig
+      ? {
+          ...(audioTranscriptionConfig ? { audioTranscriptionConfig } : {}),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
+        }
+      : undefined;
 
   const body = {
-    ...(transcribe && language && language !== "auto"
-      ? { generationConfig: { audioTranscriptionConfig: { languageCodes: [language] } } }
-      : {}),
+    ...(generationConfig ? { generationConfig } : {}),
     contents: [
       {
         role: "user",
