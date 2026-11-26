@@ -391,7 +391,10 @@ exit even if the printed command result was successful.
 An eligible update retries abandoned runtimes before changing the installation,
 including when the core is already current. A dry run does not remove them.
 Run `openclaw doctor --fix` to check additional scratch directories recorded by
-the managed service.
+the managed service. Older updaters did not write `owner.json`. Cleanup can
+recognize their retained OpenClaw package after an installation moves, but will
+keep it if a running process could still be using it. A directory that does not
+match a recognized updater runtime is kept.
 
 Retention copies plugin manifests and files inspected by plugin safety checks,
 so retaining the updater does not make the checkout's plugins fail hardlink
