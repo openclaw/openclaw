@@ -693,6 +693,33 @@ describe("sidebar attention source publication", () => {
     },
   );
 
+  it.each(["blocked", "needs_attention"] as const)(
+    "keeps a %s automation in the inbox across quiet runs",
+    async (outcome) => {
+      const lastMeaningfulResult = { outcome, summary: "Source access required", atMs: 10 };
+      const request = inventoryRequest(() => {
+        const page = cronPage("incident");
+        Object.assign(page.jobs[0]!, { lastRunStatus: "ok", lastMeaningfulResult });
+        return page;
+      });
+      const harness = startAuthenticatedStore(request);
+      store = harness.attention;
+      const warning = () => store?.entries.find(({ kind }) => kind === "cronFailed");
+      await waitForFast(() => expect(warning()?.meta?.status).toBe("Needs attention"));
+      const publish = (state: ReturnType<typeof eventJob>["state"]) => {
+        const job = eventJob({ state });
+        harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+      };
+      publish({ lastRunStatus: "ok", lastRunAtMs: 20, lastMeaningfulResult });
+      expect(warning()?.meta?.status).toBe("Needs attention");
+      publish({
+        lastRunStatus: "ok",
+        lastMeaningfulResult: { outcome: "progress", summary: "Source processed", atMs: 30 },
+      });
+      await waitForFast(() => expect(warning()).toBeUndefined());
+    },
+  );
+
   it("publishes progress but retires dismissals only after a fresh complete inventory", async () => {
     vi.stubGlobal("localStorage", createStorageMock());
     const pages = Array.from({ length: 5 }, () => pending(cronPage()));
