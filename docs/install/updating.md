@@ -92,9 +92,13 @@ This recovery repair is supplied by the candidate CLI; older updaters using
 
 For a Linux system service, run maintenance as the account in its `User=` setting
 with the service's existing `HOME`, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`,
-`OPENCLAW_CONFIG_PATH`, and profile selectors. When that account differs from
-the one running `openclaw update`, the update is refused before anything changes;
-see [Linux system service run by another account](#linux-system-service-run-by-another-account).
+`OPENCLAW_CONFIG_PATH`, and profile selectors. See
+[Linux system service run by another account](#linux-system-service-run-by-another-account)
+for the supported root package-only update and manual recovery paths.
+
+When invoked as root, the installed package follows its release launcher only
+if root owns the launcher and the directories leading to it, with no group or
+other write access. Otherwise it continues with the installed package.
 
 App-owned packages declare their update owner in `openclaw-install-owner.json`
 at the package root. For `owner: "macos-app"`, update OpenClaw.app through its
