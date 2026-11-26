@@ -146,19 +146,19 @@ export function memoizedSidebarCatalogRows(
         adopted.size > 1 ? new SidebarProjectionMemo() : undefined;
       for (const row of sidebarCatalogLiveRows(host.sessionData)) {
         if (adopted.has(row.key) && !projected.has(row.key)) {
-          projected.set(
-            row.key,
-            projectSidebarSessionReference({
-              host,
-              row,
-              agentId: host.sessionNavigationAgentId(row),
-              navigationState,
-              referenceMemo,
-              resolveAttention: host.resolveSessionAttention,
-              involvingMe: host.sessionInvolvingMeFilterActive,
-              ownerId: host.sessionOwnerFilterId,
-            }).session,
-          );
+          const { session } = projectSidebarSessionReference({
+            host,
+            row,
+            agentId: host.sessionNavigationAgentId(row),
+            navigationState,
+            referenceMemo,
+            resolveAttention: host.resolveSessionAttention,
+            involvingMe: host.sessionInvolvingMeFilterActive,
+            ownerId: host.sessionOwnerFilterId,
+          });
+          if (session?.key === row.key) {
+            projected.set(row.key, session);
+          }
         }
       }
       return projected;

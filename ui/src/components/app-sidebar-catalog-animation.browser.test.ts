@@ -11,6 +11,38 @@ import "./app-sidebar.tsx";
 
 setupSidebarTest();
 
+it("keeps live catalog rows updating beside a hidden subagent run", async () => {
+  const visible: GatewaySessionRow = {
+    key: "agent:main:adopted",
+    agentId: "main",
+    kind: "direct",
+    label: "Review in progress",
+    updatedAt: 1_800_000_000_000,
+  };
+  const hidden = { ...visible, key: "agent:main:subagent:hidden", label: "Hidden run" };
+  const { sidebar, sessions, result } = await mountRoster(undefined, [hidden, visible]);
+  sidebar.sessionData.sessionCatalogs = catalogPage([
+    { threadId: "hidden", name: "Hidden run", sessionKey: hidden.key },
+    { threadId: "visible", name: "Native title", sessionKey: visible.key },
+  ]).catalogs;
+  sidebar.sessionData.requestSessionDataUpdate();
+  await settleRoster(sidebar);
+
+  const row = () => sidebar.querySelector(`[data-session-key="${visible.key}"]`);
+  expect(() => sidebar.childSessionParents()).not.toThrow();
+  expect(row()?.textContent).toContain("Review in progress");
+  expect(sidebar.textContent).not.toContain("Hidden run");
+
+  result.sessions = [
+    hidden,
+    { ...visible, label: "Review finished", updatedAt: 1_800_000_001_000 },
+  ];
+  sessions.publishList({ result });
+  await settleRoster(sidebar);
+  expect(row()?.textContent).toContain("Review finished");
+  expect(sidebar.textContent).not.toContain("Hidden run");
+});
+
 it("keeps a catalog's active animation across unread changes and shows later status transitions", async () => {
   const row: GatewaySessionRow = {
     key: "agent:main:working",
