@@ -111,6 +111,15 @@ struct ChatCodeHighlighterTests {
         #expect(String(first.characters) == code)
     }
 
+    @Test(arguments: [("\u{E9}", "e\u{301}"), ("A\u{30A}", "\u{C5}")])
+    @MainActor func `cached highlights preserve the requested Unicode spelling`(_ first: String, _ second: String) {
+        for spelling in [first, second] {
+            let code = "let name = \"\(spelling)\""
+            let highlighted = ChatCodeHighlightCache.highlighted(code: code, languageId: "swift")
+            #expect(String(highlighted.characters).utf8.elementsEqual(code.utf8))
+        }
+    }
+
     @Test @MainActor func `oversized blocks bypass highlighting unchanged`() {
         let code = String(repeating: "let value = 1\n", count: ChatCodeHighlighter.maxHighlightedLines)
         let highlighted = ChatCodeHighlightCache.highlighted(code: code, languageId: "swift")
