@@ -6,8 +6,10 @@ import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
 import { resolveTranscriptsConfig } from "./config.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./provider-types.js";
+import { createTranscriptSpeakerLabels } from "./speaker-labels.js";
+import type { TranscriptSummarySnapshot } from "./store-types.js";
 import type { TranscriptsStore } from "./store.js";
-import { summarizeTranscriptsWithModel } from "./summary-model.js";
+import { summarizeTranscriptsWithModel as enhanceTranscriptSummary } from "./summary-model.js";
 import "./summary-model.runtime.js";
 import { summarizeTranscripts } from "./summary.js";
 
@@ -49,6 +51,21 @@ const params = {
   session,
   utterances,
 };
+
+function summarizeTranscriptsWithModel(
+  input: Omit<Parameters<typeof enhanceTranscriptSummary>[0], "base"> & {
+    utterances: TranscriptUtterance[];
+  },
+) {
+  let hasSpeakerAliases = input.hasSpeakerAliases;
+  const base = summarizeTranscripts(
+    input,
+    createTranscriptSpeakerLabels(() => {
+      hasSpeakerAliases = true;
+    }),
+  );
+  return enhanceTranscriptSummary({ ...input, hasSpeakerAliases, base });
+}
 
 function completion(text: string, model = "gpt-5.6-luna") {
   return { text, provider: "openai", model };
@@ -178,7 +195,13 @@ describe("model-backed transcript summaries", () => {
     }
   });
   it("stops utility fallbacks once a newer capture owner supersedes the summary", async () => {
-    const snapshot = { inputRevision: "in", nextSequence: 3, summaryRevision: "s", utterances };
+    const snapshot: TranscriptSummarySnapshot = {
+      inputRevision: "in",
+      nextSequence: 3,
+      summaryRevision: "s",
+      turns: utterances.map(({ text, speaker }) => ({ text, speakerLabel: speaker?.label ?? "" })),
+      utteranceCount: utterances.length,
+    };
     const store = {
       readSummarySnapshot: async () => snapshot,
       writeSummary: async () => undefined,
