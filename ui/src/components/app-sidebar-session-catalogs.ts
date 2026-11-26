@@ -15,6 +15,7 @@ import type {
   CatalogSessionKey,
 } from "../lib/sessions/catalog-key.ts";
 import { buildCatalogSessionKey, parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionHovercardRow,
@@ -133,6 +134,9 @@ export function projectSidebarSessionCatalogs(
     const visibleHosts: SessionCatalogHost[] = [];
     for (const host of catalog.hosts) {
       const sessions = host.sessions.filter((session) => {
+        if (isSubagentSessionKey(session.sessionKey)) {
+          return false;
+        }
         if (
           !host.profileRelation &&
           involvingSessionKeys &&
