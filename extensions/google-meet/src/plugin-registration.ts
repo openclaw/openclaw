@@ -185,17 +185,23 @@ export function createGoogleMeetRuntimeAccessor(params: {
   let transcriptsEnabled = params.api.config.transcripts?.enabled !== false;
   let runtime: GoogleMeetRuntime | undefined;
   let runtimePromise: Promise<GoogleMeetRuntime> | undefined;
+  let policy: Promise<void> | undefined;
+  const reconcile = (enabled: boolean) => {
+    transcriptsEnabled = enabled;
+    const transition = runtime?.reconcileTranscriptPolicy(enabled);
+    policy = transition;
+    void transition?.catch(() => {
+      if (policy === transition) {
+        policy = undefined;
+      }
+    });
+    return transition;
+  };
   params.api.registerService({
     id: "google-meet-transcripts",
     reload: { configPrefixes: ["transcripts.enabled"] },
-    start: ({ config }) => {
-      transcriptsEnabled = config.transcripts?.enabled !== false;
-      return runtime?.reconcileTranscriptPolicy(transcriptsEnabled);
-    },
-    stop: () => {
-      transcriptsEnabled = false;
-      return runtime?.reconcileTranscriptPolicy(false);
-    },
+    start: ({ config }) => reconcile(config.transcripts?.enabled !== false),
+    stop: () => reconcile(false),
   });
   return async () => {
     if (!params.config.enabled) {
@@ -203,16 +209,25 @@ export function createGoogleMeetRuntimeAccessor(params: {
     }
     runtimePromise ??= loadGoogleMeetRuntimeModule().then(
       async ({ GoogleMeetRuntime: Runtime }) => {
-        runtime = new Runtime({
+        runtime ??= new Runtime({
           config: params.config,
           fullConfig: params.api.config,
           runtime: params.api.runtime,
           logger: params.api.logger,
         });
-        await runtime.reconcileTranscriptPolicy(transcriptsEnabled);
-        return runtime;
+        // Wait only before first publication; a later policy reload must not block leave.
+        for (;;) {
+          const transition = policy ?? reconcile(transcriptsEnabled);
+          await transition;
+          if (transition === policy) {
+            return runtime;
+          }
+        }
       },
-    );
+    ).catch((error: unknown) => {
+      runtimePromise = undefined;
+      throw error;
+    });
     return await runtimePromise;
   };
 }
