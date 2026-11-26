@@ -47,6 +47,13 @@ export type ModelAuthStatusProvider = {
     source: "config" | "env";
     envVar?: string;
   };
+  /** Provider-plugin actions for its saved OAuth sign-ins. */
+  oauthAccountActions?: {
+    /** The provider can revoke a sign-in's grant; `label` is the plugin's text. */
+    disconnect?: { label?: string };
+    /** HTTPS page where the person manages apps connected to their account. */
+    manage?: { url: string; label?: string };
+  };
   usage?: Pick<
     ProviderUsageSnapshot,
     "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId"
