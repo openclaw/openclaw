@@ -6,7 +6,7 @@ import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeGoogleModelId } from "./model-id.js";
 import { formatGoogleOauthApiKey } from "./oauth-token-shared.js";
 import { GOOGLE_GEMINI_DEFAULT_MODEL, applyGoogleGeminiModelDefault } from "./onboard.js";
-import { classifyGooglePlanError } from "./plan-errors.js";
+import { classifyGooglePlanError, formatGooglePlanError } from "./plan-errors.js";
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 import { loadGoogleLiveCatalog } from "./provider-catalog-runtime.js";
@@ -186,6 +186,7 @@ export function buildGoogleProvider(): ProviderPlugin {
     resolveUsageAuth: ({ provider }) => (provider === "google" ? { handled: true } : undefined),
     classifyFailoverReason: (ctx) =>
       classifyGooglePlanError(ctx) ?? GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason(ctx),
+    formatUserFacingError: formatGooglePlanError,
     resolveFastModeSupport: resolveGoogleFastModeSupport,
     // Gemini 2.5+ delivers reasoning via native thinkingParts (thinkingConfig.includeThoughts).
     // Tagged mode simultaneously injects <think>/<final> which the model opens before a tool
