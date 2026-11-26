@@ -837,13 +837,8 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   // while it holds the mutex; a crashed empty namespace is never adopted.
   for (;;) {
     assertCache();
-    if (performance.now() >= deadline) {
-      const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
-        ? "metadata is busy"
-        : "ledger is missing";
-      throw new Error(`PR dependency cache ${reason}; retain ${path}`);
-    }
-    if (created || lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })) {
+    const admissible = created || lstatSync(join(cache, ledgerName), { throwIfNoEntry: false });
+    if (admissible) {
       try {
         mkdirSync(path, { mode: 0o700 });
         break;
@@ -851,55 +846,64 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
         if (error.code !== "EEXIST") {
           throw error;
         }
-        let owners;
-        try {
-          owners = readdirSync(path);
-        } catch (missing) {
-          if (missing.code === "ENOENT") {
-            continue;
-          }
-          throw missing;
+      }
+    }
+    // Bound contention, not the first admissible acquisition attempt.
+    if (performance.now() >= deadline) {
+      const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
+        ? "metadata is busy"
+        : "ledger is missing";
+      throw new Error(`PR dependency cache ${reason}; retain ${path}`);
+    }
+    if (admissible) {
+      let owners;
+      try {
+        owners = readdirSync(path);
+      } catch (missing) {
+        if (missing.code === "ENOENT") {
+          continue;
         }
-        const ownerName = owners.find((name) => /^owner-[0-9]+-[a-f0-9-]+$/.test(name));
-        if (ownerName && owners.length === 2 && owners.includes("lifetime")) {
-          const pid = Number(ownerName.split("-")[1]);
-          let gone = false;
+        throw missing;
+      }
+      const ownerName = owners.find((name) => /^owner-[0-9]+-[a-f0-9-]+$/.test(name));
+      if (ownerName && owners.length === 2 && owners.includes("lifetime")) {
+        const pid = Number(ownerName.split("-")[1]);
+        let gone = false;
+        try {
+          process.kill(pid, 0);
+        } catch (failure) {
+          gone = failure.code === "ESRCH";
+        }
+        if (gone) {
+          // The metadata helper inherits this separate lock too: a killed JS
+          // owner cannot release the mutex while its deletion child still runs.
+          const leasePath = join(path, "lifetime");
+          let lockIdentity;
+          let leaseIdentity;
           try {
-            process.kill(pid, 0);
-          } catch (failure) {
-            gone = failure.code === "ESRCH";
-          }
-          if (gone) {
-            // The metadata helper inherits this separate lock too: a killed JS
-            // owner cannot release the mutex while its deletion child still runs.
-            const leasePath = join(path, "lifetime");
-            let lockIdentity;
-            let leaseIdentity;
-            try {
-              lockIdentity = identityRecord(directory(path));
-              leaseIdentity = identityRecord(physicalFile(leasePath));
-            } catch (missing) {
-              if (missing.code === "ENOENT") {
-                // Recheck the cache namespace when its owner disappears mid-handoff.
-                continue;
-              }
-              throw missing;
-            }
-            const checked = processLifetime("retire", {
-              candidates: [
-                {
-                  id: path,
-                  path,
-                  identity: lockIdentity,
-                  lease: { path: leasePath, ...leaseIdentity },
-                  targets: [],
-                },
-              ],
-              limit: 1,
-            });
-            if (checked.results[0].state === "retired") {
+            lockIdentity = identityRecord(directory(path));
+            leaseIdentity = identityRecord(physicalFile(leasePath));
+          } catch (missing) {
+            if (missing.code === "ENOENT") {
+              // Recheck the cache namespace when its owner disappears mid-handoff.
               continue;
             }
+            throw missing;
+          }
+          const checked = processLifetime("retire", {
+            candidates: [
+              {
+                id: path,
+                path,
+                identity: lockIdentity,
+                lease: { path: leasePath, ...leaseIdentity },
+                targets: [],
+              },
+            ],
+            limit: 1,
+          });
+          if (checked.results[0].state === "retired") {
+            continue;
           }
         }
       }
