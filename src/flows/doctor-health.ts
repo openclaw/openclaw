@@ -9,6 +9,7 @@ import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { withSqliteSnapshotFailureScope } from "../infra/sqlite-error-diagnostics.js";
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
@@ -221,6 +222,23 @@ async function runDoctorHealthFlowWithResult(
           preflightOptions,
         ),
       );
+    }
+    // Managed updates already own retained-runtime cleanup; standalone repair can run it live.
+    if (
+      !repairMode.updateInProgress &&
+      !writeAuthority &&
+      (repairMode.shouldRepair || interactiveRepair)
+    ) {
+      try {
+        const { cleanupRetainedUpdateRuntimesBeforeMaintenance } =
+          await import("../commands/doctor-retained-runtime.js");
+        await measure("doctor.retained-runtimes", () =>
+          cleanupRetainedUpdateRuntimesBeforeMaintenance(process.env),
+        );
+      } catch (error) {
+        effectiveRuntime.error(formatErrorMessage(error));
+      }
+      signal?.throwIfAborted();
     }
     const [{ beginDoctorMaintenance }, { createDoctorOriginalCaptureHook }] = await Promise.all([
       import("../commands/doctor-maintenance.js"),
@@ -515,19 +533,17 @@ async function runDoctorHealthFlowWithResult(
           );
         }
       }
-      if (ctx && maintenance && ctx.prompter.shouldRepair) {
+      if (
+        ctx &&
+        maintenance &&
+        ctx.prompter.shouldRepair &&
+        doctorMode.isDoctorUpdateRepairMode(ctx.prompter.repairMode) &&
+        sqliteReclamationAgents
+      ) {
         const activeMaintenance = maintenance;
-        if (
-          doctorMode.isDoctorUpdateRepairMode(ctx.prompter.repairMode) &&
-          sqliteReclamationAgents
-        ) {
-          const agents = sqliteReclamationAgents;
-          await measure("doctor.sqlite-reclamation", () =>
-            activeMaintenance.enableSqliteReclamation(agents),
-          );
-        }
-        await measure("doctor.retained-runtimes", () =>
-          activeMaintenance.cleanupRetainedRuntimes(),
+        const agents = sqliteReclamationAgents;
+        await measure("doctor.sqlite-reclamation", () =>
+          activeMaintenance.enableSqliteReclamation(agents),
         );
       }
     } catch (error) {
