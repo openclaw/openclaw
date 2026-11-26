@@ -9,6 +9,7 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var entries: [String] = []
     private(set) var cursor: Int?
     private(set) var stashedDraft: String?
+    private var stashedDraftRevision: UInt64?
     private var hasSeededTranscript = false
     private var transcriptSnapshot: [String] = []
     private var pendingTranscriptEchoes: [String] = []
@@ -17,7 +18,7 @@ struct ChatInputHistory: Equatable, Sendable {
         self.cursor != nil
     }
 
-    mutating func record(_ input: String, transcriptEcho: String? = nil) {
+    mutating func record(_ input: String, transcriptEcho: String? = nil, submittedRevision: UInt64? = nil) {
         let recall = self.recallMarker()
         let text = Self.normalized(input)
         if !text.isEmpty, self.entries.first != text {
@@ -41,10 +42,11 @@ struct ChatInputHistory: Equatable, Sendable {
             }
         }
         if let recall {
-            // The accepted send retired this text. If the user recalled during
-            // the pending await, the stash holds the already-sent draft;
-            // Escape/Down must not resurrect it into a duplicate send.
-            if let stash = self.stashedDraft, Self.normalized(stash) == text {
+            // Identical text may be a newer edit. Retire only the submitted draft.
+            if let stash = self.stashedDraft,
+               self.stashedDraftRevision == submittedRevision,
+               Self.normalized(stash) == text
+            {
                 self.stashedDraft = ""
             }
             self.restoreRecall(recall)
@@ -92,10 +94,11 @@ struct ChatInputHistory: Equatable, Sendable {
         }
     }
 
-    mutating func previous(draft: String) -> String? {
+    mutating func previous(draft: String, revision: UInt64? = nil) -> String? {
         guard !self.entries.isEmpty else { return nil }
         if self.cursor == nil {
             self.stashedDraft = draft
+            self.stashedDraftRevision = revision
             self.cursor = 0
             return self.entries[0]
         }
@@ -132,6 +135,7 @@ struct ChatInputHistory: Equatable, Sendable {
     mutating func resetNavigation() {
         self.cursor = nil
         self.stashedDraft = nil
+        self.stashedDraftRevision = nil
     }
 
     private mutating func enforceLimit() {
@@ -269,7 +273,7 @@ extension OpenClawChatViewModel {
     func recallPreviousInput(caretOnFirstLine: Bool) -> Bool {
         self.recallInput { history in
             guard history.isRecalling || caretOnFirstLine || self.input.isEmpty else { return nil }
-            return history.previous(draft: self.input)
+            return history.previous(draft: self.input, revision: self.composerRevision(for: self.sessionKey))
         }
     }
 
@@ -298,7 +302,8 @@ extension OpenClawChatViewModel {
     {
         self.inputHistoriesBySession[sessionKey, default: ChatInputHistory()].record(
             input,
-            transcriptEcho: transcriptEcho)
+            transcriptEcho: transcriptEcho,
+            submittedRevision: submittedRevision)
         if let submittedRevision, self.savedDraftRevisionsBySession[sessionKey] == submittedRevision {
             self.draftsBySession.removeValue(forKey: sessionKey)
             self.savedDraftRevisionsBySession.removeValue(forKey: sessionKey)
