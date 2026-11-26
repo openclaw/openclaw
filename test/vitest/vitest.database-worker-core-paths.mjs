@@ -1,5 +1,9 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
+  "src/gateway/talk/client-agent-runtime-dispatch.test.ts",
+  "src/gateway/talk/client-agent-runtime.scope.test.ts",
+  "src/gateway/talk/client-gateway-control.mailbox.test.ts",
+  "src/gateway/test/talk-client-agent-consult.requester-final.test.ts",
   "src/state/state-upgrade.large-agent-db.test.ts",
   "src/agents/subagents/registry/subagent-registry-restart-collector.test.ts",
   "src/agents/simple-completion-runtime.postgres.test.ts",
