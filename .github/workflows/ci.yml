@@ -5669,7 +5669,15 @@ jobs:
         if: ${{ !cancelled() && steps.recovery-runtime-setup.outcome == 'success' }}
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm build:ci-artifacts
+          NATIVE_RUNTIME_PREPARED: ${{ steps.native-test-cli.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${BUNDLED_RECOVERY_RUNTIME:-}" == "true" ]]; then
+            [[ "$NATIVE_RUNTIME_PREPARED" == "success" ]] || exit 1
+            echo "Reusing the exact-source bundled recovery runtime from build-artifacts."
+          else
+            pnpm build:ci-artifacts
+          fi
       - name: Prove bundled app recovery and relaunch
         id: bundled-recovery
         if: ${{ !cancelled() && steps.recovery-runtime-build.outcome == 'success' }}
