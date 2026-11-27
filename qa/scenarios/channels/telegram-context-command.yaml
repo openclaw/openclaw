@@ -19,7 +19,9 @@ scenario:
     channel: telegram
     summary: Run Telegram context help and verify the list shortcut.
     config:
-      expectedAny: [/context list, Inline shortcut]
+      commandText: /context
+      replyMarker: /context list
+      expectedDetails: Inline shortcut
 
 flow:
   steps:
@@ -33,16 +35,16 @@ flow:
             conversation: { id: telegram-command-room, kind: channel }
             senderId: qa-command-operator
             senderName: QA Command Operator
-            text: /context
+            text: { ref: config.commandText }
             nativeCommand: { name: context }
         - waitForOutbound:
             conversation: { id: telegram-command-room, kind: channel }
             sinceIndex: { ref: startIndex }
-            textIncludes: /context list
+            textIncludes: { ref: config.replyMarker }
             timeoutMs: 60000
           saveAs: reply
         - assert:
-            expr: "config.expectedAny.every((needle) => reply.text.includes(needle))"
+            expr: "reply.text.includes(config.replyMarker) && reply.text.includes(config.expectedDetails)"
             message:
               expr: "`context reply missing expected text: ${reply.text}`"
       detailsExpr: reply.text
