@@ -37,6 +37,7 @@ const {
   getProfileLifecycle,
   getOrCreateProfileRuntime,
   registerProfileHandle,
+  withProfileOperationLease,
 } = await import("./server-context.lifecycle.js");
 
 function fakeRunning(pid: number): RunningChrome {
@@ -73,6 +74,45 @@ describe("browser runtime shutdown profile races", () => {
       expect(mocks.closeChromeMcpSession).not.toHaveBeenCalled();
     } finally {
       mocks.chunksRemoved = false;
+    }
+  });
+
+  it("bounds a stuck profile drain and stops the owned Chrome handle", async () => {
+    vi.useFakeTimers();
+    try {
+      const profile = makeBrowserProfile();
+      const state = makeBrowserServerState({ profile });
+      const runtime = getOrCreateProfileRuntime(state, profile);
+      const running = fakeRunning(42);
+      registerProfileHandle(runtime, running);
+      runtime.running = running;
+      const entered = createDeferred<void>();
+      const release = createDeferred<void>();
+      const operation = withProfileOperationLease({
+        state,
+        runtime,
+        run: () => {
+          entered.resolve();
+          return release.promise;
+        },
+      });
+      try {
+        await entered.promise;
+        const stopping = stopBrowserRuntime({
+          current: state,
+          clearState: vi.fn(),
+          onWarn: vi.fn(),
+        });
+        const result = expect(stopping).rejects.toThrow(/shutdown timed out/i);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mocks.stopOpenClawChrome).toHaveBeenCalledWith(running);
+        await result;
+      } finally {
+        release.resolve();
+        await operation.catch(() => undefined);
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 
