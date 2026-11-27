@@ -165,7 +165,6 @@ function buildCreateBody(
   req: VideoGenerationRequest,
   endpoint: ReturnType<typeof resolveEndpoint>,
 ): Record<string, unknown> {
-  const duration = resolveDurationSeconds(req.durationSeconds);
   const ratio = resolveRunwayRatio(req);
   const model = normalizeOptionalString(req.model) ?? DEFAULT_RUNWAY_MODEL;
   if (endpoint !== "/v1/video_to_video") {
@@ -179,6 +178,25 @@ function buildCreateBody(
     }
     if (imageToVideo && VEO_MODELS.has(model) && !VEO_IMAGE_SIZES.has(ratio)) {
       throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
+    }
+    let duration = resolveDurationSeconds(req.durationSeconds);
+    if (VEO_MODELS.has(model)) {
+      const requested = req.durationSeconds;
+      const rounded =
+        requested !== undefined && Number.isFinite(requested)
+          ? Math.max(1, Math.round(requested))
+          : undefined;
+      if (model === "veo3") {
+        if (rounded !== undefined && rounded !== 8) {
+          throw new Error("Runway veo3 requires durationSeconds to be 8.");
+        }
+        duration = 8;
+      } else {
+        if (rounded !== undefined && rounded !== 4 && rounded !== 6 && rounded !== 8) {
+          throw new Error(`Runway ${model} requires durationSeconds to be 4, 6, or 8.`);
+        }
+        duration = rounded ?? 4;
+      }
     }
     const promptImage = imageToVideo
       ? resolveSourceUri(req.inputImages?.[0], "image/png")
@@ -241,6 +259,8 @@ export function buildRunwayVideoGenerationProvider(): VideoGenerationProvider {
       },
     },
     async generateVideo(req): Promise<VideoGenerationResult> {
+      const endpoint = resolveEndpoint(req);
+      const requestBody = buildCreateBody(req, endpoint);
       const auth = await resolveApiKeyForProvider({
         provider: "runway",
         cfg: req.cfg,
@@ -256,8 +276,6 @@ export function buildRunwayVideoGenerationProvider(): VideoGenerationProvider {
         timeoutMs: req.timeoutMs,
         label: "Runway video generation",
       });
-      const endpoint = resolveEndpoint(req);
-      const requestBody = buildCreateBody(req, endpoint);
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         resolveProviderHttpRequestConfig({
           baseUrl:

@@ -271,6 +271,36 @@ describe("runway video generation provider", () => {
     },
   );
 
+  it.each([
+    ["veo3", undefined, 8],
+    ["veo3.1", undefined, 4],
+    ["veo3.1_fast", 5.8, 6],
+    ["veo3.1", 8, 8],
+  ] as const)(
+    "sends %s with requested duration %s as %s",
+    async (model, durationSeconds, duration) => {
+      mockSuccessfulTask();
+      await generateVideo({ model, durationSeconds });
+      expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+        duration,
+      });
+    },
+  );
+
+  it.each([
+    ["veo3", 4],
+    ["veo3.1", 4.5],
+    ["veo3.1_fast", 7],
+  ] as const)(
+    "refuses unsupported duration for %s (%s) before egress",
+    async (model, durationSeconds) => {
+      await expect(generateVideo({ model, durationSeconds })).rejects.toThrow(
+        "requires durationSeconds",
+      );
+      expect(postJsonRequestMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("requires gen4_aleph for video-to-video", async () => {
     await expect(
       generateVideo({ inputVideos: [{ url: "https://example.com/input.mp4" }] }),
