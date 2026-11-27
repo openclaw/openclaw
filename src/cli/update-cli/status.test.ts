@@ -437,6 +437,18 @@ it.each([true, false])(
   },
 );
 
+it("passes integer milliseconds to the installation inspection when the overall budget bounds it", async () => {
+  const check = vi.spyOn(updateCheck, "checkUpdateStatus");
+
+  // With a 40 s budget the elapsed setup time bounds the installation check.
+  await updateStatus({ json: true, timeout: "40" });
+
+  expect(check).toHaveBeenCalledOnce();
+  const timeoutMs = check.mock.calls[0]?.[0]?.timeoutMs;
+  expect(Number.isInteger(timeoutMs)).toBe(true);
+  expect(timeoutMs).toBeLessThan(40_000);
+});
+
 it.each([true, false])(
   "preserves diagnostics when SQLite history is unsafe (JSON: %s)",
   async (json) => {
