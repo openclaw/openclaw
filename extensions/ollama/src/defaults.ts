@@ -67,18 +67,15 @@ export function resolveOllamaCloudDefaultModel(modelId: string) {
 }
 
 /**
- * Hosted Ollama output budget. Local models return undefined and take the shared
- * context-sized default, which keeps prompt room inside the local num_ctx.
+ * Curated hosted Ollama output budget. For uncurated models the caller
+ * uses the shared output default, not the full context window.
  */
 export function resolveOllamaOutputBudget(params: {
   modelId: string;
-  contextWindow?: number;
   remote?: boolean;
 }): number | undefined {
   return params.remote || isCloudModelRef(params.modelId)
-    ? (resolveOllamaCloudDefaultModel(params.modelId)?.maxTokens ??
-        params.contextWindow ??
-        OLLAMA_DEFAULT_CONTEXT_WINDOW)
+    ? resolveOllamaCloudDefaultModel(params.modelId)?.maxTokens
     : undefined;
 }
 

@@ -21,7 +21,7 @@ describe("ollama provider models", () => {
   it.each([
     ["local", undefined, 16384],
     ["minimax-m3", "https://ollama.com", 131072],
-    ["remote-alias", "https://ollama.com", 262144],
+    ["remote-alias", "https://ollama.com", 32768],
   ] as const)("discovers the output budget for %s", async (name, remote_host, expected) => {
     vi.stubGlobal(
       "fetch",

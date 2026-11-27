@@ -121,7 +121,6 @@ export function normalizeConfig({
         ? (providerConfig.maxTokens ??
           resolveOllamaOutputBudget({
             modelId: model.id,
-            contextWindow: model.contextWindow,
             remote,
           }))
         : undefined;

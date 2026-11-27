@@ -432,9 +432,13 @@ export function buildOllamaModelDefinition(
     maxTokens:
       resolveOllamaOutputBudget({
         modelId,
-        contextWindow: resolvedContext,
         remote: opts?.remote,
-      }) ?? resolveDefaultModelMaxTokens(Math.min(resolvedContext, OLLAMA_LOCAL_CONTEXT_TOKENS)),
+      }) ??
+      resolveDefaultModelMaxTokens(
+        opts?.remote || isCloudModelRef(modelId)
+          ? resolvedContext
+          : Math.min(resolvedContext, OLLAMA_LOCAL_CONTEXT_TOKENS),
+      ),
     ...(opts?.thinkingLevelMap ? { thinkingLevelMap: opts.thinkingLevelMap } : {}),
     compat: {
       supportsTools: capabilities?.includes("tools") ?? opts?.showInspectionFailed !== true,

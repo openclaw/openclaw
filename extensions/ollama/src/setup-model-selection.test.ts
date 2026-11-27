@@ -25,7 +25,7 @@ describe("Ollama onboarding model selection", () => {
   it.each([
     ["local", undefined, 16384],
     ["minimax-m3", "https://ollama.com", 131072],
-    ["remote-alias", "https://ollama.com", 262144],
+    ["remote-alias", "https://ollama.com", 32768],
   ] as const)(
     "preserves the discovered %s output budget in setup",
     (name, remote_host, expected) => {
