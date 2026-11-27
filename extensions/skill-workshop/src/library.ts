@@ -21,6 +21,7 @@ import {
   writeSkillFile,
 } from "openclaw/plugin-sdk/skill-authoring-runtime";
 import {
+  listWorkshopChanges,
   pathExists,
   recordWorkshopChange,
   type WorkshopActor,
@@ -41,12 +42,16 @@ import { resolveWorkshopSkillsDir } from "./skills-root.js";
 
 export { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 
+// The host retains at most this many changes per agent.
+export const MAX_RUN_CHANGES = 500;
+
 export type WorkshopMutationContext = {
   config: OpenClawConfig;
   agentId: string;
   actor: WorkshopActor;
   sessionKey?: string;
   runId?: string;
+  undoReviewChange?: { runId: string; id: string };
   /** Throws once the caller lost write authority; checked under the skill locks before any write. */
   assertLive?: () => void;
 };
@@ -230,6 +235,26 @@ async function withSkillLocks<T>(keys: readonly string[], run: () => Promise<T>)
     : await skillLocks.enqueue(first, () => withSkillLocks(rest, run));
 }
 
+export function firstReviewChangeForCurrentSkill(
+  feed: readonly WorkshopChange[],
+  name: string,
+  reviewChangeIds: ReadonlySet<string>,
+): WorkshopChange | undefined {
+  let first: WorkshopChange | undefined;
+  // Newest first. An independent create separates this skill from an earlier one of the same name.
+  for (const row of feed) {
+    if (row.skillName !== name) {
+      continue;
+    }
+    if (row.actor === "review" && reviewChangeIds.has(row.id)) {
+      first = row;
+    } else if (row.action === "create") {
+      break;
+    }
+  }
+  return first;
+}
+
 /** Serializes one skill's mutation, then refreshes discovery and records the change. */
 export async function mutateSkill(
   ctx: WorkshopMutationContext,
@@ -242,6 +267,20 @@ export async function mutateSkill(
   const lockKeys = [paths.skillDir, ...alsoLock.map((other) => other.skillDir)];
   return await withSkillLocks(lockKeys, async () => {
     ctx.assertLive?.();
+    const undo = ctx.undoReviewChange;
+    if (undo) {
+      const limit = MAX_RUN_CHANGES;
+      const [reviewChanges, feed] = await Promise.all([
+        listWorkshopChanges(ctx.agentId, { runId: undo.runId, limit }),
+        listWorkshopChanges(ctx.agentId, { limit }),
+      ]);
+      const reviewChangeIds = new Set(reviewChanges.map((change) => change.id));
+      if (firstReviewChangeForCurrentSkill(feed, name, reviewChangeIds)?.id !== undo.id) {
+        throw new WorkshopWriteError(
+          `Cannot undo the review change to "${name}": its history changed. Refresh the Workshop and try again.`,
+        );
+      }
+    }
     let change: WorkshopChange | undefined;
     // The host refreshes discovery, then the change is recorded, then skill_changed observers hear.
     await commitSkillChange({
