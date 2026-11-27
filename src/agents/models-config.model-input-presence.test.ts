@@ -232,6 +232,7 @@ describe("models config input presence", () => {
       };
       const configuredProvider = {
         baseUrl: "https://models.example/v1",
+        api: "openai-completions" as const,
         apiKey: "CATALOG_FIXTURE_KEY",
         models: [configuredModel],
       };
