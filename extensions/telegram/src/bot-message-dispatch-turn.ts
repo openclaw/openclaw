@@ -160,8 +160,10 @@ export async function runTelegramDispatchTurn(turn: Turn) {
           },
           replyOptions: {
             hasRepliedRef,
-            onPreparedAgentRunStart: ({ runId }) => {
+            onRestartResumeSaved: turn.onRestartResumeSaved,
+            onPreparedAgentRunStart: ({ runId, transcriptStart }) => {
               turn.transcriptMirrorRunId = runId;
+              turn.restartResumeTarget = transcriptStart;
             },
             ...(context.pluginCommandDispatch
               ? { [PLUGIN_COMMAND_DISPATCH]: context.pluginCommandDispatch }

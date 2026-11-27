@@ -26,6 +26,7 @@ import {
   getAgentRunContext,
   hasAgentRunContextExecutionOwner,
 } from "../infra/agent-run-registry.js";
+import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -70,6 +71,7 @@ const LEGACY_RESTART_RESUME_WINDOW_MS = 6 * 60 * 60 * 1000;
 export async function persistRunningSessionsForRestart(params: {
   cfg: OpenClawConfig;
   signal?: AbortSignal;
+  collectNotice?: (notice: RestartResumeNotice) => void;
 }): Promise<void> {
   const summary = createRestartResumeSummary("shutdown");
   const publish = () => summary.publish();
@@ -101,9 +103,12 @@ async function persistRunningSessions(
     [...selectors.values()].map(async ({ first, batch }) => {
       assertCurrent();
       const selected = new Map(batch.map((session) => [session.sessionKey, session]));
-      const preserveQueued = await applySessionEntryReplacements<
-        Array<{ session: SessionIdentity; preserve: () => void }>
-      >({
+      type SavedSession = {
+        session: SessionIdentity;
+        preserve: () => void;
+        notice?: RestartResumeNotice;
+      };
+      const preserveQueued = await applySessionEntryReplacements<SavedSession[]>({
         agentId: first.agentId,
         storePath: first.storePath,
         sessionKeys: batch.map((session) => session.sessionKey),
@@ -111,7 +116,7 @@ async function persistRunningSessions(
         assertCommitAllowed: assertCurrent,
         update: async (entries) => {
           const replacements: Array<{ sessionKey: string; entry: InternalSessionEntry }> = [];
-          const preserve: Array<{ session: SessionIdentity; preserve: () => void }> = [];
+          const preserve: SavedSession[] = [];
           for (const session of batch) {
             summary.record(
               session.agentId,
@@ -171,13 +176,11 @@ async function persistRunningSessions(
                 : !runId
                   ? entry.resumeAfterRestart?.sourceRunId
                   : undefined;
-            preserve.push({ session, preserve: queued.preserve });
             replacements.push({
               sessionKey,
               entry: {
                 ...entry,
                 resumeAfterRestart: {
-                  // Cron retains its occurrence; only the accepted human queue restarts here.
                   ...(session.scheduledAutomation ? { resumeTurn: false as const } : {}),
                   ...(directChat ? { directChat: true } : {}),
                   ...(sourceRunId ? { sourceRunId } : {}),
@@ -188,13 +191,24 @@ async function persistRunningSessions(
                 },
               },
             });
+            const notice =
+              params.collectNotice &&
+              session.needsResume &&
+              !session.scheduledAutomation &&
+              sourceRunId === runId
+                ? run?.onRestartResumeSaved
+                : undefined;
+            preserve.push({ session, preserve: queued.preserve, notice });
           }
           return { result: preserve, replacements };
         },
       });
-      for (const { session, preserve } of preserveQueued) {
+      for (const { session, preserve, notice } of preserveQueued) {
         summary.record(session.agentId, session.sessionKey, "marked", session.storePath);
         preserve();
+        if (notice) {
+          params.collectNotice?.(notice);
+        }
       }
     }),
   );
