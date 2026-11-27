@@ -171,8 +171,7 @@ async function killLatestSubagentRun(params: {
         requiredSessionId: params.requiredSessionId,
         stateContext: scope.stateContext,
         cancellationControl,
-        isCurrent: (candidate, requirePreparedSession) =>
-          tree.isCurrent(candidate, requirePreparedSession) && matchesExpected(candidate),
+        isCurrent: (candidate) => tree.isCurrent(candidate) && matchesExpected(candidate),
         withdrawQueuedReservation: () => tree.dispatchHold?.withdraw(),
         refreshDescendants: scope.refresh,
       })
@@ -210,14 +209,14 @@ async function killLatestSubagentRun(params: {
     ) {
       await pending;
     }
-    if (!tree.canTraverse() || !matchesExpected(tree.entry)) {
+    if (!(result.killed ? tree.ownsRun() : tree.canTraverse()) || !matchesExpected(tree.entry)) {
       return { entry: tree.entry, session, result: { ...result, superseded: true } };
     }
     // A terminal model result can retain ordinary commands after its run signal
     // is gone. Drain that exact request without replacing the completed task receipt.
     commands.observe(tree.entry);
     commands.cancel(() => {
-      if (!tree.canTraverse() || !matchesExpected(tree.entry)) {
+      if (!(result.killed ? tree.ownsRun() : tree.canTraverse()) || !matchesExpected(tree.entry)) {
         throw new Error("Subagent ownership changed during command cancellation.");
       }
     });
@@ -703,8 +702,9 @@ export async function killSubagentRunAdmin(
       if (!result.found || !tree) {
         return result;
       }
-      // Preserve the release's run and session incarnation fence through awaited handoff.
-      const ownsOutcome = !rootStop?.superseded && tree.ownsRun() && tree.canTraverse();
+      // The claimed row keeps its outcome when a successor session appears during cleanup.
+      const ownsOutcome =
+        !rootStop?.superseded && tree.ownsRun() && (rootStop?.killed || tree.canTraverse());
       if (!ownsOutcome) {
         tree.errors.add("Subagent ownership changed during cancellation; retry.");
       }
