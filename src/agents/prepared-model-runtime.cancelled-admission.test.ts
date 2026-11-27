@@ -401,6 +401,7 @@ describe("prepared model runtime automatic selections", () => {
         getBuildTimeoutMs: () => 120_000,
         getGatewayLifecycleActive: () => true,
         getPendingReplacement: () => replacement,
+        ensureReady: async () => {},
       }),
     ).rejects.toThrow("lease admission made no publication progress");
   });

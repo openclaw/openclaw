@@ -53,6 +53,7 @@ import {
 } from "./prepared-model-runtime-generation-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
+  acquireAgentRunPreparedModelRuntime,
   advancePreparedModelRuntimeConfig,
   loadPublishedGatewayReplyDispatchRuntime,
   markPreparedModelRuntimeSnapshotsStale,
@@ -588,6 +589,52 @@ describe("auth publication generation recovery", () => {
       expect((await prepareModelRuntimeSnapshot(input)).isCurrent()).toBe(true);
     },
   );
+
+  it.for(["default", "worker"] as const)(
+    "recovers a %s owner stranded by an exhausted auth refresh at run admission",
+    async (agentId) => {
+      // `worker` inherits `default` credentials, so one default-store write invalidates both.
+      const { config, snapshot } = await publishOwner(["default", "worker"]);
+      const owner = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)!;
+      mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+        (params) => params.reusableRegistry ?? createEmptyPluginRegistry(),
+      );
+      const failed = createDeferred<Error>();
+      using _ = {
+        [Symbol.dispose]: registerPreparedModelRuntimePublicationListener((event) => {
+          if (event.phase === "failed") {
+            failed.resolve(event.error);
+          }
+        }),
+      };
+      mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => {
+        throw new PreparedModelRuntimePublicationSupersededError("synthetic superseded");
+      });
+      mocks.mutationListener?.({ agentDir: owner.input.agentDir, affectsInheritedStores: false });
+      await expect(failed.promise).resolves.toMatchObject({
+        message: expect.stringContaining("after 2 fresh-generation retries"),
+      });
+      mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => ({}));
+      // No reply dispatch runs first: OpenAI-compatible and worker turns admit runs directly.
+      const acquire = () =>
+        acquireAgentRunPreparedModelRuntime(fixture.agentInput(agentId, config), {
+          catalogMode: "static",
+        });
+      const first = await acquire();
+      try {
+        expect(first.snapshot.isCurrent()).toBe(true);
+        expect(first.snapshot.agentId).toBe(agentId);
+      } finally {
+        await first[Symbol.asyncDispose]();
+      }
+      const recoveryBuilds = mocks.resolveAmbientCredentials.mock.calls.length;
+      expect(recoveryBuilds).toBeGreaterThan(0);
+      // Once recovered, later turns reuse the committed generation instead of rebuilding.
+      await (await acquire())[Symbol.asyncDispose]();
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(recoveryBuilds);
+    },
+  );
+
   it.for([false, true])(
     "joins a publication superseding the fresh auth retry (fails: %s)",
     async (fails, { signal }) => {

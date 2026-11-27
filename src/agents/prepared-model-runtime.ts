@@ -392,6 +392,8 @@ const preparedModelRuntimeLeaseContext = {
   getBuildTimeoutMs: () => modelRuntimeBuildTimeoutMs,
   getGatewayLifecycleActive: () => gatewayLifecycleActive,
   getPendingReplacement: getAdmissionReplacement,
+  ensureReady: (params: { agentId: string; abortSignal?: AbortSignal }) =>
+    ensureGatewayPreparedModelRuntimeReady(params),
 };
 const publishedModelRuntime = createPublishedModelRuntimeAccess(
   preparedModelRuntimeLeaseContext,
