@@ -37,6 +37,7 @@ export async function prepareAndAdmitChatSend(
   options?: {
     sessionCreate?: boolean;
     trustedSystemInput?: boolean;
+    spawningParentOpening?: true;
     isDirectExternalUser?: boolean;
     goalResume?: SessionGoalOperation & { action: "resume" };
     providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
@@ -61,6 +62,7 @@ export async function prepareAndAdmitChatSend(
     params,
     client,
     ...(options?.trustedSystemInput ? { trustedSystemInput: true } : {}),
+    ...(options?.spawningParentOpening ? { spawningParentOpening: true } : {}),
     ...(options?.goalResume ? { goalResume: options.goalResume } : {}),
     ...(options?.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: options.providerReviewAcknowledgment }

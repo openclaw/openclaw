@@ -114,6 +114,7 @@ export function normalizeChatSendRequest(params: {
   params: Record<string, unknown>;
   client: GatewayRequestHandlerOptions["client"];
   trustedSystemInput?: boolean;
+  spawningParentOpening?: true;
   goalResume?: SessionGoalOperation & { action: "resume" };
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
 }): NormalizeChatSendRequestResult | Promise<NormalizeChatSendRequestResult> {
@@ -233,6 +234,13 @@ export function normalizeChatSendRequest(params: {
   const systemInputProvenance = params.goalResume
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
     : normalizeInputProvenance(p.systemInputProvenance);
+  if (
+    params.spawningParentOpening &&
+    systemInputProvenance?.kind === "inter_session" &&
+    systemInputProvenance.sourceTool === "sessions_spawn"
+  ) {
+    systemInputProvenance.sourceRelation = "parent";
+  }
   if (!params.trustedSystemInput && isProgressCardRefreshInputProvenance(systemInputProvenance)) {
     return reject("Progress refresh input is reserved for progressCard.refresh.");
   }

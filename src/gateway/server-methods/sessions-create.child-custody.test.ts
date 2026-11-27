@@ -429,7 +429,10 @@ async function expectCommitted(
   const transcript = userMessages(scope);
   expect(transcript).toHaveLength(1);
   expect(transcript[0]).toMatchObject({
-    message: { content: "Continue independently.", provenance: { kind: "inter_session" } },
+    message: {
+      content: "Continue independently.",
+      provenance: { kind: "inter_session", sourceTool: "sessions_spawn", sourceRelation: "parent" },
+    },
   });
   return { scope, transcript };
 }

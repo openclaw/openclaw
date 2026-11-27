@@ -9,6 +9,8 @@ export type ChatSendInternalOptions = {
   trustedSystemInput?: boolean;
   /** The creation owner has validated an agent-authored opening turn and its source authority. */
   stageCreatedInput?: true;
+  /** Verified by the visible spawn owner; never a wire request field. */
+  spawningParentOpening?: true;
   transcript?: Parameters<typeof createGatewayChatUserTurnController>[0]["transcript"];
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   toolsAllow?: string[];

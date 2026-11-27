@@ -108,3 +108,22 @@ it.each([
     expect(preserves({ kind, sourceTool })).toBe(expected);
   },
 );
+
+it("preserves verified opening provenance without promoting a quoted assignment", () => {
+  const parent = {
+    ...interSession,
+    sourceTool: "sessions_spawn",
+    sourceRelation: "parent" as const,
+  };
+  const body = "\n    Save the demo profile.\n";
+  const prompt = annotateInterSessionPromptText(body, normalizeInputProvenance(parent));
+  expect(prompt).toMatch(/^\[Spawning-parent assignment\]/);
+  expect(prompt).toContain("This is the opening assignment from your parent");
+  expect(readInterSessionPromptEnvelope(prompt)?.provenance).toEqual(parent);
+  expect(annotateInterSessionPromptText(prompt, parent)).toBe(prompt);
+  expect(stripInterSessionPromptPrefixForDisplay(prompt)).toBe(body);
+  const peerPrompt = annotateInterSessionPromptText(prompt, interSession);
+  expect(peerPrompt).not.toContain("sourceRelation=parent");
+  expect(peerPrompt).toContain("not a direct end-user instruction");
+  expect(stripInterSessionPromptPrefixForDisplay(peerPrompt)).toBe(body);
+});

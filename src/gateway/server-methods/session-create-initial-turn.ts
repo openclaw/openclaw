@@ -51,6 +51,7 @@ export async function dispatchSessionCreateInitialTurn(
   params: {
     opening: {
       client: GatewayClient | null;
+      spawningParentOpening?: true;
       internalInput?: Pick<
         NormalizedChatSendRequest,
         "systemInputProvenance" | "suppressCommandInterpretation"
@@ -90,7 +91,10 @@ export async function dispatchSessionCreateInitialTurn(
     runWithoutSessionActorStorage(async () => {
       if (opening.internalInput) {
         const { handleTrustedInternalChatSend } = await loadChatSendInternalEntry();
-        await handleTrustedInternalChatSend(sendOptions, undefined, { stageCreatedInput: true });
+        await handleTrustedInternalChatSend(sendOptions, undefined, {
+          stageCreatedInput: true,
+          ...(opening.spawningParentOpening ? { spawningParentOpening: true } : {}),
+        });
       } else {
         const { handleDirectExternalChatSend } = await loadChatSendExternalEntry();
         await handleDirectExternalChatSend(sendOptions);

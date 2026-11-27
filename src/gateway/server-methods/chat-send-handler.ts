@@ -83,6 +83,7 @@ export async function handleTrustedInternalChatSend(
     | "prepareAssistantTranscriptMessage"
     | "beforeDispatch"
     | "stageCreatedInput"
+    | "spawningParentOpening"
   >,
 ): Promise<void> {
   const setupAuthority: ChatSendExternalAuthorityAdmission | undefined = inputOptions?.templateSetup

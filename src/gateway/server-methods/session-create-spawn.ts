@@ -4,6 +4,7 @@ import {
   errorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
@@ -97,6 +98,11 @@ export function prepareSessionCreateOpening(params: {
   };
   return {
     client: principal,
+    spawningParentOpening:
+      spawn &&
+      visibleParentInputProvenance(caller.sessionKey, session.key, session.entry).sourceRelation
+        ? (true as const)
+        : undefined,
     internalInput: {
       systemInputProvenance: {
         kind: "inter_session" as const,

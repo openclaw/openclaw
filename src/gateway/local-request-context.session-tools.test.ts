@@ -581,7 +581,7 @@ describe("built-in session tool role authority", () => {
             suppressCommandInterpretation: true,
           });
           expect(onAdmissionOwned).toBeUndefined();
-          expect(inputOptions).toEqual({ stageCreatedInput: true });
+          expect(inputOptions).toEqual({ stageCreatedInput: true, spawningParentOpening: true });
           expect(childParams.message).toContain("inherited conversation is background context");
           expect(childParams.message).toContain("Continue from the inherited reproduction");
           expect(registerRun).toHaveBeenCalledOnce();
