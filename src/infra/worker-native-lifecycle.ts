@@ -79,6 +79,7 @@ const lifetime = resolveGlobalSingleton(
     sources: new WeakMap(),
   }),
   closeDefaultRetainedNativeWorkerSource,
+  "native-workers",
 );
 
 /** Terminal process cleanup joins the existing unbound owner without starting another. */

@@ -8,7 +8,8 @@ type GlobalSingletonLifecycle =
   | "close-and-restart"
   | "close-only"
   | "plugin-registry"
-  | "shared-state";
+  | "shared-state"
+  | "native-workers";
 type GlobalSingletonReset<T> = (value: T) => void | Promise<void>;
 type RegisteredGlobalSingletonReset = {
   lifecycle: GlobalSingletonLifecycle;
@@ -88,34 +89,39 @@ export async function drainGlobalSingletonLifecycleState(
   event: "close" | "plugin-registry" | "restart" | "shared-state" = "close",
   options: { retainSharedState?: boolean } = {},
 ): Promise<void> {
-  const resets = [...resolveGlobalSingletonResetRegistry().values()]
-    .filter(({ lifecycle }) => {
-      if (event === "shared-state") {
-        return lifecycle === "shared-state";
-      }
-      if (lifecycle === "shared-state") {
-        return event !== "plugin-registry" && !options.retainSharedState;
-      }
-      if (event === "plugin-registry") {
-        return lifecycle === "plugin-registry";
-      }
-      if (lifecycle === "plugin-registry") {
-        return false;
-      }
-      return event === "close" || lifecycle === "close-and-restart";
-    })
-    .map(({ reset }) => {
-      try {
-        return Promise.resolve(reset());
-      } catch (error) {
-        return Promise.reject(
-          error instanceof Error
-            ? error
-            : new Error("Global singleton reset failed", { cause: error }),
-        );
-      }
-    });
-  const settled = await Promise.allSettled(resets);
+  const resets = [...resolveGlobalSingletonResetRegistry().values()].filter(({ lifecycle }) => {
+    if (event === "shared-state") {
+      return lifecycle === "shared-state";
+    }
+    if (lifecycle === "shared-state") {
+      return event !== "plugin-registry" && !options.retainSharedState;
+    }
+    if (event === "plugin-registry") {
+      return lifecycle === "plugin-registry";
+    }
+    if (lifecycle === "plugin-registry") {
+      return false;
+    }
+    return event === "close" || lifecycle === "close-and-restart" || lifecycle === "native-workers";
+  });
+  const runPhase = (native: boolean) =>
+    Promise.allSettled(
+      resets
+        .filter(({ lifecycle }) => (lifecycle === "native-workers") === native)
+        .map(({ reset }) => {
+          try {
+            return Promise.resolve(reset());
+          } catch (error) {
+            return Promise.reject(
+              error instanceof Error
+                ? error
+                : new Error("Global singleton reset failed", { cause: error }),
+            );
+          }
+        }),
+    );
+  // Execution owners must surrender worker custody before the native supervisor retires.
+  const settled = [...(await runPhase(false)), ...(await runPhase(true))];
   const errors = settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
   if (errors.length > 0) {
     throw new AggregateError(errors, "Failed to reset global singleton lifecycle state");

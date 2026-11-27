@@ -107,6 +107,54 @@ describe("global singleton lifecycle resets", () => {
     }
   });
 
+  it.each(["close", "restart"] as const)(
+    "joins execution owners before native cleanup during %s",
+    async (event) => {
+      const { promise: held, resolve: release } = createDeferred();
+      const ownerFailure = new Error("execution owner cleanup failed");
+      const nativeFailure = new Error("native cleanup retained");
+      const nativeReset = vi.fn(() => {
+        throw nativeFailure;
+      });
+      const ownerKey = Symbol("execution owner");
+      const nativeKey = Symbol("native worker owner");
+      resolveGlobalSingleton(
+        ownerKey,
+        () => ({}),
+        async () => {
+          await held;
+          throw ownerFailure;
+        },
+      );
+      resolveGlobalSingleton(nativeKey, () => ({}), nativeReset, "native-workers");
+      const pending = drainGlobalSingletonLifecycleState(event);
+      const outcome = expect(pending).rejects.toMatchObject({
+        errors: expect.arrayContaining([ownerFailure, nativeFailure]),
+      });
+      try {
+        expect(nativeReset).not.toHaveBeenCalled();
+      } finally {
+        release();
+        try {
+          await outcome;
+        } finally {
+          resolveGlobalSingleton(
+            ownerKey,
+            () => ({}),
+            () => {},
+          );
+          resolveGlobalSingleton(
+            nativeKey,
+            () => ({}),
+            () => {},
+            "native-workers",
+          );
+        }
+      }
+      expect(nativeReset).toHaveBeenCalledOnce();
+    },
+  );
+
   it("retains shared state for terminal persistence after other owners close", async () => {
     const sharedKey = Symbol("global-singleton:shared-state");
     const shared = resolveGlobalMap<string, string>(sharedKey, "shared-state");
