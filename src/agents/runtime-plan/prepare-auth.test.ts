@@ -3,7 +3,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
 import { createOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  AUTH_ROUTE_ACCOUNT_MISMATCH_CODE,
+} from "../failover/error.js";
 import { resolveAgentHarnessPreparedAuthSupport } from "../harness/support.js";
 import { providerConfig } from "../model-auth.fixtures.test-support.js";
 import { getApiKeyForModelCore } from "../model-auth.js";
@@ -299,9 +302,12 @@ it.each([
 ] as const)(
   "explains incompatible Codex auth for %s route (explicit order=%s)",
   (_name, explicitOrder, authored) => {
-    const prefix = explicitOrder
-      ? "Explicit auth order for openai has no usable profiles."
-      : "No route-compatible authentication source is configured for openai.";
+    const message = `${
+      explicitOrder
+        ? "Explicit auth order for openai has no usable profiles."
+        : "No route-compatible authentication source is configured for openai."
+    } Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`;
+    // The stable reply renderer uses the typed code, not the diagnostic text.
     expectAuthError({
       ...codexHarness,
       harnessAuthBootstrap: "harness",
@@ -319,9 +325,7 @@ it.each([
             observedRoutes: [{}, { api: "openai-responses", baseUrl: "https://api.openai.com/v1" }],
           }),
     }).toThrow(
-      new Error(
-        `${prefix} Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`,
-      ),
+      expect.objectContaining({ message, reason: "auth", code: AUTH_ROUTE_ACCOUNT_MISMATCH_CODE }),
     );
   },
 );

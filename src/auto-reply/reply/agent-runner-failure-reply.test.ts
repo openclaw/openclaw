@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  AUTH_ROUTE_ACCOUNT_MISMATCH_CODE,
+} from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
@@ -158,6 +161,21 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
 });
 
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
+it("explains a route and account mismatch without exposing the saved login", () => {
+  const error = new FailoverError("Saved login openai:private-canary does not match the route.", {
+    reason: "auth",
+    code: AUTH_ROUTE_ACCOUNT_MISMATCH_CODE,
+    status: 401,
+    provider: "openai",
+  });
+  const reply = knownReply(error, groupCtx);
+  expect(reply).toMatchObject({
+    isError: true,
+    text: "The selected model route does not accept the configured account. Choose a compatible model route or account.",
+  });
+  expect(reply?.presentation).toBeUndefined();
+});
+
 const diagnostic = (provider: string, model: string) =>
   `Auth profile "${provider}:alice-team-plan" is temporarily unavailable for ${provider}/${model}.`;
 const cooldownFacts = (provider: string, model: string) => ({

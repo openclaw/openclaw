@@ -23,6 +23,7 @@ import {
 import { classifyFailoverReasonCore } from "./classify-core.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  AUTH_ROUTE_ACCOUNT_MISMATCH_CODE,
   CLI_LIVE_SESSION_REFUSAL_TEXT,
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
@@ -60,9 +61,11 @@ export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
         ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
         : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
           ? RATE_LIMIT_ERROR_USER_MESSAGE
-          : code === "refresh_contention"
-            ? OAUTH_REFRESH_CONTENTION_USER_TEXT
-            : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+          : code === AUTH_ROUTE_ACCOUNT_MISMATCH_CODE
+            ? "The selected model route does not accept the configured account. Choose a compatible model route or account."
+            : code === "refresh_contention"
+              ? OAUTH_REFRESH_CONTENTION_USER_TEXT
+              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =
