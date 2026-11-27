@@ -521,7 +521,10 @@ describe("Bedrock token usage", () => {
 });
 
 describe("Bedrock tool-result images", () => {
-  it.each(["us.openai.gpt-5.6-sol"])(
+  it.each([
+    "us.openai.gpt-5.6-sol",
+    "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abcdefghijk",
+  ])(
     "lifts tool images into user content for %s while preserving result associations",
     async (id) => {
       const png =
@@ -600,8 +603,9 @@ describe("Bedrock tool-result images", () => {
       expect(context).toEqual(before);
 
       const unaffected = await capturePayload(
-        bedrockModel({ input: ["text", "image"] }),
+        bedrockModel({ id: "anthropic.claude-haiku-4-5-20251001-v1:0", input: ["text", "image"] }),
         context as never,
+        { cacheRetention: "none" },
       );
       expect(unaffected.messages).toEqual([
         {
