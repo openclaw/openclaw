@@ -6,7 +6,7 @@ import { createGitCommandError } from "../../infra/git-exec.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { rawPathStat } from "./git-path-inventory.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
-import { requireGit, requireGitBuffer, runGitBuffered } from "./git.js";
+import { requireGit, runGitBuffered } from "./git.js";
 import {
   hydrateCommitObjects,
   missingCommitObjects,
@@ -30,6 +30,64 @@ function allocatedBlobBytes(size: string): number {
     );
   }
   return Math.max(4096, Math.ceil(value / 4096) * 4096);
+}
+
+function invalidTreeSizeInventory(): never {
+  throw new Error(
+    "Cannot estimate worktree checkout size from the Git tree inventory; inspect the repository objects and retry.",
+  );
+}
+
+function parseLegacyTreeObjectSizes(output: Buffer): string[] {
+  if (output.length === 0) {
+    return [];
+  }
+  if (output.at(-1) !== 0) {
+    return invalidTreeSizeInventory();
+  }
+  const sizes: string[] = [];
+  for (let start = 0; start < output.length;) {
+    const end = output.indexOf(0, start);
+    if (end <= start) {
+      return invalidTreeSizeInventory();
+    }
+    const entry = output.subarray(start, end);
+    const separator = entry.indexOf(9);
+    const header = separator < 0 ? "" : entry.subarray(0, separator).toString("utf8");
+    const match = /^[0-7]{6} (?:blob|commit) [a-f0-9]{40}(?:[a-f0-9]{24})? +([0-9]+|-)$/u.exec(
+      header,
+    );
+    if (!match) {
+      return invalidTreeSizeInventory();
+    }
+    sizes.push(match[1]!);
+    start = end + 1;
+  }
+  return sizes;
+}
+
+async function readCommitObjectSizes(repoRoot: string, commit: string): Promise<string[]> {
+  const options = { env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } };
+  const formatted = await runGitBuffered(
+    repoRoot,
+    ["ls-tree", "-r", "--format=%(objectsize)", commit, "--"],
+    options,
+  );
+  if (formatted.termination === "exit" && formatted.code === 0) {
+    return formatted.stdout.toString("utf8").split("\n");
+  }
+  if (formatted.termination !== "exit" || formatted.code !== 129) {
+    throw createGitCommandError("git ls-tree", formatted);
+  }
+  const legacy = await runGitBuffered(
+    repoRoot,
+    ["ls-tree", "-r", "-l", "-z", commit, "--"],
+    options,
+  );
+  if (legacy.termination !== "exit" || legacy.code !== 0) {
+    throw createGitCommandError("git ls-tree -r -l -z", legacy);
+  }
+  return parseLegacyTreeObjectSizes(legacy.stdout);
 }
 
 // This projection belongs to the Git worker and disappears when that worker
@@ -100,17 +158,9 @@ async function commitObjectBytes(
     try {
       let size = previous ? await advanceCheckoutSize(repoRoot, previous, commit) : undefined;
       if (!size) {
-        const sizes = (
-          await requireGitBuffer(
-            repoRoot,
-            ["ls-tree", "-r", "--format=%(objectsize)", commit, "--"],
-            {
-              env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
-            },
-          )
-        ).toString("utf8");
+        const sizes = await readCommitObjectSizes(repoRoot, commit);
         let bytes = 0;
-        for (const value of sizes.split("\n")) {
+        for (const value of sizes) {
           if (value && value !== "-") {
             bytes += allocatedBlobBytes(value);
           }
