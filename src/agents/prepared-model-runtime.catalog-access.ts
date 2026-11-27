@@ -329,7 +329,12 @@ export async function createFullModelCatalogAccess(
             provider,
             {
               source: providerSource(provider),
-              credentials: preparedProviderCatalogCredentials(auth, provider, normalizeProvider),
+              // Record satisfied generation inputs; worker auth owns account retention.
+              credentials: preparedProviderCatalogCredentials(
+                params.agentFacts,
+                provider,
+                normalizeProvider,
+              ),
               ...retry.discoveryDeadline(failed, expiresAt, retained?.providers.get(provider)),
               ...(legacyRows.get(provider)?.size ? { legacyRows: legacyRows.get(provider) } : {}),
             },

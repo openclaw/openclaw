@@ -1035,4 +1035,34 @@ describe("prepared model runtime scoped refresh", () => {
       }),
     ).toMatchObject({ agentId: "pro", config: nextConfig });
   });
+
+  it("retains discovery across a hot reload with rotated identified OAuth", async () => {
+    const provider = "demo";
+    const id = `${provider}:u@e.test`;
+    const setOAuth = (tag: string, expires: number) => {
+      const tok = { type: "oauth" as const, access: tag, refresh: tag, expires };
+      mocks.preparedAuthStore = {
+        version: 1,
+        profiles: { [id]: { ...tok, provider, email: "u@e.test" } },
+      };
+      mocks.authStorage.getAll.mockReturnValue({ [provider]: tok });
+      return { store: mocks.preparedAuthStore, creds: { [provider]: tok } };
+    };
+    const worker = setOAuth("worker", 5_000);
+    setOAuth("startup", 1_000);
+    const config: OpenClawConfig = { agents: { entries: { pro: {} } } };
+    const learned = { provider, id: "learned", name: "Learned" };
+    const catalog = makeCatalog([learned], {
+      providerOutcomes: [{ provider, status: "ready", profileId: id }],
+    });
+    setPreparedModelFullCatalogAuth(catalog, catalogAuth(provider, worker.store, worker.creds));
+    await prepareCatalogOwner(config, catalog);
+    const afterInitial = mocks.runPreparedModelCatalogWorker.mock.calls.length;
+    setOAuth("reloaded", 9_000);
+    await hotReload(config);
+    const reloaded = getPreparedModelRuntimeSnapshot(ownerInput(config))!;
+    const result = await reloaded.loadFullModelCatalog!({ changedOnly: true });
+    expect(result.entries).toContainEqual(expect.objectContaining(learned));
+    expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(afterInitial);
+  });
 });
