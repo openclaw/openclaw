@@ -32,8 +32,10 @@ import {
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { VERSION } from "../version.js";
 import { announceReady, settleRunFromTrial } from "./gateway-trial.js";
+import * as trialStore from "./store.js";
 import {
   acquireUpdateLock,
+  createTrialPending,
   readTrial,
   readUpdateLock,
   resolvePrefix,
@@ -240,6 +242,76 @@ it.each(["succeeded", "rolled-back"] as const)(
     expect((await getUpdateRunAsync(run.runId, options))?.finishedAtMs).toBe(
       finished?.finishedAtMs,
     );
+  },
+);
+
+it.each(["acknowledgement", "disconnect"] as const)(
+  "settles a committed trial after a delayed launcher %s",
+  async (event) => {
+    const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-trial-ipc-"));
+    directories.push(state);
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const trial = await createTrialPending({
+      runId: run.runId,
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: VERSION,
+    });
+    await writeTrial({ ...trial, phase: "trial" });
+    const connected = Object.getOwnPropertyDescriptor(process, "connected");
+    const send = Object.getOwnPropertyDescriptor(process, "send");
+    const fallbackReads: Array<Promise<Trial | null>> = [];
+    const readCurrentTrial = trialStore.readTrial;
+    vi.spyOn(trialStore, "readTrial").mockImplementation((...args) => {
+      const read = readCurrentTrial(...args);
+      fallbackReads.push(read);
+      return read;
+    });
+    Object.defineProperty(process, "connected", { configurable: true, value: true });
+    Object.defineProperty(process, "send", {
+      configurable: true,
+      value: vi.fn(() => true),
+    });
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const ready = announceReady(null);
+      await vi.advanceTimersByTimeAsync(3_000);
+      vi.useRealTimers();
+      await Promise.all(fallbackReads);
+      const committed: Trial = {
+        ...trial,
+        phase: "committed",
+        outcome: { status: "succeeded", at: Date.now() },
+      };
+      await writeTrial(committed);
+      if (event === "acknowledgement") {
+        process.emit("message", { type: "openclaw.trial", trial: committed });
+      } else {
+        process.emit("disconnect");
+      }
+      await ready;
+      await Promise.all(backgroundWork);
+      expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+        phase: "finished",
+        status: "succeeded",
+      });
+      expect(await readTrial()).toMatchObject({ reported: true });
+    } finally {
+      vi.useRealTimers();
+      for (const [key, descriptor] of [
+        ["connected", connected],
+        ["send", send],
+      ] as const) {
+        if (descriptor) {
+          Object.defineProperty(process, key, descriptor);
+        } else {
+          Reflect.deleteProperty(process, key);
+        }
+      }
+    }
   },
 );
 
