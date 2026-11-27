@@ -201,11 +201,8 @@ function startCloseWorkerTaskResources<Input, Output>(
     if (settled) {
       return;
     }
-    const retirement = slot.retiring;
-    if (!retirement) {
-      finish(new Error("Worker resource cleanup closed without a receipt"));
-      return;
-    }
+    // A retiring worker can close a late receipt before the host observes its retirement.
+    const retirement = slot.retiring ?? retire(slot);
     awaitingRetirement = true;
     selectedRetirement = retirement;
     void retirement.result.then(

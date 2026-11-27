@@ -414,9 +414,14 @@ it("reaches a cooperative exchange when earlier shared pressure has not released
   }
 });
 
-it.each([false, true])(
-  "joins an existing retirement when the cleanup port closes before native exit (retirement fails=%s)",
-  async (fails) => {
+it.each([
+  { alreadyRetiring: false, fails: false },
+  { alreadyRetiring: false, fails: true },
+  { alreadyRetiring: true, fails: false },
+  { alreadyRetiring: true, fails: true },
+])(
+  "joins native retirement when the cleanup port closes (already retiring=$alreadyRetiring, retirement fails=$fails)",
+  async ({ alreadyRetiring, fails }) => {
     const pool = createPool();
     const worker = await completedWorker(pool);
     const listeners = worker.listenerCount("exit");
@@ -428,10 +433,12 @@ it.each([false, true])(
     const portClosed = createDeferredCore();
     receiver.once("close", portClosed.resolve);
     const native = holdExit(worker);
-    const rotation = pool.rotate();
-    void rotation.catch(() => {});
+    const rotation = alreadyRetiring ? pool.rotate() : undefined;
+    void rotation?.catch(() => {});
     try {
-      await native.entered;
+      if (rotation) {
+        await native.entered;
+      }
       receipt.close();
       await portClosed.promise;
       await nextTurn();
@@ -441,7 +448,7 @@ it.each([false, true])(
       if (fails) {
         const failure = new Error("native retirement did not settle");
         const cleanupFailed = expect(cleanup).rejects.toMatchObject({ errors: [failure] });
-        const retirementFailed = expect(rotation).rejects.toBe(failure);
+        const retirementFailed = rotation ? expect(rotation).rejects.toBe(failure) : undefined;
         native.reject(failure);
         await Promise.all([cleanupFailed, retirementFailed]);
         expect(worker.listenerCount("exit")).toBe(listeners);
