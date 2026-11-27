@@ -2,7 +2,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 // Media store tests cover persisted media records and local file storage.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import JSZip from "jszip";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -570,6 +570,21 @@ describe("media store filesystem faults", () => {
     expect(saved.size).toBe(input.byteLength);
     await expect(fs.readFile(saved.path)).resolves.toEqual(input);
     await expect(fs.readdir(path.dirname(saved.path))).resolves.toEqual([saved.id]);
+  });
+
+  it("rejects a hot stream that fails before staging starts reading it", async () => {
+    const stateDir = tempDirs.make("openclaw-media-stream-error-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const store = await importFreshModule<typeof import("./store.js")>(
+      import.meta.url,
+      "./store.js?scope=stream-before-open-error",
+    );
+    const subdir = "stream-early-error";
+    const source = new PassThrough();
+    const saved = store.saveMediaStream(source, "image/jpeg", subdir, 1024);
+    source.destroy(new Error("synthetic decrypt failure"));
+    await expect(saved).rejects.toThrow("synthetic decrypt failure");
+    await expect(fs.readdir(path.join(store.getMediaDir(), subdir))).resolves.toEqual([]);
   });
 
   it("rejects publication failure without replaying a consumed stream", async () => {

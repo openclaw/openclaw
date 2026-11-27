@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { createAsyncLock, sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
 import { fileStore } from "@openclaw/fs-safe/store";
 import {
@@ -617,83 +618,98 @@ export async function saveMediaStream(
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
   const dir = resolveMediaScopedDir(subdir, "saveMediaStream");
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  const baseId = crypto.randomUUID();
-  const headerExt = extensionForAuthoritativeHeaderMime(contentType);
-  // Directory setup may retry before iteration starts. A consumed stream cannot
-  // be replayed after a write or publication failure.
-  let consumptionStarted = false;
-  const mediaStream = (async function* () {
-    consumptionStarted = true;
-    yield* stream;
-  })();
-  const write = async (handle: FileHandle): Promise<Omit<SavedMedia, "path">> => {
-    readScope?.assertCurrent();
-    options?.assertCommitAllowed?.();
-    const { sniffBuffer, size } = await writeMediaStreamToFile({
-      stream: mediaStream,
-      handle,
-      maxBytes,
-      assertCurrent: () => {
-        readScope?.assertCurrent();
-        options?.assertCommitAllowed?.();
-      },
-    });
-    const mime = await detectMime({
-      buffer: sniffBuffer,
-      headerMime: contentType,
-      filePath: originalFilename ?? detectionFilePathHint,
-    });
-    const ext = resolveSavedMediaExtension({
-      detectedMime: mime,
-      headerExt,
-      contentType,
-      originalFilename,
-      detectionFilePathHint,
-    });
-    const id = buildSavedMediaId({ baseId, ext, originalFilename });
-    return { id, size, contentType: mime };
+  // Hot Node decrypt streams can fail while staging opens. Observe errors now
+  // without pulling any bytes before the stable staging-retry boundary.
+  const readable = stream instanceof Readable ? stream : undefined;
+  let sourceError: Error | undefined;
+  const onError = (error: Error) => {
+    sourceError ??= error;
   };
-  const result = await retryAfterRecreatingDir(
-    dir,
-    async () => {
-      if (readScope || options?.assertCommitAllowed) {
-        const { writeReadScopeMedia } = await import("./store.read-scope.js");
-        return await writeReadScopeMedia({
-          dir,
-          tempPrefix: `.${baseId}`,
-          scope: readScope,
-          assertCommitAllowed: options?.assertCommitAllowed,
-          durable: options?.durable,
-          write,
-        });
+  readable?.on("error", onError);
+  try {
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    const baseId = crypto.randomUUID();
+    const headerExt = extensionForAuthoritativeHeaderMime(contentType);
+    // Directory setup may retry before iteration starts. A consumed stream cannot
+    // be replayed after a write or publication failure.
+    let consumptionStarted = false;
+    const mediaStream = (async function* () {
+      consumptionStarted = true;
+      if (sourceError) {
+        throw sourceError;
       }
-      const saved = await writeSiblingTempFile({
-        dir,
-        mode: MEDIA_FILE_MODE,
-        syncTempFile: options?.durable,
-        syncParentDir: options?.durable,
-        tempPrefix: `.${baseId}`,
-        writeTemp: async (tempPath) => {
-          const handle = await fs.open(tempPath, "wx", MEDIA_FILE_MODE);
-          try {
-            return await write(handle);
-          } finally {
-            await handle.close().catch(() => undefined);
-          }
+      yield* stream;
+    })();
+    const write = async (handle: FileHandle): Promise<Omit<SavedMedia, "path">> => {
+      readScope?.assertCurrent();
+      options?.assertCommitAllowed?.();
+      const { sniffBuffer, size } = await writeMediaStreamToFile({
+        stream: mediaStream,
+        handle,
+        maxBytes,
+        assertCurrent: () => {
+          readScope?.assertCurrent();
+          options?.assertCommitAllowed?.();
         },
-        resolveFinalPath: (resultLocal) => path.join(dir, resultLocal.id),
       });
-      return saved.result;
-    },
-    () => !consumptionStarted,
-  );
-  return {
-    id: result.id,
-    path: path.join(dir, result.id),
-    size: result.size,
-    contentType: result.contentType,
-  };
+      const mime = await detectMime({
+        buffer: sniffBuffer,
+        headerMime: contentType,
+        filePath: originalFilename ?? detectionFilePathHint,
+      });
+      const ext = resolveSavedMediaExtension({
+        detectedMime: mime,
+        headerExt,
+        contentType,
+        originalFilename,
+        detectionFilePathHint,
+      });
+      const id = buildSavedMediaId({ baseId, ext, originalFilename });
+      return { id, size, contentType: mime };
+    };
+    const result = await retryAfterRecreatingDir(
+      dir,
+      async () => {
+        if (readScope || options?.assertCommitAllowed) {
+          const { writeReadScopeMedia } = await import("./store.read-scope.js");
+          return await writeReadScopeMedia({
+            dir,
+            tempPrefix: `.${baseId}`,
+            scope: readScope,
+            assertCommitAllowed: options?.assertCommitAllowed,
+            durable: options?.durable,
+            write,
+          });
+        }
+        const saved = await writeSiblingTempFile({
+          dir,
+          mode: MEDIA_FILE_MODE,
+          syncTempFile: options?.durable,
+          syncParentDir: options?.durable,
+          tempPrefix: `.${baseId}`,
+          writeTemp: async (tempPath) => {
+            const handle = await fs.open(tempPath, "wx", MEDIA_FILE_MODE);
+            try {
+              return await write(handle);
+            } finally {
+              await handle.close().catch(() => undefined);
+            }
+          },
+          resolveFinalPath: (resultLocal) => path.join(dir, resultLocal.id),
+        });
+        return saved.result;
+      },
+      () => !consumptionStarted,
+    );
+    return {
+      id: result.id,
+      path: path.join(dir, result.id),
+      size: result.size,
+      contentType: result.contentType,
+    };
+  } finally {
+    readable?.off("error", onError);
+  }
 }
 
 /**
