@@ -505,6 +505,13 @@ reader-floor contract; fixture, target-schema, and integrity errors always fail.
 Add a note here when a change alters a contract. A note about the in-place update
 flow names the shipped-updater contract or unmoved route that it serves.
 
+The release CLI uses one client deadline for Gateway requests, status polling,
+restart requests, and a capability-consent retry through a replacement Gateway.
+Expiry stops client work and joins connection cleanup; it does not cancel an
+accepted server update or invalidate a published trial. Run `openclaw update status`
+before retrying an unconfirmed request. Preparation and installed-package delegation
+retain their own lifecycle budgets. The installed CLI must contain this repair.
+
 Prepared-release plugin maintenance normally runs after the candidate has migrated
 state and reported ready. Lower-version candidates retain pre-trial maintenance
 only when neither declared schema is newer than the running core's. Missing
