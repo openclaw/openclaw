@@ -60,9 +60,9 @@ export function resolveSessionCompanionRoute(
       : undefined;
   const route = resolveUtilityModelSelectionForAgent({ cfg, agentId, ...primary });
   return {
-    modelRef: route?.modelRef,
+    modelRef: "modelRef" in route ? route.modelRef : undefined,
     cliPrimary:
-      primary && route?.source === "provider-default"
+      primary && "source" in route && route.source === "provider-default"
         ? { provider: primary.primaryProvider, model: primary.primaryModelId }
         : undefined,
     fallbacks: utility.kind === "disabled" ? [] : utility.fallbacks,

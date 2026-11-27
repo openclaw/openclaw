@@ -109,7 +109,7 @@ export function createSessionObserverCompletion(params: {
       },
     });
     try {
-      return await owner.prepare();
+      return (await owner.prepare(entry)).operatorAuthority;
     } finally {
       owner.release();
     }

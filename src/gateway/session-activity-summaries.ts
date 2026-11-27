@@ -350,12 +350,20 @@ export function createSessionActivitySummaries(deps: {
         publish(state, "current");
         return;
       }
-      publish(state, "updating");
       let text = previous?.text ?? "";
       if (text.endsWith(OMISSION_NOTICE)) {
         text = text.slice(0, -OMISSION_NOTICE.length).trimEnd();
       }
-      if (notes.length || (restyle && text)) {
+      const work = notes.length > 0 || Boolean(restyle && text);
+      // The owner's role gates model work before "updating" or a timer; execution's
+      // fallback runner still picks the allowed model from this run's chain.
+      const { operatorAuthority, roleRefusesUtility } = work ? await recapAuthority.prepare(state.entry) : {};
+      if (roleRefusesUtility) {
+        publish(state, "unavailable");
+        return;
+      }
+      publish(state, "updating");
+      if (work) {
         const controller = new AbortController();
         state.controller = controller;
         const timer = setTimeout(
@@ -371,7 +379,6 @@ export function createSessionActivitySummaries(deps: {
             assertCurrentEntry(state, state.entry);
           };
           const execute = async () => {
-            const operatorAuthority = await recapAuthority.prepare();
             const { hasAvailableUtilityCompletionAuth } =
               await import("../agents/utility-completion.js");
             assertRequestCurrent();
