@@ -127,14 +127,44 @@ describe("vydra video-generation provider", () => {
     }
   });
 
+  const generate = (refs: Partial<Parameters<typeof provider.generateVideo>[0]>) =>
+    provider.generateVideo({ ...request, ...refs });
+
+  const image = { url: "https://example.com/reference.png" };
+  const motion = { url: "https://example.com/motion.mp4" };
+
+  it.each([
+    { inputImages: [image] },
+    { inputVideos: [motion] },
+    { inputImages: [image, image], inputVideos: [motion] },
+  ])("rejects incomplete or oversized Kling input %j before egress", async (refs) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(generate(refs)).rejects.toThrow("exactly one image and one motion video");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a reused image URL in the Kling motion input", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      generate({
+        inputImages: [image],
+        inputVideos: [{ url: "https://EXAMPLE.com:443/reference.png" }],
+      }),
+    ).rejects.toThrow("distinct image and motion video");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("requires a remote image url for kling", async () => {
     vi.stubGlobal("fetch", vi.fn());
     await expect(
       provider.generateVideo({
         ...request,
         inputImages: [{ buffer: Buffer.from("png"), mimeType: "image/png" }],
+        inputVideos: [motion],
       }),
-    ).rejects.toThrow("Vydra kling currently requires a remote image URL reference.");
+    ).rejects.toThrow("Vydra kling requires a remote HTTPS image URL reference.");
   });
 
   it("submits kling jobs with a remote image url", async () => {
@@ -149,7 +179,8 @@ describe("vydra video-generation provider", () => {
     );
     const result = await provider.generateVideo({
       ...request,
-      inputImages: [{ url: "https://example.com/reference.png" }],
+      inputImages: [image],
+      inputVideos: [motion],
     });
     const createCall = fetchCall(fetchMock, 0);
     expect(createCall[0]).toBe("https://www.vydra.ai/api/v1/models/kling");
@@ -159,7 +190,7 @@ describe("vydra video-generation provider", () => {
       JSON.stringify({
         prompt: "animate this image",
         image_url: "https://example.com/reference.png",
-        video_url: "https://example.com/reference.png",
+        video_url: "https://example.com/motion.mp4",
       }),
     );
     expect(result.videos).toHaveLength(1);
