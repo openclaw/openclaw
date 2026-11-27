@@ -397,7 +397,7 @@ it.each([false, true])(
       expect(log).not.toHaveBeenCalled();
       expect(writeJson).toHaveBeenCalledOnce();
     } else {
-      expect(lines(log)).toEqual([removed, "finished: finished", "Updated to 2026.11.7."]);
+      expect(lines(log)).toEqual([removed, "Update run: run-1", "finished: finished", "Updated to 2026.11.7."]);
       expect(error).not.toHaveBeenCalled();
     }
     expect(process.exitCode).toBe(0);
