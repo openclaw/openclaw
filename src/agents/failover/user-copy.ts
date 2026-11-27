@@ -24,6 +24,7 @@ import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-e
 import { classifyFailoverReasonCore } from "./classify-core.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
   CLI_LIVE_SESSION_REFUSAL_TEXT,
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
@@ -54,18 +55,22 @@ export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
   "Another sign-in is still in progress. Wait a moment, then try again.";
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
   "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+const AUTH_ROUTE_INCOMPATIBLE_USER_TEXT =
+  "The selected model route does not support this account's authentication type. Choose a compatible model route or account.";
 export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
-  code === "model_chat_unsupported"
-    ? MODEL_CHAT_UNSUPPORTED_TEXT
-    : code === MODEL_CHAT_REJECTED_CODE
-      ? MODEL_CHAT_REJECTED_TEXT
-      : code === "selected_auth_profile_unavailable"
-        ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
-        : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
-          ? RATE_LIMIT_ERROR_USER_MESSAGE
-          : code === "refresh_contention"
-            ? OAUTH_REFRESH_CONTENTION_USER_TEXT
-            : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+  code === AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE
+    ? AUTH_ROUTE_INCOMPATIBLE_USER_TEXT
+    : code === "model_chat_unsupported"
+      ? MODEL_CHAT_UNSUPPORTED_TEXT
+      : code === MODEL_CHAT_REJECTED_CODE
+        ? MODEL_CHAT_REJECTED_TEXT
+        : code === "selected_auth_profile_unavailable"
+          ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
+          : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
+            ? RATE_LIMIT_ERROR_USER_MESSAGE
+            : code === "refresh_contention"
+              ? OAUTH_REFRESH_CONTENTION_USER_TEXT
+              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =

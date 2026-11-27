@@ -299,9 +299,12 @@ it.each([
 ] as const)(
   "explains incompatible Codex auth for %s route (explicit order=%s)",
   (_name, explicitOrder, authored) => {
-    const prefix = explicitOrder
-      ? "Explicit auth order for openai has no usable profiles."
-      : "No route-compatible authentication source is configured for openai.";
+    const message = `${
+      explicitOrder
+        ? "Explicit auth order for openai has no usable profiles."
+        : "No route-compatible authentication source is configured for openai."
+    } Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`;
+    // The release reply renderer maps the structured code to fixed public copy.
     expectAuthError({
       ...codexHarness,
       harnessAuthBootstrap: "harness",
@@ -319,9 +322,7 @@ it.each([
             observedRoutes: [{}, { api: "openai-responses", baseUrl: "https://api.openai.com/v1" }],
           }),
     }).toThrow(
-      new Error(
-        `${prefix} Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`,
-      ),
+      expect.objectContaining({ message, reason: "auth", code: "auth_route_incompatible" }),
     );
   },
 );

@@ -25,6 +25,19 @@ const externalReply = (error: Error) =>
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
 
+it("explains incompatible route credentials without asking the user to sign in again", () => {
+  const error = new FailoverError("private planner detail", {
+    reason: "auth",
+    provider: "openai",
+    status: 401,
+    code: "auth_route_incompatible",
+  });
+  expect(externalReply(error)).toEqual({
+    text: "The selected model route does not support this account's authentication type. Choose a compatible model route or account.",
+    isGenericRunnerFailure: false,
+  });
+});
+
 it("shows unshrinkable request guidance without verbose diagnostics", () => {
   const reason =
     "The estimated foreground request budget still exceeds the 32768-token model window " +
