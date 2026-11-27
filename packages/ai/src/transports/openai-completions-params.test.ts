@@ -1005,20 +1005,28 @@ describe("OpenAI completions compatibility and tools", () => {
     ).toThrow("no tools survived schema conversion");
   });
 
-  it("preserves history markers only for native requests with supported tools", () => {
-    const unsupported = { ...proxy, compat: { ...proxy.compat, supportsTools: false } };
-    const cases = [
-      [requestTools(unsupported, { ...historyContext(), tools: [tool()] }), false],
-      [requestTools(toolsNative, { ...historyContext(), tools: [brokenTool] }), true],
-      [requestTools(proxy, historyContext()), false],
-    ] as const;
-    for (const [params, marker] of cases) {
-      if (marker) {
-        expect(params.tools).toEqual([]);
-      } else {
-        expect(params).not.toHaveProperty("tools");
-        expect(params).not.toHaveProperty("tool_choice");
+  it.each(["direct", "managed"] as const)(
+    "omits empty tools and orphan choices in %s mode",
+    (mode) => {
+      for (const context of [
+        historyContext(),
+        { ...historyContext(), tools: [] },
+        { ...historyContext(), tools: [brokenTool] },
+      ]) {
+        for (const model of [toolsNative, { ...toolsNative, ...proxy }]) {
+          const params = buildOpenAICompletionsRequest(
+            model,
+            context,
+            { toolChoice: "none" },
+            mode === "direct"
+              ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention: "none" }
+              : { mode },
+          );
+          expect(params).not.toHaveProperty("tools");
+          expect(params).not.toHaveProperty("tool_choice");
+          expect(params.messages).toContainEqual(expect.objectContaining({ role: "tool" }));
+        }
       }
-    }
-  });
+    },
+  );
 });

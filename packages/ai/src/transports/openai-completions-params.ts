@@ -1,7 +1,7 @@
 import type { CacheRetention, Context, Model } from "@openclaw/llm-core";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { getAiTransportHost } from "../host.js";
-import { convertMessages, hasToolCallHistory } from "../openai-completions-messages.js";
+import { convertMessages } from "../openai-completions-messages.js";
 import type { OpenAICompletionsOptions } from "../provider-options.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { prepareOpenAIFunctionTool } from "../providers/openai-function-tool.js";
@@ -375,50 +375,26 @@ export function buildOpenAICompletionsRequest(
     params.stop = options.stop;
   }
   let directToolProjection: ReturnType<typeof projectOpenAITools> | undefined;
-  if (supportsTools) {
-    if (context.tools) {
-      const converted = convertTools(context.tools, compat, model, policy.mode);
-      if (policy.mode === "direct") {
-        directToolProjection = converted.projection;
-      }
-      if (
-        converted.tools.length > 0 ||
-        (policy.mode === "managed" &&
-          converted.projection.inputToolCount === 0 &&
-          converted.projection.diagnostics.length === 0)
-      ) {
-        params.tools = converted.tools;
-      } else if (hasToolCallHistory(context.messages)) {
-        params.tools = [];
-      }
-      if (
-        policy.mode === "direct" &&
-        params.stream &&
-        compat.zaiToolStream &&
-        converted.tools.length > 0
-      ) {
+  // Some compatible servers reject an empty tools array, even on history replay.
+  if (supportsTools && context.tools) {
+    const converted = convertTools(context.tools, compat, model, policy.mode);
+    if (policy.mode === "direct") {
+      directToolProjection = converted.projection;
+    }
+    const toolChoice =
+      policy.mode === "managed" && options?.toolChoice
+        ? reconcileOpenAICompletionsToolChoice(options.toolChoice, converted.projection)
+        : compatDetection?.capabilities.usesExplicitProxyLikeEndpoint
+          ? "auto"
+          : undefined;
+    if (converted.tools.length > 0) {
+      params.tools = converted.tools;
+      if (policy.mode === "direct" && params.stream && compat.zaiToolStream) {
         params.tool_stream = true;
       }
-      if (policy.mode === "managed" && options?.toolChoice) {
-        const toolChoice = reconcileOpenAICompletionsToolChoice(
-          options.toolChoice,
-          converted.projection,
-        );
-        if (toolChoice !== undefined) {
-          params.tool_choice = toolChoice;
-        }
-      } else if (
-        compatDetection?.capabilities.usesExplicitProxyLikeEndpoint &&
-        params.tools?.length
-      ) {
-        params.tool_choice = "auto";
+      if (toolChoice !== undefined) {
+        params.tool_choice = toolChoice;
       }
-    } else if (hasToolCallHistory(context.messages)) {
-      params.tools = [];
-    }
-    if (compatDetection?.capabilities.usesExplicitProxyLikeEndpoint && params.tools?.length === 0) {
-      delete params.tools;
-      delete params.tool_choice;
     }
   }
   if (policy.mode === "direct" && compat.cacheControlFormat === "anthropic") {
@@ -434,7 +410,7 @@ export function buildOpenAICompletionsRequest(
       options.toolChoice,
       directToolProjection ?? projectOpenAITools([]),
     );
-    if (toolChoice !== undefined) {
+    if (toolChoice !== undefined && params.tools) {
       params.tool_choice = toolChoice;
     }
   }
