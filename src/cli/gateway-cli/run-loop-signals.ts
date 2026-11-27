@@ -90,7 +90,7 @@ export function createGatewayRunSignals(params: {
   const enqueueSignal = (
     readIntent: boolean,
     handle: (intent: GatewayRestartIntent | null, acceptedAtMs: number) => void,
-    failed: (error: unknown, acceptedAtMs: number) => void,
+    failed: (error: unknown, acceptedAtMs: number, timedOut: boolean) => void,
   ) => {
     const iteration = params.getIteration();
     const acceptedAtMs = performance.now();
@@ -158,7 +158,7 @@ export function createGatewayRunSignals(params: {
       { ref: false },
     ).catch((error: unknown) => {
       if (isCurrent()) {
-        failed(error, acceptedAtMs);
+        failed(error, acceptedAtMs, controller.signal.aborted);
       }
     });
     signalSettlement = settled;
@@ -326,15 +326,19 @@ export function createGatewayRunSignals(params: {
           { acceptedAtMs, deferRestartDrain },
         );
       };
-      enqueueSignal(true, handleRestart, (error, acceptedAtMs) => {
-        if (!authorized) {
+      enqueueSignal(true, handleRestart, (error, acceptedAtMs, timedOut) => {
+        if (!authorized && !timedOut) {
           restartSignalFailed(error, false);
           return;
         }
         gatewayLog.warn(
-          `Restart intent could not be read; continuing the authorized local restart: ${formatErrorMessage(error)}`,
+          `Handling SIGUSR2 without stored restart intent: ${formatErrorMessage(error)}`,
         );
-        handleRestart(null, acceptedAtMs);
+        try {
+          handleRestart(null, acceptedAtMs);
+        } catch (err) {
+          restartSignalFailed(err, false);
+        }
       });
     } catch (err) {
       restartSignalFailed(err);
