@@ -18,6 +18,7 @@ import type { SettledBridgeRequest } from "./code-mode-worker-types.js";
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
 import {
   createCodeModeHarness,
+  fakeTool,
   pluginTool,
   pluginToolWithExecute,
   mcpTool,
@@ -198,6 +199,42 @@ describe("Code Mode wait, scope, and suspended runs", () => {
       releases.forEach((release) => release.resolve());
       await execution;
       workerSpy.mockRestore();
+      waitSpy.mockRestore();
+    }
+  });
+
+  it("keeps the native ask_user call owned until the question is answered", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const release = createDeferred();
+    const parked = createDeferred();
+    const question = fakeTool("ask_user", "Ask the requester");
+    question.execute = vi.fn(async (_id, input) => {
+      await release.promise;
+      return jsonResult({ input });
+    });
+    const waitForSettlement = codeModeState.waitForPendingBridgeSettlement;
+    const waitSpy = vi
+      .spyOn(codeModeState, "waitForPendingBridgeSettlement")
+      .mockImplementation((...args) => {
+        parked.resolve();
+        return waitForSettlement(...args);
+      });
+    const { exec } = harness([question], { codeMode: { timeoutMs: 1_000 } });
+    const result = exec.execute("native-question", {
+      code: 'return await ask_user({ value: "Proceed?" });',
+    });
+    try {
+      await Promise.race([parked.promise, result]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      release.resolve();
+      expect(resultDetails(await result)).toMatchObject({
+        status: "completed",
+        value: { input: { value: "Proceed?" } },
+      });
+      expect(question.execute).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await result;
       waitSpy.mockRestore();
     }
   });
