@@ -14,13 +14,13 @@ const CATALOG_ENTRY =
 const prose = (value: string) => decodeSkillXml(value).replace(/\s+/gu, " ").trim();
 
 /** Idempotent: an already-compact catalog has no XML entries to rewrite. */
-export function compactCatalogForSkillRead(skillsPrompt: string): string {
+export function compactCatalogForSkillRead(skillsPrompt: string, withDescriptions = true): string {
   return skillsPrompt
     .replace(CATALOG_INTRO, "")
     .replace(
       CATALOG_ENTRY,
       (_match, name: string, desc?: string, note?: string) =>
-        `- ${JSON.stringify(decodeSkillXml(name))}${desc ? `: ${prose(desc)}` : ""}${note ? ` (${prose(note)})` : ""}`,
+        `- ${JSON.stringify(decodeSkillXml(name))}${withDescriptions && desc ? `: ${prose(desc)}` : ""}${note ? ` (${prose(note)})` : ""}`,
     );
 }
 
