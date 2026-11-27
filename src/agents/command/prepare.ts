@@ -397,9 +397,11 @@ export async function prepareAgentCommandExecution(
       sessionKey: sessionKey ?? undefined,
       sessionEntry: sessionEntryRaw ?? undefined,
     });
+    // One-shot runs have no later turn to finish the bootstrap ritual.
     await ensureAgentWorkspace({
       dir: agentWorkspaceDir,
-      ensureBootstrapFiles: !agentCfg?.skipBootstrap && !opts.deferWorkspaceBootstrap,
+      ensureBootstrapFiles:
+        !agentCfg?.skipBootstrap && !opts.deferWorkspaceBootstrap && !opts.oneShotCliRun,
       skipOptionalBootstrapFiles: agentCfg?.skipOptionalBootstrapFiles,
       provisioning: workspaceProvisioning,
       guard: { assertHost: assertAcpPreparationCurrent },
