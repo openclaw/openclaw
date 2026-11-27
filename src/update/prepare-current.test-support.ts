@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createRetainedUpdateRecovery } from "../infra/update-retained-recovery.test-support.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import {
@@ -8,11 +9,42 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { VERSION } from "../version.js";
 import { node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 
 export function registerAlreadyCurrentUpdateTests() {
   describe("already-current update", () => {
+    it("settles foreign running history without refusing modern preparation", async () => {
+      const { checkout, sha } = await repository();
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("GIT_COMMIT", sha);
+      openOpenClawStateDatabase({ env: process.env });
+      try {
+        const prior = await createUpdateRunAsync({ trigger: "cli" });
+        const runtime = { root: checkout, nodePath: node, version: VERSION, buildId: "fixture" };
+        createRetainedUpdateRecovery({ runId: prior.runId, from: runtime, to: runtime });
+        const current = await createUpdateRunAsync({ trigger: "cli" });
+        expect(
+          await prepareUpdate({
+            runId: current.runId,
+            runningRoot: checkout,
+            runningVersion: VERSION,
+            channel: "dev",
+            node,
+          }),
+        ).toMatchObject({ status: "current" });
+        expect(await getUpdateRunAsync(prior.runId)).toMatchObject({
+          status: "failed",
+          reason: "interrupted",
+        });
+        expect(await getUpdateRunAsync(current.runId)).toMatchObject({ reason: "already-current" });
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    });
+
     const pluginResult = (overrides: object) => ({
       status: "ok",
       changed: false,

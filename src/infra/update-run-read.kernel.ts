@@ -100,6 +100,7 @@ export type UpdateRunListInput = {
   reason?: string;
   excludeReason?: string;
   includeRunId?: string;
+  excludeRunIds?: readonly string[];
 };
 
 export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) {
@@ -111,6 +112,9 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
     .selectAll();
   if (input.active) {
     query = query.where("status", "=", "running");
+  }
+  if (input.excludeRunIds?.length) {
+    query = query.where("run_id", "not in", input.excludeRunIds);
   }
   if (input.succeeded) {
     query = query.where("status", "=", "succeeded");
