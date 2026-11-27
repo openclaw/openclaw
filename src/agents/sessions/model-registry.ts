@@ -21,6 +21,7 @@ import {
   buildSourceModelFields,
   mergeProviderModels,
   normalizeProviderMapKeys,
+  validateProviderModels,
   type ProviderModelCatalog,
 } from "../models-config.merge.js";
 import { materializeConfiguredProviderCatalogModels } from "../models-config.providers.catalog.js";
@@ -505,7 +506,7 @@ export class ModelRegistry {
 
       const catalogWarnings: string[] = [];
       for (const [providerName, providerConfig] of Object.entries(providers)) {
-        this.validateProviderModels(providerName, providerConfig, "catalog");
+        validateProviderModels(providerName, providerConfig, "catalog");
         if (invalidCosts?.size && providerConfig.models) {
           providerConfig.models = providerConfig.models.filter((model) => {
             if (!invalidCosts.has(model)) {
@@ -571,33 +572,6 @@ export class ModelRegistry {
       return emptyCustomModelsResult(
         `Failed to load models.json: ${error instanceof Error ? error.message : String(error)}\n\nFile: ${modelsJsonPath}`,
       );
-    }
-  }
-
-  private validateProviderModels(
-    providerName: string,
-    config: ProviderModelCatalog,
-    source: "catalog" | "registration",
-  ): void {
-    const models = config.models ?? [];
-    if (models.length > 0 && !config.baseUrl) {
-      const subject = source === "catalog" ? "custom models" : "models";
-      throw new Error(`Provider ${providerName}: "baseUrl" is required when defining ${subject}.`);
-    }
-    for (const model of models) {
-      if (!model.api && !config.api) {
-        const guidance = source === "catalog" ? " Set at provider or model level." : "";
-        throw new Error(
-          `Provider ${providerName}, model ${model.id}: no "api" specified.${guidance}`,
-        );
-      }
-      if (source === "catalog") {
-        for (const field of ["contextWindow", "maxTokens"] as const) {
-          if (model[field] !== undefined && model[field] <= 0) {
-            throw new Error(`Provider ${providerName}, model ${model.id}: invalid ${field}`);
-          }
-        }
-      }
     }
   }
 
@@ -878,7 +852,7 @@ export class ModelRegistry {
     if (config.streamSimple && !config.api) {
       throw new Error(`Provider ${providerName}: "api" is required when registering streamSimple.`);
     }
-    this.validateProviderModels(providerName, config, "registration");
+    validateProviderModels(providerName, config, "registration");
     this.applyProviderConfig(providerName, config);
     const existing = this.registeredProviders.get(providerName);
     if (!existing) {

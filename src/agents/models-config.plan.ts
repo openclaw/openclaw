@@ -3,6 +3,7 @@
  * this module to merge implicit provider discovery, explicit config, and
  * preserved secrets before touching models.json.
  */
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
@@ -12,6 +13,7 @@ import { isRecord } from "../utils.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
   buildSourceModelFields,
+  findProviderModelsError,
   isWritableProviderConfig,
   mergeProviders,
   mergeWithExistingProviderSecrets,
@@ -77,14 +79,22 @@ function splitProvidersByPluginOwner(params: {
 }): {
   rootProviders: Record<string, ProviderConfig>;
   pluginProviders: Record<string, Record<string, ProviderConfig>>;
+  skippedRootProviderIds: string[];
 } {
   const rootProviders: Record<string, ProviderConfig> = {};
   const pluginProviders: Record<string, Record<string, ProviderConfig>> = {};
+  const skippedRootProviderIds: string[] = [];
   for (const [providerId, provider] of Object.entries(params.providers)) {
     const pluginId = resolvePluginModelCatalogOwnerPluginId({
       providerId,
       pluginMetadataSnapshot: params.pluginMetadataSnapshot,
     });
+    if (findProviderModelsError(providerId, provider, "catalog")) {
+      if (!pluginId) {
+        skippedRootProviderIds.push(normalizeProviderId(providerId));
+      }
+      continue;
+    }
     if (!pluginId) {
       rootProviders[providerId] = provider;
       continue;
@@ -92,7 +102,7 @@ function splitProvidersByPluginOwner(params: {
     const pluginCatalog = (pluginProviders[pluginId] ??= {});
     pluginCatalog[providerId] = provider;
   }
-  return { rootProviders, pluginProviders };
+  return { rootProviders, pluginProviders, skippedRootProviderIds };
 }
 
 function buildPluginCatalogWrites(
@@ -302,6 +312,11 @@ export async function planOpenClawModelsJson(params: {
     providers: splitProviders.rootProviders,
     secretRefManagedProviders,
   });
+  // A rejected generated root row must not bring back an older row under its key.
+  // Unrelated authored-only rows remain untouched.
+  for (const providerId of splitProviders.skippedRootProviderIds) {
+    delete rootProviders[providerId];
+  }
   const nextContents = `${JSON.stringify(
     {
       providers: finalizeProviders(rootProviders),

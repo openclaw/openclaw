@@ -176,6 +176,23 @@ describe("models-config planning", () => {
     });
   });
 
+  it("omits a generated provider with no API without hiding its sibling or authored rows", async () => {
+    vi.spyOn(modelsConfigProviders, "resolveImplicitProviders").mockResolvedValue({
+      broken: provider({ api: undefined }),
+      openai: provider(),
+    });
+    const plan = await generate({
+      existingParsed: { providers: { broken: provider(), authored: provider() } },
+    });
+    expect(Object.keys(plan.providers).toSorted()).toEqual(["authored", "openai"]);
+    const registry = ModelRegistry.create(AuthStorage.inMemory(), "/nonexistent/models.json", {
+      includePluginCatalogs: false,
+      modelsJsonContents: plan.contents,
+    });
+    expect(registry.getError()).toBeUndefined();
+    expect(registry.find("openai", "gpt-5.5")).toBeDefined();
+  });
+
   it("treats empty replace-mode provider sets as authoritative", async () => {
     const discovery = vi
       .spyOn(modelsConfigProviders, "resolveImplicitProviders")
