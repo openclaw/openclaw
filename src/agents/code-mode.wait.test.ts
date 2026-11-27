@@ -203,41 +203,47 @@ describe("Code Mode wait, scope, and suspended runs", () => {
     }
   });
 
-  it("keeps the native ask_user call owned until the question is answered", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-    const release = createDeferred();
-    const parked = createDeferred();
-    const question = fakeTool("ask_user", "Ask the requester");
-    question.execute = vi.fn(async (_id, input) => {
-      await release.promise;
-      return jsonResult({ input });
-    });
-    const waitForSettlement = codeModeState.waitForPendingBridgeSettlement;
-    const waitSpy = vi
-      .spyOn(codeModeState, "waitForPendingBridgeSettlement")
-      .mockImplementation((...args) => {
-        parked.resolve();
-        return waitForSettlement(...args);
+  it.each([
+    ["ask_user", { value: "Proceed?" }],
+    ["secrets", { action: "request", name: "SYNTHETIC_API_KEY" }],
+  ] as const)(
+    "keeps the native %s call owned until the question is answered",
+    async (name, input) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      const release = createDeferred();
+      const parked = createDeferred();
+      const question = fakeTool(name, "Ask the requester");
+      question.execute = vi.fn(async (_id, received) => {
+        await release.promise;
+        return jsonResult({ input: received });
       });
-    const { exec } = harness([question], { codeMode: { timeoutMs: 1_000 } });
-    const result = exec.execute("native-question", {
-      code: 'return await ask_user({ value: "Proceed?" });',
-    });
-    try {
-      await Promise.race([parked.promise, result]);
-      await vi.advanceTimersByTimeAsync(60_000);
-      release.resolve();
-      expect(resultDetails(await result)).toMatchObject({
-        status: "completed",
-        value: { input: { value: "Proceed?" } },
+      const waitForSettlement = codeModeState.waitForPendingBridgeSettlement;
+      const waitSpy = vi
+        .spyOn(codeModeState, "waitForPendingBridgeSettlement")
+        .mockImplementation((...args) => {
+          parked.resolve();
+          return waitForSettlement(...args);
+        });
+      const { exec } = harness([question], { codeMode: { timeoutMs: 1_000 } });
+      const result = exec.execute("native-question", {
+        code: `return await ${name}(${JSON.stringify(input)});`,
       });
-      expect(question.execute).toHaveBeenCalledOnce();
-    } finally {
-      release.resolve();
-      await result;
-      waitSpy.mockRestore();
-    }
-  });
+      try {
+        await Promise.race([parked.promise, result]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        release.resolve();
+        expect(resultDetails(await result)).toMatchObject({
+          status: "completed",
+          value: { input },
+        });
+        expect(question.execute).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        await result;
+        waitSpy.mockRestore();
+      }
+    },
+  );
 
   it.each(["failure", "cancel", "replace"] as const)(
     "settles required work on %s without late guest effects",
