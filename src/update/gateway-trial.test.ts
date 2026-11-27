@@ -10,10 +10,8 @@ import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import type * as InspectionOwner from "../cli/update-cli/update-command-post-activation-inspections.js";
 import { runPostActivationInspections } from "../cli/update-cli/update-command-post-activation-inspections.js";
 import type * as DoctorContributions from "../flows/doctor-health-contributions.js";
-import {
-  checkGatewayInstallationReplacement,
-  registerGatewayInstallationReplacementHandler,
-} from "../gateway/stale-install.js";
+import { announceGatewayInstallationReady, registerGatewayInstallationReplacementHandler } from "../gateway/stale-install.js";
+import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
@@ -127,14 +125,14 @@ async function bootReady(waitForMaintenance = true): Promise<void> {
   const dispose = registerGatewayInstallationReplacementHandler(() => {});
   const ready = vi.spyOn(trialModule, "announceReady");
   try {
-    await checkGatewayInstallationReplacement();
+    await announceGatewayInstallationReady(createPreparedReadinessFixture());
     await vi.dynamicImportSettled();
     await ready.mock.results.at(-1)?.value;
     await vi.dynamicImportSettled();
     if (waitForMaintenance) {
       await Promise.all(backgroundWork);
     }
-    await checkGatewayInstallationReplacement();
+    await announceGatewayInstallationReady(createPreparedReadinessFixture());
   } finally {
     dispose();
     ready.mockRestore();

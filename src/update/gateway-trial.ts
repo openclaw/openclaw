@@ -15,6 +15,7 @@ import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatUpdatePluginRetryLine } from "../shared/update-plugin-retry-line.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
   readTrial,
   readUpdateLock,
@@ -34,7 +35,7 @@ async function warnPostReadyWork(detail: string): Promise<void> {
 }
 
 /** The ready core serves while its own code updates and reloads installed plugins. */
-async function maintainPlugins(trial?: Trial): Promise<void> {
+async function maintainPlugins(trial?: Pick<Trial, "runId" | "acceptCapabilities">): Promise<void> {
   let pluginIds: string[] = [];
   let step: UpdateRunStep | undefined;
   try {
@@ -173,8 +174,13 @@ async function runPostUpdateInspections(runId: string): Promise<void> {
 }
 
 /** Schedule maintenance once before preparing the optional trial result notice. */
-export async function schedulePluginMaintenance(readiness?: GatewayReadyTrial): Promise<void> {
-  const trial = readiness?.trial.outcome?.status === "succeeded" ? readiness.trial : undefined;
+export async function schedulePluginMaintenance(
+  readiness?: GatewayReadyTrial,
+  legacyRunId?: string,
+): Promise<void> {
+  const trial = legacyRunId
+    ? { runId: legacyRunId }
+    : readiness?.trial.outcome?.status === "succeeded" ? readiness.trial : undefined;
   const accepted = wakeUpdateRunWatcher(trial?.runId, () =>
     withCommandProcessScope(async () => {
       const phase = (await readTrial())?.phase;
@@ -312,6 +318,20 @@ export async function settleRunFromTrial(
     await releaseUpdateLock(prefix);
   }
   return undefined;
+}
+
+/** Separately retire the legacy rollback trial at core readiness. */
+export async function observeLegacyTrialReadiness(
+  buildId: string | null,
+  runningRoot: string | null,
+  captured?: LegacyTrial,
+): Promise<(() => Promise<boolean>) | undefined> {
+  const { disarmLegacyTrial, recoverLegacyTrialRun } = await import("./legacy-trial.js");
+  const receipt = await disarmLegacyTrial(runningRoot, buildId, captured);
+  return (
+    receipt &&
+    (() => recoverLegacyTrialRun(receipt, (runId) => void schedulePluginMaintenance(undefined, runId)))
+  );
 }
 
 /** Called after listen, before post-ready maintenance or result-notice preparation. */
