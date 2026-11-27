@@ -103,6 +103,18 @@ export function renderUpdateRunSummary(
         : nextStep,
     ].join("\n");
   }
+  if (
+    run.status === "succeeded" &&
+    run.steps?.findLast((step) => step.step === "plugins")?.status === "failed"
+  ) {
+    return [
+      headline,
+      "Failed step: plugins.",
+      run.origin?.nextAction && !options.manualCommand
+        ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
+        : nextStep,
+    ].join("\n");
+  }
   return `${headline}\n${nextStep}`;
 }
 
@@ -124,6 +136,15 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
     ) {
       return true;
     }
+  }
+  if (
+    lines[0] === UPDATE_RUN_HEADLINES.get("succeeded") &&
+    lines[1] === "Failed step: plugins." &&
+    lines.length === 3 &&
+    (lines[2]?.startsWith("Next: ") ||
+      lines[2] === renderUpdateRunSummary({ status: "succeeded", reason: null }).split("\n")[1])
+  ) {
+    return true;
   }
   // Previously stored completion notices keep their original wording on replay.
   const currentText = text.replace(
