@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isQwen38ModelId,
+  isQwen4MaxModelId,
   isQwenTokenPlanDeepSeekV4ModelId,
   isQwenTokenPlanGlmModelId,
   isQwenTokenPlanKimiModelId,
@@ -26,7 +27,7 @@ import {
 type QwenThinkingLevel = ProviderWrapStreamFnContext["thinkingLevel"];
 type QwenThinkingFormat = string | undefined;
 type QwenThinkingContract =
-  | { family: "qwen-3.8" }
+  | { family: "qwen"; isQwen4: boolean }
   | { family: "deepseek-v4" }
   | { family: "kimi" }
   | { family: "glm"; supportsMax: boolean };
@@ -86,7 +87,10 @@ function resolveQwenThinkingContract(
   modelId: string,
 ): QwenThinkingContract | undefined {
   if (isQwen38ModelId(modelId)) {
-    return { family: "qwen-3.8" };
+    return { family: "qwen", isQwen4: false };
+  }
+  if (isQwen4MaxModelId(modelId)) {
+    return { family: "qwen", isQwen4: true };
   }
   if (!isQwenTokenPlanProviderId(providerId)) {
     return undefined;
@@ -103,10 +107,11 @@ function resolveQwenThinkingContract(
   return undefined;
 }
 
-function patchQwen38Payload(
+function patchQwenEffortPayload(
   payload: Record<string, unknown>,
   thinkingLevel: QwenThinkingLevel,
   enableThinking: boolean,
+  isQwen4: boolean,
 ): void {
   delete payload.thinking;
   // An explicit token budget owns reasoning depth; Qwen rejects it together
@@ -115,12 +120,14 @@ function patchQwen38Payload(
     delete payload.reasoning_effort;
     return;
   }
-  payload.reasoning_effort =
-    thinkingLevel === "minimal" || thinkingLevel === "low"
-      ? "low"
-      : thinkingLevel === "medium"
-        ? "medium"
-        : "xhigh";
+  if (thinkingLevel === "minimal" || thinkingLevel === "low") {
+    payload.reasoning_effort = "low";
+  } else if (isQwen4) {
+    payload.reasoning_effort =
+      thinkingLevel === "xhigh" || thinkingLevel === "max" ? "xhigh" : "high";
+  } else {
+    payload.reasoning_effort = thinkingLevel === "medium" ? "medium" : "xhigh";
+  }
 }
 
 function patchTokenPlanDeepSeekV4Payload(
@@ -200,14 +207,19 @@ function enforceQwenPayloadAfterCaller(
   if (
     !forceThinking &&
     (rawThinkingLevel === "off" ||
-      (tokenPlanContract?.family === "qwen-3.8" && rawThinkingLevel === "none"))
+      (tokenPlanContract?.family === "qwen" && rawThinkingLevel === "none"))
   ) {
     enableThinking = false;
   }
   payload.enable_thinking = enableThinking;
   enableThinking = normalizeTokenPlanThinkingToolChoice(payload, enableThinking, forceThinking);
-  if (tokenPlanContract?.family === "qwen-3.8") {
-    patchQwen38Payload(payload, normalizeQwenThinkingLevel(rawThinkingLevel), enableThinking);
+  if (tokenPlanContract?.family === "qwen") {
+    patchQwenEffortPayload(
+      payload,
+      normalizeQwenThinkingLevel(rawThinkingLevel),
+      enableThinking,
+      tokenPlanContract.isQwen4,
+    );
   } else if (tokenPlanContract?.family === "deepseek-v4") {
     const thinkingLevel =
       rawThinkingLevel === "xhigh" || rawThinkingLevel === "max" ? "max" : "high";
@@ -348,8 +360,9 @@ function createQwenThinkingPayloadPatch(
     } else {
       payloadObj.enable_thinking = enableThinking;
     }
-    if (isQwen38ModelId(model.id) && effectiveThinkingFormat === undefined) {
-      patchQwen38Payload(payloadObj, effectiveThinkingLevel, enableThinking);
+    const isQwen4 = isQwen4MaxModelId(model.id);
+    if ((isQwen4 || isQwen38ModelId(model.id)) && effectiveThinkingFormat === undefined) {
+      patchQwenEffortPayload(payloadObj, effectiveThinkingLevel, enableThinking, isQwen4);
     } else if (tokenPlanContract?.family === "deepseek-v4") {
       // DashScope's OpenAI endpoint uses enable_thinking, while DeepSeek V4
       // also requires replay reasoning_content and high/max effort mapping.
@@ -420,7 +433,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
   // The picker catalog is intentionally curated; direct Token Plan refs still
   // need provider constraints unless an explicit transport format owns them.
   const useWireConstraints =
-    (tokenPlanProvider || tokenPlanContract?.family === "qwen-3.8") &&
+    (tokenPlanProvider || tokenPlanContract?.family === "qwen") &&
     !explicitLegacyThinkingFormat &&
     thinkingFormat === undefined;
   const forceThinking = useWireConstraints && isQwenTokenPlanThinkingOnlyModelId(ctx.modelId);

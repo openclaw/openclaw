@@ -136,6 +136,25 @@ describe("createQwenThinkingWrapper", () => {
 });
 
 describe("wrapQwenProviderStream", () => {
+  it.each(["qwen", "qwen-token-plan"])("maps authored Qwen4-Max effort on %s", (provider) => {
+    const model = createModel("qwen4-max", { provider });
+    for (const [level, effort] of [
+      ["off", undefined],
+      ["low", "low"],
+      ["medium", "high"],
+      ["max", "xhigh"],
+      [undefined, "high"],
+    ] as const) {
+      expect(captureProviderPayload(model, level)).toEqual({
+        enable_thinking: level !== "off",
+        ...(effort ? { reasoning_effort: effort } : {}),
+      });
+    }
+    expect(captureProviderPayload(model, "max", { thinking_budget: 512 })).toEqual({
+      enable_thinking: true,
+      thinking_budget: 512,
+    });
+  });
   it.each([
     { provider: "qwen-token-plan", id: "qwen3.8-flash", level: "medium", effort: "medium" },
   ] as const)(
