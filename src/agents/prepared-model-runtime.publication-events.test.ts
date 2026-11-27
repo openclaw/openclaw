@@ -11,7 +11,6 @@ describe("catalog attempt status publication", () => {
       {},
       { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
       () => true,
-      () => {},
     );
     const catalog = reporter.withRefreshStatus({ entries: [], routeVariants: [] });
     reporter.failed(new Error("provider failed"), ["fixture"]);
@@ -37,7 +36,6 @@ describe("catalog attempt status publication", () => {
         {},
         { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
         () => true,
-        () => {},
       );
       const rejected = { provider: "signed-out", status: "auth-rejected" } as const;
       const unavailable = { provider: "unreachable", status: "unavailable" } as const;
@@ -70,7 +68,6 @@ describe("catalog attempt status publication", () => {
       {},
       { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
       () => true,
-      () => {},
     );
     const catalog: ModelCatalogSnapshot = reporter.withRefreshStatus({
       entries: [],
