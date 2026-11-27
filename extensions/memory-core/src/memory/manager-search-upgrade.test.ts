@@ -65,14 +65,17 @@ describe("memory search after a runtime index upgrade", () => {
     withDatabase(dbPath, (db) => {
       const meta = readMeta(db);
       db.prepare("UPDATE memory_index_meta SET value = ? WHERE key = 'memory_index_meta_v1'").run(
-        JSON.stringify({ ...meta, [versionKey]: currentVersion - 1 }),
+        JSON.stringify({
+          ...meta,
+          [versionKey]: versionKey === "chunkingVersion" ? 6 : currentVersion - 1,
+        }),
       );
     });
     return dbPath;
   }
 
   it.each(["default"] as const)(
-    "rebuilds unchanged prior-version content on the first %s search",
+    "rebuilds unchanged version 6 content on the first %s search",
     async (purpose) => {
       const cfg = createConfig();
       const dbPath = await seedIndex(cfg);
@@ -115,7 +118,7 @@ describe("memory search after a runtime index upgrade", () => {
       code: "chunking_version",
       owner: "openclaw",
     });
-    expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(MEMORY_CHUNKING_VERSION - 1);
+    expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(6);
   });
 
   it.each(versions)("preserves newer %s indexes until explicit reindex", async (versionKey) => {

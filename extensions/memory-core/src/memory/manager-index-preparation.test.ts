@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { estimateStringChars } from "openclaw/plugin-sdk/text-utility-runtime";
 import { describe, expect, it } from "vitest";
 import { prepareMemoryIndexChunks } from "./manager-index-preparation.js";
 
@@ -60,6 +61,21 @@ describe("heading chunks at the indexing boundary", () => {
         hash: createHash("sha256").update(content).digest("hex"),
       }),
     ]);
+  });
+
+  it("keeps heading-only merges within the weighted chunk budget", () => {
+    const headings = Array.from({ length: 400 }, (_, index) => `## 科目 ${index}`);
+    const { chunks } = prepareMemoryIndexChunks({
+      entry: { path: "memory/notes.md", mtimeMs: 1 },
+      source: "memory",
+      content: headings.join("\n"),
+      pathClassification: { curatedRoot: false, originClass: "agent" },
+      chunking: { tokens: 40, overlap: 8 },
+      hardMaxInputTokens: 8192,
+    });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((chunk) => estimateStringChars(chunk.text) <= 160)).toBe(true);
+    expect(new Set(chunks.flatMap((chunk) => chunk.text.split("\n")))).toEqual(new Set(headings));
   });
 
   it("preserves a long heading continuation that shares the next chunk's source line", () => {
