@@ -103,6 +103,7 @@ export function registerMemoryWikiGatewayMethods(params: {
   getAppConfig?: () => OpenClawConfig | undefined;
   resolveConfig?: (agentId?: string, appConfig?: OpenClawConfig) => ResolvedMemoryWikiConfig;
   resolveSourceSyncSignal?: () => AbortSignal | undefined;
+  refreshSources?: (config: ResolvedMemoryWikiConfig, appConfig?: OpenClawConfig) => void;
 }) {
   const { api, config: baseConfig } = params;
   const registerResultMethod = (
@@ -146,6 +147,10 @@ export function registerMemoryWikiGatewayMethods(params: {
     config: ResolvedMemoryWikiConfig,
     appConfig?: OpenClawConfig,
   ) => {
+    if (params.refreshSources) {
+      params.refreshSources(config, appConfig);
+      return;
+    }
     const signal = params.resolveSourceSyncSignal?.();
     if (params.resolveSourceSyncSignal && !signal) {
       return;
@@ -287,7 +292,9 @@ export function registerMemoryWikiGatewayMethods(params: {
 
   registerResultMethod("wiki.search", READ_SCOPE, async (requestParams, memoryContext) => {
     const { agentId, appConfig, config, signal } = resolveRequestContext(requestParams);
-    await syncMemoryWikiImportedSources({ config, appConfig, ...(signal ? { signal } : {}) });
+    if (!signal || !params.refreshSources) {
+      await syncMemoryWikiImportedSources({ config, appConfig, ...(signal ? { signal } : {}) });
+    }
     const query = readStringParam(requestParams, "query", { required: true });
     const maxResults = readPositiveIntegerParam(requestParams, "maxResults");
     const searchBackend = readEnumParam(requestParams, "backend", WIKI_SEARCH_BACKENDS);
@@ -303,6 +310,11 @@ export function registerMemoryWikiGatewayMethods(params: {
       searchBackend,
       searchCorpus,
       mode,
+    }).finally(() => {
+      // A cold search activates the read owner before background source refresh.
+      if (signal) {
+        params.refreshSources?.(config, appConfig);
+      }
     });
   });
 

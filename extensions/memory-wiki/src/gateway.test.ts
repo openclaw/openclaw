@@ -600,6 +600,31 @@ describe("memory-wiki gateway methods", () => {
     });
   });
 
+  it("answers Gateway wiki.search before starting a service-owned refresh", async () => {
+    const { config } = await createVault({ prefix: "memory-wiki-gateway-search-background-" });
+    const { api, registerGatewayMethod } = createPluginApi();
+    const signal = new AbortController().signal;
+    const refreshSources = vi.fn();
+    vi.mocked(searchMemoryWiki).mockImplementationOnce(async () => {
+      expect(refreshSources).not.toHaveBeenCalled();
+      return { items: [], total: 0 };
+    });
+    registerMemoryWikiGatewayMethods({
+      api,
+      config,
+      resolveSourceSyncSignal: () => signal,
+      refreshSources,
+    });
+    const handler = requireGatewayHandler(registerGatewayMethod, "wiki.search");
+    const respond = vi.fn();
+
+    await handler({ params: { query: "alpha" }, respond });
+
+    expect(readRespondPayload(respond)).toEqual({ items: [], total: 0 });
+    expect(syncMemoryWikiImportedSources).not.toHaveBeenCalled();
+    expect(refreshSources).toHaveBeenCalledExactlyOnceWith(config, {});
+  });
+
   it("passes the default agent scope to shared wiki.search gateway calls", async () => {
     const { config } = await createVault({ prefix: "memory-wiki-gateway-" });
     const { api, registerGatewayMethod } = createPluginApi();
