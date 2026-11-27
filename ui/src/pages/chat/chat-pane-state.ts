@@ -14,7 +14,7 @@ import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { dismissChatRunError, hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 
@@ -211,7 +211,6 @@ export function chatSubmitState(
   const controlCommand = isChatControlCommand(state.chatMessage);
   const routePending = state.isRouteSessionPending?.() === true;
   return {
-    goalResumeBusy: isChatBusy(state) || hasDirectSessionRun(state),
     ...(routePending || (connectionPendingReason && !controlCommand) ? { canSend: false } : {}),
     submitDisabledReason:
       pendingReason ?? (routePending || unavailable ? (failure ?? t("chat.thread.loading")) : null),
