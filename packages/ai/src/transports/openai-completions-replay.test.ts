@@ -177,7 +177,7 @@ describe("Chat Completions historical tools", () => {
   });
 
   it.each([{ tools: [] }, { tools: undefined }])(
-    "replays unavailable tool history as text without declaring tools (%j)",
+    "keeps history native when the request offers no tools (%j)",
     ({ tools }) => {
       const params = buildOpenAICompletionsParams(
         openAIModel,
@@ -202,12 +202,18 @@ describe("Chat Completions historical tools", () => {
       );
       expect(params).not.toHaveProperty("tools");
       expect(params.messages.slice(-2)).toEqual([
-        { role: "user", content: "Run it" },
         {
           role: "assistant",
-          content:
-            '[tool call id=call_1 name=exec] {"cmd":"ls"}\n[tool result id=call_1 name=exec] done',
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "exec", arguments: '{"cmd":"ls"}' },
+            },
+          ],
         },
+        { role: "tool", tool_call_id: "call_1", content: "done" },
       ]);
     },
   );

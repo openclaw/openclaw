@@ -51,7 +51,8 @@ export function convertMessages(
   const params: ChatCompletionMessageParam[] = [];
   const supportsTools = options.supportsTools !== false;
   const declaredToolNames =
-    options.declaredToolNames ?? new Set(context.tools?.map((tool) => tool.name));
+    options.declaredToolNames ??
+    (context.tools?.length ? new Set(context.tools.map((tool) => tool.name)) : undefined);
   const toolNamesByCallId = new Map<string, string>();
 
   const normalizeToolCallId = (id: string): string => {
@@ -172,7 +173,7 @@ export function convertMessages(
           nonEmptyThinkingBlocks.push(block);
         } else if (block.type === "toolCall") {
           toolNamesByCallId.set(block.id, block.name);
-          if (supportsTools && declaredToolNames.has(block.name)) {
+          if (supportsTools && (!declaredToolNames || declaredToolNames.has(block.name))) {
             toolCalls.push(block);
           } else {
             assistantTexts.push(
@@ -275,7 +276,7 @@ export function convertMessages(
           toolNamesByCallId.get(toolMsg.toolCallId) ?? toolNamesByCallId.get(normalizedId);
         const isNativeResult =
           pairedToolName !== undefined
-            ? declaredToolNames.has(pairedToolName)
+            ? !declaredToolNames || declaredToolNames.has(pairedToolName)
             : preparedRequestSuffix.hasToolCall(context, toolMsg.toolCallId) ||
               preparedRequestSuffix.hasToolCall(context, normalizedId);
         if (supportsTools && isNativeResult) {
