@@ -1,3 +1,5 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { sessionPersonalProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -36,10 +38,13 @@ export function createActivitySummaryAuthority({
       assertOwnerCurrent();
       authority?.assertCurrent();
     },
-    async prepare(this: void) {
+    async prepare(this: void): Promise<{
+      operatorAuthority?: AdmittedRunOperatorAuthority;
+      roleRefusesUtility?: true;
+    }> {
       assertOwnerCurrent();
       if (!profileId) {
-        return undefined;
+        return {};
       }
       const prepared = await prepareUserProfileCatalog();
       catalog = prepared;
@@ -82,7 +87,17 @@ export function createActivitySummaryAuthority({
           }
         },
       });
-      return authority;
+      const utility = resolveUtilityModelSelectionForAgent({
+        cfg: getConfig(),
+        agentId,
+        modelPolicy: authority.modelPolicy,
+      });
+      return {
+        operatorAuthority: authority,
+        ...("disabled" in utility && utility.disabled === "role-policy"
+          ? { roleRefusesUtility: true as const }
+          : {}),
+      };
     },
     // The recap owner joins preparation and completion before releasing this lease.
     release(this: void) {
