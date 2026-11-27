@@ -16,6 +16,7 @@ import { loadProviderScopedThinkingCatalog } from "../model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
+import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import * as sessionPersistence from "./attempt-execution.shared.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
 
@@ -297,6 +298,48 @@ describe("command selection with configured model facts", () => {
     expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: "manual" });
 
     fixture.defaults.modelPolicy = { allow: ["custom/base"] };
+    await expect(fixture.select({ opts })).rejects.toThrow(
+      'Model override "custom/manual" is not allowed',
+    );
+  });
+
+  it.each([
+    { provider: "custom", model: "manual@custom:work" },
+    { model: "custom/manual@custom:work" },
+  ])("uses the explicit auth profile without changing the model identity: %j", async (override) => {
+    const fixture = createFixture();
+    fixture.inventory.mockReturnValue([
+      catalogEntry("custom", "base"),
+      catalogEntry("custom", "manual"),
+    ]);
+    Object.assign(fixture.entry(), {
+      modelOverride: "manual",
+      modelOverrideSource: "user",
+      modelOverrideRouteResolution: "resolved",
+      authProfileOverride: "custom:session",
+      authProfileOverrideSource: "user",
+    });
+    vi.spyOn(authProfiles, "ensureAuthProfileStoreAsync").mockResolvedValue({
+      version: 1,
+      profiles: {
+        "custom:session": { type: "api_key", provider: "custom", key: "synthetic-session-key" },
+      },
+    });
+    const opts = { message: "Continue", allowModelOverride: true, ...override };
+    const before = structuredClone(fixture.store);
+    const selected = await fixture.select({ opts });
+    expect(selected).toMatchObject({ provider: "custom", model: "manual" });
+    expect(
+      resolveCommandAuthProfileSelection({
+        sessionEntry: selected.sessionEntryForAttempt,
+        configuredAuthProfileId: "custom:default",
+      }),
+    ).toEqual({ id: "custom:work", source: "user" });
+    expect(fixture.store).toEqual(before);
+    expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
+
+    fixture.defaults.modelPolicy = { allow: ["custom/base"] };
+    fixture.entry().modelOverride = "base";
     await expect(fixture.select({ opts })).rejects.toThrow(
       'Model override "custom/manual" is not allowed',
     );
