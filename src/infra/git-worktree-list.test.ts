@@ -40,6 +40,7 @@ describe("readCompatibleGitWorktreeList", () => {
 
   it.each([
     "worktree /tmp/split\npath\nHEAD 0123456789012345678901234567890123456789\nbranch refs/heads/main\n\n",
+    "worktree /tmp/repo\r\nHEAD 0123456789012345678901234567890123456789\nbranch refs/heads/main\n\n",
     "worktree /tmp/repo\nHEAD 0123456789012345678901234567890123456789\nbranch refs/heads/main\nunknown value\n\n",
   ])("rejects ambiguous legacy output without disclosing it", async (stdout) => {
     const run = vi

@@ -94,7 +94,10 @@ function normalizeLegacyWorktreeList(output: string): string {
   const records: string[][] = [];
   let record: string[] = [];
   for (const rawLine of output.slice(0, -1).split("\n")) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const line = rawLine === "\r" ? "" : rawLine;
+    if (line.endsWith("\r")) {
+      return invalidLegacyOutput();
+    }
     if (line) {
       record.push(line);
       continue;
