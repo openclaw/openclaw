@@ -215,7 +215,6 @@ export function createSelfHeldSendRetainer(
         onYield: options.onYield,
         yield: yieldMode,
         retainRequester: true,
-        senderIsOwner: options.senderIsOwner,
         run: async (scope) => {
           const outcomes: unknown[] = [];
           for (const item of ownedBatch.operations.values()) {

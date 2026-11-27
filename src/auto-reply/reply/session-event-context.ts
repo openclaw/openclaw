@@ -252,16 +252,16 @@ export function buildSessionEventContext(params: {
       ? readSessionEventTargetOperatorAuthority(target)
       : undefined;
   const requesterOwnerCheck = readSessionEventTargetRequesterOwner(target)?.assertCurrent;
+  const continuesAdmittedOperator =
+    options.source === "exec" || options.source === "restart" || options.source === "tool_handoff";
   if (
     operatorAuthority &&
-    (options.source !== "exec" || operatorAuthority.scopes.includes("operator.admin")) &&
-    (automation?.automationAdmin ||
-      (options.source === "restart"
-        ? operatorAuthority.scopes.includes("operator.admin")
-        : readSessionEventTargetOwnerContinuation(target)))
+    (continuesAdmittedOperator
+      ? operatorAuthority.scopes.includes("operator.admin")
+      : automation?.automationAdmin || readSessionEventTargetOwnerContinuation(target))
   ) {
-    // Exec completion and tool handoff continue the originating turn's owner decision
-    // without authorizing the internal event text as a command.
+    // A resumed turn uses the original operator's admitted scope ceiling. The
+    // event text and destination do not authorize commands or grant ownership.
     bindCommandOwnerAuthority(ctx, {
       operatorAuthority,
       sourceAssertion: params.assertCurrent,

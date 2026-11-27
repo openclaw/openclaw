@@ -106,8 +106,16 @@ test.for([
     origin: "untrusted",
   },
   {
-    label: "cross-session",
+    label: "cross-session-owner",
     admin: true,
+    tainted: false,
+    crossSession: true,
+    owner: true,
+    origin: "agent",
+  },
+  {
+    label: "cross-session-guest",
+    admin: false,
     tainted: false,
     crossSession: true,
     owner: false,

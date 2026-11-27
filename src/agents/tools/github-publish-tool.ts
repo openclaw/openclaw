@@ -187,7 +187,6 @@ export function createGitHubPublishTool(
     sessionId?: string;
     runId?: string;
     onYield?: SessionsYieldCallback;
-    senderIsOwner?: boolean;
   } & Pick<
     SpawnedToolContext,
     "inheritedToolAllowlist" | "inheritedToolDenylist" | "sessionPermissionPolicy"
@@ -343,7 +342,6 @@ export function createGitHubPublishTool(
           requestOwners,
           onYield: options.onYield,
           signal,
-          senderIsOwner: options.senderIsOwner,
           ...(method === "sessions.github.action" ? { retainRequester: true as const } : {}),
           fenceSuccessors: true,
           run: ({ assertCurrent, signal: handoffSignal }) =>
