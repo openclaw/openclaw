@@ -9,6 +9,7 @@ import {
 } from "./openai-responses-compaction-replay.js";
 import { resolveResponsesContextUsageBoundary } from "./openai-responses-context-usage.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
+import { readResponsesInputReplayState } from "./openai-responses-input-replay.js";
 import {
   createCompactionReplayWindowFactCollector as createWindowFactCollector,
   isAssistantReplayMessage,
@@ -235,12 +236,25 @@ export function resolveCompactionReplayPressure<T extends ReplayMessage>(
       measuredTokens: measuredBoundary.totalTokens,
     };
   }
-  // The checkpoint-producing request predates its replacement window. Later usage
-  // is authoritative only when its saved wire prefix still matches this replay.
+  // The checkpoint-producing request predates its replacement window.
   const { contextUsage: _staleContextUsage, ...usage } = checkpoint.owner.usage;
   const tail: T[] = [];
   for (const message of messages.slice(ownerIndex + 1)) {
     if (!isAssistantReplayMessage(message) || message.usage.contextUsage === undefined) {
+      tail.push(message);
+      continue;
+    }
+    const replay = readResponsesInputReplayState(message);
+    // An unbound same-route measurement can anchor pressure, except when deferred
+    // input landed after the request. A saved binding that failed validation above
+    // must not be treated as an unbound measurement.
+    if (
+      message.provider === model.provider &&
+      message.api === model.api &&
+      message.model === model.id &&
+      replay?.contextUsage === undefined &&
+      !(Array.isArray(replay?.after) && replay.after.length > 0)
+    ) {
       tail.push(message);
       continue;
     }

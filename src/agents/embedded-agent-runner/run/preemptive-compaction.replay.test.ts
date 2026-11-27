@@ -77,6 +77,26 @@ function pressure(messages: AgentMessage[]) {
 }
 
 describe("provider checkpoint prompt pressure", () => {
+  it("anchors on same-route measured usage after a checkpoint without a saved wire binding", () => {
+    const owner = checkpoint("retained content ".repeat(8_000));
+    const response = assistant(2_001);
+    expect(pressure([owner, response])).toBeGreaterThanOrEqual(2_001);
+    expect(pressure([owner, response])).toBeLessThan(2_100);
+
+    const otherRoute = { ...response, model: "different-model" };
+    expect(pressure([owner, otherRoute])).toBeGreaterThan(20_000);
+
+    const deferredInput = {
+      ...response,
+      openclawResponsesInputReplay: {
+        afterResponseId: "resp_measured",
+        before: [],
+        after: ["tool-result"],
+      },
+    };
+    expect(pressure([owner, deferredInput])).toBeGreaterThan(20_000);
+  });
+
   function measuredWindow(toolCall = false) {
     const owner = checkpoint("retained content ".repeat(8_000));
     const response = assistant(2_001);
@@ -170,8 +190,9 @@ describe("provider checkpoint prompt pressure", () => {
     expect(decision.compactionReplay?.route).toBe("compact_only");
   });
 
-  it("counts tool results persisted before the terminal usage event as new context", () => {
-    const { owner, response } = measuredWindow(true);
+  it.each([true, false])("counts interleaved results as new input (saved binding: %s)", (bound) => {
+    const { owner, response: measured } = measuredWindow(true);
+    const response = bound ? measured : { ...measured, openclawResponsesInputReplay: undefined };
     const fragment = {
       ...response,
       usage: { ...response.usage, input: 0, output: 0, totalTokens: 0, contextUsage: undefined },

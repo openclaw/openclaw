@@ -431,7 +431,8 @@ describe("canonical compaction replay pressure", () => {
       { content: later.content, usage: { cost: later.usage.cost } },
     ]);
     expect(plan?.messages[0]).not.toHaveProperty("usage.contextUsage");
-    expect(plan?.messages[1]).not.toHaveProperty("usage.contextUsage");
+    // The later same-route measurement can anchor pressure without a saved binding.
+    expect(plan?.messages[1]).toMatchObject({ usage: { contextUsage: { totalTokens: 2_001 } } });
     expect(owner.usage.contextUsage.totalTokens).toBe(90_001);
     expect(later.usage.contextUsage.totalTokens).toBe(2_001);
   });
