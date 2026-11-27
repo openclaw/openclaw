@@ -464,6 +464,53 @@ it.each([
   },
 );
 
+it.each(["run", "runTask"] as const)(
+  "settles active work and releases queued work after a cleanup receipt closes (%s)",
+  async (method) => {
+    const pool = createPool({ maxPendingTasks: 2, maxPendingBytes: 2 });
+    const consumed = vi.fn();
+    const settled = vi.fn();
+    const options = { inputBytes: 1, onInputConsumed: consumed, onExecutionSettled: settled };
+    const owned = method === "runTask" ? pool.runTask("pending", options) : undefined;
+    const running = owned?.result ?? pool.run("pending", options);
+    const taskSettled = vi.fn();
+    void running.then(taskSettled, taskSettled);
+    await nextTurn();
+    const worker = workerFor("pending");
+    const native = holdExit(worker);
+    const cleanup = pool.closeResources("source");
+    void cleanup.catch(() => {});
+    const receipt = cleanupReceipt(worker);
+    const receiver = expectDefined(messageChannelReceivers.get(receipt), "cleanup receiver");
+    const portClosed = createDeferredCore();
+    receiver.once("close", portClosed.resolve);
+    const successor = pool.run("next", { inputBytes: 1 });
+    void successor.catch(() => {});
+    try {
+      receipt.close();
+      await portClosed.promise;
+      await nextTurn();
+      expectCalls(0, consumed, settled);
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      native.release();
+      await cleanup;
+      await nextTurn();
+      expect(taskSettled).toHaveBeenCalledOnce();
+      await expect(running).rejects.toMatchObject({ code: "unavailable" });
+      await owned?.close();
+      expect(consumed).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ retired: true });
+      reply(workerFor("next"), "next");
+      await expect(successor).resolves.toBe("next");
+      expect(pool.getSnapshot()).toMatchObject({ activeTasks: 0, pendingTasks: 0 });
+    } finally {
+      native.release();
+      await pool.close();
+      await Promise.allSettled([cleanup, successor]);
+    }
+  },
+);
+
 it.each(["receipts", "exit"] as const)(
   "bounds concurrent cleanup listeners until every receipt or native exit settles (%s)",
   async (settlement) => {

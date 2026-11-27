@@ -4,6 +4,7 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRetainedOperation, type RetainedOperation } from "./retained-operation.js";
 import type { WorkerLifecycle } from "./worker-lifecycle.js";
+import { workerTaskUnavailableError } from "./worker-task-error.js";
 import type { Slot, WorkerTaskPoolOwnerOptions } from "./worker-task-pool.types.js";
 
 export type WorkerResourceClosures = {
@@ -15,12 +16,24 @@ export type WorkerResourceClosures = {
 export function startCloseWorkerPoolResources<Input, Output>(
   slots: ReadonlySet<Slot<Input, Output>>,
   resourceClosures: WeakMap<WorkerLifecycle, WorkerResourceClosures>,
-  retire: (slot: Slot<Input, Output>) => RetainedOperation<void>,
+  owner: {
+    retire: (slot: Slot<Input, Output>) => RetainedOperation<void>;
+    fail: (slot: Slot<Input, Output>, error: Error) => void;
+  },
   runInPoolContext: <T>(operation: () => T) => T,
   key?: string,
   options?: WorkerTaskPoolOwnerOptions,
   observeReply?: () => void,
 ): RetainedOperation<void> {
+  const retire = (slot: Slot<Input, Output>) => {
+    if (slot.task && !slot.task.done) {
+      owner.fail(
+        slot,
+        workerTaskUnavailableError(slot, "worker resource cleanup closed without a receipt"),
+      );
+    }
+    return owner.retire(slot);
+  };
   const operations = [...slots].map((slot) => {
     if (slot.retiring) {
       return slot.retiring;

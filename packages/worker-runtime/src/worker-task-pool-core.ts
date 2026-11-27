@@ -289,7 +289,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     return startCloseWorkerPoolResources(
       this.slots,
       this.resourceClosures,
-      (slot) => this.ownedSettlement.retire(slot),
+      { retire: (slot) => this.ownedSettlement.retire(slot), fail: this.fail.bind(this) },
       runInWorkerPoolContext,
       key,
       this.ownerOptions,
