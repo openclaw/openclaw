@@ -51,6 +51,18 @@ import {
   type Trial,
 } from "./store.js";
 
+const postReadyWarning = vi.hoisted(() => vi.fn());
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...original,
+    createSubsystemLogger: (name: string) => {
+      const logger = original.createSubsystemLogger(name);
+      return name === "gateway/update-run" ? { ...logger, warn: postReadyWarning } : logger;
+    },
+  };
+});
+
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => {
   const jobs: Promise<void>[] = [];
@@ -181,6 +193,7 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
       operationId: "boot-plugin-reload",
       generation: 2,
       pluginIds: ["outdated"],
+      warnings: ["Plugin replacement waited for retained work to finish."],
     }));
     if (!phase) {
       vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
@@ -244,6 +257,9 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
       expect(await getUpdateRunStatusAsync()).toEqual({});
       if (!phase) {
         expect(reload).toHaveBeenCalledExactlyOnceWith(targets);
+        expect(postReadyWarning).toHaveBeenCalledExactlyOnceWith(
+          "Plugin replacement waited for retained work to finish.",
+        );
       }
     }
     expect(runPostActivationInspections).not.toHaveBeenCalled();
@@ -800,6 +816,8 @@ it.each([
       operationId: "plugin-maintenance-reload",
       generation: 2,
       pluginIds: ["updated", "restored"],
+      restartRequired: false,
+      warnings: ["Plugin replacement waited for retained work to finish."],
     }));
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
     if (acceptCapabilities === false) {
@@ -937,6 +955,11 @@ it.each([
       expect(summary).toContain("openclaw plugins reload updated restored");
     } else {
       expect(summary).not.toContain("Failed step:");
+      expect(maintained?.steps.find(({ step }) => step === "plugins")?.detail).toContain(
+        "Plugin replacement waited for retained work to finish.",
+      );
+      expect(maintained?.origin.nextAction).toBeUndefined();
+      expect(summary).not.toContain("openclaw plugins reload");
     }
     expect(summary).not.toContain("Warning diagnostic text.");
     if (diagnosticChars > 0) {
