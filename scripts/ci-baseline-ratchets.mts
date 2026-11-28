@@ -13,6 +13,7 @@ export async function main(argv = process.argv.slice(2)) {
   const largeChecks = [
     { name: "database-worker", args: ["check:database-worker-ratchet", ...argv] },
     { name: "database-dialect", args: ["check:database-dialect-ratchet", ...argv] },
+    { name: "plugin-sdk-surface", args: ["plugin-sdk:surface:check"] },
   ];
   const checks = [
     { name: "max-lines", args: ["check:max-lines-ratchet", ...argv] },
@@ -26,6 +27,7 @@ export async function main(argv = process.argv.slice(2)) {
     { name: "test-lines", args: ["check:test-lines-ratchet", ...argv] },
     { name: "config-docs", args: ["config:docs:check"] },
     { name: "plugin-inventory", args: ["plugins:inventory:check"] },
+    { name: "plugin-sdk-exports", args: ["plugin-sdk:check-exports"] },
   ];
   const controller = new AbortController();
   const timings: Array<{ name: string; durationMs: number; status: number }> = [];
