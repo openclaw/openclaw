@@ -169,6 +169,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   );
   #candidateMessageRowKeysById: ReadonlyMap<string, string> = new Map();
   #candidateMessageRowsByKey: ReadonlyMap<string, string> = new Map();
+  #candidateShowToolCalls: boolean | undefined;
   #renderPreviousRows: (() => HTMLDivElement) | null = null;
   readonly #announcement = new TranscriptAnnouncementState();
   readonly #mcpAppUnmountGate: ReturnType<typeof createMcpAppUnmountGate>;
@@ -497,6 +498,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         header,
         messageRows: this.#candidateMessageRowKeysById,
         renderKeyRows: this.#candidateMessageRowsByKey,
+        showToolCalls: this.#candidateShowToolCalls,
         entryKeys: this.entryAnimations.projectedKeys,
         presented,
         applicationContext,
@@ -532,13 +534,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         this.#acceptedRows = rows;
         this.#messageRowKeysById = messageRows;
         this.layout.rows = rows;
-        this.prependAnchor.committedMessageRows = renderKeyRows;
         this.#renderPreviousRows = () => this.#renderCommittedRows(snapshot, false);
         // Capture only after the unmount gate permits the projection to commit.
         if (capturePrepend) {
           // A peer append can add attribution above a bubble inside an
           // existing run row. Row-height compensation alone cannot hold it.
-          this.preserveReaderPosition(rowModelChanged && !this.canFollowEnd);
+          const toolsChanged = this.prependAnchor.commitRows(renderKeyRows, snapshot.showToolCalls);
+          this.preserveReaderPosition(!this.canFollowEnd && (rowModelChanged || toolsChanged));
         }
         // Structural changes can alter the end without a virtualizer notification.
         if (rowModelChanged || this.headerHeight !== (header?.height ?? 0)) {
@@ -681,10 +683,12 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   syncMessageRows(
     messageRowKeysById: ReadonlyMap<string, string>,
     messageRowsByKey: ReadonlyMap<string, string>,
+    showToolCalls?: boolean,
   ): void {
     // The projection hands off finished indexes and never mutates them afterward.
     this.#candidateMessageRowKeysById = messageRowKeysById;
     this.#candidateMessageRowsByKey = messageRowsByKey;
+    this.#candidateShowToolCalls = showToolCalls;
     this.prependAnchor.messageKeys = messageRowsByKey;
   }
 

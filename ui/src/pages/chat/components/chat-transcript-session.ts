@@ -83,6 +83,7 @@ export type ChatTranscriptSession = {
   syncMessageRows(
     messageRowKeysById: ReadonlyMap<string, string>,
     messageRowsByKey: ReadonlyMap<string, string>,
+    showToolCalls?: boolean,
   ): void;
   /** Returns the sampled loaded message at or preceding the viewport midpoint. */
   activeMessageId(messageIds: readonly string[]): string | null;
@@ -100,6 +101,7 @@ export type TranscriptRenderSnapshot<T> = {
   header: TranscriptHeader | null;
   messageRows: ReadonlyMap<string, string>;
   renderKeyRows: ReadonlyMap<string, string>;
+  showToolCalls?: boolean;
   entryKeys: ChatMessageEntryAnimations["projectedKeys"];
   presented: PresentationValue;
   applicationContext?: ApplicationContext;

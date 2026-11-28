@@ -596,7 +596,7 @@ export function projectChatTranscript(
     return undefined;
   });
   transcript.entryAnimations.project(chatItems);
-  transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys);
+  transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, props.showToolCalls);
   const contentRows: PlacedContentRow[] = [];
   const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
     contentRows.push({

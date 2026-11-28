@@ -7,7 +7,8 @@ type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 /** Own the message anchor across projection capture, measurement, and restoration. */
 export class TranscriptPrependAnchor {
   messageKeys: TranscriptMessageKeys = new Set();
-  committedMessageRows: ReadonlyMap<string, string> = new Map();
+  private committedToolVisibility: boolean | undefined;
+  private committedMessageRows: ReadonlyMap<string, string> = new Map();
   private firstMessageKey: string | undefined;
   private pending:
     | (ChatTranscriptPrependAnchor & { measured: boolean; prepended: boolean })
@@ -45,6 +46,14 @@ export class TranscriptPrependAnchor {
       this.firstMessageKey !== this.messageKeys.keys().next().value &&
       this.messageKeys.has(this.firstMessageKey),
     );
+  }
+
+  /** Tool visibility can move a retained message without changing its row key. */
+  commitRows(rows: ReadonlyMap<string, string>, showToolCalls: boolean | undefined): boolean {
+    this.committedMessageRows = rows;
+    const previous = this.committedToolVisibility;
+    this.committedToolVisibility = showToolCalls;
+    return previous !== undefined && previous !== showToolCalls;
   }
 
   /** Retain a reader through committed history or row-projection changes. */
@@ -132,6 +141,7 @@ export class TranscriptPrependAnchor {
     this.clear();
     this.firstMessageKey = undefined;
     this.messageKeys = new Set();
+    this.committedToolVisibility = undefined;
     this.committedMessageRows = new Map();
   }
 }
