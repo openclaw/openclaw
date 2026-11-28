@@ -30,9 +30,11 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
+  const continuesOnScroll = createMemo(() => section().continuesOnScroll);
   const showMore = () =>
     host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
   const [end, setEnd] = createSignal<HTMLDivElement>();
+  let autoPagingPaused = false;
   // One page per entry into view: the end has to leave and come back before the
   // next page, so rows that land off-screen never loop. Only a scrolled list
   // continues: an end that shows on mount or as the drawer opens keeps the first
@@ -40,11 +42,12 @@ export default function SessionPagination(params: {
   createIntersectionObserver(
     () => {
       const target = end();
-      return target && section().continuesOnScroll ? [target] : [];
+      return target && continuesOnScroll() ? [target] : [];
     },
     (entries) => {
       if (
-        section().continuesOnScroll &&
+        !autoPagingPaused &&
+        continuesOnScroll() &&
         entries.some((entry) => entry.isIntersecting && scrolled(entry.target)) &&
         canShowMore()
       ) {
@@ -59,7 +62,10 @@ export default function SessionPagination(params: {
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={t("chat.selectors.loadMoreSessions")}
-          onClick={showMore}
+          onClick={() => {
+            autoPagingPaused = false;
+            showMore();
+          }}
         >
           {t("chat.selectors.loadMoreSessions")}
         </button>
@@ -70,6 +76,8 @@ export default function SessionPagination(params: {
           class="sidebar-session-pagination__button"
           aria-label={t("usage.details.collapse")}
           onClick={() => {
+            // Shrinking the list can bring its end into view without a new scroll.
+            autoPagingPaused = true;
             host().clearSessionSelection();
             host().resetVisibleSessionLimit(section().id);
           }}

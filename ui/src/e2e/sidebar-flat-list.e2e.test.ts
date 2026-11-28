@@ -6,7 +6,7 @@ import { captureSidebarUiProof } from "./sidebar-customization.test-support.ts";
 const suite = createControlUiE2eSuite({ name: "The flat sidebar Other list continues on scroll" });
 
 suite.define(() => {
-  it("shows the flat list's next page each time its end scrolls into view", async () => {
+  it("continues on scroll without reopening after the user collapses the flat list", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 700 }, locale: "en-US" },
       async ({ page }) => {
@@ -32,16 +32,30 @@ suite.define(() => {
           );
         await expect.poll(shown).toBe(30);
 
-        for (const count of [45, 60]) {
-          await body.evaluate((element) => {
+        const scrollToEnd = () =>
+          body.evaluate((element) => {
             element.scrollTop = element.scrollHeight;
           });
+        for (const count of [45, 60, 75, 90, 100]) {
+          await scrollToEnd();
           await expect.poll(shown).toBe(count);
         }
-        await expect
-          .poll(() => list.getByRole("button", { name: "Show more", exact: true }).isVisible())
-          .toBe(true);
-        await captureSidebarUiProof(suite, page, "flat-list-end.png");
+        await list.getByRole("button", { name: "Collapse", exact: true }).click();
+        const more = list.getByRole("button", { name: "Show more", exact: true });
+        // Let native intersection delivery and the following render settle before
+        // asserting; a transient compact render is the bug, not a pass.
+        await page.evaluate(async () => {
+          for (let frame = 0; frame < 3; frame++) {
+            await new Promise(requestAnimationFrame);
+          }
+        });
+        await captureSidebarUiProof(suite, page, "flat-list-after-collapse.png");
+        expect(await shown()).toBe(30);
+
+        await more.click();
+        await expect.poll(shown).toBe(45);
+        await scrollToEnd();
+        await expect.poll(shown).toBe(60);
       },
     );
   });
