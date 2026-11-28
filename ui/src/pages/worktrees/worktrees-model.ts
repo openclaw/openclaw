@@ -157,8 +157,9 @@ export class WorktreesModel {
     }
     if (
       !(await showConfirmDialog({
-        title: t("worktrees.confirmDelete", { name: record.name }),
+        title: t("worktrees.confirmDeleteCheckout"),
         message: t("worktrees.confirmDeleteBody"),
+        details: record.path,
         confirmLabel: t("common.delete"),
         danger: true,
       })) ||
@@ -181,6 +182,7 @@ export class WorktreesModel {
       const force = await showConfirmDialog({
         title: t("worktrees.confirmForceDeleteTitle"),
         message: t("worktrees.confirmForceDelete", { error: reason }),
+        details: record.path,
         confirmLabel: t("common.delete"),
         danger: true,
       });
