@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
-import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "./openclaw-state-db-async-lifecycle.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
@@ -23,11 +23,13 @@ export type OpenClawStateReadContext = ReturnType<
 /** Capture read authority without constructing a worker environment. */
 export function captureOpenClawStateReadContext(
   pathname = resolveOpenClawStateSqlitePath(),
+  preparedIdentity?: DatabasePathIdentity,
 ): OpenClawStateReadContext {
   return captureOpenClawStateReadContextWithAdmission(
     pathname,
     captureOpenClawStateDatabaseReadAdmission,
     openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity,
+    preparedIdentity,
   );
 }
 
@@ -54,10 +56,7 @@ export function prepareOpenClawStateReadSource(input: { path: string; env?: Node
 
   const refresh = () => {
     original.maintenanceScope?.assertAdmission();
-    const identity = original.admission.identity;
-    if (identity.key.startsWith("file:")) {
-      assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
-    } else {
+    if (!original.admission.identity.key.startsWith("file:")) {
       original.admission.assertCurrent();
     }
     const next = captureOpenClawStateReadContext(options.path);
@@ -88,7 +87,6 @@ export function prepareOpenClawStateReadSource(input: { path: string; env?: Node
     return inSourceContext(refresh);
   };
   const prepareWorker = () => {
-    // Actual reads verify the file even when no local publication revoked its admission.
     const next = refresh();
     worker ??= captureOpenClawStateWorkerContext(options);
     if (worker.admission !== next.admission) {

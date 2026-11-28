@@ -2,6 +2,7 @@
  * Tests shared provider model helpers.
  */
 import { describe, expect, it } from "vitest";
+import { expectObjectFields as expectFields } from "../test-utils/mock-call-assertions.js";
 import {
   isReleasedAdaptiveClaudeGeneration,
   buildProviderReplayFamilyHooks,
@@ -23,16 +24,6 @@ import {
 } from "./provider-model-shared.js";
 
 const EXPECTED_COST = { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 };
-
-function expectFields(value: unknown, expected: Record<string, unknown>): void {
-  if (!value || typeof value !== "object") {
-    throw new Error("expected fields object");
-  }
-  const record = value as Record<string, unknown>;
-  for (const [key, expectedValue] of Object.entries(expected)) {
-    expect(record[key], key).toEqual(expectedValue);
-  }
-}
 
 function readLevelIds(profile: unknown): string[] {
   const levels = (profile as { levels?: Array<{ id?: unknown }> } | undefined)?.levels;
@@ -84,7 +75,8 @@ describe("Claude model contracts", () => {
     expect(supportsClaudeFastMode({ id: "global.anthropic.claude-opus-5" })).toBe(true);
     expect(supportsClaudeFastMode({ id: "claude-opus-4.8" })).toBe(true);
     expect(supportsClaudeFastMode({ id: "claude-opus-4-7" })).toBe(false);
-    expect(supportsClaudeFastMode({ id: "claude-opus-50" })).toBe(false);
+    // Unknown Claude ids are offered fast mode; a rejection falls back to standard speed.
+    expect(supportsClaudeFastMode({ id: "claude-opus-50" })).toBe(true);
   });
 
   it("does not classify later numeric model versions as supported aliases", () => {
@@ -138,6 +130,13 @@ describe("selectPreferredLocalModelId", () => {
 describe("buildProviderReplayFamilyHooks", () => {
   it("covers the replay family matrix", () => {
     const cases = [
+      {
+        family: "mistral" as const,
+        ctx: { provider: "clawrouter", modelApi: "openai-completions", modelId: "mistral/large" },
+        match: { sanitizeToolCallIds: true, toolCallIdMode: "strict9" },
+        hasSanitizeReplayHistory: false,
+        reasoningMode: undefined,
+      },
       {
         family: "openai-compatible" as const,
         ctx: {

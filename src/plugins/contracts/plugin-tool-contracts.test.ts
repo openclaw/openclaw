@@ -1,7 +1,8 @@
-// Plugin tool contract tests cover bundled plugin tool schemas and invocation contracts.
 import fs from "node:fs";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import * as ts from "typescript/ast";
+import { afterAll, describe, expect, it } from "vitest";
+import { createNativeTypeScriptParser } from "../../../scripts/lib/native-typescript.mts";
 import { expectNoReaddirSyncDuring } from "../../test-utils/fs-scan-assertions.js";
 import {
   listGitTrackedFiles,
@@ -11,94 +12,40 @@ import {
 
 type PluginManifestFile = {
   id?: unknown;
-  contracts?: {
-    tools?: unknown;
-  };
+  contracts?: { tools?: unknown };
   toolMetadata?: Record<string, { optional?: unknown }>;
 };
+const parser = createNativeTypeScriptParser();
+afterAll(() => parser.close());
 
 function walkFiles(dir: string): string[] {
-  const gitFiles = listGitFiles(dir);
-  if (gitFiles) {
-    return gitFiles;
-  }
-
-  const files: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === "dist" || entry.name.startsWith(".")) {
-      continue;
-    }
-    const entryPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...walkFiles(entryPath));
-      continue;
-    }
-    files.push(entryPath);
-  }
-  return files;
+  return listGitFiles(
+    dir,
+    (line) =>
+      !line
+        .split("/")
+        .some((part) => part === "node_modules" || part === "dist" || part.startsWith(".")),
+  );
 }
 
-function repoRelativePath(filePath: string): string {
-  return toRepoRelativePath(process.cwd(), filePath);
-}
-
-function isSkippedRepoPath(relativePath: string): boolean {
-  return relativePath
-    .split("/")
-    .some((part) => part === "node_modules" || part === "dist" || part.startsWith("."));
-}
-
-function listGitFiles(dir: string): string[] | null {
-  const relativeDir = repoRelativePath(dir);
-  if (!relativeDir || relativeDir.startsWith("..") || path.isAbsolute(relativeDir)) {
-    return null;
-  }
+function listGitFiles(dir: string, include: (relativePath: string) => boolean): string[] {
+  const relativeDir = toRepoRelativePath(process.cwd(), dir);
   const files = listGitTrackedFiles({ pathspecs: relativeDir });
-  if (!files) {
-    return null;
-  }
-  return files
-    .filter((line) => !isSkippedRepoPath(line))
-    .map((line) => path.join(process.cwd(), ...line.split("/")))
-    .filter((filePath) => fs.existsSync(filePath))
-    .toSorted();
-}
-
-function listGitPluginManifestPaths(extensionsDir: string): string[] | null {
-  const relativeDir = repoRelativePath(extensionsDir);
-  if (!relativeDir || relativeDir.startsWith("..") || path.isAbsolute(relativeDir)) {
-    return null;
-  }
-  const files = listGitTrackedFiles({ pathspecs: relativeDir });
-  if (!files) {
-    return null;
-  }
-  return files
-    .filter((line) => /^extensions\/[^/]+\/openclaw\.plugin\.json$/u.test(line))
-    .map((line) => path.join(process.cwd(), ...line.split("/")))
-    .filter((filePath) => fs.existsSync(filePath))
-    .toSorted();
+  expect(files, "tool contract scans require a Git checkout").not.toBeNull();
+  return (files ?? []).filter(include).map((line) => path.join(process.cwd(), ...line.split("/")));
 }
 
 function listPluginManifestPaths(extensionsDir: string): string[] {
-  const gitPaths = listGitPluginManifestPaths(extensionsDir);
-  if (gitPaths) {
-    return gitPaths;
-  }
-
-  return fs
-    .readdirSync(extensionsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-    .map((entry) => path.join(extensionsDir, entry.name, "openclaw.plugin.json"))
-    .filter((manifestPath) => fs.existsSync(manifestPath));
+  return listGitFiles(extensionsDir, (line) =>
+    /^extensions\/[^/]+\/openclaw\.plugin\.json$/u.test(line),
+  );
 }
 
 function isProductionSource(filePath: string): boolean {
-  if (!/\.(?:cjs|mjs|js|ts|tsx)$/.test(filePath)) {
-    return false;
-  }
-  const normalized = toRepoPath(filePath);
-  return !/(\.test\.|\.spec\.|\/__tests__\/|\/test-support\/)/.test(normalized);
+  return (
+    /\.(?:cjs|mjs|js|ts|tsx)$/.test(filePath) &&
+    !/(\.test\.|\.spec\.|\/__tests__\/|\/test-support\/)/.test(toRepoPath(filePath))
+  );
 }
 
 /**
@@ -159,7 +106,56 @@ function readBalancedArrayBody(source: string, openBracketIndex: number): string
   return readBalancedDelimiters(source, openBracketIndex, "]");
 }
 
-function listRegisterToolCalls(source: string): string[] {
+function listRegisterToolCalls(filePath: string, source: string): string[][] {
+  if (!source.includes("registerTool")) {
+    return [];
+  }
+  const sourceFile = parser.parseSourceFile(filePath, source);
+  const calls: string[][] = [];
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node)) {
+      const callee = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name
+        : node.expression;
+      if (ts.isIdentifier(callee) && callee.text === "registerTool") {
+        calls.push(
+          node.arguments
+            .slice(0, 2)
+            .map((argument) => argument.getText(sourceFile))
+            .filter((argument) => argument.startsWith("{"))
+            .flatMap(extractStaticRegisteredToolNamesFromObject),
+        );
+      }
+    }
+    node.forEachChild(visit);
+  }
+  visit(sourceFile);
+  return calls;
+}
+
+function extractStringLiterals(source: string): string[] {
+  return [...source.matchAll(/["']([^"']+)["']/g)].flatMap((match) => (match[1] ? [match[1]] : []));
+}
+
+function extractStaticRegisteredToolNamesFromObject(source: string): string[] {
+  return [
+    ...new Set([
+      ...[...source.matchAll(/\bnames\s*:\s*\[([\s\S]*?)\]/g)].flatMap((match) =>
+        extractStringLiterals(match[1] ?? ""),
+      ),
+      ...[...source.matchAll(/\bname\s*:\s*["']([^"']+)["']/g)].flatMap((match) =>
+        match[1] ? [match[1]] : [],
+      ),
+    ]),
+  ];
+}
+
+/**
+ * Raw `registerTool(...)` argument texts across a plugin's production modules.
+ * The fork's tool-contract rules resolve spreads, optional flags and metadata
+ * from this text, so the raw-argument form is kept alongside the AST call scan.
+ */
+function listRegisterToolCallArguments(source: string): string[] {
   const calls: string[] = [];
   const pattern = /\bregisterTool\s*\(/g;
   let match: RegExpExecArray | null;
@@ -412,20 +408,12 @@ function readManifest(manifestPath: string): PluginManifestFile {
 }
 
 function normalizeManifestTools(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : [];
 }
 
 describe("bundled plugin tool manifest contracts", () => {
-  let toolContractFailures: string[] = [];
-
-  beforeAll(() => {
-    listGitTrackedFiles({ pathspecs: "extensions" });
-    toolContractFailures = collectToolContractFailures(path.join(process.cwd(), "extensions"));
-  });
-
   it("lists plugin tool contract inputs from git without walking extension roots", () => {
     const extensionsDir = path.join(process.cwd(), "extensions");
     expectNoReaddirSyncDuring(() => {
@@ -440,7 +428,7 @@ describe("bundled plugin tool manifest contracts", () => {
   });
 
   it("declares every production registerTool owner in contracts.tools", () => {
-    expect(toolContractFailures).toStrictEqual([]);
+    expect(collectToolContractFailures(path.join(process.cwd(), "extensions"))).toStrictEqual([]);
   });
 });
 
@@ -573,12 +561,21 @@ function collectToolContractFailures(extensionsDir: string): string[] {
     const manifest = readManifest(manifestPath);
     const pluginId = typeof manifest.id === "string" ? manifest.id : path.basename(pluginDir);
     const pluginSources: string[] = [];
+    const astRegisteredNames: string[] = [];
 
     for (const filePath of walkFiles(pluginDir).filter(isProductionSource)) {
-      pluginSources.push(fs.readFileSync(filePath, "utf-8"));
+      const source = fs.readFileSync(filePath, "utf-8");
+      pluginSources.push(source);
+      // Upstream's AST scan (filePath, source) runs alongside the fork's raw-argument
+      // rules: both feed the same declared-tools union, so neither mechanism is lost.
+      for (const names of listRegisterToolCalls(filePath, source)) {
+        astRegisteredNames.push(...names);
+      }
     }
 
-    failures.push(...collectPluginToolContractFailures(pluginId, manifest, pluginSources));
+    failures.push(
+      ...collectPluginToolContractFailures(pluginId, manifest, pluginSources, astRegisteredNames),
+    );
   }
 
   return failures;
@@ -593,13 +590,14 @@ function collectPluginToolContractFailures(
   pluginId: string,
   manifest: PluginManifestFile,
   pluginSources: readonly string[],
+  astRegisteredNames: readonly string[] = [],
 ): string[] {
   const failures: string[] = [];
   const declaredTools = new Set(normalizeManifestTools(manifest.contracts?.tools));
-  const registeredNames = new Set<string>();
-  const registerToolCalls = pluginSources.flatMap((source) => listRegisterToolCalls(source));
+  const registeredNames = new Set<string>(astRegisteredNames);
+  const registerToolCalls = pluginSources.flatMap((source) => listRegisterToolCallArguments(source));
 
-  if (registerToolCalls.length === 0) {
+  if (registerToolCalls.length === 0 && registeredNames.size === 0) {
     return failures;
   }
   if (declaredTools.size === 0) {

@@ -5,18 +5,19 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import {
   isSessionDeliveryGenerationRevokedError,
-  prepareSessionGenerationFacts,
+  prepareLeaseFacts,
 } from "./session-delivery-generation.js";
 
+// Stored references follow the key through a new transcript id or a reset. Live writers
+// pin the transcript; a scheduled occurrence pins its lifecycle.
 it.each([
-  { row: "edited", followConversation: true, revision: "original", current: true },
-  { row: "reset", followConversation: true, revision: "original", current: false },
-  { row: "reset", followConversation: true, revision: null, current: true },
-  { row: "edited", followConversation: undefined, revision: "original", current: false },
-  { row: "reset", followConversation: undefined, revision: "original", current: false },
+  { row: "edited", exact: undefined, current: true },
+  { row: "reset", exact: undefined, current: true },
+  { row: "edited", exact: "transcript", current: false },
+  { row: "reset", exact: "lifecycle", current: false },
 ] as const)(
-  "$row conversation current=$current for followConversation=$followConversation revision=$revision",
-  async ({ row, followConversation, revision, current }) => {
+  "a $row conversation is current=$current for $exact",
+  async ({ row, exact, current }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
       openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
@@ -26,11 +27,11 @@ it.each([
         lifecycleRevision: row === "edited" ? "original" : "reset",
         updatedAt: 1,
       });
-      const prepared = prepareSessionGenerationFacts({
+      const prepared = prepareLeaseFacts({
         ...target,
         sessionId: "original-session",
-        lifecycleRevision: revision,
-        ...(followConversation ? { followConversation } : {}),
+        lifecycleRevision: "original",
+        ...(exact ? { exact } : {}),
       });
       if (!current) {
         await expect(prepared).rejects.toSatisfy(isSessionDeliveryGenerationRevokedError);

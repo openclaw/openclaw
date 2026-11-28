@@ -1,47 +1,70 @@
+import { availableParallelism } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentToolResultMiddlewareRuntimeIds } from "./agent-tool-result-middleware.js";
 import { createUnavailableRuntime } from "./api-builder.js";
 import { resolvePluginCandidateInstallOwner } from "./candidate-install-owner.js";
 import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-context.types.js";
-import { resolveEffectivePluginActivationState } from "./config-state.js";
+import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
-import { isPluginRegistryCacheEnabled } from "./loader-cache.js";
+import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
   resolvePluginLoadCacheContext,
   resolveRuntimeSubagentMode,
+  type PluginLoadCacheContext,
 } from "./loader-load-context.js";
-import { createLazyPluginRuntime, createPluginModuleLoader } from "./loader-module-runtime.js";
+import {
+  createDeferredGatewayNodesRuntime,
+  createDeferredGatewaySubagentRuntime,
+  createLazyPluginRuntime,
+  createPluginModuleLoader,
+} from "./loader-module-runtime.js";
 import {
   buildProvenanceIndex,
   warnAboutUntrackedLoadedPlugins,
   warnWhenAllowlistIsOpen,
 } from "./loader-provenance.js";
 import { formatPluginFailureSummary } from "./loader-records.js";
+import { samePluginLoadInput } from "./loader-registration-config.js";
 import {
   loadRuntimePluginCandidate,
-  prepareRuntimePluginConfig,
   type PluginLoadLoopState,
-  type PreparedPluginConfig,
 } from "./loader-runtime-candidate.js";
 import {
+  finishPluginCandidate,
+  finishPluginPreparations,
+  type PendingPluginPreparation,
+} from "./loader-runtime-preparation.js";
+import {
   activatePluginRegistry,
+  prepareRuntimePluginConfig,
+  type PreparedPluginConfig,
   createPluginCandidatesFromManifestRegistry,
   matchesScopedPluginOrDreamingSidecar,
   maybeThrowOnPluginLoadError,
   resolveAuthorizedDreamingSidecar,
 } from "./loader-shared.js";
 import type { PluginLoadOptions } from "./loader-types.js";
-import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
+import {
+  loadPluginManifestRegistryCore,
+  type PluginManifestRegistry,
+} from "./manifest-registry.js";
 import { getPluginCache } from "./plugin-cache.js";
+import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
 import { pluginInvocationContext } from "./plugin-instance-scope.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { createPluginIdScopeSet, normalizePluginIdScope } from "./plugin-scope.js";
+import {
+  readPluginStateMigrationReadiness,
+  readPluginStateMigrationReadinessAsync,
+} from "./plugin-state-migration-readiness.js";
 import { projectPluginContributions } from "./registry-contributions.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRegistryInspectionResources } from "./registry-inspection-resources.js";
 import {
+  getPluginRegistryGatewayOwner,
   isPluginRecordActive,
   isPluginRecordBorrowed,
   isPluginRegistryActivated,
@@ -52,10 +75,9 @@ import type { PluginRecord } from "./registry-types.js";
 import { createPluginRegistry, type PluginRegistry } from "./registry.js";
 import { degradedPluginMatchesRoot, findActiveDegradedPlugin } from "./runtime-degraded-state.js";
 import {
-  bindGatewayContextResolver,
-  getGatewayContextResolver,
-} from "./runtime/gateway-request-scope.js";
-import { getPluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
+  getPluginRuntimeLoadContextState,
+  type PluginRuntimeLoadContextState,
+} from "./runtime/load-context-state.js";
 import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import { hasKind } from "./slots.js";
@@ -68,16 +90,6 @@ type PluginLoadInput = {
   config: PreparedPluginConfig;
 };
 const registryInputs = new WeakMap<PluginRegistry, Map<string, PluginLoadInput>>();
-
-/** Captured JSON inputs ignore object key order, but preserve array order and values. */
-function samePluginLoadInput(left: string | undefined, right: string | undefined): boolean {
-  return (
-    left === right ||
-    (left !== undefined &&
-      right !== undefined &&
-      isDeepStrictEqual(JSON.parse(left), JSON.parse(right)))
-  );
-}
 
 /**
  * Same-mode predecessors transfer to the candidate at publication. A live side-effect
@@ -123,27 +135,6 @@ export type InternalPluginLoadOverrides = {
   runtime: Pick<PluginRuntime, "config" | "modelAuth" | "modelConfig">;
 };
 
-function createDeferredGatewaySubagentRuntime(runtime: PluginRuntime): PluginRuntime["subagent"] {
-  const subagent: PluginRuntime["subagent"] = {
-    complete: (...args) => runtime.subagent.complete(...args),
-    forkSession: (...args) => runtime.subagent.forkSession(...args),
-    run: (...args) => runtime.subagent.run(...args),
-    waitForRun: (...args) => runtime.subagent.waitForRun(...args),
-    getSessionMessages: (...args) => runtime.subagent.getSessionMessages(...args),
-    deleteSession: (...args) => runtime.subagent.deleteSession(...args),
-  };
-  bindGatewayContextResolver(subagent, getGatewayContextResolver(runtime));
-  return subagent;
-}
-
-function createDeferredGatewayNodesRuntime(runtime: PluginRuntime): PluginRuntime["nodes"] {
-  return {
-    list: (...args) => runtime.nodes.list(...args),
-    invoke: (...args) => runtime.nodes.invoke(...args),
-    openDuplex: (...args) => runtime.nodes.openDuplex(...args),
-  };
-}
-
 export type NativePluginLoadBindings = Pick<PluginRuntime, "modelAuth" | "modelConfig"> & {
   capabilityCatalogContext: PluginCapabilityCatalogHostContext;
 };
@@ -154,6 +145,40 @@ function createCapabilityCatalogContextResolver(
   // Registrars retain this callback. Keep it outside the loader's lexical scope so
   // a live replacement cannot retain options.previousRegistry and all older generations.
   return () => context;
+}
+
+/** The loader records actual registration inputs with their selected inventory. */
+function bindRuntimeLoadContext(
+  registry: PluginRegistry,
+  options: PluginLoadOptions,
+  context: PluginLoadCacheContext,
+  manifestRegistry: PluginManifestRegistry,
+  logger: NonNullable<PluginLoadOptions["logger"]>,
+  selectedContextEngine?: PluginRuntimeLoadContextState["selectedContextEngine"],
+): void {
+  setPluginRuntimeLoadContext(
+    registry,
+    {
+      rawConfig: options.config ?? {},
+      config: context.cfg,
+      activationSourceConfig: context.activationSourceConfig,
+      autoEnabledReasons: context.autoEnabledReasons,
+      workspaceDir: options.workspaceDir,
+      env: context.env,
+      logger,
+      manifestRegistry,
+      selectedContextEngine,
+      normalizePluginId: options.normalizePluginId,
+      metadataSnapshot:
+        context.metadataSnapshot?.manifestRegistry === manifestRegistry
+          ? context.metadataSnapshot
+          : undefined,
+      installRecords: context.installRecords,
+      preferBuiltPluginArtifacts: options.preferBuiltPluginArtifacts,
+      expectedSourceDigests: options.expectedSourceDigests,
+    },
+    context.registrationConfigKey,
+  );
 }
 
 /**
@@ -178,33 +203,32 @@ export function loadOpenClawPluginsCore(
   return step.value;
 }
 
-/** Incremental registry construction has finite custody, never inherited turn execution work. */
+/** One registration sequence, consumed synchronously by CLI/SDK callers or incrementally by hosts. */
 export function* loadOpenClawPluginsSteps(
-  ...args: Parameters<typeof loadOpenClawPluginsStepsUnscoped>
-): Generator<void, PluginRegistry> {
-  const steps = loadOpenClawPluginsStepsUnscoped(...args);
-  for (;;) {
-    const step = pluginInvocationContext.exit(() => steps.next());
-    if (step.done) {
-      return step.value;
-    }
-    yield;
-  }
-}
-
-function* loadOpenClawPluginsStepsUnscoped(
   options: PluginLoadOptions,
   nativeBindings: NativePluginLoadBindings,
   overrides?: InternalPluginLoadOverrides,
   inspectionResources?: PluginRegistryInspectionResources,
   trackActivationCleanup?: (completion: Promise<void>) => void,
-): Generator<string | void, PluginRegistry> {
-  assertPluginInventoryCurrent(options.signal);
+): Generator<(() => Promise<void>) | undefined, PluginRegistry> {
+  if (getPluginCache().retirement) {
+    throw new PluginInventoryRetiredError();
+  }
   const requestedOnlyPluginIds = normalizePluginIdScope(options.onlyPluginIds);
   const requestedOnlyPluginIdSet = createPluginIdScopeSet(requestedOnlyPluginIds);
   if (requestedOnlyPluginIdSet && requestedOnlyPluginIdSet.size === 0) {
     const emptyRegistry = createEmptyPluginRegistry();
     inspectionResources?.attach(emptyRegistry);
+    if (options.metadataSnapshot) {
+      // Even an empty provider scope owns later discovery artifact selection.
+      bindRuntimeLoadContext(
+        emptyRegistry,
+        options,
+        resolvePluginLoadCacheContext(options),
+        options.manifestRegistry ?? options.metadataSnapshot.manifestRegistry,
+        options.logger ?? createSubsystemLogger("plugins"),
+      );
+    }
     if (options.mode !== "cli-metadata" && options.activate !== false) {
       const runtimeSubagentMode = resolveRuntimeSubagentMode(options.runtimeOptions);
       activatePluginRegistry(
@@ -223,11 +247,7 @@ function* loadOpenClawPluginsStepsUnscoped(
   const logger = options.logger ?? createSubsystemLogger("plugins");
   const validateOnly = options.mode === "validate";
   const onlyPluginIdSet = createPluginIdScopeSet(context.onlyPluginIds);
-  const cacheEnabled =
-    !options.previousRegistry &&
-    !options.borrowRegistry &&
-    !options.moduleRecoveries &&
-    isPluginRegistryCacheEnabled(options);
+  const cacheEnabled = isCachedPluginRegistryLoad(options);
   if (cacheEnabled) {
     const cached = context.cacheState.get(context.cacheKey);
     if (cached) {
@@ -249,11 +269,22 @@ function* loadOpenClawPluginsStepsUnscoped(
   context.cacheState.beginLoad(context.cacheKey);
   let registryBuilder: ReturnType<typeof createPluginRegistry> | undefined;
   try {
+    let sourcePreparationConcurrency = 1;
+    let pending = options.pendingStateMigrations;
+    yield async () => {
+      pending ??= await readPluginStateMigrationReadinessAsync({ env: context.env });
+      sourcePreparationConcurrency = Math.min(4, availableParallelism());
+    };
+    pending ??= readPluginStateMigrationReadiness({ env: context.env });
+    const pendingStateMigrations = new Map(
+      pending.map((entry) => [normalizePluginPolicyId(entry.pluginId), entry]),
+    );
     // Module and runtime loading stay lazy for discovery-only or disabled-plugin paths.
     const loadPluginModule = createPluginModuleLoader({
       devSourceRoot: context.devSourceRoot,
       pluginSdkResolution: options.pluginSdkResolution,
       expectedSourceDigests: options.expectedSourceDigests,
+      bundledCodeReloadPluginIds: options.bundledCodeReloadPluginIds,
       ...overrides?.moduleLoader,
     });
     const borrowedSubagent = context.borrowedGatewayRuntime
@@ -270,6 +301,7 @@ function* loadOpenClawPluginsStepsUnscoped(
             // SAFETY: bundled-capability-runtime uses this base only for uncached, non-activating registration.
             (overrides.runtime as PluginRuntime)
           : createLazyPluginRuntime({
+              inspectionResources,
               devSourceRoot: context.devSourceRoot,
               pluginSdkResolution: options.pluginSdkResolution,
               runtimeOptions: {
@@ -283,25 +315,21 @@ function* loadOpenClawPluginsStepsUnscoped(
                 nodes: options.runtimeOptions?.nodes ?? borrowedNodes,
               },
             });
-    const capabilityCatalogContext =
-      options.capabilityCatalogContext ??
-      options.capabilityCatalog?.context ??
-      nativeBindings.capabilityCatalogContext;
     registryBuilder = createPluginRegistry({
       logger,
       runtime,
-      resolveCapabilityCatalogContext:
-        createCapabilityCatalogContextResolver(capabilityCatalogContext),
+      resolveCapabilityCatalogContext: createCapabilityCatalogContextResolver(
+        options.capabilityCatalogContext ??
+          options.capabilityCatalog?.context ??
+          nativeBindings.capabilityCatalogContext,
+      ),
       allowProcessHomeSessionCatalogs: options.allowProcessHomeSessionCatalogs ?? true,
       coreGatewayHandlers: options.coreGatewayHandlers,
-      ...(options.coreGatewayMethodNames !== undefined && {
-        coreGatewayMethodNames: options.coreGatewayMethodNames,
-      }),
-      ...(options.hostServices !== undefined && { hostServices: options.hostServices }),
+      coreGatewayMethodNames: options.coreGatewayMethodNames,
+      hostServices: options.hostServices,
       activateGlobalSideEffects: context.runtimeSideEffects,
     });
-    const builder = registryBuilder;
-    const { registry } = builder;
+    const { registry } = registryBuilder;
     inspectionResources?.attach(registry);
     // The load context has verified the current generation's workspace, config, and scope.
     const suppliedManifestRegistry =
@@ -330,6 +358,7 @@ function* loadOpenClawPluginsStepsUnscoped(
         installRecords:
           Object.keys(context.installRecords).length > 0 ? context.installRecords : undefined,
       });
+    const selectedContextEngine = context.selectContextEngineOwner(manifestRegistry.plugins);
     registry.diagnostics.push(...manifestRegistry.diagnostics);
     warnWhenAllowlistIsOpen({
       emitWarning: context.shouldActivate,
@@ -365,23 +394,14 @@ function* loadOpenClawPluginsStepsUnscoped(
       requestKey: context.cacheKey,
       resolvedKey: context.resolveManifestCacheKey(manifestRegistry),
     });
-    // Raw and prepared loads share one owner; absent workspace means shared-root scope.
-    setPluginRuntimeLoadContext(
+    // Undeclared plugins can register engines too; the selected owner travels with the registry.
+    bindRuntimeLoadContext(
       registry,
-      {
-        rawConfig: options.config ?? {},
-        config: context.cfg,
-        activationSourceConfig: context.activationSourceConfig,
-        autoEnabledReasons: context.autoEnabledReasons,
-        workspaceDir: options.workspaceDir,
-        env: context.env,
-        logger,
-        manifestRegistry,
-        normalizePluginId: options.normalizePluginId,
-        installRecords: context.installRecords,
-        preferBuiltPluginArtifacts: options.preferBuiltPluginArtifacts,
-      },
-      context.registrationConfigKey,
+      options,
+      context,
+      manifestRegistry,
+      logger,
+      selectedContextEngine,
     );
     const replacedIds = new Set([
       ...(options.replacePluginIds ?? []),
@@ -396,10 +416,16 @@ function* loadOpenClawPluginsStepsUnscoped(
       memorySlot,
     });
     // Inventory preparation is its own step so a slow scan is not attributed to a candidate.
-    yield "plugin inventory";
+    yield;
     assertPluginInventoryCurrent(options.signal);
     const inputs = new Map<string, PluginLoadInput>();
     const retained = new Map<string, PluginRegistry["plugins"][number]>();
+    const lendingConfig =
+      options.borrowRegistry &&
+      getPluginRegistryGatewayOwner(options.borrowRegistry)?.current() === options.borrowRegistry
+        ? getRuntimeConfigSnapshot()
+        : undefined;
+    const lendingEntries = lendingConfig && normalizePluginsConfig(lendingConfig.plugins).entries;
     for (const { candidate, manifest } of orderedCandidates) {
       if (
         inputs.has(manifest.id) ||
@@ -422,8 +448,8 @@ function* loadOpenClawPluginsStepsUnscoped(
       });
       // Retention includes the committed install; same-version reinstalls can replace its code.
       const installOwner = resolvePluginCandidateInstallOwner(candidate);
-      const { config: pluginConfig, ...entryPolicy } =
-        context.normalized.entries[normalizePluginPolicyId(manifest.id)] ?? {};
+      const policyId = normalizePluginPolicyId(manifest.id);
+      const { config: pluginConfig, ...entryPolicy } = context.normalized.entries[policyId] ?? {};
       const preparedConfig: PreparedPluginConfig = { input: JSON.stringify(pluginConfig) };
       const degradedPlugin = findActiveDegradedPlugin(manifest.id);
       // Control UI builds apply through the UI-only plugins.controlUi.reload owner. An in-place
@@ -437,6 +463,9 @@ function* loadOpenClawPluginsStepsUnscoped(
         [installOwner, installOwner ? context.installRecords[installOwner] : undefined],
         { ...runtimeManifest, controlUi: controlUi !== undefined },
         activation,
+        // Undeclared plugins can register engines too; selection changes invalidate all closures.
+        selectedContextEngine,
+        pendingStateMigrations.get(policyId),
         entryPolicy,
         degradedPlugin && degradedPluginMatchesRoot(degradedPlugin, candidate.rootDir)
           ? degradedPlugin
@@ -503,7 +532,14 @@ function* loadOpenClawPluginsStepsUnscoped(
             preparedConfig,
           });
         }
-        if (samePluginLoadInput(retention.input.config.input, preparedConfig.input)) {
+        // A live loan follows committed config even when the request matches the
+        // original registration; its service may now read different live settings.
+        if (
+          retention.registry === options.borrowRegistry && lendingEntries !== undefined
+            ? lendingEntries !== null &&
+              isDeepStrictEqual(pluginConfig, lendingEntries[policyId]?.config)
+            : samePluginLoadInput(retention.input.config.input, preparedConfig.input)
+        ) {
           retained.set(manifest.id, retention.record);
           if (retention.registry === options.borrowRegistry) {
             markPluginRecordBorrowed(registry, retention.record);
@@ -513,7 +549,7 @@ function* loadOpenClawPluginsStepsUnscoped(
       }
       // Signatures, validation, and projection are independent per candidate. Retained
       // projections already outlive main-loop yields, so this boundary adds no new staleness.
-      yield manifest.id;
+      yield;
       assertPluginInventoryCurrent(options.signal);
     }
     for (const source of [options.previousRegistry, options.borrowRegistry]) {
@@ -567,7 +603,22 @@ function* loadOpenClawPluginsStepsUnscoped(
       pluginLoadAttemptCount: 0,
     };
     const pluginLoadStartMs = performance.now();
+    // Construction owns registration; it is not capability use by the requesting turn.
+    const runCandidate = <T>(run: () => T): T =>
+      pluginInvocationContext.exit(() =>
+        options.previousRegistry ? withPluginRegistryPreparationScope(registry, run) : run(),
+      );
+    const preparing: PendingPluginPreparation[] = [];
     for (const { candidate, manifest: manifestRecord } of orderedCandidates) {
+      if (
+        retained.has(manifestRecord.id) ||
+        candidate.origin === "bundled" ||
+        options.moduleRecoveries?.has(manifestRecord.id) ||
+        state.seenIds.has(manifestRecord.id) ||
+        preparing.some(({ id }) => id === manifestRecord.id)
+      ) {
+        yield* finishPluginPreparations(preparing, runCandidate);
+      }
       const previous = retained.get(manifestRecord.id);
       if (previous && !state.seenIds.has(manifestRecord.id)) {
         registry.plugins.push(previous);
@@ -578,32 +629,48 @@ function* loadOpenClawPluginsStepsUnscoped(
         }
         continue;
       }
+      const attemptedBefore = state.pluginLoadAttemptCount;
       const input = inputs.get(manifestRecord.id);
-      const loadCandidate = () =>
-        loadRuntimePluginCandidate({
-          candidate,
-          manifestRecord,
-          context,
-          options,
-          onlyPluginIdSet,
-          dreamingSidecar,
-          validateOnly,
-          registryBuilder: builder,
-          loadPluginModule,
-          logger,
-          state,
-          preparedConfig: input?.source === candidate.source ? input.config : { input: undefined },
+      const candidateSteps = loadRuntimePluginCandidate({
+        candidate,
+        manifestRecord,
+        context,
+        options,
+        onlyPluginIdSet,
+        dreamingSidecar,
+        validateOnly,
+        registryBuilder,
+        loadPluginModule,
+        logger,
+        state,
+        preparedConfig: input?.source === candidate.source ? input.config : { input: undefined },
+        pendingStateMigration: pendingStateMigrations.get(
+          normalizePluginPolicyId(manifestRecord.id),
+        ),
+      });
+      const candidateStep = runCandidate(() => candidateSteps.next());
+      if (!candidateStep.done && candidateStep.value) {
+        preparing.push({
+          id: manifestRecord.id,
+          steps: candidateSteps,
+          prepare: candidateStep.value,
         });
-      if (options.previousRegistry) {
-        withPluginRegistryPreparationScope(registry, loadCandidate);
-      } else {
-        loadCandidate();
+        if (preparing.length === sourcePreparationConcurrency) {
+          yield* finishPluginPreparations(preparing, runCandidate);
+        }
+        continue;
       }
-      // Every candidate is a boundary, including metadata-only and skipped ones: a preflight
-      // without module loads must not hold the event loop for the whole inventory.
-      yield manifestRecord.id;
-      assertPluginInventoryCurrent(options.signal);
+      // A candidate with visible preflight effects is an ordering barrier.
+      yield* finishPluginPreparations(preparing, runCandidate);
+      yield* finishPluginCandidate(candidateSteps, candidateStep, runCandidate);
+      if (state.pluginLoadAttemptCount !== attemptedBefore) {
+        yield;
+        if (getPluginCache().retirement) {
+          throw new PluginInventoryRetiredError();
+        }
+      }
     }
+    yield* finishPluginPreparations(preparing, runCandidate);
     const pluginLoadElapsedMs = performance.now() - pluginLoadStartMs;
     if (state.pluginLoadAttemptCount > 0) {
       logger.debug?.(
@@ -670,7 +737,12 @@ function* loadOpenClawPluginsStepsUnscoped(
     }
     // Publish only complete registries: failed activation restores the prior runtime selection,
     // then the catch below can discard this builder without poisoning a reusable cache value.
-    if (cacheEnabled) {
+    // Admitted instances can be reused without another ledger read. A deferred replacement
+    // must retry admission instead, including when Doctor completes in this same inventory.
+    if (
+      cacheEnabled &&
+      !registry.diagnostics.some((diagnostic) => diagnostic.code === "plugin-state-migration")
+    ) {
       context.cacheState.set(context.cacheKey, registry);
       if (loaderCacheIdentity.resolvedKey !== context.cacheKey) {
         context.cacheState.set(loaderCacheIdentity.resolvedKey, registry);

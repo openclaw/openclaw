@@ -10,6 +10,7 @@ import { icons } from "../../components/icons.tsx";
 import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { VoiceBoardControl } from "../../components/voice-board-control.tsx";
 import { t } from "../../i18n/index.ts";
+import { createElementRefs } from "../../lib/element-refs.ts";
 import {
   workboardCardBoardId,
   WORKBOARD_ALL_BOARDS_FILTER,
@@ -69,7 +70,7 @@ import { workboardScrollFadeRef } from "./view-scroll-fade.ts";
 export const workboardCardDetailDrawerId = "workboard-card-detail-drawer";
 const workboardCardDetailTitleId = "workboard-card-detail-title";
 
-const detailDrawerRefs = new WeakMap<WorkboardUiState, { value?: HTMLElement }>();
+const detailEditors = new WeakMap<WorkboardUiState, Set<WorkboardInlineText>>();
 const inlineDiscardOpen = new WeakMap<WorkboardUiState, () => void>();
 
 export function openCardDetails(state: WorkboardUiState, card: WorkboardCard) {
@@ -92,9 +93,7 @@ export function getVisibleDetailCard(state: WorkboardUiState): WorkboardCard | n
   }
   const card = state.cards.find((entry) => entry.id === state.detailCardId) ?? null;
   if (card?.metadata?.archivedAt && !state.showArchived) {
-    const editors = detailDrawerRefs
-      .get(state)
-      ?.value?.querySelectorAll<WorkboardInlineText>("workboard-inline-text");
+    const editors = detailEditors.get(state);
     const hasDraft = [...(editors ?? [])].some(
       (editor) =>
         editor.draftCardId === card.id && (editor.hasUnsavedChanges || editor.pendingSave),
@@ -129,26 +128,28 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
     void props.revision;
     return props.card;
   };
-  const drawer: { value: HTMLElement | undefined } = { value: undefined };
+  const editors = new Set<WorkboardInlineText>();
+  let body: HTMLElement | undefined;
+  const tabButtons = createElementRefs<HTMLButtonElement>();
+  const registerEditor = (editor: WorkboardInlineText) => {
+    editors.add(editor);
+    return () => editors.delete(editor);
+  };
   const drawerOwner = createMemo(() => getWorkboardState(props.host));
   createEffect(drawerOwner, (detailState) => {
-    detailDrawerRefs.set(detailState, drawer);
+    detailEditors.set(detailState, editors);
     return () => {
-      if (detailDrawerRefs.get(detailState) === drawer) {
-        detailDrawerRefs.delete(detailState);
+      if (detailEditors.get(detailState) === editors) {
+        detailEditors.delete(detailState);
         inlineDiscardOpen.delete(detailState);
       }
     };
   });
-  const inlineEditors = () => [
-    ...(drawer.value?.querySelectorAll<WorkboardInlineText>("workboard-inline-text") ?? []),
-  ];
   const requestTransition = (transition: () => void) => {
-    const editors = inlineEditors();
-    if (editors.some((editor) => editor.pendingSave)) {
+    if ([...editors].some((editor) => editor.pendingSave)) {
       return false;
     }
-    if (editors.some((editor) => editor.hasUnsavedChanges)) {
+    if ([...editors].some((editor) => editor.hasUnsavedChanges)) {
       inlineDiscardOpen.set(state(), transition);
       props.onRequestUpdate?.();
       return false;
@@ -196,9 +197,6 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
   const action = createMemo(() => getCardActionState(props, card()));
   const selectTab = (tab: WorkboardUiState["detailTab"], target: EventTarget | null) => {
     if (tab !== state().detailTab && target instanceof HTMLElement) {
-      const body = target
-        .closest(".workboard-detail")
-        ?.querySelector<HTMLElement>(".workboard-detail__body");
       if (body) {
         body.scrollTop = 0;
       }
@@ -215,7 +213,9 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
   const boardId = () => workboardCardBoardId(card());
   const board = () => state().boards.find((entry) => entry.id === boardId());
   const events = createMemo(() => (card().events ?? []).toReversed());
-  const dependencies = createMemo(() => getWorkboardDependencyState(card(), state().cards));
+  const dependencies = createMemo(() =>
+    getWorkboardDependencyState(card(), state().cards, !state().nextCursor),
+  );
   const waitingReason = createMemo(() =>
     getWorkboardWaitingReason(card(), state().cards, lifecycle().state),
   );
@@ -260,18 +260,12 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
         label: card().title,
         description: lifecycle().session?.displayName ?? formatted().detail,
         style:
-          "--openclaw-modal-width: 620px; --openclaw-modal-backdrop-filter: none; --wa-color-overlay-modal: rgba(0, 0, 0, 0.24);",
+          "--openclaw-modal-width: 620px; --openclaw-modal-backdrop-filter: none; --openclaw-modal-backdrop-color: rgba(0, 0, 0, 0.24);",
         onCancel: dismissDetails,
       }}
     >
       <>
-        <aside
-          id={workboardCardDetailDrawerId}
-          class="workboard-detail-drawer"
-          ref={(element) => {
-            drawer.value = element;
-          }}
-        >
+        <aside id={workboardCardDetailDrawerId} class="workboard-detail-drawer">
           <div class="workboard-detail">
             <header class="workboard-detail__header">
               <h2 id={workboardCardDetailTitleId}>
@@ -280,6 +274,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                   owner={props}
                   card={card()}
                   field={"title"}
+                  register={registerEditor}
                   disabled={action().busy}
                   readOnly={!action().writable || action().archived}
                 />
@@ -366,9 +361,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                 }
                 event.preventDefault();
                 selectTab(nextTab.id, event.currentTarget);
-                const buttons =
-                  event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]");
-                buttons[next]?.focus();
+                tabButtons.get(nextTab.id)?.focus();
               }}
             >
               <For each={tabs()} keyed={(tab) => tab.id}>
@@ -376,6 +369,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                   <button
                     type="button"
                     role="tab"
+                    ref={tabButtons.ref(() => tab().id)}
                     id={`workboard-detail-tab-${tab().id}`}
                     aria-controls={`workboard-detail-panel-${tab().id}`}
                     aria-selected={activeTab() === tab().id ? "true" : "false"}
@@ -388,7 +382,15 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                 )}
               </For>
             </div>
-            <div class="workboard-detail__body" ref={workboardScrollFadeRef()}>
+            <div
+              class="workboard-detail__body"
+              ref={[
+                workboardScrollFadeRef(),
+                (element) => {
+                  body = element;
+                },
+              ]}
+            >
               <section
                 class="workboard-detail__tabpanel"
                 id="workboard-detail-panel-overview"
@@ -416,7 +418,10 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                         <InlinePriority workboard={props} card={card()} disabled={action().busy} />
                       ) : (
                         <strong
-                          class={`workboard-detail__priority workboard-detail__priority--${card().priority}`}
+                          class={[
+                            "workboard-detail__priority",
+                            `workboard-detail__priority--${card().priority}`,
+                          ]}
                         >
                           {renderPriorityIcon(card().priority)}
                           {formatPriorityLabel(card().priority)}
@@ -455,6 +460,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                         owner={props}
                         card={card()}
                         field={"labels"}
+                        register={registerEditor}
                         disabled={action().busy}
                         readOnly={!action().writable || action().archived}
                       />
@@ -489,6 +495,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                       owner={props}
                       card={card()}
                       field={"notes"}
+                      register={registerEditor}
                       disabled={action().busy}
                       readOnly={!action().writable || action().archived}
                     />
@@ -698,7 +705,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
             onDiscard: () => {
               const transition = inlineDiscardOpen.get(state());
               inlineDiscardOpen.delete(state());
-              for (const editor of inlineEditors()) {
+              for (const editor of editors) {
                 editor.discardDraft();
               }
               transition?.();

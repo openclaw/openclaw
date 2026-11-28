@@ -2,8 +2,8 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { safeStatSync } from "@openclaw/fs-safe/path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeComparablePath, readRegularFile, statRegularFile } from "./fs-utils.js";
-import { hashText } from "./hash.js";
 import { createSubsystemLogger } from "./openclaw-runtime-io.js";
 import { isCronRunSessionKey } from "./openclaw-runtime-paths.js";
 import {
@@ -14,19 +14,18 @@ import {
   isCompactionCheckpointTranscriptFileName,
   isSessionArchiveArtifactName,
   isUsageCountedSessionTranscriptFileName,
-  materializeSessionArchiveForRead,
+  readSessionArchiveText,
   parseUsageCountedSessionIdFromFileName,
   readRestoredSessionTranscript,
   readTranscriptStatsAsync,
   readTranscriptStatsSync,
   resolveSessionTranscriptsDirForAgent,
   SessionTranscriptColdError,
+  type SessionEntrySnapshot,
   streamSessionEntriesInWorker,
   warnPluginSdkDeprecation,
-  type SessionEntrySnapshot,
 } from "./openclaw-runtime-session.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
-import { hashSessionEntrySnapshot } from "./session-entry-projection.js";
 import {
   attachSessionEntryResetRecallCutoff,
   isUsageCountedSessionArchiveTranscriptPath,
@@ -120,6 +119,7 @@ export type SessionEntryStream = {
 };
 
 export type { SessionEntrySnapshot } from "./openclaw-runtime-session.js";
+
 export type BuildSessionEntryOptions = {
   /** Optional preclassification from a caller-managed dreaming transcript lookup. */
   generatedByDreamingNarrative?: boolean;
@@ -144,26 +144,6 @@ type SessionTranscriptClassification = {
   dreamingNarrativeTranscriptPaths: ReadonlySet<string>;
   cronRunTranscriptPaths: ReadonlySet<string>;
 };
-
-export function matchesSessionEntryPrefixHash(
-  entry: SessionFileEntry,
-  lineCount: number,
-  expectedHash: string,
-): boolean {
-  const lines = entry.content ? entry.content.split("\n") : [];
-  if (!Number.isInteger(lineCount) || lineCount < 0 || lineCount > lines.length) {
-    return false;
-  }
-  const resetRecallCutoff = readSessionEntryResetRecallCutoff(entry);
-  const prefix = {
-    content: lines.slice(0, lineCount).join("\n"),
-    lineMap: entry.lineMap.slice(0, lineCount),
-    messageTimestampsMs: entry.messageTimestampsMs.slice(0, lineCount),
-    lineProvenance: entry.lineProvenance.slice(0, lineCount),
-  };
-  // Content alone is insufficient: rewrites and resets can retain the same rendered text.
-  return hashSessionEntrySnapshot({ ...prefix, resetRecallCutoff }) === expectedHash;
-}
 
 type SessionTranscriptStoreEntry = {
   sessionFile?: unknown;
@@ -341,7 +321,7 @@ export function parseCanonicalSessionSyncTargetFromPath(
   return { agentId, sessionId };
 }
 
-/** @deprecated Await statSessionEntry. Final compatibility day: 2026-12-31; prepared statistics do not read SQLite. */
+/** @deprecated Await statSessionEntry. Final compatibility day: 2026-12-31; prepared statistics do not read SQLite. Removal in the first January 2027 stable release. */
 export function statSessionEntrySync(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
@@ -606,7 +586,7 @@ export async function buildSessionEntryFromSnapshot(
   const result = await renderSessionEntrySnapshot(
     absPath,
     {
-      ...structuredClone(options),
+      ...options,
       ...(onTranscriptMessage
         ? {
             onTranscriptMessage(message, observedAt) {
@@ -657,23 +637,19 @@ async function buildSessionEntryFromSource(
         absPath,
         mtimeMs: stat.mtimeMs,
         size: stat.size,
-        hash: hashText("\n\n"),
+        hash: sha256Hex("\n\n"),
         lineCount: 0,
         lineOriginClasses: [],
         sessionKind: opts.sessionKind ?? "unknown",
       };
     }
-    const raw = (
-      await retryTransientMemoryRead(
-        async () =>
-          readRegularFile({
-            filePath: isUsageCountedSessionArchiveTranscriptPath(absPath)
-              ? await materializeSessionArchiveForRead(absPath)
-              : absPath,
-          }),
-        `read session transcript ${absPath}`,
-      )
-    ).buffer.toString("utf-8");
+    const raw = await retryTransientMemoryRead(
+      async () =>
+        isUsageCountedSessionArchiveTranscriptPath(absPath) && absPath.endsWith(".zst")
+          ? readSessionArchiveText(absPath)
+          : (await readRegularFile({ filePath: absPath })).buffer.toString("utf-8"),
+      `read session transcript ${absPath}`,
+    );
     const classification =
       opts.generatedByDreamingNarrative === undefined || opts.generatedByCronRun === undefined
         ? await classifySessionTranscriptFromSessionStore(absPath)

@@ -13,16 +13,10 @@ import { isSessionTranscriptProjectionUnavailableError } from "./session-transcr
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
-import {
-  validateSessionTranscriptReplaySelection,
-  type SessionTranscriptReplayGroup,
-  type SessionTranscriptReplaySelection,
+import type {
+  SessionTranscriptReplayGroup,
+  SessionTranscriptReplaySelection,
 } from "./session-transcript-replay.types.js";
-
-function prepareReplaySelection(selection: SessionTranscriptReplaySelection) {
-  const maxBytes = validateSessionTranscriptReplaySelection(selection);
-  return { entryIds: [...selection.entryIds], maxBytes };
-}
 
 type SessionTranscriptDeltaReader = {
   replayGroups: (
@@ -60,12 +54,11 @@ export async function withSessionTranscriptDeltaReader<T>(
       const result = await consume({
         replayGroups: async (selection) => {
           assertActive();
-          const prepared = prepareReplaySelection(selection);
           if (memory.missing) {
             memory.assertCurrent();
             throw new Error("Canonical session transcript is unavailable");
           }
-          return memory.read("session.history.replay-groups", { selection: prepared });
+          return memory.read("session.history.replay-groups", { selection });
         },
         raw: async (limits) => {
           assertActive();
@@ -98,7 +91,7 @@ export async function withSessionTranscriptDeltaReader<T>(
     }
   };
   try {
-    return await withSessionTranscriptReadSource(
+    const result = await withSessionTranscriptReadSource(
       scope,
       async (source) => {
         const reader = source.preparedReads ?? source.owner;
@@ -117,9 +110,8 @@ export async function withSessionTranscriptDeltaReader<T>(
         };
         if (!source.expectedIdentity) {
           return consume({
-            replayGroups: async (selection) => {
+            replayGroups: async () => {
               assertCurrent();
-              prepareReplaySelection(selection);
               throw new Error("Canonical session transcript is unavailable");
             },
             raw: async () => {
@@ -139,9 +131,8 @@ export async function withSessionTranscriptDeltaReader<T>(
           expectedIdentity: source.expectedIdentity,
         };
         return consume({
-          replayGroups: (input) => {
-            const selection = prepareReplaySelection(input);
-            return read(async () => {
+          replayGroups: (selection) =>
+            read(async () => {
               try {
                 return await reader.readReplayGroups({ ...request, selection }, signal);
               } catch (error) {
@@ -154,8 +145,7 @@ export async function withSessionTranscriptDeltaReader<T>(
                 }
                 throw error;
               }
-            });
-          },
+            }),
           raw: (limits) =>
             read(() => reader.readRawDelta({ ...request, limits: { ...limits } }, signal)),
           visible: (limits) =>
@@ -177,6 +167,8 @@ export async function withSessionTranscriptDeltaReader<T>(
       },
       signal,
     );
+    assertActive();
+    return result;
   } finally {
     active = false;
   }

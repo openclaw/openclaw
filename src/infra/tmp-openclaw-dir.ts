@@ -21,10 +21,10 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   mkdirSync?: (path: string, opts: { recursive: boolean; mode?: number }) => void;
   platform?: NodeJS.Platform;
   preferredDir?: string;
+  /** Captured state fallback for filesystem work dispatched to another isolate. */
+  stateDir?: string;
   /** Coordination addresses must stay shared across profiles and updater versions. */
   purpose?: "workspace" | "coordination";
-  /** Selected workspace state namespace; defaults to the current process state directory. */
-  stateDir?: string;
   tmpdir?: () => string;
   warn?: (message: string) => void;
 };
@@ -129,5 +129,34 @@ export function resolvePreferredOpenClawTmpDir(
       `No safe OpenClaw temp root is available. Default root: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
+  }
+}
+
+/** Inspect the same preferred/fallback roots without creating or repairing directories. */
+export function resolveExistingPreferredOpenClawTmpDir(
+  options: Pick<
+    ResolvePreferredOpenClawTmpDirOptions,
+    "preferredDir" | "tmpdir" | "platform" | "warn"
+  > = {},
+): string | undefined {
+  const fs = process.getBuiltinModule("fs");
+  const missing = new Error("No existing OpenClaw temp root.");
+  try {
+    // Supplying observations disables fs-safe's descriptor repair; creation is denied explicitly.
+    return resolvePreferredOpenClawTmpDir({
+      ...options,
+      accessSync: fs.accessSync,
+      lstatSync: fs.lstatSync,
+      mkdirSync: () => {
+        throw missing;
+      },
+    });
+  } catch (error) {
+    for (let cause = error; cause instanceof Error; cause = cause.cause) {
+      if (cause === missing) {
+        return undefined;
+      }
+    }
+    throw error;
   }
 }

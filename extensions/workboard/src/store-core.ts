@@ -36,6 +36,7 @@ import {
   POSITION_STEP,
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
+import { normalizeWithoutEvidence, withStoredEvidence } from "./store-evidence.js";
 import type {
   WorkboardCardPatch,
   WorkboardCommentInput,
@@ -133,10 +134,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (!ownedPatch) {
       return { card: current, updated: false };
     }
-    const { ownedLaunch, ...patch } = ownedPatch;
+    const { ownedLaunch, ownedEvidence, ...patch } = ownedPatch;
     const card = await this.updateCard(current, patch, {
       ...options,
       automationLaunch: ownedLaunch,
+      automationEvidence: ownedEvidence,
       expectedUpdatedAt: current.updatedAt,
     });
     return { card, updated: card.updatedAt !== current.updatedAt };
@@ -403,7 +405,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         templateId: normalizeTemplateId(input.templateId),
         ...(childAutomation ? { automation: childAutomation } : {}),
       },
-      { allowDependencyLinks: false, allowArchivedAt: false },
+      { allowMetadataDependencyLinks: false, allowArchivedAt: false },
     );
     const syncedMetadata = trimMetadataToBudget(
       syncExecutionAttemptMetadata(metadata, execution, now),
@@ -591,12 +593,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           ? existing.execution
           : syncExecutionSessionKey(existing.execution, sessionKey)
         : normalizeExecution(effectivePatch.execution);
-    let metadata = normalizeMetadata(effectivePatch.metadata, existing.metadata, {
-      automationLaunch: options.automationLaunch,
-      allowDependencyLinks: options.allowMetadataDependencyLinks !== false,
-      preserveProofId: options.preserveProofId,
-      preserveNotificationId: options.preserveNotificationId,
-    });
+    let metadata = normalizeWithoutEvidence(effectivePatch.metadata, existing, options);
     // The guard has to hold for the whole write, not only where the patch was normalized:
     // `normalizeMetadata` is the *first* of several metadata trims this write runs through,
     // and the ones below add card data of their own (the interaction stamp, the automation
@@ -714,8 +711,9 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       ...(startedAt ? { startedAt } : {}),
       ...(completedAt ? { completedAt } : {}),
     });
-    next.metadata = trimMetadataToBudget(
+    next.metadata = withStoredEvidence(
       syncExecutionAttemptMetadata(next.metadata ?? {}, execution, now),
+      existing,
       metadataWriteOptions,
     );
     // Placement stays fixed from claim through execution settlement. Check the
@@ -772,8 +770,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         next.id,
         nextEntry,
         expectedUpdatedAt,
-        options.ownerSlot.ownerId,
-        options.ownerSlot.now,
+        options.ownerSlot,
       );
       if (result === "owner_busy") {
         throw new Error(`Owner ${options.ownerSlot.ownerId} already has active Workboard work.`);
@@ -970,7 +967,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const nextChild = await this.updateCard(child, {
       metadata: { ...child.metadata, links: nextChildLinks },
     });
-    return await this.promoteDependencyReady(nextChild.id);
+    return await this.promoteDependencyReady(nextChild);
   }
 
   async unlinkCards(
@@ -1101,8 +1098,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     return result.card;
   }
 
-  protected async promoteDependencyReady(id: string, now = Date.now()): Promise<WorkboardCard> {
-    const card = await this.requireCard(id);
+  protected async promoteDependencyReady(
+    card: WorkboardCard,
+    now = Date.now(),
+  ): Promise<WorkboardCard> {
     if (card.metadata?.archivedAt) {
       return card;
     }

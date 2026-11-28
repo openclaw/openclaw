@@ -566,13 +566,13 @@ else if (endpoint === "graphql" && args.some(arg => arg.includes("repository(own
         *'${advancedMainSha}'*|*--batch-check*) exec '${process.execPath}' '${selected}' fixture-git "$@";;
         *) exit 0;;
       esac;;
-      merge-base) exit 0;;
+      --version|merge-base) exit 0;;
       config) [ "$*" = 'config --bool remote.origin.promisor' ] && exit 1; exit 19;;
       remote) [ "$2 $3" = 'get-url origin' ] || exit 19; echo 'https://github.com/openclaw/openclaw.git';;
       merge-tree) echo candidate-tree;;
       diff) case "$*" in
-        'diff --name-only ${headSha}..${headSha}') ;;
-        'diff --name-only ${headSha}..${mainSha}'|'diff --name-only ${headSha}..${advancedMainSha}') echo fixture-mainline.txt;;
+        'diff --name-only --no-renames ${headSha}..${headSha}') ;;
+        'diff --name-only --no-renames ${headSha}..${mainSha}'|'diff --name-only --no-renames ${headSha}..${advancedMainSha}') echo fixture-mainline.txt;;
         *) echo "unexpected fixture git: $*" >&2; exit 19;;
       esac;;
       rev-parse) case "$2" in

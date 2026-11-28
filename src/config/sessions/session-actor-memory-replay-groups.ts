@@ -10,6 +10,7 @@ import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   isSessionTranscriptReplayMetadataType,
+  validateSessionTranscriptReplaySelection,
   type SessionTranscriptReplayGroup,
   type SessionTranscriptReplaySelection,
 } from "./session-transcript-replay.types.js";
@@ -20,8 +21,7 @@ export function readSessionActorMemoryReplayGroups(
   selection: SessionTranscriptReplaySelection,
   beforeRawSeq = Number.MAX_SAFE_INTEGER,
 ): SessionTranscriptReplayGroup[] {
-  // The delta-reader operation boundary has validated and captured this request.
-  const maxBytes = selection.maxBytes ?? 8 * 1024 * 1024;
+  const maxBytes = validateSessionTranscriptReplaySelection(selection);
   const { active } = createSessionActorMemoryHistoryNavigation(window);
   const byId = new Map(active.map((row) => [row.node?.id, row]));
   const operatorBoundary = active.findLastIndex(

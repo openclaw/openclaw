@@ -1,19 +1,23 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../../scripts/lib/package-dist-inventory.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as privateWorkspaceRemoval from "../../infra/fs-safe-remove.js";
-import { writePackageRoot } from "../../infra/package-update-steps.test-support.js";
+import {
+  createNpmTarget,
+  writePackageRoot,
+} from "../../infra/package-update-steps.test-support.js";
 import type { PackageUpdateTransaction } from "../../infra/package-update-swap-contract.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import * as tempRoot from "../../infra/tmp-openclaw-dir.js";
 import { resolveGlobalInstallTarget } from "../../infra/update-global.js";
+import { packToArchive } from "../../plugins/test-helpers/archive-fixtures.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { createNodeEvalArgs, resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { runFreshUpdateArtifact } from "./update-command-artifact.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 import * as packageUpdate from "./update-command-package.js";
@@ -99,17 +103,14 @@ it.each([
     });
     const source = path.join(base, "package");
     await writePackageRoot(source, "1.0.1");
-    await fs.writeFile(
-      path.join(source, "package.json"),
-      JSON.stringify({
-        name: "openclaw",
-        version: "1.0.1",
-        type: "module",
-        bin: { openclaw: "dist/index.js" },
-        openclaw: { schemaVersions: { state: 17, agent: 19 } },
-        scripts: { postinstall: "node lifecycle.cjs" },
-      }),
-    );
+    await writeFixtureJson(path.join(source, "package.json"), {
+      name: "openclaw",
+      version: "1.0.1",
+      type: "module",
+      bin: { openclaw: "dist/index.js" },
+      openclaw: { schemaVersions: { state: 17, agent: 19 } },
+      scripts: { postinstall: "node lifecycle.cjs" },
+    });
     await fs.writeFile(
       path.join(source, "lifecycle.cjs"),
       `const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
@@ -132,11 +133,10 @@ it.each([
     );
     await fs.chmod(path.join(source, "dist", "index.js"), 0o755);
     await writePackageDistInventory(source);
-    const archive = path.join(base, "candidate.tgz");
-    execFileSync("tar", ["-czf", archive, "-C", base, "package"], {
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    });
-    const artifactSpec = action === "directory" ? `file:${source}` : archive;
+    const artifactSpec =
+      action === "directory"
+        ? `file:${source}`
+        : await packToArchive({ pkgDir: source, outDir: base, outName: "candidate.tgz" });
     const params = {
       root,
       installKind: "package" as const,
@@ -357,14 +357,11 @@ it("preserves an artifact refusal when private workspace cleanup also fails", as
     vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
     const root = path.join(base, "candidate");
     await writePackageRoot(root, "1.0.1");
-    await fs.writeFile(
-      path.join(root, "package.json"),
-      JSON.stringify({
-        name: "openclaw",
-        version: "1.0.1",
-        openclaw: { schemaVersions: { state: 17, agent: 19 } },
-      }),
-    );
+    await writeFixtureJson(path.join(root, "package.json"), {
+      name: "openclaw",
+      version: "1.0.1",
+      openclaw: { schemaVersions: { state: 17, agent: 19 } },
+    });
     const stage = { root, run: vi.fn(), close: vi.fn().mockResolvedValue(undefined) };
     vi.spyOn(packageUpdate, "stagePackageInstallUpdate").mockResolvedValue(stage);
     const primary = new Error("fixture original artifact refusal");
@@ -397,6 +394,7 @@ it("preserves an artifact refusal when private workspace cleanup also fails", as
         json: true,
         stageParams: () => ({
           root,
+          installTarget: { ...createNpmTarget(path.dirname(root)), packageRoot: root },
           installKind: "package",
           tag: "file:/fixture/candidate.tgz",
           timeoutMs: 1000,

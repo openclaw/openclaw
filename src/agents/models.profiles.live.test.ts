@@ -1,10 +1,8 @@
 // Live-sweeps discovered model profiles with optional provider/model filters and probes.
-import { writeSync } from "node:fs";
 import { defaultApiRegistry } from "@openclaw/ai/internal/runtime";
-import { prepareModelForSimpleCompletion } from "@openclaw/ai/transports";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { expectDefined } from "@openclaw/normalization-core";
-import { type Api, completeSimple, type Model } from "openclaw/plugin-sdk/llm";
+import type { Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, readRuntimeConfig } from "../config/runtime-snapshot.js";
@@ -20,10 +18,7 @@ import { extractEmbeddedAssistantText } from "./embedded-agent-utils.js";
 import { isRateLimitErrorMessage } from "./failover/classify.js";
 import { collectProviderApiKeys } from "./live-auth-keys.js";
 import { isModelNotFoundErrorMessage } from "./live-model-errors.js";
-import {
-  resolveLiveCompletionSessionId,
-  resolveLiveSystemPrompt,
-} from "./live-model-session-id.js";
+import { resolveLiveSystemPrompt } from "./live-model-session-id.js";
 import {
   isLiveProfileKeyModeEnabled,
   isLiveTestEnabled,
@@ -46,11 +41,16 @@ import {
   requireApiKey,
   resolveUsableCustomProviderApiKey,
 } from "./model-auth.js";
-import { normalizeDiscoveredAgentModel } from "./model-discovery-normalize.js";
+import { createDiscoveredAgentModelNormalizer } from "./model-discovery-normalize.js";
 import { resolveBuiltInModelSuppressionFromManifest } from "./model-suppression.js";
 import { ensureOpenClawModelsJson } from "./models-config.js";
 import { createConfiguredProviderLocalServiceAcquirer } from "./provider-local-service.js";
 import type { StreamFn } from "./runtime/index.js";
+import {
+  createLiveModelCompletion,
+  formatElapsedSeconds,
+  logProgress,
+} from "./test-helpers/live-model-completion.js";
 import {
   appendLiveModelCandidates,
   applyLiveProviderPluginDiscoveryCompat,
@@ -120,6 +120,11 @@ const LOCAL_OLLAMA_HOSTNAMES = new Set([
   "host.orb.internal",
 ]);
 let activeLiveCompletionConfig: OpenClawConfig | undefined;
+const { completeSimpleWithTimeout, completeOkWithRetry, withLiveHeartbeat } =
+  createLiveModelCompletion({
+    getConfig: () => activeLiveCompletionConfig,
+    heartbeatMs: LIVE_HEARTBEAT_MS,
+  });
 
 type OllamaRuntimeApi = {
   createConfiguredOllamaStreamFn: (params: {
@@ -474,32 +479,6 @@ function isIpv4PrivateRange(host: string): boolean {
 function isIpv6LocalRange(host: string): boolean {
   const lower = host.toLowerCase();
   return /^fe[89ab][0-9a-f]:/.test(lower) || /^f[cd][0-9a-f]{2}:/.test(lower);
-}
-
-function logProgress(message: string): void {
-  writeSync(2, `[live] ${message}\n`);
-}
-
-function formatElapsedSeconds(ms: number): string {
-  return `${Math.max(1, Math.round(ms / 1_000))}s`;
-}
-
-async function withLiveHeartbeat<T>(operation: Promise<T>, context: string): Promise<T> {
-  const startedAt = Date.now();
-  let heartbeatCount = 0;
-  const timer = setInterval(() => {
-    heartbeatCount += 1;
-    logProgress(`${context}: still running (${formatElapsedSeconds(Date.now() - startedAt)})`);
-  }, LIVE_HEARTBEAT_MS);
-  timer.unref?.();
-  try {
-    return await operation;
-  } finally {
-    clearInterval(timer);
-    if (heartbeatCount > 0) {
-      logProgress(`${context}: completed after ${formatElapsedSeconds(Date.now() - startedAt)}`);
-    }
-  }
 }
 
 async function withLiveStageTimeout<T>(
@@ -1079,7 +1058,16 @@ describe("explicit live model discovery scope", () => {
     }
   });
 
-  it("honors configured local Ollama credentials before the live local marker", async () => {
+  it.each([
+    {
+      name: "honors configured local Ollama credentials before the live local marker",
+      baseUrl: "http://127.0.0.1:11434",
+    },
+    {
+      name: "reuses configured local Ollama credentials across canonical base URL forms",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    },
+  ])("$name", async ({ baseUrl }) => {
     const oldEnv = process.env.LOCAL_OLLAMA_API_KEY;
     process.env.LOCAL_OLLAMA_API_KEY = "secured-local-key";
     try {
@@ -1090,54 +1078,7 @@ describe("explicit live model discovery scope", () => {
             providers: {
               ollama: {
                 api: "ollama",
-                baseUrl: "http://127.0.0.1:11434",
-                apiKey: { source: "env", provider: "default", id: "LOCAL_OLLAMA_API_KEY" },
-                models: [],
-              },
-            },
-          },
-        },
-        providers: ["ollama"],
-        env: {},
-      });
-
-      await expect(
-        resolveLiveModelApiKeyInfo({
-          model: {
-            provider: "ollama",
-            id: "gemma3:4b",
-            api: "ollama",
-            baseUrl: "http://127.0.0.1:11434",
-          } as Model,
-          cfg,
-          requireProfileKeys: false,
-        }),
-      ).resolves.toEqual({
-        apiKey: "secured-local-key",
-        source: "env: LOCAL_OLLAMA_API_KEY (models.json secretref)",
-        mode: "api-key",
-      });
-    } finally {
-      if (oldEnv === undefined) {
-        delete process.env.LOCAL_OLLAMA_API_KEY;
-      } else {
-        process.env.LOCAL_OLLAMA_API_KEY = oldEnv;
-      }
-    }
-  });
-
-  it("reuses configured local Ollama credentials across canonical base URL forms", async () => {
-    const oldEnv = process.env.LOCAL_OLLAMA_API_KEY;
-    process.env.LOCAL_OLLAMA_API_KEY = "secured-local-key";
-    try {
-      const cfg = applyLiveProviderDiscoveryPluginCompat({
-        config: {
-          plugins: {},
-          models: {
-            providers: {
-              ollama: {
-                api: "ollama",
-                baseUrl: "http://127.0.0.1:11434/v1",
+                baseUrl,
                 apiKey: { source: "env", provider: "default", id: "LOCAL_OLLAMA_API_KEY" },
                 models: [],
               },
@@ -1253,54 +1194,6 @@ describe("resolveLiveSystemPrompt", () => {
   });
 });
 
-async function completeSimpleWithTimeout<TApi extends Api>(
-  model: Model<TApi>,
-  context: Parameters<typeof completeSimple<TApi>>[1],
-  options: Parameters<typeof completeSimple<TApi>>[2],
-  timeoutMs: number,
-  progressContext: string,
-) {
-  const maxTimeoutMs = Math.max(1, timeoutMs);
-  const controller = new AbortController();
-  const abortTimer = setTimeout(() => {
-    controller.abort();
-  }, maxTimeoutMs);
-  abortTimer.unref?.();
-  let hardTimer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    hardTimer = setTimeout(() => {
-      reject(new Error(`model call timed out after ${maxTimeoutMs}ms`));
-    }, maxTimeoutMs);
-    hardTimer.unref?.();
-  });
-  try {
-    const completionModel = prepareModelForSimpleCompletion({
-      apiRegistry: defaultApiRegistry,
-      model,
-      cfg: activeLiveCompletionConfig,
-    });
-    const reasoning =
-      options?.reasoning === undefined ? undefined : resolveLiveTestReasoning(completionModel);
-    return await withLiveHeartbeat(
-      Promise.race([
-        completeSimple(completionModel, context, {
-          ...options,
-          sessionId: options?.sessionId ?? resolveLiveCompletionSessionId(model),
-          reasoning,
-          signal: controller.signal,
-        }),
-        timeout,
-      ]),
-      progressContext,
-    );
-  } finally {
-    clearTimeout(abortTimer);
-    if (hardTimer) {
-      clearTimeout(hardTimer);
-    }
-  }
-}
-
 function requireToolChoicePayload(payload: unknown): unknown {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return undefined;
@@ -1328,49 +1221,6 @@ describe("requireToolChoicePayload", () => {
     expect(requireToolChoicePayload({ model: "gpt", tools: [] })).toBeUndefined();
   });
 });
-
-async function completeOkWithRetry(params: {
-  model: Model;
-  apiKey: string;
-  timeoutMs: number;
-  progressLabel: string;
-}) {
-  const runOnce = async (maxTokens: number) => {
-    const res = await completeSimpleWithTimeout(
-      params.model,
-      {
-        systemPrompt: resolveLiveSystemPrompt(params.model),
-        messages: [
-          {
-            role: "user",
-            content: "Reply with the word ok.",
-            timestamp: Date.now(),
-          },
-        ],
-      },
-      {
-        apiKey: params.apiKey,
-        reasoning: resolveLiveTestReasoning(params.model),
-        maxTokens,
-      },
-      params.timeoutMs,
-      `${params.progressLabel}: prompt call (maxTokens=${maxTokens})`,
-    );
-    const text = res.content
-      .filter((block) => block.type === "text")
-      .map((block) => block.text.trim())
-      .join(" ");
-    return { res, text };
-  };
-
-  const first = await runOnce(64);
-  if (first.text.length > 0) {
-    return first;
-  }
-  // Some providers (for example Moonshot Kimi and MiniMax M2.5) may emit
-  // reasoning blocks first and only return text once token budget is higher.
-  return await runOnce(256);
-}
 
 function isDeepSeekV4Model(model: Pick<Model, "id" | "provider">): boolean {
   return (
@@ -1550,12 +1400,8 @@ async function runExtraTurnProbes(params: {
         params.timeoutMs,
         attemptLabel,
       );
-      if (image.stopReason === "error" || image.stopReason === "aborted") {
-        const fallback =
-          image.stopReason === "aborted"
-            ? `${attemptLabel} was aborted`
-            : `${attemptLabel} returned error with no message`;
-        throw new Error(image.errorMessage || fallback);
+      if (image.stopReason === "error") {
+        throw new Error(image.errorMessage || `${attemptLabel} returned error with no message`);
       }
       return extractEmbeddedAssistantText(image);
     },
@@ -1769,7 +1615,7 @@ describeLive("live models (profile keys)", () => {
             continue;
           }
           candidates.push({
-            model: normalizeDiscoveredAgentModel(model, agentDir, { config: cfg }),
+            model: createDiscoveredAgentModelNormalizer(agentDir, { config: cfg })(model),
             apiKeyInfo,
           });
         } catch (err) {
@@ -2062,6 +1908,10 @@ describeLive("live models (profile keys)", () => {
             break;
           } catch (err) {
             const message = String(err);
+            const recordSkip = (label: string) => {
+              skipped.push({ model: id, reason: message });
+              logProgress(`${progressLabel}: skip (${label})`);
+            };
             if (
               model.provider === "anthropic" &&
               isLiveRateLimitDrift(message) &&
@@ -2071,8 +1921,7 @@ describeLive("live models (profile keys)", () => {
               continue;
             }
             if (model.provider === "anthropic" && isLiveRateLimitDrift(message)) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (anthropic rate limit)`);
+              recordSkip("anthropic rate limit");
               break;
             }
             if (model.provider === "anthropic" && isLiveBillingDrift(message)) {
@@ -2080,16 +1929,14 @@ describeLive("live models (profile keys)", () => {
                 logProgress(`${progressLabel}: billing issue, retrying with next key`);
                 continue;
               }
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (anthropic billing)`);
+              recordSkip("anthropic billing");
               break;
             }
             if (
               (model.provider === "google" || model.provider === "google-gemini-cli") &&
               isGoogleModelNotFoundError(err)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (google model not found)`);
+              recordSkip("google model not found");
               break;
             }
             if (
@@ -2097,8 +1944,7 @@ describeLive("live models (profile keys)", () => {
               model.provider === "minimax" &&
               message.includes("request ended without sending any chunks")
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (minimax empty response)`);
+              recordSkip("minimax empty response");
               break;
             }
             if (
@@ -2108,8 +1954,7 @@ describeLive("live models (profile keys)", () => {
                 model.provider === "openrouter") &&
               isRateLimitErrorMessage(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (rate limit)`);
+              recordSkip("rate limit");
               break;
             }
             if (
@@ -2117,13 +1962,11 @@ describeLive("live models (profile keys)", () => {
               (model.provider === "opencode" || model.provider === "opencode-go") &&
               isRateLimitErrorMessage(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (rate limit)`);
+              recordSkip("rate limit");
               break;
             }
             if (allowNotFoundSkip && model.provider === "openai" && isRefreshTokenReused(message)) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (codex refresh token reused)`);
+              recordSkip("codex refresh token reused");
               break;
             }
             if (
@@ -2131,8 +1974,7 @@ describeLive("live models (profile keys)", () => {
               model.provider === "openai" &&
               isAccountIdExtractionError(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (codex account id extraction)`);
+              recordSkip("codex account id extraction");
               break;
             }
             if (
@@ -2140,8 +1982,7 @@ describeLive("live models (profile keys)", () => {
               model.provider === "openai" &&
               isChatGPTUsageLimitErrorMessage(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (chatgpt usage limit)`);
+              recordSkip("chatgpt usage limit");
               break;
             }
             if (
@@ -2149,8 +1990,7 @@ describeLive("live models (profile keys)", () => {
               model.provider === "openai" &&
               isInstructionsRequiredError(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (instructions required)`);
+              recordSkip("instructions required");
               break;
             }
             if (
@@ -2158,8 +1998,7 @@ describeLive("live models (profile keys)", () => {
               model.provider === "openai" &&
               isOpenAiCodexHtmlInterruption(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (codex html interruption)`);
+              recordSkip("codex html interruption");
               break;
             }
             const driftSkip = shouldSkipLiveProviderDrift({
@@ -2170,8 +2009,7 @@ describeLive("live models (profile keys)", () => {
               allowTimeout: allowNotFoundSkip,
             });
             if (driftSkip) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (${driftSkip.label})`);
+              recordSkip(driftSkip.label);
               break;
             }
             if (
@@ -2179,33 +2017,27 @@ describeLive("live models (profile keys)", () => {
               model.provider === "openrouter" &&
               isOpenRouterOpaqueBadRequestErrorMessage(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (openrouter upstream bad request)`);
+              recordSkip("openrouter upstream bad request");
               break;
             }
             if (allowNotFoundSkip && isModelNotFoundErrorMessage(message)) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (model not found)`);
+              recordSkip("model not found");
               break;
             }
             if (allowNotFoundSkip && isAudioOnlyModelErrorMessage(message)) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (audio-only model)`);
+              recordSkip("audio-only model");
               break;
             }
             if (allowNotFoundSkip && isUnsupportedReasoningEffortErrorMessage(message)) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (reasoning unsupported)`);
+              recordSkip("reasoning unsupported");
               break;
             }
             if (allowNotFoundSkip && isUnsupportedThinkingToggleErrorMessage(message)) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (thinking toggle unsupported)`);
+              recordSkip("thinking toggle unsupported");
               break;
             }
             if (allowNotFoundSkip && isUnsupportedPlanErrorMessage(message)) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (plan unsupported)`);
+              recordSkip("plan unsupported");
               break;
             }
             if (
@@ -2213,8 +2045,7 @@ describeLive("live models (profile keys)", () => {
               model.provider === "ollama" &&
               isOllamaUnavailableErrorMessage(message)
             ) {
-              skipped.push({ model: id, reason: message });
-              logProgress(`${progressLabel}: skip (ollama unavailable)`);
+              recordSkip("ollama unavailable");
               break;
             }
             logProgress(`${progressLabel}: failed`);

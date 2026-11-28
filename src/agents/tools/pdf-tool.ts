@@ -1,11 +1,13 @@
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import { createMediaAssistantTextCoercer } from "../../media-understanding/assistant-text.js";
 import { providerSupportsNativePdfDocument } from "../../media-understanding/defaults.js";
-import { renderDocumentTruncationNotice } from "../../media/document-extraction-metadata.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -28,19 +30,19 @@ import {
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
 import type { ModelRef } from "../model-selection.js";
-import { runInPreparedModelRuntimeLease } from "../prepared-model-runtime-generation-scope.js";
 import {
   acquireAgentRunPreparedModelRuntime,
+  type PreparedModelRuntimeLease,
   type PreparedModelRuntimeSnapshot,
 } from "../prepared-model-runtime.js";
-import { retainPreparedModelRuntimeSnapshotResources } from "../prepared-model-runtime.resources.js";
+import { acquirePreparedModelRuntimeSnapshotInvocation } from "../prepared-model-runtime.resources.js";
 import { getModelProviderRequestTransport } from "../provider-request-config.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema } from "../schema/typebox.js";
 import { completeWithPreparedSimpleCompletionModel } from "../simple-completion-execution.js";
 import { prepareSimpleCompletionModel } from "../simple-completion-runtime.js";
 import type { ToolFsPolicy } from "../tool-fs-policy.js";
-import { readFiniteNumberParam, textResult, ToolInputError, type AnyAgentTool } from "./common.js";
+import { textResult, ToolInputError, type AnyAgentTool } from "./common.js";
 import { coerceImageModelConfig } from "./image-tool.helpers.js";
 import {
   buildMediaReferenceDetails,
@@ -48,25 +50,24 @@ import {
   REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
   resolveMediaToolSandboxConfig,
   resolveMediaToolReferenceAccess,
-  resolvePromptAndModelOverride,
+  resolveMediaAnalysisParams,
   type MediaToolSandbox,
 } from "./media-tool-shared.js";
 import {
   applyAgentDefaultModelConfig,
   hasToolModelConfig,
   prepareToolAuthProfileStore,
-  loadLegacyToolAuthProfileStore,
 } from "./model-config.helpers.js";
 import { anthropicAnalyzePdf, geminiAnalyzePdf } from "./pdf-native-providers.js";
+import { buildPdfExtractionContext, parsePageRange, resolvePdfInputs } from "./pdf-tool.helpers.js";
 import {
-  buildPdfExtractionContext,
-  coercePdfAssistantText,
   coercePdfModelConfig,
-  parsePageRange,
-  resolvePdfInputs,
+  type PdfToolActiveModel,
+  resolvePdfModelConfigForTool,
   resolvePdfToolMaxTokens,
-} from "./pdf-tool.helpers.js";
-import { type PdfToolActiveModel, resolvePdfModelConfigForTool } from "./pdf-tool.model-config.js";
+} from "./pdf-tool.model-config.js";
+
+const coercePdfAssistantText = createMediaAssistantTextCoercer("PDF");
 
 const DEFAULT_PROMPT = "Analyze this PDF document.";
 const DEFAULT_MAX_PDFS = 10;
@@ -113,11 +114,6 @@ export function createPdfTool(options?: {
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
   activeModel?: PdfToolActiveModel;
-  /**
-   * Avoid resolving auto PDF-provider/model candidates while registering the
-   * tool. The concrete PDF model is still resolved before execution.
-   */
-  deferAutoModelResolution?: boolean;
 }): AnyAgentTool | null {
   const agentDir = options?.agentDir?.trim();
   const hasExplicitModelConfig = hasExplicitPdfToolModelConfig(options?.config);
@@ -128,8 +124,6 @@ export function createPdfTool(options?: {
     return null;
   }
 
-  const shouldDeferAutoModelResolution =
-    options?.deferAutoModelResolution === true && !hasExplicitModelConfig;
   const resolveInitialModelConfig = (authStore: AuthProfileStore | undefined) =>
     resolvePdfModelConfigForTool({
       cfg: options?.config,
@@ -138,13 +132,10 @@ export function createPdfTool(options?: {
       authStore,
       activeModel: options?.activeModel,
     });
-  const registrationPdfModelConfig = shouldDeferAutoModelResolution
-    ? null
-    : resolveInitialModelConfig(
-        options?.authProfileStore ??
-          (hasExplicitModelConfig ? undefined : loadLegacyToolAuthProfileStore(agentDir)),
-      );
-  if (!registrationPdfModelConfig && !shouldDeferAutoModelResolution) {
+  const registrationPdfModelConfig = hasExplicitModelConfig
+    ? resolveInitialModelConfig(options?.authProfileStore)
+    : null;
+  if (!registrationPdfModelConfig && hasExplicitModelConfig) {
     return null;
   }
 
@@ -163,7 +154,6 @@ export function createPdfTool(options?: {
     onAcquired: (resource: AsyncDisposable) => void,
     assertResourcesOpen: (() => void) | undefined,
     operatorAuthority: AdmittedRunOperatorAuthority | undefined,
-    captureWorkContext: () => void,
   ): Promise<Awaited<ReturnType<AnyAgentTool["execute"]>>> => {
     const pdfInputs = resolvePdfInputs(record);
 
@@ -174,17 +164,12 @@ export function createPdfTool(options?: {
       );
     }
 
-    const { prompt: promptRaw, modelOverride } = resolvePromptAndModelOverride(
-      record,
-      DEFAULT_PROMPT,
-    );
-    const maxBytesMb =
-      readFiniteNumberParam(record, "maxBytesMb", {
-        min: 0,
-        minExclusive: true,
-        message: "maxBytesMb must be greater than 0",
-      }) ?? configuredMaxBytesMb;
-    const maxBytes = Math.floor(maxBytesMb * 1024 * 1024);
+    const {
+      prompt: promptRaw,
+      modelOverride,
+      maxBytesMb,
+    } = resolveMediaAnalysisParams(record, DEFAULT_PROMPT);
+    const maxBytes = Math.floor((maxBytesMb ?? configuredMaxBytesMb) * 1024 * 1024);
 
     const pagesRaw = normalizeOptionalString(record.pages);
     const pageSelection = pagesRaw ? parsePageRange(pagesRaw, configuredMaxPages) : undefined;
@@ -326,9 +311,9 @@ export function createPdfTool(options?: {
       pdfModelConfig,
     );
 
-    let runInRuntime = <T>(run: () => T): T => run();
-    let preparedRuntime = preparedModelRuntime;
-    if (!preparedRuntime) {
+    let acquiredRuntime = preparedModelRuntime;
+    let runtimeLease: PreparedModelRuntimeLease | undefined;
+    if (!acquiredRuntime) {
       const acquireRuntime = trackAsyncWork(async () => {
         const lease = await acquireAgentRunPreparedModelRuntime(
           {
@@ -341,17 +326,16 @@ export function createPdfTool(options?: {
         );
         // The execution owns even a late acquisition before setup can admit cleanup work.
         onAcquired(lease);
-        runInRuntime = (run) => runInPreparedModelRuntimeLease(lease, run);
+        runtimeLease = lease;
         return lease.snapshot;
       });
-      preparedRuntime = signal ? await abortable(signal, acquireRuntime) : await acquireRuntime;
+      acquiredRuntime = signal ? await abortable(signal, acquireRuntime) : await acquireRuntime;
     }
-    const runtime = preparedRuntime;
-    return await runInRuntime(async () => {
-      captureWorkContext();
-      const runtimeAgentDir = runtime.agentDir;
-      const runtimeWorkspaceDir = runtime.workspaceDir ?? workspaceDir;
-      const runtimeAuthProfileStore = hasExplicitPdfToolModelConfig(runtime.config)
+    const preparedRuntime = acquiredRuntime;
+    const analyze = async () => {
+      const runtimeAgentDir = preparedRuntime.agentDir;
+      const runtimeWorkspaceDir = preparedRuntime.workspaceDir ?? workspaceDir;
+      const runtimeAuthProfileStore = hasExplicitPdfToolModelConfig(preparedRuntime.config)
         ? authProfileStore
         : await prepareToolAuthProfileStore({
             agentDir: runtimeAgentDir,
@@ -361,7 +345,7 @@ export function createPdfTool(options?: {
       signal?.throwIfAborted();
       assertResourcesOpen?.();
       const committedPdfModelConfig = resolvePdfModelConfigForTool({
-        cfg: runtime.config,
+        cfg: preparedRuntime.config,
         agentDir: runtimeAgentDir,
         ...(runtimeWorkspaceDir ? { workspaceDir: runtimeWorkspaceDir } : {}),
         authStore: runtimeAuthProfileStore,
@@ -371,7 +355,7 @@ export function createPdfTool(options?: {
         throw new ToolInputError("No PDF model configured in the active runtime generation.");
       }
       const effectiveCfg = applyAgentDefaultModelConfig(
-        runtime.config,
+        preparedRuntime.config,
         "imageModel",
         committedPdfModelConfig,
       );
@@ -379,7 +363,7 @@ export function createPdfTool(options?: {
 
       const fallbackResult = await runWithImageModelFallback({
         cfg: effectiveCfg,
-        manifestPlugins: runtime.metadataSnapshot,
+        manifestPlugins: preparedRuntime.metadataSnapshot,
         modelOverride,
         operatorAuthority,
         abortSignal: signal,
@@ -435,7 +419,7 @@ export function createPdfTool(options?: {
               allowBundledStaticCatalogFallback: true,
               skipAgentDiscovery: true,
               allowMissingApiKeyModes: ["aws-sdk"],
-              preparedModelRuntime: runtime,
+              preparedModelRuntime: preparedRuntime,
               workspaceDir: runtimeWorkspaceDir,
               modelResolver: resolveAuthorizedModel,
               signal,
@@ -478,6 +462,7 @@ export function createPdfTool(options?: {
                   : undefined;
             if (analyzePdf) {
               const text = await analyzePdf({
+                model,
                 apiKey,
                 modelId,
                 prompt: promptRaw,
@@ -487,13 +472,13 @@ export function createPdfTool(options?: {
                   : {}),
                 baseUrl: model.baseUrl,
                 requestConfig: {
-                  headers: model.headers,
+                  headers: omitNullRequestHeaders(model.headers),
                   request: getModelProviderRequestTransport(model),
                 },
                 signal: modelSignal,
               });
               assertModelCurrent();
-              return { text, provider, model: modelId, native: true, extractions: [] };
+              return { text, provider, model: modelId, native: true, truncationNotices: [] };
             }
           }
 
@@ -522,7 +507,7 @@ export function createPdfTool(options?: {
             );
           }
 
-          const context = buildPdfExtractionContext(
+          const { context, truncationNotices } = buildPdfExtractionContext(
             promptRaw,
             effectiveExtractions,
             explicitSelectionLimit,
@@ -551,12 +536,12 @@ export function createPdfTool(options?: {
             provider,
             model: modelId,
             native: false,
-            extractions: effectiveExtractions,
+            truncationNotices,
           };
         },
       });
 
-      const { extractions: completedExtractions, ...completionResult } = fallbackResult.result;
+      const { truncationNotices, ...completionResult } = fallbackResult.result;
       const result = {
         ...completionResult,
         attempts: fallbackResult.attempts.map((a) => ({
@@ -568,18 +553,10 @@ export function createPdfTool(options?: {
 
       const pdfDetails = buildMediaReferenceDetails(loadedPdfs, "pdf");
 
-      const truncationNotices = result.native
-        ? []
-        : completedExtractions.flatMap((extraction, index) => {
-            const notice = renderDocumentTruncationNotice(
-              extraction.metadata,
-              pageSelection?.truncated ? pageSelection.pages.length : undefined,
-            );
-            return notice ? (loadedPdfs.length > 1 ? `PDF ${index + 1}: ${notice}` : notice) : [];
-          });
       const text = [...truncationNotices, result.text].join("\n");
       return buildTextToolResult({ ...result, text }, { native: result.native, ...pdfDetails });
-    });
+    };
+    return await (runtimeLease ? runtimeLease.run(analyze) : analyze());
   };
 
   return {
@@ -588,11 +565,8 @@ export function createPdfTool(options?: {
     description,
     parameters: PdfToolSchema,
     execute: async (_toolCallId, args, signal) => {
-      const record: Record<string, unknown> = args && typeof args === "object" ? { ...args } : {};
-      if (Array.isArray(record.pdfs)) {
-        record.pdfs = [...record.pdfs];
-      }
-      return runWithAsyncWorkResources(async (onAcquired, captureWorkContext) => {
+      const record = asRecord(args);
+      return runWithAsyncWorkResources(async (onAcquired) => {
         const runtimeResources = new AsyncDisposableStack();
         const capturedOperator = await captureAmbientGatewayOperatorAuthority({
           missingBindingError: () =>
@@ -618,26 +592,27 @@ export function createPdfTool(options?: {
         capturedOperator.assertInvocationCurrent?.();
         operatorAuthority?.assertCurrent();
         const suppliedClaim = options?.preparedModelRuntime
-          ? retainPreparedModelRuntimeSnapshotResources(options.preparedModelRuntime)
+          ? acquirePreparedModelRuntimeSnapshotInvocation(options.preparedModelRuntime)
           : undefined;
         if (suppliedClaim) {
           runtimeResources.defer(() => suppliedClaim.release());
         }
-        return executePdf(
-          record,
-          executionSignal,
-          (resource) => {
-            runtimeResources.use(resource);
-          },
-          () => {
-            capturedOperator.assertInvocationCurrent?.();
-            operatorAuthority?.assertCurrent();
-            suppliedClaim?.assertOpen();
-            executionSignal?.throwIfAborted();
-          },
-          operatorAuthority,
-          captureWorkContext,
-        );
+        const execute = () =>
+          executePdf(
+            record,
+            executionSignal,
+            (resource) => {
+              runtimeResources.use(resource);
+            },
+            () => {
+              capturedOperator.assertInvocationCurrent?.();
+              operatorAuthority?.assertCurrent();
+              suppliedClaim?.assertOpen();
+              executionSignal?.throwIfAborted();
+            },
+            operatorAuthority,
+          );
+        return suppliedClaim ? suppliedClaim.run(execute) : execute();
       });
     },
   };

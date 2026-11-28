@@ -6,7 +6,7 @@ import { stripInternalRuntimeContext } from "../../../../src/agents/internal-run
 import { isHeartbeatUserMessage } from "../../../../src/auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../../../../src/auto-reply/heartbeat.js";
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
-import { HEARTBEAT_TOKEN, isSilentReplyPayloadText } from "../../../../src/auto-reply/tokens.js";
+import { HEARTBEAT_TOKEN } from "../../../../src/auto-reply/tokens.js";
 import {
   isSessionArchiveArtifactName,
   isUsageCountedSessionTranscriptFileName,
@@ -18,6 +18,7 @@ import {
   isCronRunSessionKey,
   isDreamingNarrativeSessionStoreKey,
 } from "../../../../src/sessions/session-key-utils.js";
+import { prepareAssistantTranscriptText } from "../../../../src/shared/chat-message-content.js";
 import {
   collectRawSessionText,
   createSessionEntryHasher,
@@ -169,9 +170,6 @@ function sanitizeSessionText(text: string, role: "user" | "assistant"): string |
   ) {
     return null;
   }
-  if (isSilentReplyPayloadText(normalized)) {
-    return null;
-  }
   // Assistant-side machinery acks: HEARTBEAT_OK is the canonical "all clear,
   // nothing to do" reply to a heartbeat tick. Drop on the assistant side
   // directly so we do not have to rely on cross-message coupling with the
@@ -226,11 +224,17 @@ function isExecCompletionEvent(event: string): boolean {
   if (/^exec finished(?::|\s*\()/i.test(trimmed)) {
     return true;
   }
+  // Current notices add a duration and carry the output tail after ":"; historical ones used " :: ".
   const match =
-    /^exec (completed|failed) \(([a-z0-9_-]{1,64}), (code -?\d+|signal [^)]+)\)(?: :: ([\s\S]*)|\n\n([\s\S]+))?$/i.exec(
+    /^exec (?:completed|failed) \([a-z0-9_-]{1,64}, (?:code -?\d+|signal [^),]+)(?:, [0-9a-z]+)?\)(?: :: [\s\S]*|(?:, last \d+ of \d+ output chars \([^)]*\))?: [\s\S]*| with no output\.(?: ([\s\S]+))?|\n\n([\s\S]+))?$/i.exec(
       trimmed,
     );
-  return Boolean(match && (match[5] === undefined || match[5] === EXEC_TIMEOUT_RETRY_GUIDANCE));
+  return Boolean(
+    match &&
+    [match[1], match[2]].every(
+      (rest) => rest === undefined || rest === EXEC_TIMEOUT_RETRY_GUIDANCE,
+    ),
+  );
 }
 
 /** Pages are bounded by rendered UTF-16 code units, about 1 MiB each. */
@@ -424,16 +428,24 @@ export async function renderSessionEntry(
     if (
       insideHeartbeatTurn ||
       insideRecalledMemoryTurn ||
+      // Exec wake tails may contain secrets; assistant-authored replies remain eligible.
+      (message.role === "user" &&
+        inputProvenance?.kind === "internal_system" &&
+        inputProvenance.sourceTool === "exec") ||
       generatedByDreamingNarrative ||
-      generatedByCronRun
+      generatedByCronRun ||
+      ("display" in message && message.display === false)
     ) {
       await flushPage(false);
       continue;
     }
-    const rawText = collectRawSessionText(message.content);
+    const rawText = prepareAssistantTranscriptText(
+      message,
+      collectRawSessionText(message.content) ?? undefined,
+    );
     // User text is not trusted archive-wide provenance. Per-message sanitization
     // drops cron prompts without clearing unrelated content from the archive.
-    const text = rawText === null ? null : sanitizeSessionText(rawText, message.role);
+    const text = rawText === undefined ? null : sanitizeSessionText(rawText, message.role);
     if (!text) {
       await flushPage(false);
       continue;

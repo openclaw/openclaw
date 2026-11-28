@@ -78,14 +78,63 @@ jobs:
           echo "workflow_sha=$REQUEST_HEAD_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Prepare Git owner
-        uses: openclaw/openclaw/.github/actions/git-owner@dd4528b6393e7d00063067a080ca7241b48ce475
+        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
 
       - name: Checkout selected tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/tags/${{ steps.request.outputs.release_tag }}
-          fetch-depth: 0
-          persist-credentials: false
+        env:
+          RELEASE_TAG: ${{ steps.request.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
+          import os
+          import sys
+
+          from ci_git_owner import FetchTimeout, GitFailure, backoff, git_output, run_git
+
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          release_tag = os.environ["RELEASE_TAG"]
+          run_git(workspace, "init", workspace)
+          run_git(workspace, "config", "gc.auto", "0")
+          run_git(workspace, "remote", "add", "origin", "https://github.com/openclaw/openclaw.git")
+          # Preserve the complete commit graph for ancestry without downloading
+          # historical file contents; checkout hydrates only the selected tree.
+          for attempt in range(1, 4):
+              try:
+                  run_git(
+                      workspace,
+                      "fetch",
+                      "--force",
+                      "--no-tags",
+                      "--filter=blob:none",
+                      "--progress",
+                      "origin",
+                      f"+refs/tags/{release_tag}:refs/tags/{release_tag}",
+                      timeout=120,
+                      reclaim_locks=True,
+                  )
+                  break
+              except (FetchTimeout, GitFailure) as error:
+                  reason = "timed out after 120s" if isinstance(error, FetchTimeout) else f"exited with code {error.code}"
+                  print(f"Selected release tag fetch attempt {attempt}/3 {reason}.", file=sys.stderr, flush=True)
+                  if attempt == 3:
+                      print("Failed to fetch selected release tag after 3 attempts.", file=sys.stderr)
+                      raise SystemExit(1)
+                  print(f"::warning::Selected release tag fetch attempt {attempt}/3 failed; retrying.", flush=True)
+                  backoff(attempt * 5)
+
+          tag_sha = git_output(workspace, "rev-parse", f"refs/tags/{release_tag}^{{commit}}").rstrip("\n")
+          run_git(
+              workspace,
+              "checkout",
+              "--detach",
+              tag_sha,
+              timeout=120,
+              reclaim_locks=True,
+          )
+          if git_output(workspace, "rev-parse", "HEAD").rstrip("\n") != tag_sha:
+              print("Selected release tag checkout did not preserve its exact commit.", file=sys.stderr)
+              raise SystemExit(1)
+          PYTHON
 
       - name: Checkout trusted release tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,13 +146,14 @@ jobs:
           sparse-checkout: |
             apps/linux/src-tauri/tauri.conf.json
             scripts/lib/record-shared.mjs
+            scripts/lib/plain-gh.mjs
             scripts/release-tooling-identity.mjs
             scripts/linux-updater-manifest.mjs
             scripts/lib/release-version.mjs
           sparse-checkout-cone-mode: false
 
       - name: Setup supported Node runtime
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.22.1"
           package-manager-cache: false
@@ -171,6 +221,8 @@ jobs:
               workspace,
               "fetch",
               "--no-tags",
+              "--filter=blob:none",
+              "--progress",
               "origin",
               "+refs/heads/main:refs/remotes/origin/main",
               timeout=120,
@@ -193,6 +245,8 @@ jobs:
                   workspace,
                   "fetch",
                   "--no-tags",
+                  "--filter=blob:none",
+                  "--progress",
                   "origin",
                   f"+refs/heads/{release_branch}:{release_ref}",
                   timeout=120,
@@ -260,7 +314,7 @@ jobs:
 
       - name: Retain Linux builder admission
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-release-admission-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/linux-release-admission.json
@@ -268,7 +322,7 @@ jobs:
 
       - name: Retain Linux completion evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-release-completion-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/linux-release-completion
@@ -324,22 +378,25 @@ jobs:
             xdg-utils \
             xvfb
 
-      - name: Install Rust
+      - &install_release_rust
+        name: Install Rust
         run: rustup toolchain install stable --profile minimal
 
-      - name: Setup trusted Node runtime
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - &setup_release_node
+        name: Setup trusted Node runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.1
 
-      - name: Checkout selected tag
+      - &checkout_selected_release_tag
+        name: Checkout selected tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate_release.outputs.tag_sha }}
           persist-credentials: false
 
       - name: Install selected-tag dependencies
-        run: |
+        run: &install_selected_release_dependencies |
           corepack enable
           pnpm install --frozen-lockfile --prefer-offline \
             --config.ignore-scripts=false --config.engine-strict=false \
@@ -455,7 +512,7 @@ jobs:
             --require-fuse \
             "${runtime_args[@]}" \
             --shell-container \
-              "archlinux@sha256:82b1b08faae9d61e3e7e13d562f4d09114d939105b0d59ff34140f3bd418593a"
+              "archlinux@sha256:4e77cf2ea5f410e6f8be5abf93ccf17ce2436e87a138c167208356711a405dbd"
 
       # Diagnostic bytes never use the qualified artifact IDs consumed by signing.
       - name: Retain completed unqualified Linux bundles
@@ -494,7 +551,7 @@ jobs:
 
       - name: Upload unqualified Linux bundle diagnostics
         if: ${{ failure() && steps.bundle-build.outcome == 'success' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-app-release-unqualified-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
@@ -504,7 +561,7 @@ jobs:
 
       - name: Upload packaged runtime failure evidence
         if: failure() && steps.packaged-runtime.outcome == 'failure'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-app-release-runtime-failure
           retention-days: 14
@@ -513,7 +570,7 @@ jobs:
 
       - name: Upload Debian bundle
         id: upload_deb
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-app-release-deb
           path: dist/linux-app/release/*.deb
@@ -521,7 +578,7 @@ jobs:
 
       - name: Upload finalized unsigned AppImage
         id: upload_appimage
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-app-release-unsigned-appimage
           path: dist/linux-app/unsigned/*.AppImage
@@ -540,7 +597,8 @@ jobs:
     outputs:
       signed_appimage_artifact_id: ${{ steps.upload_signed_appimage.outputs.artifact-id }}
     steps:
-      - name: Install trusted signing tools
+      - &install_release_signing_tools
+        name: Install trusted signing tools
         run: |
           set -euo pipefail
           minisign_archive="${RUNNER_TEMP}/minisign-0.12-linux.tar.gz"
@@ -566,7 +624,7 @@ jobs:
           "${RUNNER_TEMP}/bin/minisign" -v
 
       - name: Download finalized unsigned AppImage
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build_linux.outputs.unsigned_appimage_artifact_id }}
           path: dist/signing-input
@@ -614,7 +672,7 @@ jobs:
 
       - name: Upload signed AppImage
         id: upload_signed_appimage
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-app-release-signed-appimage
           path: dist/linux-app
@@ -626,37 +684,24 @@ jobs:
     name: Build unsigned macOS test bundles
     if: ${{ needs.validate_release.outputs.desktop_test_bundles == 'true' }}
     needs: validate_release
-    # macos-15, not macos-14: tauri-plugin-notifications' Swift sources use
-    # typed throws (`throws(FFIResult)`), which needs Swift 6. The macos-14
-    # image still ships Swift 5.x, so this job could not build the plugin.
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     permissions:
       contents: read
     outputs:
       dmg_artifact_id: ${{ steps.upload_dmg.outputs.artifact-id }}
       unsigned_updater_artifact_id: ${{ steps.upload_updater.outputs.artifact-id }}
     steps:
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal
+      - *install_release_rust
 
-      - name: Setup trusted Node runtime
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.22.1
+      - *setup_release_node
 
-      - name: Checkout selected tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_release.outputs.tag_sha }}
-          persist-credentials: false
+      - *checkout_selected_release_tag
 
       - name: Install selected-tag dependencies
-        run: |
-          corepack enable
-          pnpm install --frozen-lockfile --prefer-offline \
-            --config.ignore-scripts=false --config.engine-strict=false \
-            --config.enable-pre-post-scripts=true --config.side-effects-cache=true
+        run: *install_selected_release_dependencies
 
       - name: Build macOS test bundles
         working-directory: apps/linux/src-tauri
@@ -700,7 +745,7 @@ jobs:
 
       - name: Upload macOS DMG
         id: upload_dmg
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-app-release-dmg
           path: dist/macos-app/release/*.dmg
@@ -708,8 +753,9 @@ jobs:
 
       - name: Upload unsigned macOS updater archive
         id: upload_updater
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          compression-level: 0
           name: macos-app-release-unsigned-updater
           path: dist/macos-app/unsigned/*.app.tar.gz
           if-no-files-found: error
@@ -725,27 +771,15 @@ jobs:
     outputs:
       unsigned_updater_artifact_id: ${{ steps.upload_updater.outputs.artifact-id }}
     steps:
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal
+      - *install_release_rust
 
-      - name: Setup trusted Node runtime
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.22.1
+      - *setup_release_node
 
-      - name: Checkout selected tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_release.outputs.tag_sha }}
-          persist-credentials: false
+      - *checkout_selected_release_tag
 
       - name: Install selected-tag dependencies
         shell: bash
-        run: |
-          corepack enable
-          pnpm install --frozen-lockfile --prefer-offline \
-            --config.ignore-scripts=false --config.engine-strict=false \
-            --config.enable-pre-post-scripts=true --config.side-effects-cache=true
+        run: *install_selected_release_dependencies
 
       - name: Build Windows installer
         working-directory: apps/linux/src-tauri
@@ -783,7 +817,7 @@ jobs:
 
       - name: Upload unsigned Windows updater installer
         id: upload_updater
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-app-release-unsigned-updater
           path: dist/windows-app/unsigned/*.exe
@@ -805,7 +839,7 @@ jobs:
       signed_installer_artifact_id: ${{ steps.upload_signed.outputs.artifact-id }}
     steps:
       - name: Download unsigned Windows installer
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}
           path: dist/windows
@@ -856,7 +890,7 @@ jobs:
 
       - name: Upload Authenticode-signed installer
         id: upload_signed
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-app-release-authenticode
           path: dist/windows/*.exe
@@ -881,48 +915,25 @@ jobs:
     outputs:
       signed_desktop_artifact_id: ${{ steps.upload_signed_desktop.outputs.artifact-id }}
     steps:
-      - name: Install trusted signing tools
-        run: |
-          set -euo pipefail
-          minisign_archive="${RUNNER_TEMP}/minisign-0.12-linux.tar.gz"
-          tauri_archive="${RUNNER_TEMP}/cargo-tauri-x86_64-unknown-linux-gnu.tgz"
-          mkdir -p "${RUNNER_TEMP}/bin"
-          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-            --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
-            --output "$minisign_archive" "$MINISIGN_URL"
-          printf '%s  %s\n' "$MINISIGN_ARCHIVE_SHA256" "$minisign_archive" | sha256sum --check -
-          tar -xzf "$minisign_archive" -C "${RUNNER_TEMP}/bin" --strip-components=2 \
-            minisign-linux/x86_64/minisign
-          printf '%s  %s\n' "$MINISIGN_BINARY_SHA256" "${RUNNER_TEMP}/bin/minisign" |
-            sha256sum --check -
-          curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-            --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
-            --output "$tauri_archive" "$TAURI_CLI_URL"
-          printf '%s  %s\n' "$TAURI_CLI_ARCHIVE_SHA256" "$tauri_archive" | sha256sum --check -
-          tar -xzf "$tauri_archive" -C "${RUNNER_TEMP}/bin" cargo-tauri
-          printf '%s  %s\n' "$TAURI_CLI_BINARY_SHA256" "${RUNNER_TEMP}/bin/cargo-tauri" |
-            sha256sum --check -
-          chmod 0555 "${RUNNER_TEMP}/bin/cargo-tauri" "${RUNNER_TEMP}/bin/minisign"
-          "${RUNNER_TEMP}/bin/cargo-tauri" --version
-          "${RUNNER_TEMP}/bin/minisign" -v
+      - *install_release_signing_tools
 
       - name: Download finalized macOS updater archive
         if: ${{ needs.validate_release.outputs.desktop_test_bundles == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build_macos.outputs.unsigned_updater_artifact_id }}
           path: dist/signing-input/macos
 
       - name: Download finalized Windows updater installer
         if: ${{ vars.OPENCLAW_RELEASE_WINDOWS_SIGNED != 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}
           path: dist/signing-input/windows
 
       - name: Download Authenticode-signed Windows updater installer
         if: ${{ vars.OPENCLAW_RELEASE_WINDOWS_SIGNED == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign_windows.outputs.signed_installer_artifact_id }}
           path: dist/signing-input/windows
@@ -977,7 +988,7 @@ jobs:
 
       - name: Upload signed desktop updater bundles
         id: upload_signed_desktop
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-test-release-signed-updaters
           path: dist/desktop-test
@@ -1026,6 +1037,7 @@ jobs:
             scripts/linux-app-channel.mjs
             scripts/release-tooling-identity.mjs
             scripts/lib/record-shared.mjs
+            scripts/lib/plain-gh.mjs
             scripts/lib/release-version.mjs
             apps/linux/src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
@@ -1045,28 +1057,28 @@ jobs:
 
       - name: Download Debian bundle
         if: ${{ needs.validate_release.outputs.already_published != 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build_linux.outputs.deb_artifact_id }}
           path: dist/input/linux/release
 
       - name: Download signed AppImage
         if: ${{ needs.validate_release.outputs.already_published != 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign_linux.outputs.signed_appimage_artifact_id }}
           path: dist/input/linux
 
       - name: Download macOS test DMG
         if: ${{ needs.validate_release.outputs.desktop_test_bundles == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build_macos.outputs.dmg_artifact_id }}
           path: dist/input/macos/release
 
       - name: Download signed desktop updater bundles
         if: ${{ needs.validate_release.outputs.already_published != 'true' && needs.validate_release.outputs.windows_build == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign_desktop.outputs.signed_desktop_artifact_id }}
           path: dist/input
@@ -1128,7 +1140,7 @@ jobs:
       # release owner needs workflows:write; GITHUB_TOKEN cannot grant it.
       - name: Create Linux publication token
         id: publication_token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23liOECG0slfuhz093
           private-key: ${{ secrets.CLAWSWEEPER_APP_PRIVATE_KEY }}
@@ -1139,7 +1151,7 @@ jobs:
           permission-workflows: write
 
       - name: Setup supported Node runtime
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.22.1"
           package-manager-cache: false
@@ -1206,7 +1218,7 @@ jobs:
 
       - name: Retain Linux updater publication evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-updater-publication-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

@@ -1,6 +1,9 @@
-import { getConfigValueAtPath } from "../config/config-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatConcreteConfigPath, parseConcreteConfigPath } from "../shared/dot-path.js";
+import {
+  formatConcreteConfigPath,
+  parseConcreteConfigPath,
+  readObjectPath,
+} from "../shared/dot-path.js";
 import type { SystemAgentOperation } from "./operation-types.js";
 
 /** Only host-authored explanations may be attached to an exact approval request. */
@@ -11,6 +14,14 @@ export function describeDelegatedChangePolicyApproval(
   operation: SystemAgentOperation,
   config?: OpenClawConfig,
 ): string | undefined {
+  if (
+    operation.kind === "template-install" &&
+    (operation.acknowledgeClawHubRisk ||
+      operation.acknowledgeCapabilities?.some((entry) => entry.acknowledgeRiskWarning) ||
+      operation.acknowledgeSkillWarnings?.length)
+  ) {
+    return "This Template or one of its dependencies has a trust warning. Review the exact artifact and warnings above. Trust exceptions require this exact human approval; Full Access and model-supplied acknowledgements alone do not grant consent. Deny to keep it uninstalled.";
+  }
   if (
     operation.kind !== "config-set" &&
     operation.kind !== "config-unset" &&
@@ -44,7 +55,7 @@ export function describeDelegatedChangePolicyApproval(
   if (path.length === grant.length) {
     settingPath = formatConcreteConfigPath(path);
     // Show only this boolean policy, never arbitrary config/SecretRef values.
-    const current = config ? getConfigValueAtPath(config, path) : undefined;
+    const current = config ? readObjectPath(config, path) : undefined;
     const previous =
       typeof current === "boolean"
         ? String(current)

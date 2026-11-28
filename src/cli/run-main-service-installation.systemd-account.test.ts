@@ -30,18 +30,12 @@ vi.mock("./gateway-run-argv.js", async (original) => ({
   isGatewayRunInvocationArgv: () => false,
 }));
 
-import type { ExecResult } from "../daemon/exec-file.js";
+import { nativeExit } from "../daemon/systemd-exec.test-support.js";
 import { withGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import { assertGatewayServiceSchemaMigrationAllowed } from "../state/openclaw-state-service-installation.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { inspectCliGatewayServiceInstallation } from "./run-main-service-installation.js";
 
-const nativeExit = (stdout: string): ExecResult => ({
-  code: 0,
-  termination: "exit",
-  stdout,
-  stderr: "",
-});
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const property = (type: string, data: unknown) => ({ type, data });
 let callerHome: string;

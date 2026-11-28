@@ -22,6 +22,12 @@ native builds use these assembled scripts. The npm package keeps both source
 files together for installed updater compatibility. Installing from the website
 never downloads a separate policy helper.
 
+Git installs retry transient remote-ref lookup failures up to three times. Failed
+lookups print Git's diagnostic with URLs, authorization headers, and GitHub tokens
+redacted. Missing refs and authentication failures stop without retrying.
+Release-tag fetches stay depth-limited when the existing checkout is shallow;
+full-history checkouts retain their history.
+
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
@@ -30,6 +36,10 @@ never downloads a separate policy helper.
 
 All three accept Node **24.16.0+ on 24.x or 26.1.0+** (24.22.1+/26.12.1+ strongly recommended for security) with a WAL-reset-safe linked SQLite library. When Node is missing and nvm is not detected, `install.sh` provisions Node 26 through Homebrew on macOS and the supported Node 24 LTS line through NodeSource on Linux. When a supported RPM-owned Node links unsafe SQLite, `install.sh` preserves the distro package and provisions a user-space Node runtime through `install-cli.sh`. The rootless `install-cli.sh` downloads Node 24.22.1 on macOS and glibc Linux. FreeBSD uses an installed system runtime. Linux ARMv7 is unsupported. On Windows, winget/Chocolatey/Scoop install the supported Node LTS line, and the portable fallback downloads Node 26.
 
+For npm installs, `install.sh` and `install.ps1` query the selected package’s `engines.node` before accepting an existing runtime. A runtime that does not satisfy the target release is upgraded through the normal Node provisioning path. The lookup has a bounded timeout; if npm or package metadata is unavailable, the installers use the Node 24.16.0 / 26.1.0 compatibility floors. A compatible runtime below 24.22.1 on 24.x or 26.12.1 prints a security warning without triggering a download solely for that recommendation. The SQLite capability checks still apply. For git installs, they read `engines.node` from the selected checkout after clone/update and before selecting Node and bootstrapping pnpm. This retains a compatible runtime for main while respecting stricter engine requirements in older refs.
+
+On a fresh host, the installers provision Node/npm first, then query the requested package's engine requirement before installing it. `install.sh --beta` preserves the beta request through that bootstrap, selects the beta once npm is available, and checks that beta's engines. If the beta tag cannot be resolved after npm is available, it falls back to `latest` with a warning.
+
 On macOS, a failed Homebrew bootstrap stops `install.sh` before Node provisioning. Quiet and verbose modes preserve the bootstrap's exit status and error output; neither reports Homebrew success after a failure.
 
 Before changing packages, every installer checks the exact npm executable it will use. npm 11.15 and earlier installs normally; npm 11.16 and later, including npm 12, receives `--allow-scripts` for only the npm-resolved OpenClaw candidate identity. An unreadable npm version stops before package mutation. A remaining `.openclaw-lifecycle-pending` marker or legacy `dist/openclaw-install-guard` makes the install fail instead of reporting a lifecycle-skipped package as successful.
@@ -37,6 +47,8 @@ Before changing packages, every installer checks the exact npm executable it wil
 On npm 12, local `.tgz` and `.tar.gz` installs and updates need a comma-free archive filename and parent path. npm uses commas to separate lifecycle approvals, so move the archive to a comma-free path before retrying. Relative tarball arguments are still supported; the installer resolves their full path for approval.
 
 Install-method switches verify the replacement before retiring the current owner. Source wrappers use a same-directory atomic replacement; when an npm shim shares that path, the installer moves only an identity-matched source wrapper aside and restores it if npm installation, lifecycle checks, or candidate verification fails. On upgrades, `install.sh` and `install.ps1` run `openclaw doctor --fix`; repair or final verification failure exits nonzero, and the success banner appears only after those steps complete.
+
+Installer help includes [official OpenClaw support](https://community.openclaw.ai/) alongside the self-service FAQ. Handled installation failures also show the support link in human-readable output; `install-cli.sh --json` keeps its existing error and completion events without human support text. Review diagnostics for credentials and personal data before sharing them.
 
 ## Private Node recovery
 
@@ -157,6 +169,7 @@ checks also default to five minutes.
   </Step>
   <Step title="Post-install tasks">
     - Resolves the just-installed `openclaw` binary for follow-up commands
+    - If its bin directory was missing from the caller's original `PATH`, the final summary keeps the shell setup step visible, prints a shell-specific PATH repair, and uses the quoted executable path for immediate commands. A piped installer cannot change its parent shell's environment.
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
     - For a configured install, refreshes and restarts a loaded gateway service best-effort and runs repair Doctor. Upgrade repair failures are fatal; plugin update failures remain warnings.
@@ -164,6 +177,10 @@ checks also default to five minutes.
 
   </Step>
 </Steps>
+
+For zsh, PATH setup uses `${ZDOTDIR:-$HOME}/.zshrc` and
+`${ZDOTDIR:-$HOME}/.zprofile`. Export `ZDOTDIR` before running the installer if
+you use a custom startup directory. With `ZDOTDIR` unset, zsh uses `$HOME`.
 
 ### Bun runtime
 
@@ -252,12 +269,23 @@ If no TTY is available and no install method is set, it defaults to `npm` and wa
 
 The script exits with code `2` for invalid method selection or invalid `--install-method` values.
 
+Existing checkout roots may use a `.git` directory or a `.git` file, including
+linked Git worktrees. All three installers validate the checkout's own commit before
+updating it and refuse incomplete checkouts or nonempty non-repository paths.
+When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
+check out its selected commit detached. For `main`, they begin at the local branch
+and rebase onto `origin/main` only when Git updates are enabled; other branch
+selectors use the fetched `origin` branch.
+These remain moving-branch installs even when `HEAD` is detached.
+
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full
 40-character commit SHA through `--version`. The installer uses the existing
 object or fetches that exact commit from `origin`, checks it out detached, and
 installs dependencies with a frozen lockfile. A branch with the same name cannot
-replace the requested commit. `--no-git-update` skips branch rebasing; it does not
-prevent fetching a missing requested commit. The install fails if the requested
+replace the requested commit. `--no-git-update` skips rebasing local `main` onto
+`origin/main`, but the installer still fetches `origin/main` when selecting
+that branch. Other branch and tag selectors still contact `origin`, and a
+missing requested commit is still fetched. The install fails if the requested
 object is unavailable or cannot resolve to a commit.
 
 ### Examples (install.sh)
@@ -308,7 +336,7 @@ object is unavailable or cannot resolve to a commit.
 | `--version <version\|dist-tag\|spec>`   | npm version, dist-tag, or package spec (default: `latest`)              |
 | `--beta`                                | Use beta dist-tag if available, else fall back to `latest`              |
 | `--git-dir \| --dir <path>`             | Checkout directory (default: `~/openclaw`)                              |
-| `--no-git-update`                       | Skip `git pull` for existing checkout                                   |
+| `--no-git-update`                       | Skip rebasing local `main`. Git fetches can still occur.                |
 | `--no-prompt`                           | Disable prompts                                                         |
 | `--no-onboard`                          | Skip onboarding                                                         |
 | `--onboard`                             | Enable onboarding                                                       |
@@ -330,7 +358,7 @@ object is unavailable or cannot resolve to a commit.
 | `OPENCLAW_BETA=0\|1`                              | Use beta if available                                              |
 | `OPENCLAW_HOME=<path>`                            | Base directory for OpenClaw state and default git/onboarding paths |
 | `OPENCLAW_GIT_DIR=<path>`                         | Checkout directory                                                 |
-| `OPENCLAW_GIT_UPDATE=0\|1`                        | Toggle git updates                                                 |
+| `OPENCLAW_GIT_UPDATE=0\|1`                        | Set to `0` to skip rebasing local `main`                           |
 | `OPENCLAW_NO_PROMPT=1`                            | Disable prompts                                                    |
 | `OPENCLAW_VERIFY_INSTALL=1`                       | Run the post-install smoke verify                                  |
 | `OPENCLAW_NO_ONBOARD=1`                           | Skip onboarding                                                    |
@@ -382,6 +410,13 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
     If a gateway service is already loaded from that same prefix, the script runs
     `openclaw gateway install --force`, which activates the replacement service,
     and then checks gateway health best-effort.
+  </Step>
+  <Step title="Show PATH setup">
+    If `<prefix>/bin` was not on `PATH` when the installer started, prints a
+    shell-specific command that adds it for the current shell and, unless the
+    installer starts onboarding itself, the full-path `openclaw onboard` command.
+    The installer does not add it to shell startup files, and `--json` output is
+    unchanged.
   </Step>
 </Steps>
 
@@ -464,7 +499,7 @@ its existing service-refresh behavior.
 | `--npm`                                 | Shortcut for npm method                                                           |
 | `--git \| --github`                     | Shortcut for git method                                                           |
 | `--git-dir \| --dir <path>`             | Git checkout directory (default: `~/openclaw`)                                    |
-| `--no-git-update`                       | Skip `git pull` for an existing git checkout                                      |
+| `--no-git-update`                       | Skip rebasing local `main`. Git fetches can still occur.                          |
 | `--version <ver>`                       | OpenClaw version or dist-tag (default: `latest`)                                  |
 | `--compatible-with <ver>`               | Refuse a CLI that cannot modify config written by `<ver>`                         |
 | `--node-version <ver>`                  | Node version (default: `24.22.1`)                                                 |
@@ -488,7 +523,7 @@ its existing service-refresh behavior.
 | `OPENCLAW_NODE_VERSION=<ver>`               | Node version                                                       |
 | `OPENCLAW_HOME=<path>`                      | Base directory for OpenClaw state and default git/onboarding paths |
 | `OPENCLAW_GIT_DIR=<path>`                   | Git checkout directory for git installs                            |
-| `OPENCLAW_GIT_UPDATE=0\|1`                  | Toggle git updates for existing checkouts                          |
+| `OPENCLAW_GIT_UPDATE=0\|1`                  | Set to `0` to skip rebasing local `main`                           |
 | `OPENCLAW_NO_ONBOARD=1`                     | Skip onboarding                                                    |
 | `OPENCLAW_NPM_LOGLEVEL=error\|warn\|notice` | npm log level (default: `error`)                                   |
 

@@ -5,15 +5,16 @@ import type {
   WorkboardLaunchState,
   WorkboardWorkspace,
 } from "@openclaw/workboard-contract";
+import { resolveSessionAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   isFutureDateTimestampMs,
   resolveNonNegativeIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/security-runtime";
 import {
-  assertRestrictedWorkboardTarget,
   cleanupWorkboardCardWorktree,
   managedWorktreeName,
   resolveDispatchWorkspaceAccess,
@@ -37,8 +38,10 @@ import { WorkboardStore, type WorkboardDispatchResult } from "./store.js";
 import {
   assertCanonicalWorkboardRootAccess,
   assertWorkboardWorkspaceSourceAccess,
+  canonicalizeWorkboardWorkspaceAccess,
   WORKBOARD_REQUIRED_WORKER_TOOLS,
   WorkboardWorkspaceOutsideRootsError,
+  type WorkboardTargetWorkspaceRuntime,
   type WorkboardWorkspaceAccess,
 } from "./workspace-access.js";
 
@@ -341,16 +344,49 @@ async function runWorkboardDispatch(
     let workspaceAccess: WorkboardWorkspaceAccess;
     let targetWorkspace: string | undefined;
     let persistWorkspaceAccess: boolean;
-    const assertRestrictedTarget = (root: string) =>
-      assertRestrictedWorkboardTarget({
-        root,
-        agentId: card.agentId,
-        sessionKey,
-        modelProvider: params.options?.provider,
-        modelId: params.options?.model,
-        resolveAgentWorkspaceRuntime: params.options?.resolveAgentWorkspaceRuntime,
-        worktrees: params.worktrees,
-      });
+    const assertRestrictedTarget = async (root: string): Promise<void> => {
+      const agentId = card.agentId;
+      const modelProvider = params.options?.provider;
+      const modelId = params.options?.model;
+      const resolveAgentWorkspaceRuntime = params.options?.resolveAgentWorkspaceRuntime;
+      const worktrees = params.worktrees;
+      const resolved: WorkboardTargetWorkspaceRuntime = resolveAgentWorkspaceRuntime
+        ? await resolveAgentWorkspaceRuntime(agentId, sessionKey, root, modelProvider, modelId)
+        : {
+            sandboxed: false,
+            workspaceAccess: { unrestricted: true } as const,
+          };
+      const targetRuntime = {
+        ...resolved,
+        workspaceAccess: await canonicalizeWorkboardWorkspaceAccess(resolved.workspaceAccess),
+      };
+      if (!targetRuntime.sandboxed) {
+        throw new Error("target agent is not sandboxed for this restricted Workboard card.");
+      }
+      if (targetRuntime.confinementError) {
+        throw new Error(targetRuntime.confinementError);
+      }
+      if (targetRuntime.workspaceAccess.unrestricted || !targetRuntime.workspaceAccess.writable) {
+        throw new Error("target agent does not have writable workspace-only access.");
+      }
+      await assertCanonicalWorkboardRootAccess(root, targetRuntime.workspaceAccess);
+      if (!worktrees) {
+        throw new Error("workspace checkout inspection is unavailable for restricted dispatch.");
+      }
+      const checkoutRoot = await worktrees.resolveCheckoutRoot({ path: root });
+      if (!checkoutRoot) {
+        return;
+      }
+      if ((await canonicalPathFromExistingAncestor(checkoutRoot)) !== root) {
+        throw new Error("workspace root is nested inside a broader Git checkout.");
+      }
+      if (
+        !worktrees.hasSelfContainedCheckoutMetadata ||
+        !(await worktrees.hasSelfContainedCheckoutMetadata({ path: root }))
+      ) {
+        throw new Error("restricted workspace Git metadata must be contained inside its root.");
+      }
+    };
     // Preflight failures leave the card unclaimed; keep them outside the
     // claim and launch compensation boundary below.
     try {
@@ -390,6 +426,23 @@ async function runWorkboardDispatch(
           await assertCanonicalWorkboardRootAccess(canonicalSourcePath, workspaceAccess);
           await assertRestrictedTarget(canonicalSourcePath);
         }
+      }
+      const { getSessionEntryAsync, resolveStorePath } =
+        await import("openclaw/plugin-sdk/session-store-runtime");
+      const config = await captureRuntimeConfigAsyncReader({ assertCurrent: assertOwnerCurrent })();
+      const agentId = resolveSessionAgentId({ config, sessionKey });
+      const worker = await getSessionEntryAsync({
+        sessionKey,
+        agentId,
+        storePath: resolveStorePath(config.session?.store, { agentId }),
+      });
+      assertOwnerCurrent?.();
+      if (worker?.archivedAt !== undefined) {
+        const message = `Worker session "${sessionKey}" is archived. Run openclaw sessions delete ${sessionKey} so the next dispatch starts a fresh worker, or restore the session.`;
+        await params.store
+          .addWorkerLog(card.id, { level: "warning", message, sessionKey })
+          .catch(() => undefined);
+        throw new Error(message);
       }
     } catch (error) {
       // A broader caller may retry a host-authorized card; it must never
@@ -432,11 +485,15 @@ async function runWorkboardDispatch(
       // provider-outage budget or starve a later healthy candidate.
       attemptedStarts += 1;
       const context = await params.store.buildWorkerContext(card.id);
+      const materializeCard = claimed.card;
+      const worktrees = params.worktrees;
+      const materializeWorktree = params.options?.materializeWorktree === true;
+      const materializationAccess = workspaceAccess;
       const materialized = await materializeWorkspace({
-        card: claimed.card,
-        worktrees: params.worktrees,
-        materializeWorktree: params.options?.materializeWorktree === true,
-        workspaceAccess,
+        card: materializeCard,
+        worktrees,
+        materializeWorktree,
+        workspaceAccess: materializationAccess,
         assertOwnerCurrent,
       });
       const runCwd = materialized.cwd ?? implicitWorkspaceCwd;

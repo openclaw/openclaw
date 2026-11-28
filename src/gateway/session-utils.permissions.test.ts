@@ -39,6 +39,24 @@ test("listAgentsForGateway resolves only representable permission labels across 
   });
 });
 
+test("listAgentsForGateway distinguishes attended creation from existing-session defaults", async () => {
+  await withAgentPermissionState(async () => {
+    const { agents } = await listAgentsForGateway({
+      tools: { exec: { mode: "deny" } },
+      agents: { entries: { main: { newSessionPermissionMode: "full" }, unconfigured: {} } },
+    });
+    expect(agents).toEqual([
+      expect.objectContaining({
+        id: "main",
+        defaultPermissionMode: "read-only",
+        newSessionPermissionMode: "full",
+      }),
+      expect.objectContaining({ id: "unconfigured", defaultPermissionMode: "read-only" }),
+    ]);
+    expect(agents[1]).not.toHaveProperty("newSessionPermissionMode");
+  });
+});
+
 test("listAgentsForGateway infers Full Access only from available unrestricted Gateway execution", async () => {
   await withAgentPermissionState(async () => {
     const { agents } = await listAgentsForGateway({
@@ -55,6 +73,7 @@ test("listAgentsForGateway infers Full Access only from available unrestricted G
           readOnlyTools: { tools: { allow: ["read", "openclaw"] } },
           messaging: { tools: { profile: "messaging" } },
           providerDenied: { tools: { byProvider: { fixture: { deny: ["exec"] } } } },
+          providerGuarded: { tools: { byProvider: { fixture: { exec: { mode: "ask" } } } } },
           node: { tools: { exec: { host: "node" } } },
           workspaceOnly: { tools: { fs: { workspaceOnly: true } } },
         },
@@ -73,9 +92,16 @@ test("listAgentsForGateway infers Full Access only from available unrestricted G
       readonlytools: undefined,
       messaging: undefined,
       providerdenied: undefined,
+      providerguarded: "guarded",
       node: undefined,
       workspaceonly: undefined,
     });
+
+    const deploymentRestricted = await listAgentsForGateway({
+      tools: { exec: { mode: "full" }, gatewayPolicy: { allow: ["read", "openclaw"] } },
+      agents: { entries: { main: {} } },
+    });
+    expect(deploymentRestricted.agents[0]).not.toHaveProperty("defaultPermissionMode");
   });
 });
 

@@ -314,7 +314,7 @@ struct DashboardNativeBrowserContractTests {
 @Suite(.serialized)
 @MainActor
 struct DashboardNativeBrowserHostTests {
-    @Test func `navigation clears only the navigating tab's favicon from state`() throws {
+    @Test func `a committed document clears only its tab's favicon from state`() throws {
         let fixture = self.fixture()
         defer { fixture.host.dispose() }
         let blank = try #require(URL(string: "about:blank"))
@@ -327,7 +327,7 @@ struct DashboardNativeBrowserHostTests {
         }
         #expect(fixture.host.state.tabs.map(\.favicon) == [favicon, favicon])
         let first = try #require(fixture.host.webView(for: "mac-first"))
-        try fixture.host.navigationWillStart(#require(URL(string: "https://example.test/next")), in: first)
+        fixture.host.navigationDidCommit(in: first)
         #expect(fixture.host.state.tabs.map(\.favicon) == [nil, favicon])
     }
 
@@ -432,7 +432,7 @@ struct DashboardNativeBrowserHostTests {
         #expect(fixture.host.state.tabs.count == 2)
 
         try fixture.host.close(tabId: current.id)
-        fixture.host.navigationDidFail(for: original, error: URLError(.cannotConnectToHost))
+        fixture.host.navigationDidFail(nil, for: original, error: URLError(.cannotConnectToHost))
         #expect(try fixture.host.open(tabId: "mac-retry", url: requested, sessionKey: "") == "mac-retry")
         #expect(fixture.host.state.tabs.map(\.id) == ["mac-original", "mac-retry"])
 
@@ -513,7 +513,7 @@ struct DashboardNativeBrowserHostTests {
         tab.updateRepresentedURL(redirected)
         switch transition {
         case "replacement": tab.startNavigation(NSObject())
-        case "failure": tab.failNavigation()
+        case "failure": tab.failNavigation(nil)
         default:
             tab.finishNavigation(navigation, at: redirected, title: nil)
             tab.updateRepresentedURL(replacement)
@@ -561,108 +561,104 @@ struct DashboardNativeBrowserHostTests {
 }
 
 @MainActor
-private final class DashboardInterruptionNavigationObserver: NSObject, WKNavigationDelegate {
-    private let controller: DashboardWindowController
-    private var interruptedNavigation: WKNavigation?
-    let failureCompleted = AsyncTestGate()
-    private(set) var failure: NSError?
+private enum DashboardArticleFixture {
+    static let favicon = "data:image/png;base64," +
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
 
-    init(controller: DashboardWindowController) {
-        self.controller = controller
+    static func server(port: UInt16 = 0) async throws -> DashboardHTTPFixture {
+        try await DashboardHTTPFixture.start(
+            port: port,
+            html: """
+            <!doctype html><html><head><title>Article</title><link rel="icon" href="\(self.favicon)"></head>
+            <body><a id="jump" href="#section">Section</a><h2 id="section">Section</h2></body></html>
+            """,
+            contentSecurityPolicy: "default-src 'none'; img-src data:; connect-src data:",
+            rawResponseHandler: { request in
+                let responses = [
+                    "/archive.bin": ("application/octet-stream", "PK\u{3}\u{4}"),
+                    "/plain": ("text/html", "<!doctype html><title>Plain</title>"),
+                ]
+                guard let (type, body) = responses.first(where: { request.hasPrefix("GET \($0.key) ") })?.value
+                else { return nil }
+                return .init(data: Data((
+                    "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\n" +
+                        "Connection: close\r\n\r\n\(body)").utf8))
+            })
     }
+}
 
-    func webView(
-        _ webView: WKWebView,
-        decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void)
-    {
-        self.controller.webView(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler)
-    }
+@Suite(.serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct DashboardNativeBrowserFaviconTests {
+    @Test func `navigations that keep the displayed page keep its favicon`() async throws {
+        let unreachable = try await DashboardHTTPFixture.start()
+        let unreachableURL = unreachable.url("/gone")
+        unreachable.stop()
+        let server = try await DashboardArticleFixture.server()
+        defer { server.stop() }
+        let controller = Self.controller(server)
+        defer { controller.closeDashboard() }
+        try controller.nativeBrowser.open(tabId: "mac-article", url: server.url("/article"), sessionKey: "")
+        let article = try #require(controller.nativeBrowser.webView(for: "mac-article"))
 
-    func webView(
-        _ webView: WKWebView,
-        decidePolicyFor navigationResponse: WKNavigationResponse,
-        decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
-    {
-        self.controller.webView(webView, decidePolicyFor: navigationResponse, decisionHandler: decisionHandler)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @MainActor @Sendable (
-            URLSession.AuthChallengeDisposition, URLCredential?) -> Void)
-    {
-        self.controller.webView(webView, didReceive: challenge, completionHandler: completionHandler)
-    }
-
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        self.controller.webView(webView, didStartProvisionalNavigation: navigation)
-        // Installed after the article loads: the first navigation is the interrupted
-        // request, not the replacement that may start before its failure arrives.
-        if self.interruptedNavigation == nil {
-            self.interruptedNavigation = navigation
+        for trigger in ["fragment", "unreachable", "cancelled"] {
+            try controller.nativeBrowser.navigate(tabId: "mac-article", url: server.url("/article"))
+            try await TestWait.state("article favicon before \(trigger)") {
+                !article.isLoading && controller.nativeBrowser.state.tabs.first?.favicon == DashboardArticleFixture
+                    .favicon
+            }
+            if trigger == "fragment" {
+                _ = try await article.evaluateJavaScript("document.getElementById('jump').click(); true")
+                try await TestWait.state("fragment navigation") { article.url?.fragment == "section" }
+            } else {
+                try controller.nativeBrowser.navigate(
+                    tabId: "mac-article",
+                    url: trigger == "unreachable" ? unreachableURL : server.url("/archive.bin"))
+                try #require(article.isLoading)
+                try await TestWait.state("\(trigger) navigation ends") { !article.isLoading }
+                #expect(article.url?.path == "/article")
+            }
+            #expect(controller.nativeBrowser.state.tabs.first?.favicon == DashboardArticleFixture.favicon, "\(trigger)")
         }
     }
 
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        self.controller.webView(webView, didCommit: navigation)
+    @Test func `replacement documents drop the previous page's favicon, including history restores`() async throws {
+        let server = try await DashboardArticleFixture.server()
+        defer { server.stop() }
+        let controller = Self.controller(server)
+        defer { controller.closeDashboard() }
+        try controller.nativeBrowser.open(tabId: "mac-article", url: server.url("/article"), sessionKey: "")
+        let article = try #require(controller.nativeBrowser.webView(for: "mac-article"))
+        try await TestWait.state("article favicon") {
+            controller.nativeBrowser.state.tabs.first?.favicon == DashboardArticleFixture.favicon
+        }
+
+        try controller.nativeBrowser.navigate(tabId: "mac-article", url: server.url("/plain"))
+        try await TestWait.state("plain page") { !article.isLoading && article.url?.path == "/plain" }
+        #expect(controller.nativeBrowser.state.tabs.first?.favicon == nil)
+
+        article.goBack()
+        try await TestWait.state("article favicon after back") {
+            !article.isLoading && controller.nativeBrowser.state.tabs.first?.favicon == DashboardArticleFixture.favicon
+        }
+        article.goForward()
+        try await TestWait.state("plain page after forward") { !article.isLoading && article.url?.path == "/plain" }
+        #expect(controller.nativeBrowser.state.tabs.first?.favicon == nil)
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        self.controller.webView(webView, didFinish: navigation)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        didFailProvisionalNavigation navigation: WKNavigation!,
-        withError error: Error)
-    {
-        self.controller.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
-        self.recordFailure(navigation, error: error)
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        self.controller.webView(webView, didFail: navigation, withError: error)
-        self.recordFailure(navigation, error: error)
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        self.controller.webViewWebContentProcessDidTerminate(webView)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        navigationAction: WKNavigationAction,
-        didBecome download: WKDownload)
-    {
-        self.controller.webView(webView, navigationAction: navigationAction, didBecome: download)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        navigationResponse: WKNavigationResponse,
-        didBecome download: WKDownload)
-    {
-        self.controller.webView(webView, navigationResponse: navigationResponse, didBecome: download)
-    }
-
-    private func recordFailure(_ navigation: WKNavigation?, error: Error) {
-        guard let navigation, let interruptedNavigation,
-              navigation === interruptedNavigation, self.failure == nil else { return }
-        // This records the real controller's completed call, not KVO settlement.
-        // Record unexpected errors too, so classification fails instead of hanging.
-        self.failure = error as NSError
-        self.failureCompleted.open()
+    private static func controller(_ server: DashboardHTTPFixture) -> DashboardWindowController {
+        DashboardWindowController(
+            url: server.url("/control/"),
+            auth: DashboardWindowAuth.unauthenticated,
+            websiteDataStore: .nonPersistent(),
+            windowAutosaveName: "",
+            requestBrowserProfileImportOffer: { _ in false })
     }
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct DashboardNativeBrowserFailureTests {
-    private static let favicon = "data:image/png;base64," +
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
-
     @Test func `a failed first load explains the failure and Reload retries the attempted URL`() async throws {
         let (port, attempted) = try await Self.releasedEndpoint("/article")
         let dashboard = try await DashboardHTTPFixture.start()
@@ -693,9 +689,9 @@ struct DashboardNativeBrowserFailureTests {
         #expect(controller.nativeBrowser.state.tabs.first?.url == attempted.absoluteString)
     }
 
-    @Test func `a failed navigation covers the loaded page and toolbar Reload retries the failed URL`() async throws {
+    @Test func `a failed navigation from a loaded page keeps its favicon and toolbar Reload retries it`() async throws {
         let (port, attempted) = try await Self.releasedEndpoint("/article")
-        let server = try await Self.server()
+        let server = try await DashboardArticleFixture.server()
         defer { server.stop() }
         let controller = Self.controller(server)
         defer { controller.closeDashboard() }
@@ -703,7 +699,7 @@ struct DashboardNativeBrowserFailureTests {
         let webView = try #require(controller.nativeBrowser.webView(for: "mac-article"))
         let browser = try #require(controller.nativeBrowser.browserTab(for: webView))
         try await TestWait.state("loaded article") {
-            !webView.isLoading && webView.title == "Article"
+            !webView.isLoading && controller.nativeBrowser.state.tabs.first?.favicon == DashboardArticleFixture.favicon
         }
 
         try controller.nativeBrowser.navigate(tabId: "mac-article", url: attempted)
@@ -711,6 +707,7 @@ struct DashboardNativeBrowserFailureTests {
         #expect(webView.url == server.url("/article"))
         let failed = try #require(controller.nativeBrowser.state.tabs.first)
         #expect(failed.url == attempted.absoluteString)
+        #expect(failed.favicon == DashboardArticleFixture.favicon)
 
         let revived = try await Self.reclaim(port)
         defer { revived.stop() }
@@ -722,16 +719,14 @@ struct DashboardNativeBrowserFailureTests {
         #expect(webView.canGoBack)
     }
 
-    @Test(arguments: ["download", "stop", "replacement"])
+    @Test(arguments: ["download", "stop", "stop-before-start", "stop-after-fragment", "replacement"])
     func `deliberate interruptions keep the page without failure UI`(_ trigger: String) async throws {
-        let server = try await Self.server()
+        let server = try await DashboardArticleFixture.server()
         defer { server.stop() }
         let requestReceived = AsyncTestGate()
-        let releaseResponse = AsyncTestGate()
-        defer { releaseResponse.open() }
         let stalled = try await DashboardHTTPFixture.start(beforeResponse: {
             requestReceived.open()
-            await releaseResponse.wait()
+            await AsyncTestGate().wait()
         })
         defer { stalled.stop() }
         let controller = Self.controller(server)
@@ -741,50 +736,130 @@ struct DashboardNativeBrowserFailureTests {
         let browser = try #require(controller.nativeBrowser.browserTab(for: webView))
         try await TestWait.state("loaded article") { !webView.isLoading && webView.title == "Article" }
 
-        let observer = DashboardInterruptionNavigationObserver(controller: controller)
-        webView.navigationDelegate = observer
-        defer {
-            withExtendedLifetime(observer) {
-                webView.navigationDelegate = controller
+        let expectedPath = trigger == "replacement" ? "/plain" : "/article"
+        switch trigger {
+        case "download": try controller.nativeBrowser.navigate(tabId: "mac-article", url: server.url("/archive.bin"))
+        default:
+            if trigger == "stop-after-fragment" {
+                try controller.nativeBrowser.navigate(tabId: "mac-article", url: server.url("/article#section"))
+                try await TestWait
+                    .state("fragment navigation") { webView.url?.fragment == "section" && !webView.isLoading }
+                _ = try await webView.evaluateJavaScript("location.href = '\(stalled.url("/pending"))'; true")
+            } else {
+                try controller.nativeBrowser.navigate(tabId: "mac-article", url: stalled.url("/pending"))
+            }
+            if trigger != "stop-before-start" { try await requestReceived.wait("request reaches the stalled server") }
+            switch trigger {
+            case "replacement": try controller.nativeBrowser.navigate(tabId: "mac-article", url: server.url("/plain"))
+            default: try controller.nativeBrowser.perform(.stop, tabId: "mac-article")
             }
         }
-
-        let expectedPath: String
-        switch trigger {
-        case "download":
-            try controller.nativeBrowser.navigate(tabId: "mac-article", url: server.url("/archive.bin"))
-            expectedPath = "/article"
-        case "stop":
-            try controller.nativeBrowser.navigate(tabId: "mac-article", url: stalled.url("/pending"))
-            // An accepted TCP connection can precede the HTTP request and navigation.
-            try await requestReceived.wait("HTTP request reaches the stalled server")
-            try controller.nativeBrowser.perform(.stop, tabId: "mac-article")
-            expectedPath = "/article"
-        default:
-            try controller.nativeBrowser.navigate(tabId: "mac-article", url: stalled.url("/pending"))
-            // An accepted TCP connection can precede the HTTP request and navigation.
-            try await requestReceived.wait("HTTP request reaches the stalled server")
-            try controller.nativeBrowser.navigate(tabId: "mac-article", url: server.url("/plain"))
-            expectedPath = "/plain"
-        }
-        do {
-            try await observer.failureCompleted.wait("\(trigger) cancellation callback completes")
-            let error = try #require(observer.failure)
-            #expect(
-                (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled) ||
-                    (error.domain == "WebKitErrorDomain" && error.code == 102),
-                "\(trigger)")
-            // The cancelled predecessor can finish while its replacement still loads.
-            try await TestWait.state("\(trigger) settles") { !webView.isLoading && webView.url?.path == expectedPath }
-        } catch {
-            // Separate the conjunction on failure without changing the Stop contract.
-            print("Browser interruption \(trigger): loading=\(webView.isLoading), " +
-                "path=\(webView.url?.path ?? "nil"), title=\(webView.title ?? "nil"), " +
-                "failureUI=\(browser.failureView != nil), expectedPath=\(expectedPath)")
-            throw error
+        try await TestWait.state("\(trigger) settles") {
+            !webView.isLoading && webView.url?.path == expectedPath &&
+                controller.nativeBrowser.state.tabs.first?.url == webView.url?.absoluteString
         }
         #expect(browser.failureView == nil, "\(trigger)")
         #expect(controller.nativeBrowser.state.tabs.first?.url == webView.url?.absoluteString, "\(trigger)")
+    }
+
+    @Test func `repeated content process exits stop automatic reloads in only that tab until the user reloads`() async throws {
+        var loads: [String: Int] = [:]
+        let server = try await DashboardHTTPFixture.start(
+            html: "<!doctype html><title>Article</title>",
+            requestHandler: { request in
+                let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                loads[path, default: 0] += 1
+                return nil
+            })
+        defer { server.stop() }
+        let controller = Self.controller(server)
+        defer { controller.closeDashboard() }
+        let crashingURL = server.url("/crashing")
+        // A different host keeps the second tab out of the first tab's content process.
+        let otherURL = try #require(URL(string: "http://localhost:\(server.port)/other"))
+        try controller.nativeBrowser.open(tabId: "mac-crashing", url: crashingURL, sessionKey: "")
+        try controller.nativeBrowser.open(tabId: "mac-other", url: otherURL, sessionKey: "")
+        let crashing = try #require(controller.nativeBrowser.webView(for: "mac-crashing"))
+        let other = try #require(controller.nativeBrowser.webView(for: "mac-other"))
+        let browser = try #require(controller.nativeBrowser.browserTab(for: crashing))
+        try await TestWait.state("both tabs loaded") {
+            !crashing.isLoading && crashing.title == "Article" && !other.isLoading && other.title == "Article"
+        }
+        try #require(Self.contentProcess(of: crashing) != Self.contentProcess(of: other))
+
+        for exit in 1...DashboardBrowserTab.automaticReloadLimit {
+            let before = loads["/crashing", default: 0]
+            try Self.terminateContentProcess(of: crashing)
+            try await TestWait.state("automatic reload \(exit)") {
+                loads["/crashing", default: 0] > before && !crashing.isLoading && crashing.title == "Article"
+            }
+        }
+        let before = loads["/crashing", default: 0]
+        try Self.terminateContentProcess(of: crashing)
+        try await TestWait.state("exhausted budget") {
+            browser.failureView != nil || crashing.isLoading || loads["/crashing", default: 0] > before
+        }
+        #expect(browser.failureView != nil)
+        #expect(!crashing.isLoading)
+        #expect(loads["/crashing", default: 0] == before)
+        #expect(controller.nativeBrowser.state.tabs.first?.url == crashingURL.absoluteString)
+
+        // The other tab still recovers on its own budget.
+        let otherBefore = loads["/other", default: 0]
+        try Self.terminateContentProcess(of: other)
+        try await TestWait.state("other tab reload") {
+            loads["/other", default: 0] > otherBefore && !other.isLoading && other.title == "Article"
+        }
+
+        // Explicit Reload recovers the page and restores automatic recovery.
+        try controller.nativeBrowser.perform(.reload, tabId: "mac-crashing")
+        try await TestWait.state("manual reload") {
+            loads["/crashing", default: 0] > before && !crashing.isLoading && crashing.title == "Article"
+        }
+        #expect(browser.failureView == nil)
+        let reloaded = loads["/crashing", default: 0]
+        try Self.terminateContentProcess(of: crashing)
+        try await TestWait.state("automatic reload after manual reload") {
+            loads["/crashing", default: 0] > reloaded && !crashing.isLoading && crashing.title == "Article"
+        }
+
+        // Navigate menu Back and Forward (Command-[ and Command-]) restore the full budget too.
+        let secondURL = server.url("/second")
+        crashing.load(URLRequest(url: secondURL))
+        try await TestWait.state("second page") {
+            crashing.url?.path == "/second" && !crashing.isLoading && crashing.title == "Article"
+        }
+        let window = try #require(controller.window)
+        let rect = DashboardBrowserRect(x: 0, y: 0, width: 300, height: 200)
+        try controller.nativeBrowser.present(scope: "panel", tabId: "mac-crashing", rect: rect, visible: true)
+        #expect(window.makeFirstResponder(crashing))
+        for back in [true, false] {
+            let path = back ? crashingURL.path : secondURL.path
+            if back { controller.navigateBack() } else { controller.navigateForward() }
+            try await TestWait.state("menu history to \(path)") {
+                crashing.url?.path == path && !crashing.isLoading
+            }
+            for exit in 1...DashboardBrowserTab.automaticReloadLimit {
+                let before = loads[path, default: 0]
+                try Self.terminateContentProcess(of: crashing)
+                try await TestWait.state("automatic reload \(exit) at \(path)") {
+                    browser.failureView != nil ||
+                        (loads[path, default: 0] > before && !crashing.isLoading && crashing.title == "Article")
+                }
+                try #require(browser.failureView == nil, "exit \(exit) at \(path) after menu history")
+            }
+        }
+    }
+
+    private static func contentProcess(of webView: WKWebView) -> pid_t {
+        (webView.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+    }
+
+    /// Kills only the content process WebKit reports for this test-owned tab.
+    private static func terminateContentProcess(of webView: WKWebView) throws {
+        let pid = self.contentProcess(of: webView)
+        try #require(pid > 1 && pid != getpid())
+        try #require(Darwin.kill(pid, SIGKILL) == 0)
     }
 
     /// Reserves a loopback port and releases it, so loads fail with a refused connection.
@@ -797,31 +872,10 @@ struct DashboardNativeBrowserFailureTests {
     private static func reclaim(_ port: UInt16) async throws -> DashboardHTTPFixture {
         var revived: DashboardHTTPFixture?
         try await TestWait.state("released endpoint accepts again") {
-            revived = try? await self.server(port: port)
+            revived = try? await DashboardArticleFixture.server(port: port)
             return revived != nil
         }
         return try #require(revived)
-    }
-
-    private static func server(port: UInt16 = 0) async throws -> DashboardHTTPFixture {
-        try await DashboardHTTPFixture.start(
-            port: port,
-            html: """
-            <!doctype html><html><head><title>Article</title><link rel="icon" href="\(self.favicon)"></head>
-            <body>Article</body></html>
-            """,
-            contentSecurityPolicy: "default-src 'none'; img-src data:; connect-src data:",
-            rawResponseHandler: { request in
-                let responses = [
-                    "/archive.bin": ("application/octet-stream", "PK\u{3}\u{4}"),
-                    "/plain": ("text/html", "<!doctype html><title>Plain</title>"),
-                ]
-                guard let (type, body) = responses.first(where: { request.hasPrefix("GET \($0.key) ") })?.value
-                else { return nil }
-                return .init(data: Data((
-                    "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\n" +
-                        "Connection: close\r\n\r\n\(body)").utf8))
-            })
     }
 
     private static func controller(_ server: DashboardHTTPFixture) -> DashboardWindowController {
@@ -831,5 +885,57 @@ struct DashboardNativeBrowserFailureTests {
             websiteDataStore: .nonPersistent(),
             windowAutosaveName: "",
             requestBrowserProfileImportOffer: { _ in false })
+    }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct DashboardNativeBrowserInspectTests {
+    @Test func `inspection reports the real element when the page replaces the DOM lookups`() async throws {
+        let server = try await DashboardHTTPFixture.start(
+            html: """
+            <!doctype html><html><body style="margin:0">
+            <div id="real" style="width:600px;height:400px">Real content</div>
+            <script>
+            window.hookCalls = 0;
+            document.elementFromPoint = () => {
+              window.hookCalls += 1;
+              const fake = document.createElement("button");
+              fake.id = "spoofed";
+              return fake;
+            };
+            const getAttribute = Element.prototype.getAttribute;
+            Element.prototype.getAttribute = function (name) {
+              window.hookCalls += 1;
+              return getAttribute.call(this, name);
+            };
+            </script></body></html>
+            """,
+            contentSecurityPolicy: "default-src 'none'; script-src 'unsafe-inline'")
+        defer { server.stop() }
+        let controller = DashboardWindowController(
+            url: server.url("/control/"),
+            auth: DashboardWindowAuth.unauthenticated,
+            websiteDataStore: .nonPersistent(),
+            windowAutosaveName: "",
+            requestBrowserProfileImportOffer: { _ in false })
+        defer { controller.closeDashboard() }
+        try controller.nativeBrowser.open(tabId: "mac-page", url: server.url("/page"), sessionKey: "")
+        try controller.nativeBrowser.present(
+            scope: "panel", tabId: "mac-page", rect: DashboardBrowserRect(x: 0, y: 0, width: 600, height: 400),
+            visible: true)
+        let page = try #require(controller.nativeBrowser.webView(for: "mac-page"))
+        try await TestWait.state("hooked page") { !page.isLoading && page.url?.path == "/page" }
+        let pageWorld = try await page.evaluateJavaScript("(\(BrowserInspectScript.source))(10, 10)") as? [String: Any]
+        #expect(pageWorld?["id"] as? String == "spoofed")
+        _ = try await page.evaluateJavaScript("window.hookCalls = 0")
+
+        let reply = try await controller.nativeBrowser.inspect(tabId: "mac-page", x: 10, y: 10)
+
+        let node = try #require(reply["node"] as? [String: Any])
+        #expect(node["id"] as? String == "real")
+        #expect(node["tag"] as? String == "div")
+        let hookCalls = try await page.evaluateJavaScript("window.hookCalls") as? Int
+        #expect(hookCalls == 0)
     }
 }

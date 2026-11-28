@@ -22,7 +22,7 @@ export type AgentToolAvailabilityBinding = {
 const availabilityBindings = new WeakMap<
   object,
   {
-    binding: AgentToolAvailabilityBinding;
+    binding?: AgentToolAvailabilityBinding;
     executionDenied?: true;
   }
 >();
@@ -41,6 +41,11 @@ export function getAgentToolAvailabilityBinding(
   return availabilityBindings.get(tool)?.binding;
 }
 
+/** Offered definitions can remain present even when this turn cannot execute them. */
+export function isAgentToolExecutionAvailable(tool: object): boolean {
+  return availabilityBindings.get(tool)?.executionDenied !== true;
+}
+
 export function copyAgentToolAvailability<T extends object>(source: object, target: T): T {
   const metadata = availabilityBindings.get(source);
   if (metadata) {
@@ -56,9 +61,7 @@ export function copyAgentToolAvailability<T extends object>(source: object, targ
 /** Record an executor denial so later schema-only catalog projections cannot undo it. */
 export function markAgentToolExecutionUnavailable<T extends object>(tool: T): T {
   const metadata = availabilityBindings.get(tool);
-  if (metadata) {
-    availabilityBindings.set(tool, { ...metadata, executionDenied: true });
-  }
+  availabilityBindings.set(tool, { ...metadata, executionDenied: true });
   return tool;
 }
 
@@ -120,13 +123,17 @@ export function finalizeAgentToolAvailability<T extends ToolDefinition>(
 /** Provider-neutral input contract behind a projected model-facing schema. */
 const executionSchemas = new WeakMap<object, unknown>();
 
-/** Preserve the canonical contract without replacing tool-owned availability policy. */
+/**
+ * Bind the canonical input contract for a tool whose advertised schema is a
+ * provider projection. Tool owners keep using `executionSchema` on their
+ * availability binding; this covers projections the framework applies itself.
+ */
 export function bindAgentToolExecutionSchema<T extends object>(tool: T, schema: unknown): T {
   executionSchemas.set(tool, schema);
   return tool;
 }
 
 export function resolveAgentToolExecutionSchema(tool: object, schema: unknown): unknown {
-  const declared = availabilityBindings.get(tool)?.binding.executionSchema?.(schema);
+  const declared = availabilityBindings.get(tool)?.binding?.executionSchema?.(schema);
   return declared !== undefined ? declared : (executionSchemas.get(tool) ?? schema);
 }

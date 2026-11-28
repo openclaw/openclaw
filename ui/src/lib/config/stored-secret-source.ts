@@ -96,7 +96,7 @@ export function storedSecretSource(
   snapshot: ConfigSnapshot | null | undefined,
   path: ConfigPath,
 ): StoredSecretSource {
-  if (!snapshot || snapshot.valid !== true) {
+  if (!snapshot || snapshot.valid === false) {
     return REFERENCE;
   }
   const authored = valueAt(snapshot.parsed, path);
@@ -110,7 +110,6 @@ export function storedSecretSource(
   if (
     authored.value !== REDACTED_SENTINEL ||
     typeof snapshot.raw !== "string" ||
-    snapshot.raw.trim().length === 0 ||
     containsInclude(snapshot.parsed) ||
     (snapshot.includedPaths?.length ?? 0) > 0 ||
     warnedAt(snapshot, path)

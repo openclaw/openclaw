@@ -5,15 +5,15 @@ import { storedSecretSource, type StoredSecretSource } from "../config/stored-se
 
 /**
  * A skill API key's stored source: null when unset, undefined while the snapshot is unusable.
- * Saving over a SecretRef or ${VAR} would store the key as plaintext in openclaw.json. The
- * inline skill detail and its save guard share this classifier.
+ * Saving over a SecretRef or ${VAR} would store the key as plaintext in openclaw.json. Only the
+ * lazy skill dialog imports this, keeping the classifier out of the Skills route's first load.
  */
 export function storedSkillApiKeySource(
   snapshot: ConfigSnapshot | null | undefined,
   skillKey: string,
 ): StoredSecretSource | null | undefined {
   const config = resolveEditableSnapshotConfig(snapshot);
-  if (!config || snapshot?.valid !== true || !isRecord(snapshot.parsed)) {
+  if (!config || snapshot?.valid === false) {
     return undefined;
   }
   const skills = config.skills;

@@ -1,5 +1,5 @@
-import type { ModelCompatConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { filterLocalModelLeanTools } from "./local-model-lean.js";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
@@ -16,6 +16,7 @@ export function applyModelProviderToolPolicy(
     modelProvider?: string;
     modelApi?: string;
     modelBaseUrl?: string;
+    modelParams?: Record<string, unknown>;
     modelId?: string;
     agentId?: string;
     sessionKey?: string;
@@ -47,6 +48,7 @@ export function applyModelProviderToolPolicy(
       modelProvider: params?.modelProvider,
       modelApi: params?.modelApi,
       modelBaseUrl: params?.modelBaseUrl,
+      modelParams: params?.modelParams,
       modelId: params?.modelId,
       agentId: params?.agentId,
       sessionKey: params?.sessionKey,

@@ -1,10 +1,15 @@
-// Load the Gateway's deferred runtime during collection, outside the beforeAll deadline.
-import "../agents/prepared-model-runtime.js";
-import "../gateway/server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
+import { readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
+import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { readConfigFileSnapshotForWrite, replaceConfigFile } from "../config/config.js";
+import {
+  attachRuntimeConfigWriteApplication,
+  createRuntimeConfigWriteApplication,
+} from "../config/runtime-write-application.js";
 import { GatewayClient } from "../gateway/client.js";
 import { startGatewayServer } from "../gateway/server.js";
 import { GATEWAY_TEST_ENV_KEYS } from "../gateway/test-helpers.env.js";
@@ -13,33 +18,13 @@ import {
   peekGatewayRestartReason,
   resetGatewayRestartStateForInProcessRestart,
 } from "../infra/restart.js";
-import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { captureEnv } from "../test-utils/env.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
 import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
-import { localStateOwnerFixtureEntrypoint } from "./cli-entrypoint.test-support.js";
-import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
-
-const entrypoint = resolveRuntimeWorkerArgv(
-  resolveRuntimeWorkerUrl(localStateOwnerFixtureEntrypoint),
-);
-const stateOwnerEnv = (root: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
-  PATH: process.env.PATH,
-  SystemRoot: process.env.SystemRoot,
-  HOME: root,
-  USERPROFILE: root,
-  OPENCLAW_HOME: root,
-  OPENCLAW_STATE_DIR: path.join(root, "state"),
-  OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
-  OPENCLAW_NO_RESPAWN: "1",
-  OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-  NODE_DISABLE_COMPILE_CACHE: "1",
-  ...overrides,
-});
-const run = (env: NodeJS.ProcessEnv, args: string[], input?: string) =>
-  runCliProcessChild({ nodeArgs: [...entrypoint, ...args], env, input });
+import { writeFixtureJson } from "./cli-fixtures.test-support.js";
+import { runStateOwnerCli as run, stateOwnerEnv } from "./cli-process-fixture.test-support.js";
 
 // One real Gateway owns the state root; CLI children are the shapes the Windows companion
 // app runs against its own running Gateway (setup wizard, gateway setup, local AI tray).
@@ -82,25 +67,18 @@ describe("config mutations against a running Gateway", () => {
   beforeAll(async () => {
     // Canonical paths: the Gateway keys resident state by the identity path the CLI resolves.
     const root = await fs.realpath(roots.make("openclaw-config-owner-route-"));
-    claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+    claim = await acquireTestPortBlock({ offsets: [0] });
     env = stateOwnerEnv(root, { OPENCLAW_GATEWAY_TOKEN: token, ...prefixEnv });
     await fs.mkdir(env.OPENCLAW_STATE_DIR!, { recursive: true });
-    await fs.writeFile(
-      env.OPENCLAW_CONFIG_PATH!,
-      JSON.stringify({
-        gateway: {
-          mode: "local",
-          port: claim.port,
-          auth: { mode: "token", token },
-          reload: { mode: "hybrid" },
-        },
-        agents: {
-          defaults: { skipBootstrap: true, heartbeat: { every: "0m" } },
-          entries: { main: {} },
-        },
-        plugins: { slots: { memory: "none" } },
-      }),
-    );
+    await writeFixtureJson(env.OPENCLAW_CONFIG_PATH!, {
+      gateway: {
+        mode: "local",
+        port: claim.port,
+        auth: { mode: "token", token },
+        reload: { mode: "hybrid" },
+      },
+      agents: { entries: { main: {} } },
+    });
     // Plain assignment: suite-wide stubs would be reset before each test while this Gateway runs.
     Object.assign(process.env, {
       HOME: env.HOME,
@@ -120,8 +98,6 @@ describe("config mutations against a running Gateway", () => {
     });
     lock = await acquireGatewayLock({ port: claim.port, allowInTests: true, timeoutMs: 0 });
     expect(lock).not.toBeNull();
-    // Mirrors Gateway boot admission, which the CLI run loop performs before this server starts.
-    releaseProfiles = (await prepareUserProfileCatalogForTest()).release;
     server = await startGatewayServer(claim.port, {
       auth: { mode: "token", token },
       controlUiEnabled: false,
@@ -129,6 +105,8 @@ describe("config mutations against a running Gateway", () => {
       hotReloadRecovery,
     });
     await server.startupSettled;
+    // Mirrors Gateway boot admission, which the CLI run loop performs around this server.
+    releaseProfiles = (await prepareUserProfileCatalogForTest()).release;
     // Stands in for the companion app's wizard connection, which must survive every write.
     const connected = createDeferredCore();
     observer = new GatewayClient({
@@ -165,6 +143,114 @@ describe("config mutations against a running Gateway", () => {
     await lock?.release();
     await claim?.release();
     restoreEnv.restore();
+  });
+
+  it("routes MCP set, configure, tools, unset, and add through the live Gateway", async () => {
+    const routed = { command: process.execPath, enabled: false };
+    const set = await run(env, ["mcp", "set", "routed", JSON.stringify(routed)]);
+    expect(set.code, set.stderr).toBe(0);
+    expect(set.stdout).toContain('Saved MCP server "routed"');
+    expect((await gatewayConfig()).mcp.servers.routed).toEqual(routed);
+
+    const configure = await run(env, ["mcp", "configure", "routed", "--timeout", "12"]);
+    expect(configure.code, configure.stderr).toBe(0);
+    const tools = await run(env, ["mcp", "tools", "routed", "--include", "search"]);
+    expect(tools.code, tools.stderr).toBe(0);
+    expect((await gatewayConfig()).mcp.servers.routed).toEqual({
+      ...routed,
+      requestTimeoutMs: 12_000,
+      toolFilter: { include: ["search"] },
+    });
+
+    const unset = await run(env, ["mcp", "unset", "routed"]);
+    expect(unset.code, unset.stderr).toBe(0);
+    expect((await gatewayConfig()).mcp?.servers?.routed).toBeUndefined();
+    // Probes launch servers under offline custody, so they never run beside a live Gateway.
+    const probed = await run(env, ["mcp", "add", "routed", "--command", process.execPath]);
+    expect(probed.code).not.toBe(0);
+    expect(probed.stderr).toContain("Probing a server needs the Gateway stopped");
+    expect((await gatewayConfig()).mcp?.servers?.routed).toBeUndefined();
+    const add = await run(env, [
+      "mcp",
+      "add",
+      "routed",
+      "--command",
+      process.execPath,
+      "--disabled",
+      "--no-probe",
+    ]);
+    expect(add.code, add.stderr).toBe(0);
+    expect((await gatewayConfig()).mcp.servers.routed).toEqual(routed);
+    const cleanup = await run(env, ["mcp", "unset", "routed"]);
+    expect(cleanup.code, cleanup.stderr).toBe(0);
+    expectGatewayKeptRunning();
+  });
+
+  it.each([
+    [
+      "URL replacement",
+      ["set", "mcp.servers.oauthCleanup.url", "https://replacement.example/mcp"],
+      false,
+    ],
+    ["removal", ["unset", "mcp.servers.oauthCleanup"], false],
+    ["hosted direct URL replacement", null, false],
+    [
+      "unchanged OAuth identity",
+      ["set", "mcp.servers.oauthCleanup.requestTimeoutMs", "12000"],
+      true,
+    ],
+  ] as const)("cleans online config credentials after %s", async (_name, mutation, retained) => {
+    const url = "https://oauth.example/mcp";
+    const oauthServer = {
+      url,
+      transport: "streamable-http",
+      auth: "oauth",
+      enabled: false,
+    } as const;
+    const setup = await run(env, [
+      "config",
+      "set",
+      "mcp.servers.oauthCleanup",
+      JSON.stringify(oauthServer),
+      "--strict-json",
+    ]);
+    expect(setup.code, setup.stderr).toBe(0);
+    const identity = operatorMcpOAuthIdentity("oauthCleanup", url);
+    seedMcpOAuthStoreForTest(identity.storeKey, {
+      tokens: { access_token: "synthetic-online-mcp-token", token_type: "Bearer" },
+    });
+
+    if (mutation === null) {
+      // The system agent writes in the Gateway process, without a config RPC.
+      const { snapshot, writeOptions } = await readConfigFileSnapshotForWrite();
+      const application = createRuntimeConfigWriteApplication();
+      await replaceConfigFile({
+        sourceConfig: {
+          ...snapshot.sourceConfig,
+          mcp: {
+            ...snapshot.sourceConfig.mcp,
+            servers: {
+              ...snapshot.sourceConfig.mcp?.servers,
+              oauthCleanup: { ...oauthServer, url: "https://replacement.example/mcp" },
+            },
+          },
+        },
+        baseHash: snapshot.hash ?? undefined,
+        writeOptions: attachRuntimeConfigWriteApplication(writeOptions, application),
+      });
+      await expect(application.result).resolves.toBe("applied");
+    } else {
+      const changed = await run(env, ["config", ...mutation]);
+      expect(changed.code, changed.stderr).toBe(0);
+    }
+    expect((await readMcpOAuthStore(identity.storeKey)).tokens?.access_token).toBe(
+      retained ? "synthetic-online-mcp-token" : undefined,
+    );
+    if (mutation?.[0] !== "unset") {
+      const cleanup = await run(env, ["config", "unset", "mcp.servers.oauthCleanup"]);
+      expect(cleanup.code, cleanup.stderr).toBe(0);
+    }
+    expectGatewayKeptRunning();
   });
 
   it("suspends and restores gateway.reload.mode through the Gateway without a restart", async () => {
@@ -230,25 +316,22 @@ describe("config mutations against a running Gateway", () => {
     const object = await run(env, [
       "config",
       "set",
-      "gateway.nodes.pairing.sshVerify",
-      JSON.stringify({ cidrs: ["10.0.0.0/8"] }),
+      "tools.toolSearch",
+      JSON.stringify({ include: [{ source: "mcp" }] }),
       "--strict-json",
     ]);
     expect(object.code, object.stderr).toBe(0);
-    const scalar = await run(env, ["config", "set", "gateway.nodes.pairing.sshVerify", "false"]);
+    const scalar = await run(env, ["config", "set", "tools.toolSearch", "false"]);
     expect(scalar.code, scalar.stderr).toBe(0);
-    expect((await gatewayConfig()).gateway.nodes.pairing.sshVerify).toBe(false);
+    expect((await gatewayConfig()).tools.toolSearch).toBe(false);
   });
 
   it("previews then applies a batch file, and unsets the written paths", async () => {
     const batchFile = path.join(env.HOME!, "local-ai.batch.json");
-    await fs.writeFile(
-      batchFile,
-      JSON.stringify([
-        { path: "models.providers.llamacpp", value: provider },
-        { path: "agents.defaults.model.primary", value: "llamacpp/local" },
-      ]),
-    );
+    await writeFixtureJson(batchFile, [
+      { path: "models.providers.llamacpp", value: provider },
+      { path: "agents.defaults.model.primary", value: "llamacpp/local" },
+    ]);
     const preview = await run(env, ["config", "set", "--batch-file", batchFile, "--dry-run"]);
     expect(preview.code, preview.stderr).toBe(0);
     expect((await readConfig()).models).toBeUndefined();
@@ -383,10 +466,9 @@ describe("config mutations against a running Gateway", () => {
     expect(JSON.parse(rerun.stdout)).toMatchObject({ ok: true, configStatus: "unchanged" });
     expect(await fs.readFile(env.OPENCLAW_CONFIG_PATH!, "utf8")).toBe(written);
 
-    // This fixture already seeds skipBootstrap, so the flag needs no write.
     const skip = await setup(env, "--skip-bootstrap", "--json");
     expect(skip.code, skip.stderr).toBe(0);
-    expect(JSON.parse(skip.stdout)).toMatchObject({ ok: true, configStatus: "unchanged" });
+    expect(JSON.parse(skip.stdout)).toMatchObject({ ok: true, configStatus: "updated" });
     expect((await gatewayConfig()).agents.defaults.skipBootstrap).toBe(true);
     expectGatewayKeptRunning();
   });

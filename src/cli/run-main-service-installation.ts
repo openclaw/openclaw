@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readGatewayServiceCommand } from "../daemon/service-command.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
   inspectGatewayServiceInstallationDrift,
@@ -7,16 +8,18 @@ import {
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
-import { resolveGatewayService } from "../daemon/service.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import type { GatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import { compareOpenClawReleaseVersions } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import {
+  lstatIfExists,
+  resolveIdentityPathViaExistingAncestorSync,
+  statIfExists,
+} from "../infra/path-existence.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
-import { isValidProfileName } from "./profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 /** Only definite absence permits climbing past a missing service database. */
@@ -27,17 +30,7 @@ async function resolveInspectedServiceDatabasePath(databasePath: string): Promis
     try {
       return path.join(await fs.realpath(current), ...suffix.toReversed());
     } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      // A dangling symlink is not a missing selector: its destination is unknown.
-      const entry = await fs.lstat(current).catch((statError: unknown) => {
-        if (!hasErrnoCode(statError, "ENOENT")) {
-          throw statError;
-        }
-        return undefined;
-      });
-      if (entry) {
+      if (!hasErrnoCode(error, "ENOENT") || (await lstatIfExists(current, "ENOENT"))) {
         throw error;
       }
       const parent = path.dirname(current);
@@ -51,7 +44,7 @@ async function resolveInspectedServiceDatabasePath(databasePath: string): Promis
 }
 
 /** Resolve this Gateway's own manager, never a same-named unit in another scope. */
-async function readOwnGatewayServiceCommand(
+export async function readOwnGatewayServiceCommand(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceCommandConfig | undefined> {
   if (process.platform !== "linux" || !isGatewayRunInvocationArgv(process.argv)) {
@@ -98,6 +91,7 @@ async function readOwnGatewayServiceCommand(
     ]);
     // Cgroup membership alone is not authority: child CLIs can inherit it.
     // Both readers require native loaded facts for this explicit manager target.
+    // DelegateSubgroup=gateway leaves the manager's ControlGroup at the unit root.
     return location.kind === "command" &&
       location.command.programArguments.length > 0 &&
       runtime.status === "running" &&
@@ -107,7 +101,7 @@ async function readOwnGatewayServiceCommand(
       runtime.pid === process.pid &&
       runtime.systemd?.scope === scope &&
       runtime.systemd.unit === unit &&
-      runtime.systemd.controlGroup === servicePath
+      runtime.systemd.controlGroup === servicePath.replace(/\/gateway$/u, "")
       ? location.command
       : undefined;
   } catch {
@@ -121,9 +115,9 @@ export async function inspectCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceInstallation | undefined> {
   try {
-    const service = resolveGatewayService();
     const ownCommand = await readOwnGatewayServiceCommand(env);
-    const command = ownCommand ?? (await service.readCommand(env, { inspectStateIdentity: true }));
+    const command =
+      ownCommand ?? (await readGatewayServiceCommand(env, { inspectStateIdentity: true }));
     const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
     const layout = await summarizeGatewayServiceLayout(command);
     const drift = root ? await inspectGatewayServiceInstallationDrift(layout, root) : undefined;
@@ -147,63 +141,52 @@ export async function inspectCliGatewayServiceInstallation(
           },
           command,
         );
-    let stateIdentityUnverified = command?.stateIdentityUnverified;
-    // Resolve installed argv and environment through the CLI profile owner.
-    if (!ownCommand && command) {
+    // The Windows service projection already applies command-line profiles.
+    if (!ownCommand && command && process.platform !== "win32") {
       const entrypoint = resolveServiceEntrypointIndex(command.programArguments);
       if (entrypoint !== undefined) {
         const profile = parseCliProfileArgs([
           "node",
           ...command.programArguments.slice(entrypoint),
         ]);
-        if (!profile.ok) {
-          stateIdentityUnverified = true;
-        }
-        const selectedProfile =
-          (profile.ok ? profile.profile : undefined) ?? serviceEnv.OPENCLAW_PROFILE;
-        if (selectedProfile) {
-          if (!isValidProfileName(selectedProfile)) {
-            stateIdentityUnverified = true;
-          } else {
-            applyCliProfileEnv({ profile: selectedProfile, env: serviceEnv });
-          }
+        if (profile.ok && profile.profile) {
+          applyCliProfileEnv({ profile: profile.profile, env: serviceEnv });
         }
       }
     }
     const callerDatabasePath = resolveIdentityPathViaExistingAncestorSync(
       resolveOpenClawStateSqlitePath(env),
     );
-    // Known older installation + uncertain mapping still restricts the caller's database.
     let databasePath = callerDatabasePath;
-    const relativeSelector = ["HOME", "USERPROFILE", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR"].some(
-      (key) => {
-        const value = command?.environment?.[key]?.trim();
-        return value && !path.isAbsolute(value) && !/^~(?:$|[\\/])/u.test(value);
-      },
-    );
-    if (ownCommand || (!stateIdentityUnverified && !relativeSelector)) {
+    // Relative service selectors depend on its cwd, not this CLI's invocation base.
+    const relativeServiceSelector = [
+      "HOME",
+      "USERPROFILE",
+      "OPENCLAW_HOME",
+      "OPENCLAW_STATE_DIR",
+    ].some((key) => {
+      const value = command?.environment?.[key]?.trim();
+      return value && !path.isAbsolute(value) && !/^~(?:$|[\\/])/u.test(value);
+    });
+    if (!command?.stateIdentityUnverified && !relativeServiceSelector) {
       try {
-        const servicePath = await resolveInspectedServiceDatabasePath(
+        const serviceDatabasePath = await resolveInspectedServiceDatabasePath(
           resolveOpenClawStateSqlitePath(serviceEnv),
         );
-        const stat = async (pathname: string) =>
-          fs.stat(pathname).catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return undefined;
-          });
-        const [caller, installed] = await Promise.all([
-          stat(callerDatabasePath),
-          stat(servicePath),
+        const [callerDatabase, serviceDatabase] = await Promise.all([
+          statIfExists(callerDatabasePath),
+          statIfExists(serviceDatabasePath),
         ]);
-        // realpath alone cannot identify hard links or host-visible bind mounts.
+        // Bind mounts and hard links can expose the same database under different paths.
         databasePath =
-          caller && installed && caller.dev === installed.dev && caller.ino === installed.ino
+          callerDatabase &&
+          serviceDatabase &&
+          callerDatabase.dev === serviceDatabase.dev &&
+          callerDatabase.ino === serviceDatabase.ino
             ? callerDatabasePath
-            : servicePath;
+            : serviceDatabasePath;
       } catch {
-        // Inspection failure is not affirmative evidence of a separate database.
+        // Keep the older-service restriction when its state identity cannot be inspected.
       }
     }
     return {

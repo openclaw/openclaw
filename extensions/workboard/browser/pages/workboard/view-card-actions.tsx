@@ -1,31 +1,35 @@
 /** @jsxImportSource @solidjs/web */
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show, onCleanup } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { moveWorkboardCardToStatus } from "../../lib/workboard/card-settle.ts";
 import { isActiveWorkboardCard, workboardCardSessionKey } from "../../lib/workboard/card-state.ts";
-import { canStartWorkboardCard } from "../../lib/workboard/execution.ts";
+import {
+  canStartWorkboardCard,
+  startWorkboardCard,
+  stopWorkboardCard,
+} from "../../lib/workboard/execution.ts";
+import { findWorkboardSession } from "../../lib/workboard/lifecycle.ts";
 import {
   archiveWorkboardCard,
   deleteWorkboardCard,
-  findWorkboardSession,
-  getWorkboardLaneQueue,
-  getWorkboardState,
-  startWorkboardCard,
-  stopWorkboardCard,
-  type WorkboardCard,
-  type WorkboardExecutionEngine,
-  type WorkboardExecutionMode,
-  type WorkboardStatus,
-} from "../../lib/workboard/index.ts";
+} from "../../lib/workboard/mutations.ts";
+import { getWorkboardState } from "../../lib/workboard/runtime.ts";
+import { getWorkboardLaneQueue } from "../../lib/workboard/lane-queue.ts";
 import {
   resolveWorkboardInteraction,
   workboardInteractionTarget,
 } from "../../lib/workboard/interaction.ts";
 import { workboardCardSessionTarget } from "../../lib/workboard/session-resolution.ts";
+import type {
+  WorkboardCard,
+  WorkboardExecutionEngine,
+  WorkboardExecutionMode,
+  WorkboardStatus,
+} from "../../lib/workboard/types.ts";
 import { cardAgentLabel } from "./agent-filter.ts";
 import { openEditModal } from "./view-card-modal.tsx";
 import {
@@ -79,7 +83,6 @@ export function CardMoveControl(input: {
       : [input.card.status, ...state().statuses],
   );
   const StatusSelect = () => {
-    let select: HTMLSelectElement | undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
         return;
@@ -101,11 +104,6 @@ export function CardMoveControl(input: {
       event.preventDefault();
       void moveCardToStatus(input.workboard, input.card, status);
     };
-    onCleanup(() => {
-      if (select) {
-        select.removeEventListener("keydown", handleKeyDown);
-      }
-    });
     return (
       <select
         class="workboard-card__move-select"
@@ -120,10 +118,7 @@ export function CardMoveControl(input: {
             void moveCardToStatus(input.workboard, input.card, status);
           }
         }}
-        ref={(element: HTMLSelectElement) => {
-          select = element;
-          element.addEventListener("keydown", handleKeyDown);
-        }}
+        onKeyDown={handleKeyDown}
       >
         <For each={statuses()} keyed={(status) => status}>
           {(status) => (

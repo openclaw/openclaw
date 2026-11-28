@@ -1,11 +1,8 @@
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
-import {
-  BROWSER_ACTION_NAVIGATION_GRACE_MS,
-  normalizeActBoundedNonNegativeMs,
-} from "./act-policy.js";
+import { BROWSER_ACTION_NAVIGATION_GRACE_MS } from "./act-policy.js";
 import {
   assertBrowserNavigationResultAllowed,
   type BrowserNavigationPolicyOptions,
@@ -76,6 +73,7 @@ export function interactionNavigationPolicy(
 ): BrowserNavigationPolicyOptions {
   return withBrowserNavigationPolicy(opts.ssrfPolicy, {
     browserProxyMode: opts.browserProxyMode,
+    assertNavigationCurrent: opts.assertNavigationCurrent,
     standingSsrfPolicy: opts.standingSsrfPolicy,
   });
 }
@@ -87,14 +85,6 @@ export function hasInteractionNavigationPolicy(policy: BrowserNavigationPolicyOp
 type NavigationObservablePage = Pick<Page, "url" | "mainFrame" | "on" | "off">;
 
 const pendingInteractionNavigationGuardCleanup = new WeakMap<Page, () => void>();
-
-export function resolveBoundedDelayMs(
-  value: number | undefined,
-  label: string,
-  maxMs: number,
-): number {
-  return normalizeActBoundedNonNegativeMs(Math.floor(value ?? 0), label, maxMs) ?? 0;
-}
 
 export async function getRestoredPageForTarget(opts: InteractionTargetOptions) {
   const page = await getPageForTargetId(opts);
@@ -143,6 +133,28 @@ function createPolicyAbortSignal(signal?: AbortSignal): {
   };
 }
 
+export async function runGuardedPageInteraction<T>(
+  page: Page,
+  opts: GuardedInteractionOptions,
+  action: () => Promise<T>,
+): Promise<T> {
+  // Keep the navigation guard alive after foreground interruption until the
+  // underlying native operation settles.
+  return await awaitNavigationGuardedInteraction(
+    {
+      action,
+      cdpUrl: opts.cdpUrl,
+      page,
+      ...interactionNavigationPolicy(opts),
+      targetId: opts.targetId,
+      assertCurrent: opts.assertCurrent,
+    },
+    opts.signal,
+    opts.signal,
+    () => reconcileRemoteDialogAfterActionSettled(page, opts.signal),
+  );
+}
+
 export async function runCancellablePageInteraction<T>(
   page: Page,
   opts: GuardedInteractionOptions,
@@ -163,7 +175,6 @@ export async function runCancellablePageInteraction<T>(
   if (opts.signal?.aborted) {
     onAbort();
   }
-  const { abortPromise, cleanup } = createAbortPromiseWithListener(interruption.signal);
   try {
     const result = await awaitNavigationGuardedInteraction(
       {
@@ -174,7 +185,7 @@ export async function runCancellablePageInteraction<T>(
         targetId: opts.targetId,
         assertCurrent: opts.assertCurrent,
       },
-      abortPromise,
+      interruption.signal,
       opts.signal,
       () => reconcileRemoteDialogAfterActionSettled(page, opts.signal),
     );
@@ -191,7 +202,6 @@ export async function runCancellablePageInteraction<T>(
     throw errorLabel === undefined ? error : toFriendlyInteractionError(error, errorLabel);
   } finally {
     opts.signal?.removeEventListener("abort", onAbort);
-    cleanup();
   }
 }
 
@@ -231,7 +241,7 @@ type ObservedDelayedNavigations = {
   subframes: string[];
 };
 
-function createInteractionFrameListener(
+export function createInteractionFrameListener(
   page: NavigationObservablePage,
   previousUrl: string,
   subframes: string[],
@@ -408,14 +418,16 @@ async function assertInteractionNavigationCompletedSafely<T>(
 
 export async function awaitActionWithAbort<T>(
   actionPromise: Promise<T>,
-  abortPromise?: Promise<never>,
+  signal?: AbortSignal,
   onActionResolvedAfterAbort?: () => void,
 ): Promise<T> {
-  if (!abortPromise) {
+  if (!signal) {
     return await actionPromise;
   }
   try {
-    return await Promise.race([actionPromise, abortPromise]);
+    return await racePromiseWithAbortSignal(actionPromise, signal, ({ reason }) =>
+      toErrorObject(reason ?? new Error("aborted"), "Non-Error rejection"),
+    );
   } catch (err) {
     // If abort wins the race, the action may reject later; avoid unhandled rejections.
     void actionPromise.then(
@@ -426,7 +438,7 @@ export async function awaitActionWithAbort<T>(
   }
 }
 
-export async function awaitNavigationGuardedInteraction<T>(
+async function awaitNavigationGuardedInteraction<T>(
   opts: {
     action: () => Promise<T>;
     cdpUrl: string;
@@ -434,7 +446,7 @@ export async function awaitNavigationGuardedInteraction<T>(
     targetId?: string;
     assertCurrent?: InteractionTargetOptions["assertCurrent"];
   } & BrowserNavigationPolicyOptions,
-  abortPromise?: Promise<never>,
+  interruptionSignal?: AbortSignal,
   signal?: AbortSignal,
   onActionResolvedAfterAbort?: () => void,
 ): Promise<T> {
@@ -453,7 +465,6 @@ export async function awaitNavigationGuardedInteraction<T>(
     }));
   const guardedAction = withPageNavigationRequestGuard({
     page: opts.page,
-    assertCurrent: opts.assertCurrent,
     ...navigationPolicy,
     ...(policySignal ? { signal: policySignal } : {}),
     onPolicyCheckStarted: (check) => {
@@ -490,9 +501,10 @@ export async function awaitNavigationGuardedInteraction<T>(
                 await assertion;
               }
               throwIfInteractionAborted(signal);
+              navigationPolicy.assertNavigationCurrent?.();
               return await opts.action();
             } finally {
-              actionSettledAtMs = Date.now();
+              actionSettledAtMs = performance.now();
             }
           },
           previousUrl: baselineUrl,
@@ -501,7 +513,7 @@ export async function awaitNavigationGuardedInteraction<T>(
         if (hasNavigationPolicy && actionSettledAtMs !== undefined) {
           // The canonical post-check can settle on the first safe navigation.
           // Keep request interception for the full grace after the raw action.
-          const elapsedMs = Math.max(0, Date.now() - actionSettledAtMs);
+          const elapsedMs = Math.max(0, performance.now() - actionSettledAtMs);
           const remainingMs = Math.max(0, BROWSER_ACTION_NAVIGATION_GRACE_MS - elapsedMs);
           if (remainingMs > 0) {
             await sleepWithAbort(remainingMs);
@@ -529,7 +541,11 @@ export async function awaitNavigationGuardedInteraction<T>(
     throw err;
   });
   try {
-    return await awaitActionWithAbort(guardedAction, abortPromise, onActionResolvedAfterAbort);
+    return await awaitActionWithAbort(
+      guardedAction,
+      interruptionSignal,
+      onActionResolvedAfterAbort,
+    );
   } catch (err) {
     if (observedPolicyError === undefined && activePolicyChecks.size > 0) {
       const outcomes = await Promise.all(activePolicyChecks);
@@ -549,32 +565,4 @@ export async function awaitNavigationGuardedInteraction<T>(
   } finally {
     cleanupPolicySignal();
   }
-}
-
-export function createAbortPromiseWithListener(
-  signal?: AbortSignal,
-  onAbort?: (reason: unknown) => void,
-): {
-  abortPromise?: Promise<never>;
-  cleanup: () => void;
-} {
-  if (!signal) {
-    return { cleanup: () => {} };
-  }
-  const { promise: abortPromise, reject } = createDeferred<never>();
-  const abortListener = () => {
-    onAbort?.(signal.reason);
-    reject(toErrorObject(signal.reason ?? new Error("aborted"), "Non-Error rejection"));
-  };
-  if (signal.aborted) {
-    abortListener();
-  } else {
-    signal.addEventListener("abort", abortListener, { once: true });
-  }
-  // Avoid unhandled rejections on early returns.
-  void abortPromise.catch(() => {});
-  return {
-    abortPromise,
-    cleanup: () => signal.removeEventListener("abort", abortListener),
-  };
 }

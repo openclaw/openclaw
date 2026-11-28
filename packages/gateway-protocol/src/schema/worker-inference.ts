@@ -1,6 +1,6 @@
 import { Type, type Static, type TProperties, type TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { isWorkerTextFrameWithinBudget } from "../worker-transcript-budget.js";
+import { isWorkerTextFrameWithinBudget } from "../worker-text-budget.js";
 import { closedObject } from "./closed-object.js";
 import {
   LiveIntegerSchema,
@@ -84,7 +84,7 @@ export const WorkerInferenceModelRefSchema = closedObject({
   model: WorkerIdentifierSchema,
 });
 
-const WorkerInferenceContextSchema = closedObject({
+export const WorkerInferenceContextSchema = closedObject({
   systemPrompt: Type.Optional(WorkerContextTextSchema),
   messages: Type.Array(WorkerInferenceMessageSchema, {
     maxItems: WORKER_INFERENCE_MAX_CONTEXT_MESSAGES,

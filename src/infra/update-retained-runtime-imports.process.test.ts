@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
-const bunAvailable = spawnSync("bun", ["--version"]).status === 0;
+import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { spawnNodeEvalSync } from "../test-utils/node-process.js";
 
@@ -11,19 +11,12 @@ const directories = useAutoCleanupTempDirTracker(afterAll);
 for (const runtime of ["node", "bun", "node-short-path", "node-junction"] as const) {
   const alias = runtime === "node-short-path" || runtime === "node-junction";
   it.skipIf(
-    (runtime === "bun" && (process.platform === "win32" || !bunAvailable)) ||
-      (alias && process.platform !== "win32"),
+    (runtime === "bun" && process.platform === "win32") || (alias && process.platform !== "win32"),
   )(
     `keeps ${runtime} late imports on the old generation through replacement and teardown`,
     async () => {
       const base = directories.make("openclaw-retained-imports-");
       const root = path.join(base, "install");
-      await fs.mkdir(path.join(root, "dist"), { recursive: true });
-      await fs.mkdir(path.join(root, "node_modules", "fixture"), { recursive: true });
-      await fs.mkdir(path.join(root, "node_modules", "fixture-cjs"), { recursive: true });
-      await fs.mkdir(path.join(root, "node_modules", "fixture-commonjs-js"), { recursive: true });
-      await fs.mkdir(path.join(root, "node_modules", "fixture-preloaded"), { recursive: true });
-      await fs.mkdir(path.join(root, "node_modules", "fixture-conditional"), { recursive: true });
       const files = {
         "package.json": '{"name":"openclaw","type":"module"}',
         "node_modules/fixture/package.json": '{"type":"module","exports":"./index.js"}',
@@ -56,6 +49,7 @@ for (const runtime of ["node", "bun", "node-short-path", "node-junction"] as con
         "tooling.mjs": 'export { value } from "./dist/tool-dependency.mjs";',
       };
       for (const [file, content] of Object.entries(files)) {
+        await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
         await fs.writeFile(path.join(root, file), content);
       }
       let importRoot = root;
@@ -172,35 +166,9 @@ for (const runtime of ["node", "bun", "node-short-path", "node-junction"] as con
         runtime !== "bun"
           ? spawnNodeEvalSync(source, {
               ...options,
-              // Preserve the synthetic install alias, not the checkout's pnpm
-              // tooling symlinks, whose dependencies live at their physical paths.
-              imports: [
-                ...(runtime === "node-junction"
-                  ? [
-                      `data:text/javascript,${encodeURIComponent(`
-                        import fs from "node:fs";
-                        import { registerHooks } from "node:module";
-                        import path from "node:path";
-                        import { fileURLToPath, pathToFileURL } from "node:url";
-                        const checkout = fileURLToPath(${JSON.stringify(new URL("../../", import.meta.url).href)});
-                        registerHooks({
-                          resolve(specifier, context, nextResolve) {
-                            const result = nextResolve(specifier, context);
-                            if (!result.url.startsWith("file:")) return result;
-                            const filename = fileURLToPath(result.url);
-                            if (!filename.startsWith(checkout) || !filename.split(path.sep).includes("node_modules")) return result;
-                            const url = new URL(result.url);
-                            url.pathname = pathToFileURL(fs.realpathSync(filename)).pathname;
-                            return { ...result, url: url.href };
-                          }
-                        });
-                      `)}`,
-                    ]
-                  : []),
-                new URL("../../scripts/tsx.mjs", import.meta.url).href,
-              ],
+              imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href],
             })
-          : spawnSync("bun", ["--eval", source], options);
+          : spawnSync(requirePinnedBun(), ["--eval", source], options);
       if (process.env.OPENCLAW_RETAINED_ALIAS_DIAGNOSTICS === "1") {
         console.error(result.stderr);
       }

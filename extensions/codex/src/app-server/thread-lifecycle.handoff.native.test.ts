@@ -1,16 +1,16 @@
 import fs from "node:fs/promises";
-import http from "node:http";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
-import { afterEach, expect, it, vi, type TestContext } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import { wasCodexAppServerThreadClosed } from "./client-thread-closure.js";
 import { CodexAppServerClient } from "./client.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
-import { isJsonObject } from "./protocol.js";
+import { assertCodexThreadStartResponse } from "./protocol-validators.js";
+import { isJsonObject, type JsonObject } from "./protocol.js";
 import { createCodexAppServerBindingStore } from "./session-binding.js";
 import { createCodexTestBindingStateStore } from "./session-binding.test-helpers.js";
 import {
@@ -24,117 +24,19 @@ import { startOrResumeThread } from "./thread-lifecycle-run.js";
 import { createCodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import { releaseCodexBoundLiveThread } from "./thread-lifecycle-warm.js";
 import {
-  createAppServerOptions,
   createParams,
   resetThreadLifecycleTestFixtures,
 } from "./thread-lifecycle.test-fixtures.js";
+import {
+  listenForNativeResponses,
+  nativeAppServerOptions,
+  nativeProviderConfig,
+  runNativeTurn,
+  sendNativeResponse,
+} from "./thread-native.test-support.js";
 import { retainCodexAppServerBindingSubscription } from "./thread-ownership.js";
+import { buildCodexThreadConfiguration } from "./thread-requests.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
-
-// Keep the native proof on the baseline fixture contracts; no newer shared harness.
-async function listenForNativeResponses(context: TestContext, listener: http.RequestListener) {
-  const server = http.createServer(listener);
-  context.onTestFinished(async () => {
-    server.closeAllConnections();
-    if (server.listening) {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
-  });
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Missing loopback provider address");
-  }
-  return address.port;
-}
-function sendNativeResponse(response: http.ServerResponse, id: string, item: unknown) {
-  const events = [
-    { type: "response.created", response: { id } },
-    { type: "response.output_item.done", item },
-    {
-      type: "response.completed",
-      response: { id, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } },
-    },
-  ];
-  response.writeHead(200, { "Content-Type": "text/event-stream" });
-  response.end(
-    events
-      .map(
-        (event) => `event: ${event.type}
-data: ${JSON.stringify(event)}
-
-`,
-      )
-      .join(""),
-  );
-}
-function nativeProviderConfig(name: string, port: number, options: string[], features: string[]) {
-  return [
-    'model="gpt-5.6-luna"',
-    `model_provider="${name}"`,
-    'cli_auth_credentials_store="ephemeral"',
-    'web_search="disabled"',
-    'approval_policy="never"',
-    ...options,
-    "[features]",
-    ...features,
-    "[analytics]",
-    "enabled=false",
-    "[feedback]",
-    "enabled=false",
-    `[model_providers.${name}]`,
-    'name="Synthetic handoff provider"',
-    `base_url="http://127.0.0.1:${port}/v1"`,
-    'wire_api="responses"',
-    "requires_openai_auth=false",
-    "supports_websockets=false",
-    "request_max_retries=0",
-    "stream_max_retries=0",
-  ].join(String.fromCharCode(10));
-}
-function nativeAppServerOptions(native: Awaited<ReturnType<typeof createCodexNativeTestState>>) {
-  const env = Object.fromEntries(
-    Object.entries(native.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
-  return {
-    ...createAppServerOptions(),
-    start: {
-      transport: "stdio" as const,
-      command: native.command,
-      commandSource: "config" as const,
-      args: ["app-server"],
-      cwd: native.cwd,
-      headers: {},
-      env,
-      clearEnv: Object.keys(process.env).filter((key) => !(key in env)),
-    },
-  };
-}
-async function runNativeTurn(client: CodexAppServerClient, threadId: string, text: string) {
-  const completed = createDeferred<unknown>();
-  const stop = client.addNotificationHandler((notification) => {
-    if (
-      notification.method === "turn/completed" &&
-      isJsonObject(notification.params) &&
-      notification.params.threadId === threadId
-    ) {
-      completed.resolve(notification.params.turn);
-    }
-  });
-  try {
-    await client.request("turn/start", {
-      threadId,
-      input: [{ type: "text", text, text_elements: [] }],
-    });
-    return await racePromiseWithAbortSignal(completed.promise, AbortSignal.timeout(20_000));
-  } finally {
-    stop();
-  }
-}
 
 vi.unmock("node:child_process");
 afterEach(() => {
@@ -159,14 +61,20 @@ it(
     vi.stubEnv("HOME", native.env.HOME);
     vi.stubEnv("CODEX_HOME", native.codexHome);
     let providerRequests = 0;
+    const captures: JsonObject[] = [];
     const port = await listenForNativeResponses(context, (request, response) => {
-      request.resume();
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
       request.on("end", () => {
         if (request.method !== "POST" || request.url !== "/v1/responses") {
           response.writeHead(404).end();
           return;
         }
         providerRequests += 1;
+        captures.push(JSON.parse(body));
         sendNativeResponse(response, "handoff-response-" + providerRequests, {
           type: "message",
           role: "assistant",
@@ -220,11 +128,35 @@ it(
         userMcpServersEnabled: false,
         signal: AbortSignal.timeout(20_000),
       };
-      const target = await startOrResumeThread({ ...common, client: old });
+      // The specialized cron path retains native rendering, reproducing a legacy
+      // Plan-bearing thread before the ordinary managed continuation takes over.
+      const target = await startOrResumeThread({
+        ...common,
+        params: { ...params, trigger: "cron" },
+        client: old,
+      });
+      const modeSettings = {
+        model: params.modelId,
+        reasoning_effort: null,
+        developer_instructions: null,
+      };
       await expect(
-        runNativeTurn(old, target.threadId, "Start this conversation."),
+        runNativeTurn(old, target.threadId, "Start this conversation.", {
+          collaborationMode: { mode: "plan", settings: modeSettings },
+        }),
       ).resolves.toMatchObject({ status: "completed" });
-      const sibling = await old.request("thread/start", {});
+      const planHeading = "# Plan Mode (Conversational)";
+      expect(JSON.stringify(captures[0]?.input)).toContain(planHeading);
+      const sibling = assertCodexThreadStartResponse(
+        await old.request(
+          "thread/start",
+          buildCodexThreadConfiguration(params, {
+            appServer,
+            developerInstructions: "Native supervision proof",
+            preserveNativeCollaboration: true,
+          }),
+        ),
+      );
       const closed = createDeferred<void>();
       const stopWatching = old.addNotificationHandler((notification) => {
         if (
@@ -258,9 +190,22 @@ it(
         lifecycle: { action: "resumed" },
       });
       await expect(
-        runNativeTurn(successor, resumed.threadId, "Continue after reload."),
+        runNativeTurn(successor, resumed.threadId, "Continue after reload.", {
+          collaborationMode: { mode: "default", settings: modeSettings },
+        }),
       ).resolves.toMatchObject({ status: "completed" });
       expect(old.getCloseError()).toBeUndefined();
+
+      const resumedInput = JSON.stringify(captures[1]?.input);
+      expect(resumedInput).toContain(planHeading);
+      const handoff = "All earlier collaboration-mode instructions are withdrawn";
+      expect(resumedInput.lastIndexOf(handoff)).toBeGreaterThan(
+        resumedInput.lastIndexOf(planHeading),
+      );
+      expect(resumedInput.slice(resumedInput.lastIndexOf(handoff))).not.toContain(
+        "request_user_input",
+      );
+      expect(resumedInput).not.toContain("# Collaboration Mode: Default");
 
       // A real loaded sibling must not become eligible merely because the process retired.
       const readCompleted = createDeferred<void>();
@@ -279,7 +224,7 @@ it(
         clientId: successor.getInstanceId(),
         ownerClientId: old.getInstanceId(),
         threadId: sibling.thread.id,
-        lifecycleTiming: createCodexThreadLifecycleTimingTracker({ enabled: false }),
+        lifecycleTiming: createCodexThreadLifecycleTimingTracker(false),
         signal: stop.signal,
       }).finally(() => {
         settled = true;
@@ -288,7 +233,9 @@ it(
       try {
         await racePromiseWithAbortSignal(readCompleted.promise, common.signal);
         await expect(
-          runNativeTurn(old, sibling.thread.id, "Keep the sibling usable while handoff waits."),
+          runNativeTurn(old, sibling.thread.id, "Keep the sibling usable while handoff waits.", {
+            collaborationMode: { mode: "default", settings: modeSettings },
+          }),
         ).resolves.toMatchObject({ status: "completed" });
         expect(settled).toBe(false);
         const cancelled = new Error("Stop only the waiting handoff");
@@ -296,6 +243,7 @@ it(
         await expect(fenced).rejects.toBe(cancelled);
         expect(old.getCloseError()).toBeUndefined();
         expect(providerRequests).toBe(3);
+        expect(JSON.stringify(captures[2]?.input)).toContain("# Collaboration Mode: Default");
       } finally {
         stop.abort();
         await Promise.allSettled([fenced]);

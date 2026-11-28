@@ -3,16 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { runGitReadOperation } from "../infra/git-read-cache.js";
+import * as directoryObservation from "../infra/owned-directory-observation.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
@@ -24,15 +22,15 @@ import { initializeRepository } from "./server.sessions.create.projects.test-sup
 import { testState } from "./test-helpers.js";
 import { setupGatewaySessionsHandlerTestHarness } from "./test/server-sessions.test-helpers.js";
 
-// Keep the public API transport contract over this suite's stubbed fetch; the
-// suite does not load the bundled GitHub provider transport.
+// This suite does not resolve bundled plugin surfaces; keep the GitHub transport
+// contract (JSON body, statusCode on failure) over the stubbed global fetch.
 vi.mock("./github-public-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./github-public-api.js")>()),
   gitHubPublicApi: {
     fetchGitHubJson: async (url: string, fetchImpl: typeof fetch) => {
       const response = await fetchImpl(url);
       if (!response.ok) {
-        throw Object.assign(new Error("GitHub visibility lookup failed"), {
+        throw Object.assign(new Error(`GitHub ${response.status}`), {
           statusCode: response.status,
         });
       }
@@ -42,13 +40,35 @@ vi.mock("./github-public-api.js", async (importOriginal) => ({
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(async () => {
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-  testState.agentConfig = undefined;
-  vi.unstubAllGlobals();
-});
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
+const execFileAsync = promisify(execFile);
+
+async function publishOrigin(repo: string, name: string) {
+  await execFileAsync("git", [
+    "-C",
+    repo,
+    "config",
+    "remote.origin.url",
+    `https://github.com/${name}.git`,
+  ]);
+}
+
+/** Restricted roles see only repositories GitHub reports as public. */
+function stubRepositoryVisibility(visibility: Record<string, string>) {
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const value = visibility[new URL(url).pathname.replace(/^\/repos\//u, "")];
+    return new Response(JSON.stringify(value ? { visibility: value } : { message: "Not Found" }), {
+      status: value ? 200 : 404,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  vi.stubGlobal("fetch", fetchImpl);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  return fetchImpl;
+}
 
 test.each(["all", "off"] as const)(
   "guest project checkout eligibility preserves creation admission (agent sandbox=%s)",
@@ -56,27 +76,44 @@ test.each(["all", "off"] as const)(
     const root = tempDirs.make("openclaw-session-sandbox-project-");
     const workspace = await initializeRepository(root, "workspace");
     const outside = await initializeRepository(root, "outside");
+    const liveWatchDirectories = new Set([
+      workspace,
+      path.join(workspace, ".git"),
+      path.join(workspace, ".git", "refs"),
+    ]);
+    const watchAdmissions: Promise<void>[] = [];
+    const observe = directoryObservation.observeOwnedDirectory;
+    const observation = vi
+      .spyOn(directoryObservation, "observeOwnedDirectory")
+      .mockImplementation((directory, changed, options) => {
+        if (!liveWatchDirectories.has(directory)) {
+          return observe(directory, changed, options);
+        }
+        const admitted = Promise.withResolvers<void>();
+        watchAdmissions.push(admitted.promise);
+        return observe(
+          directory,
+          (filename, event) => {
+            admitted.resolve();
+            changed(filename, event);
+          },
+          options,
+        );
+      });
+    onTestFinished(() => observation.mockRestore());
+    const repository = `openclaw/sandbox-project-${mode}`;
+    await publishOrigin(outside, repository);
+    const visibility = { [repository]: "public" };
+    stubRepositoryVisibility(visibility);
     testState.agentConfig = { workspace, sandbox: { mode } };
     const { storePath } = await createSessionStoreDir();
-    const repository = "example/sandbox-project-" + mode;
-    const visibility = { current: "public" };
-    const fetchImpl = vi.fn(async () => Response.json({ visibility: visibility.current }));
-    vi.stubGlobal("fetch", fetchImpl);
-    await promisify(execFile)("git", [
-      "-C",
-      outside,
-      "remote",
-      "set-url",
-      "origin",
-      "https://github.com/" + repository + ".git",
-    ]);
     const project = await registerProjectRegistry({ path: outside });
 
     const profile = ensureProfileForEmail("project-guest@example.test");
     const client = identifiedClient(profile.id);
     client.connect.scopes = ["operator.sessions.read", "operator.sessions.write"];
     const baseCfg = getRuntimeConfig();
-    const cfg = {
+    const makeConfig = (requireSandbox = true) => ({
       ...baseCfg,
       agents: {
         ...baseCfg.agents,
@@ -94,12 +131,13 @@ test.each(["all", "off"] as const)(
               scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
               agents: ["main"],
               sessions: { others: "none" as const },
-              sandbox: "required" as const,
+              sandbox: requireSandbox ? ("required" as const) : undefined,
             },
           },
         },
       },
-    };
+    });
+    const cfg = makeConfig();
     let activeCfg: ReturnType<typeof getRuntimeConfig> = cfg;
     const context = createDirectChatContext({ getRuntimeConfig: () => activeCfg });
     context.readPreparedGatewayModelCatalog = async () => {
@@ -107,114 +145,87 @@ test.each(["all", "off"] as const)(
       return { entries: catalog.entries, routeVariants: catalog.routeVariants };
     };
     await initializeSessionReadContext(context);
-    const checkoutOptions = async (projectId: string) => {
+    const request = async (method: string, params: Record<string, unknown>) => {
       const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: "checkout-options",
-          method: "projects.checkoutOptions",
-          params: { projectId, agentId: "main" },
-        },
-        client,
-        context,
-        respond,
-        isWebchatConnect: () => false,
-      });
+      const req = {
+        type: "req" as const,
+        id: method,
+        method,
+        params:
+          method === "sessions.create" || method === "projects.checkoutOptions"
+            ? { agentId: "main", ...params }
+            : params,
+      };
+      await handleGatewayRequest({ req, client, context, respond, isWebchatConnect: () => false });
       expect(respond).toHaveBeenCalledOnce();
       return respond.mock.calls[0];
     };
-    if (mode === "off") {
-      activeCfg = {
-        ...cfg,
-        gateway: {
-          roles: {
-            ...cfg.gateway.roles,
-            definitions: {
-              guest: { ...cfg.gateway.roles.definitions.guest, sandbox: undefined },
+    const expectOptions = async (projectId: string, current: boolean, worktree: boolean) => {
+      let result = await request("projects.checkoutOptions", { projectId });
+      if (current && projectId.startsWith("workspace:")) {
+        expect(result).toEqual([true, { current, worktree: false, refreshing: true }, undefined]);
+        const joinRefresh = async () => {
+          const refreshed = Promise.withResolvers<void>();
+          const snapshot = await runGitReadOperation(
+            {
+              type: "repository.branches",
+              input: {
+                repoRoot: projectId === "workspace:main" ? workspace : outside,
+                includeRepositoryStatus: true,
+              },
             },
-          },
-        },
-      };
-      expect(await checkoutOptions(project.id)).toEqual([
-        true,
-        { current: true, worktree: true },
-        undefined,
-      ]);
+            { snapshot: true, onRefresh: refreshed.resolve },
+          );
+          if (snapshot.refreshing) {
+            await refreshed.promise;
+          }
+        };
+        await joinRefresh();
+        // Native watch admission invalidates once to cover the asynchronous startup gap.
+        await Promise.all(watchAdmissions);
+        await joinRefresh();
+        result = await request("projects.checkoutOptions", { projectId });
+      }
+      expect(result).toEqual([true, { current, worktree }, undefined]);
+    };
+    if (mode === "off") {
+      activeCfg = makeConfig(false);
+      await expectOptions(project.id, true, true);
       // A prior availability response grants nothing after the effective requirement changes.
       activeCfg = cfg;
     }
-    expect(await checkoutOptions(project.id)).toEqual([
-      true,
-      { current: false, worktree: true },
-      undefined,
-    ]);
-    expect(await checkoutOptions("workspace:main")).toEqual([
-      true,
-      { current: true, worktree: true },
-      undefined,
-    ]);
-    expect(await checkoutOptions("workspace:other")).toEqual([
-      true,
-      { current: false, worktree: false },
-      undefined,
-    ]);
+    await expectOptions(project.id, false, true);
+    await expectOptions("workspace:main", true, true);
+    await expectOptions("workspace:other", false, false);
     for (const { projectId, worktree } of [
       { projectId: project.id, worktree: false },
       { projectId: project.id, worktree: true },
       { projectId: "workspace:other", worktree: true },
     ]) {
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: `${projectId}-${worktree}`,
-          method: "sessions.create",
-          params: {
-            agentId: "main",
-            projectId,
-            ...(worktree ? { worktree: true } : {}),
-          },
-        },
-        client,
-        context,
-        respond,
-        isWebchatConnect: () => false,
-      });
-      expect(respond).toHaveBeenCalledOnce();
-      const [ok, result, error] = respond.mock.calls[0]!;
-      const created = {
-        ok,
-        error,
-        payload: result as
-          | {
-              key: string;
-              worktree: { id: string; path: string; branch: string };
-            }
-          | undefined,
-      };
+      const [ok, result, error] = (await request("sessions.create", {
+        projectId,
+        ...(worktree ? { worktree: true } : {}),
+      }))!;
       if (worktree && projectId === project.id) {
-        expect(created.ok, JSON.stringify(created.error)).toBe(true);
-        const payload = expectDefined(created.payload, "managed sandbox session payload");
-        const record = await managedWorktrees.findLiveByOwner("session", payload.key);
-        expect(record).toMatchObject({
-          id: payload.worktree.id,
-          path: payload.worktree.path,
-          repoRoot: outside,
-        });
-        expect(payload.worktree.path).not.toBe(outside);
-        expect(
-          loadSessionEntry({ agentId: "main", sessionKey: payload.key, storePath }),
-        ).toMatchObject({
-          worktree: { id: payload.worktree.id },
+        expect(ok, JSON.stringify(error)).toBe(true);
+        const { key, worktree: checkout } = expectDefined(
+          result,
+          "managed sandbox session payload",
+        ) as {
+          key: string;
+          worktree: { id: string; path: string };
+        };
+        const record = await managedWorktrees.findLiveByOwner("session", key);
+        expect(record).toMatchObject({ id: checkout.id, path: checkout.path, repoRoot: outside });
+        expect(checkout.path).not.toBe(outside);
+        expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toMatchObject({
+          worktree: { id: checkout.id },
           createdActor: { type: "human", id: profile.id },
         });
-        expect(await fs.readFile(path.join(payload.worktree.path, "README.md"), "utf8")).toBe(
-          "outside\n",
-        );
+        expect(await fs.readFile(path.join(checkout.path, "README.md"), "utf8")).toBe("outside\n");
         continue;
       }
-      expect(created).toMatchObject({
+      expect({ ok, error }).toMatchObject({
         ok: false,
         error: {
           code: "INVALID_REQUEST",
@@ -222,45 +233,26 @@ test.each(["all", "off"] as const)(
         },
       });
     }
-    // Discovery's cached public answer cannot authorize a later source handoff.
-    visibility.current = "private";
-    const respond = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "private-project",
-        method: "sessions.create",
-        params: { agentId: "main", projectId: project.id, worktree: true },
-      },
-      client,
-      context,
-      respond,
-      isWebchatConnect: () => false,
-    });
-    expect(respond).toHaveBeenCalledWith(false, undefined, {
-      code: "INVALID_REQUEST",
-      message: "unknown project id: " + project.id,
-    });
-    expect(await checkoutOptions(project.id)).toEqual([
-      true,
-      { current: false, worktree: false },
+    // A cached public picker answer cannot authorize source after visibility changes.
+    visibility[repository] = "private";
+    expect(await request("sessions.create", { projectId: project.id, worktree: true })).toEqual([
+      false,
       undefined,
+      { code: "INVALID_REQUEST", message: `unknown project id: ${project.id}` },
     ]);
+    await expectOptions(project.id, false, false);
+    const [, listed] = (await request("projects.list", {}))!;
+    expect(
+      (listed as { projects: { id: string }[] }).projects.map((entry) => entry.id),
+    ).not.toContain(project.id);
     for (const [method, params] of [
-      ["sessions.create", { projectGitUrl: "https://github.com/" + repository + ".git" }],
+      ["sessions.create", { projectGitUrl: `https://github.com/${repository}.git` }],
       ["projects.searchRemote", { query: repository }],
       ["worktrees.list", {}],
     ] as const) {
-      const denied = vi.fn();
-      await handleGatewayRequest({
-        req: { type: "req", id: method, method, params },
-        client,
-        context,
-        respond: denied,
-        isWebchatConnect: () => false,
-      });
-      expect(denied.mock.calls[0]?.[0]).toBe(false);
-      expect(JSON.stringify(denied.mock.calls[0]?.[2])).toContain("operator.write");
+      const denied = await request(method, params);
+      expect(denied?.[0], method).toBe(false);
+      expect(JSON.stringify(denied?.[2]), method).toContain("operator.write");
     }
   },
 );

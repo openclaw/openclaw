@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { execFileUtf8 } from "./exec-file.js";
 import type { SystemdBusQuery } from "./systemd-bus-query.js";
 
@@ -79,8 +80,6 @@ export async function canResolveSystemdStateFromHost(
     )?.[0];
     const selectsState = (value: string) =>
       /^(?:HOME|USERPROFILE|OPENCLAW_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH))(?:=|$)/u.test(value);
-    const isStringArray = (value: unknown): value is string[] =>
-      Array.isArray(value) && value.every((entry) => typeof entry === "string");
     const passEnvironment = isolation?.[11];
     return (
       isolation?.length === 12 &&

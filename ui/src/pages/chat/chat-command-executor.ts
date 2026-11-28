@@ -16,6 +16,7 @@ import type {
 } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
   getSlashCommandCategoryLabel,
@@ -48,13 +49,13 @@ import { buildChatApiAttachments } from "./attachment-api.ts";
 import { normalizeChatSendAckStatus } from "./chat-send-ack.ts";
 import { patchChatCommandSessionSettings, selectedGlobalScope } from "./chat-settings-patches.ts";
 
+registerChatCommandResultsEnglish();
+
 type SlashCommandResult = {
   /** Markdown-formatted result to display in chat. */
   content?: string;
   /** Side-effect action the caller should perform after displaying the result. */
   action?: "refresh";
-  /** Model-dependent tools need refreshing after a confirmed selection. */
-  modelChanged?: boolean;
   /** When set, the caller should track this as the active run (enables Abort, blocks concurrent sends). */
   trackRunId?: string;
   /** The command did not complete and a durable queued invocation may be retried. */
@@ -80,7 +81,7 @@ function commandFailure(key: string, error: unknown): SlashCommandResult {
 
 function assertCurrentSlashCommand(context: SlashCommandContext): void {
   if (context.isCurrent?.() === false) {
-    throw new Error("The Gateway connection changed. Retry the command.");
+    throw new Error(t("chat.commandResults.connectionChanged"));
   }
 }
 
@@ -102,7 +103,7 @@ async function patchSession(
   context: SlashCommandContext,
   sessionKey: string,
   patch: Parameters<typeof patchChatCommandSessionSettings>[2],
-  success: () => Pick<SlashCommandResult, "content" | "modelChanged">,
+  success: () => Pick<SlashCommandResult, "content">,
   failureKey: string,
   options?: Parameters<typeof patchChatCommandSessionSettings>[3],
 ): Promise<SlashCommandResult> {
@@ -258,7 +259,6 @@ async function executeModel(
     { model: requestedModel },
     () => ({
       content: t("chat.commandResults.model.set", { model: `\`${requestedModel}\`` }),
-      modelChanged: true,
     }),
     "chat.commandResults.model.setFailed",
     { ownsModelOverride: context.ownsModelOverride },
@@ -614,7 +614,11 @@ async function executeRunCommand(
         failed: true,
       };
     }
-    const result: SlashCommandResult = { content: t(`chat.commandResults.${command}.succeeded`) };
+    const result: SlashCommandResult = {
+      content: t(
+        `chat.commandResults.${command}.${ackStatus === "ok" ? "succeeded" : "requested"}`,
+      ),
+    };
     if (command === "redirect" && (ackStatus === "started" || ackStatus === "in_flight")) {
       result.trackRunId = typeof response?.runId === "string" ? response.runId : undefined;
     }

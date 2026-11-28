@@ -1,12 +1,16 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type { OwnedSessionTranscriptWriteContext } from "../../../config/sessions/transcript-write-context.types.js";
+import type {
+  OwnedSessionTranscriptWriteContext,
+} from "../../../config/sessions/transcript-write-context-store.js";
 import type { SessionSystemPromptReport } from "../../../config/sessions/types.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { resolveAttemptTrajectorySessionFile } from "./attempt-transcript-helpers.js";
+import { CODEX_HARNESS_ID, resolveAttemptTrajectoryAttribution } from "./runtime-resolution.js";
 import { projectTrajectorySessionTarget } from "./shared-run-context.js";
+import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export async function prepareEmbeddedAttemptTrajectory(input: {
@@ -156,4 +160,44 @@ export async function prepareEmbeddedAttemptTrajectory(input: {
     }),
   );
   return recorder;
+}
+
+export async function prepareEmbeddedHarnessTrajectory(input: {
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "config" | "runId" | "disableTrajectory" | "sessionPersistence"
+  >;
+  harnessId: string;
+  model: { api?: string; provider?: string };
+  modelId: string;
+  provider: string;
+  runtimePlan: AgentRuntimePlan;
+  sessionId: string;
+  sessionKey?: string;
+  sessionFile: string;
+  sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
+  workspaceDir: string;
+}) {
+  const { attempt } = input;
+  const attribution = resolveAttemptTrajectoryAttribution(input);
+  if (
+    input.harnessId !== CODEX_HARNESS_ID ||
+    attempt.disableTrajectory ||
+    attempt.sessionPersistence === "detached"
+  ) {
+    return undefined;
+  }
+  return await createTrajectoryRuntimeRecorder({
+    cfg: attempt.config,
+    env: process.env,
+    runId: attempt.runId,
+    sessionId: input.sessionId,
+    sessionKey: input.sessionKey,
+    sessionFile: input.sessionFile,
+    ...projectTrajectorySessionTarget(input.sessionTarget, true),
+    provider: attribution.provider,
+    modelId: attribution.modelId,
+    modelApi: attribution.modelApi,
+    workspaceDir: input.workspaceDir,
+  });
 }

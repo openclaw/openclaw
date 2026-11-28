@@ -6,11 +6,15 @@ import {
   retainPluginCache,
   waitForPluginCacheRetirement,
 } from "../plugins/plugin-cache.js";
-import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
+import {
+  pluginInvocationContext,
+  type PluginInstanceHandle,
+} from "../plugins/plugin-instance-scope.js";
 import {
   collectRegistryInvocationInstances,
   PluginInvocationScope,
 } from "../plugins/plugin-invocation-scope.js";
+import { withPluginRetentionOwner } from "../plugins/plugin-retention-diagnostics.js";
 import { getPluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import {
   bindPluginRegistryLifetime,
@@ -21,6 +25,7 @@ import {
   getPluginRegistryResourceOwner,
   markPluginRegistryActive,
   isPluginRegistryRetired,
+  isPluginRegistryRecordSetAdmitting,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import {
@@ -32,6 +37,8 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { captureTurnHandoverRequest } from "./plugin-turn-handover.js";
+import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-runtime.catalog-contract.js";
 import { PreparedModelRuntimePluginGenerationRetiredError } from "./prepared-model-runtime.errors.js";
 import {
   registerPreparedPluginRetirement,
@@ -42,19 +49,29 @@ import {
   retainPreparedModelRuntimeSnapshotResources,
 } from "./prepared-model-runtime.resources.js";
 import type {
-  PreparedModelRuntimeLease,
-  PreparedModelRuntimeSnapshot,
   PreparedModelRuntimeOwner,
   PreparedModelRuntimePluginGeneration,
+  PreparedModelRuntimeLease,
+  PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.types.js";
 import {
   createRuntimePluginWork,
   releaseRuntimePluginWork,
-  retainDeferredRuntimePluginCapabilities,
+  retainRuntimePluginWork,
 } from "./runtime-plugin-work.js";
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
-type Lifetime = ReturnType<typeof createLifetime>;
+const runUnscoped = <T>(run: () => T): T => run();
+type Lifetime = ReturnType<typeof createLifetime> & {
+  instances?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
+  deferredCapabilities?: ReadonlySet<PluginInstanceHandle>;
+};
+type PreparedCatalogBuildOwner = Pick<
+  PreparedModelRuntimeCatalogAccessParams,
+  "pluginGeneration"
+> & {
+  agentFacts: Pick<PreparedModelRuntimeCatalogAccessParams["agentFacts"], "input">;
+};
 type PreparedPluginGenerationResources = Pick<
   PreparedModelRuntimePluginGeneration,
   "pluginMetadataSnapshot" | "pluginRegistry" | "inboundPluginRegistry"
@@ -71,7 +88,7 @@ const { generations, active, retirements, publications } = resolveGlobalSingleto
   }),
 );
 
-function createLifetime(dispose: () => Promise<unknown>) {
+function createLifetime(dispose: () => Promise<unknown>, retainWork?: () => () => void) {
   const cleanupWork = new AsyncWorkScope();
   const references = new Set<object>();
   let closing: Deferred | undefined;
@@ -80,19 +97,22 @@ function createLifetime(dispose: () => Promise<unknown>) {
     get referenced() {
       return references.size > 0;
     },
-    retain() {
+    retain(work = false) {
       if (closing) {
         throw new PreparedModelRuntimePluginGenerationRetiredError(
           "Prepared plugin generation has retired",
         );
       }
+      const releaseWork = work ? retainWork?.() : undefined;
       const reference = {};
       references.add(reference);
       let releaseCompletion: Promise<void> | undefined;
       return () => {
         if (references.delete(reference)) {
           const completion = references.size === 0 ? lifetime.close() : undefined;
-          releaseCompletion = completion;
+          releaseCompletion = releaseWork
+            ? releaseRuntimePluginWork(() => completion, releaseWork)
+            : completion;
         }
         return releaseCompletion;
       };
@@ -153,7 +173,7 @@ export function retainPreparedPluginRegistry(
     if (capturePluginRegistryLifecycleEpoch(registry)) {
       return undefined;
     }
-    if (isPluginRegistryRetired(registry)) {
+    if (isPluginRegistryRetired(registry) || !isPluginRegistryRecordSetAdmitting(registry)) {
       throw new PreparedModelRuntimePluginGenerationRetiredError(
         "Prepared plugin registry has retired",
       );
@@ -194,20 +214,46 @@ export function ownPreparedPluginGeneration(
       (registry) => registry !== undefined,
     ),
   );
-  const acquisitionFailures: unknown[] = [];
-  const lifetime = createLifetime(async () => {
-    const results = await Promise.allSettled(releases.map(async (release) => await release()));
-    releaseMetadata();
-    const failures = results.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
+  let instances: Map<PluginInstanceHandle, PluginRegistry> | undefined;
+  const deferredCapabilities = new Set<PluginInstanceHandle>();
+  for (const registry of selectedRegistries) {
+    // Hooks can first run at finalization; model providers can first resolve at fallback.
+    const deferredIds = new Set(
+      [...registry.hooks, ...registry.typedHooks, ...registry.providers].map(
+        ({ pluginId }) => pluginId,
+      ),
     );
-    if (failures.length) {
-      throw aggregatePluginRuntimeCloseErrors(
-        [...acquisitionFailures, ...failures],
-        "Prepared plugin generation cleanup failed",
-      );
+    for (const instance of collectRegistryInvocationInstances(registry)) {
+      if (!instances?.has(instance)) {
+        (instances ??= new Map()).set(instance, registry);
+      }
+      if (deferredIds.has(instance.pluginId) && !instance.owner?.record.generationOverlap) {
+        deferredCapabilities.add(instance);
+      }
     }
-  });
+  }
+  const acquisitionFailures: unknown[] = [];
+  const lifetime = createLifetime(
+    async () => {
+      const results = await Promise.allSettled(releases.map(async (release) => await release()));
+      releaseMetadata();
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (failures.length) {
+        throw aggregatePluginRuntimeCloseErrors(
+          [...acquisitionFailures, ...failures],
+          "Prepared plugin generation cleanup failed",
+        );
+      }
+    },
+    () =>
+      retainRuntimePluginWork(
+        selectedRegistries,
+        "prepared-generation-lease",
+        captureTurnHandoverRequest(selectedRegistries),
+      ),
+  );
   try {
     for (const registry of selectedRegistries) {
       const release = retainPreparedPluginRegistry(registry);
@@ -221,6 +267,8 @@ export function ownPreparedPluginGeneration(
     void lifetime.close().catch(() => {});
     throw error;
   }
+  // Immutable selection is shared; each lease retains only the capabilities it invokes.
+  Object.assign(lifetime, { instances, deferredCapabilities });
   generations.set(generation, lifetime);
   return lifetime;
 }
@@ -228,66 +276,102 @@ export function ownPreparedPluginGeneration(
 export function retainPreparedPluginGeneration(
   generation: PreparedModelRuntimePluginGeneration,
 ): () => Promise<void> {
-  const release = ownPreparedPluginGeneration(generation).retain();
+  const release = ownPreparedPluginGeneration(generation).retain(true);
   return async () => {
     await release();
   };
 }
 
-/** Physical generation retention never marks every installed capability as executing. */
+/**
+ * Shared catalog builds outlive their requesting turn: they hold the generation, not the turn's
+ * scope, and retention diagnostics name the agent's catalog discovery rather than that turn.
+ */
+export function runWithPreparedPluginGeneration<T>(
+  { pluginGeneration: generation, agentFacts }: PreparedCatalogBuildOwner,
+  build: () => Promise<T>,
+): Promise<T> {
+  const owner = { agentId: agentFacts.input.agentId, serviceId: "model-catalog-discovery" };
+  return pluginInvocationContext.exit(() =>
+    withPluginRetentionOwner(owner, async () => {
+      // Custody keeps the generation's resources without holding work on its plugins. Each
+      // plugin stays held only by its own running calls, so a plugin whose callback settled, or
+      // that the build never called, reloads while a slower lookup continues (#199521).
+      const release = ownPreparedPluginGeneration(generation).retain();
+      try {
+        return await build();
+      } finally {
+        await release();
+      }
+    }),
+  );
+}
+
+/** Each admitted lease owns callable authority independently of its parent's lifetime. */
 export function createPreparedModelRuntimeLease(
   snapshot: PreparedModelRuntimeSnapshot,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
   onRelease?: () => void,
 ): PreparedModelRuntimeLease {
-  const releaseGeneration = retainPreparedPluginGeneration(pluginGeneration);
-  const work = createRuntimePluginWork();
-  const registries = [
-    pluginGeneration.pluginRegistry,
-    pluginGeneration.inboundPluginRegistry,
-  ].filter((registry) => registry !== undefined);
-  const registryByInstance = new Map(
-    registries.flatMap((registry) =>
-      [...collectRegistryInvocationInstances(registry)].map(
-        (instance) => [instance, registry] as const,
-      ),
-    ),
+  const lifetime = ownPreparedPluginGeneration(pluginGeneration);
+  const registryByInstance = lifetime.instances;
+  const registry = registryByInstance?.values().next().value;
+  const work = createRuntimePluginWork("prepared-generation-lease", (pluginId, yieldHold) =>
+    handover(pluginId, yieldHold),
   );
-  let scope: PluginInvocationScope | undefined;
+  const handover = captureTurnHandoverRequest(
+    new Set(registryByInstance?.values()),
+    () => scope?.pendingReplacementInstances ?? [],
+  );
+  const scope =
+    registryByInstance && registry
+      ? new PluginInvocationScope(registry, registryByInstance.keys(), {
+          // Overlap promises already-admitted leases access after ordinary admission closes.
+          retained: (instance) => instance.owner?.record.generationOverlap === true,
+          work,
+          parent: pluginInvocationContext.getStore(),
+          registryByInstance,
+        })
+      : undefined;
+  let releaseGeneration: () => Promise<void>;
   try {
-    const registry = registries[0];
-    if (registry) {
-      scope = new PluginInvocationScope(registry, registryByInstance.keys(), {
-        work,
-        registryByInstance,
-        parent: pluginInvocationContext.getStore(),
-      });
+    for (const instance of lifetime.deferredCapabilities ?? []) {
+      work.retain(instance);
     }
-    retainDeferredRuntimePluginCapabilities(registries, work);
+    const release = lifetime.retain();
+    releaseGeneration = () => releaseRuntimePluginWork(release, work.release);
   } catch (error) {
     scope?.release();
-    void releaseRuntimePluginWork(releaseGeneration, work.release).catch(() => {});
+    work.release();
     throw error;
   }
-  let released = false;
-  let completion: Promise<void> | undefined;
+  if (!scope && !onRelease) {
+    return {
+      snapshot,
+      pluginGeneration,
+      run: runUnscoped,
+      [Symbol.asyncDispose]: releaseGeneration,
+    };
+  }
+  let closed = false;
+  let disposal: Promise<void> | undefined;
   return {
     snapshot,
     pluginGeneration,
-    run: <T>(run: () => T): T => {
-      if (released) {
-        throw new Error("Prepared model runtime lease is closed");
-      }
-      return scope ? scope.run(run) : run();
-    },
+    run: scope ? <T>(run: () => T): T => scope.run(run) : runUnscoped,
     [Symbol.asyncDispose]() {
-      if (!released) {
-        released = true;
+      if (!closed) {
+        closed = true;
+        // Generation cleanup can await these consumers; revoke them before joining cleanup.
         scope?.release();
-        onRelease?.();
-        completion = releaseRuntimePluginWork(releaseGeneration, work.release);
+        disposal = (async () => {
+          try {
+            onRelease?.();
+          } finally {
+            await releaseGeneration();
+          }
+        })();
       }
-      return completion!;
+      return disposal!;
     },
   };
 }
@@ -335,9 +419,6 @@ export function publishPreparedPluginGeneration(
           const registry = instance.owner?.registry;
           return !instance.acceptingCalls && registry !== undefined && gatewayLenders.has(registry);
         });
-        log.debug(
-          `Prepared plugin publication retired: metadataCacheRetired=${cacheSignal.aborted}, provenance=${owner.provenance}, pending=${Boolean(owner.pending)}, gatewayLoan=${retiredGatewayLoan}`,
-        );
         releasePreparedPluginPublication(owner);
         // Independent prepared instances and metadata caches retain their terminal
         // retirement contract; only a lost Gateway loan needs process publication.

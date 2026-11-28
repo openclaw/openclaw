@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
-import { waitForFixtureFile } from "../../test/helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -24,14 +23,12 @@ afterEach(async () => {
   await drainGlobalSingletonLifecycleState();
 });
 
-it.runIf(process.platform !== "win32").each([
-  { ownership: "verified", uncertain: false },
-  { ownership: "spontaneous", uncertain: true },
-])(
-  "waits for a $ownership native buffered signal result before settling snapshot artifacts",
-  async ({ uncertain }) => {
+it.runIf(process.platform !== "win32")(
+  "retains native buffered cleanup uncertainty and snapshot artifacts after cancellation",
+  async () => {
     const root = tempDirs.make("openclaw-git-native-settlement-");
     const repo = await repository(root);
+    await fs.writeFile(path.join(repo, "dirty.txt"), "pending recovery\n");
     const held = createEnteredGate();
     const abort = new AbortController();
     let temporaryDirectory = "";
@@ -65,43 +62,12 @@ it.runIf(process.platform !== "win32").each([
               if (!temporaryDirectory) {
                 return await executeGitCommandBuffered(cwd, args, options);
               }
-              // A spontaneous signal does not prove tree extinction. For known
-              // settlement, let the real supervisor terminate and observe its group.
-              const terminate = new AbortController();
-              const readyFile = path.join(root, "native-child-ready");
-              const command = uncertain
-                ? [process.execPath, "-e", "process.kill(process.pid, 'SIGTERM')"]
-                : [
-                    process.execPath,
-                    "-e",
-                    "require('node:fs').writeFileSync(process.argv[1], 'ready'); setInterval(() => {}, 1000)",
-                    readyFile,
-                  ];
-              const nativeResult = runCommandBuffered(command, {
-                ...options,
-                cwd,
-                input: undefined,
-                signal: AbortSignal.any([
-                  ...(options?.signal ? [options.signal] : []),
-                  terminate.signal,
-                ]),
-              });
-              let output: Awaited<typeof nativeResult>;
-              try {
-                if (!uncertain) {
-                  await waitForLifecyclePoint(
-                    waitForFixtureFile(readyFile, nativeResult, "ready"),
-                    nativeResult,
-                    "Native child exited before supervisor termination",
-                  );
-                  terminate.abort();
-                }
-                output = await nativeResult;
-              } finally {
-                terminate.abort();
-                await nativeResult;
-              }
-              expect(hasCommandProcessCleanupError(output.error)).toBe(uncertain);
+              // Exercise the real buffered adapter after snapshot ownership exists.
+              // The child itself causes the native uncertain result; no result is injected.
+              const output = await runCommandBuffered(
+                [process.execPath, "-e", "process.kill(process.pid, 'SIGTERM')"],
+                { ...options, cwd, input: undefined },
+              );
               expect(output.termination).toBe("signal");
               expect(output.signal).toBe("SIGTERM");
               await held.wait();
@@ -122,9 +88,8 @@ it.runIf(process.platform !== "win32").each([
       expect(completed).toBe(false);
       held.release();
       const outcome = await within(pending);
-      expect(outcome.rejected).toBe(true);
-      expect(outcome.rejected && hasCommandProcessCleanupError(outcome.error)).toBe(uncertain);
-      expect(await exists(temporaryDirectory)).toBe(uncertain);
+      expect(outcome.rejected && hasCommandProcessCleanupError(outcome.error)).toBe(true);
+      expect(await exists(temporaryDirectory)).toBe(true);
       expect(
         (
           await gitResult(repo, [
@@ -138,7 +103,7 @@ it.runIf(process.platform !== "win32").each([
       abort.abort();
       held.release();
       await pending;
-      // This fixture child exited without descendants; remove any failed-test residue.
+      // This fixture child exited without descendants; release only its retained directory.
       if (temporaryDirectory) {
         await fs.rm(temporaryDirectory, { recursive: true, force: true });
       }

@@ -1,6 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
+import { prepareClientCredentialMigration } from "../infra/client-credential-migration.js";
+import type { ClientCredentialCustody } from "../infra/client-credential-store.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
+import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import {
   hasNonStrictSqliteTables,
@@ -19,15 +22,21 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
   OPENCLAW_STATE_STRICT_SCHEMA_VERSION,
 } from "./openclaw-state-db-contract.js";
+import {
+  migrateCronDefaultStoreIdentity,
+  resolveCronIdentityMigrationDefaultStoreKey,
+} from "./openclaw-state-db-cron-identity-migration.js";
 import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import {
   assertCurrentStateRuntimeSchema,
   assertNoLegacyStateRuntimeRepair,
   isOpenClawStateSchemaFastPathEligible,
 } from "./openclaw-state-db-fast-path.js";
+import { migrateHistoricalStateImports } from "./openclaw-state-db-historical-imports.js";
 import type { StateDatabaseInitialization } from "./openclaw-state-db-initialization.js";
 import { assertStateDatabaseIntegrityOnce } from "./openclaw-state-db-integrity-admission.js";
 import {
+  assertMigratedStateTableIntegrity,
   assertOpenClawStateDatabaseForMaintenance,
   executeCanonicalStateSchema,
   migrateBoundedStateSchema,
@@ -67,6 +76,7 @@ import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import { getOpenClawStateRuntimeSchema } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { assertGatewayServiceSchemaMigrationAllowed } from "./openclaw-state-service-installation.js";
+import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
 
 const stateDbLog = createSubsystemLogger("state/db");
 
@@ -78,6 +88,8 @@ export function ensureOpenClawStateRuntimeSchema(
   initialization: StateDatabaseInitialization,
   busyTimeoutMs = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
   initializeNativeOnly = false,
+  legacyCronDefaultStoreKey?: string,
+  credentialCustody?: ClientCredentialCustody | null,
 ): string[] {
   // Workers borrow host generation proof, never mint a competing receipt in their isolate.
   const integrity =
@@ -115,17 +127,30 @@ export function ensureOpenClawStateRuntimeSchema(
           return [];
         }
         const previousVersion = readStateSchemaContentVersion(db);
-        // Admitted Doctor/update repair already owns offline schema maintenance.
-        const maintenance = getOpenClawDatabaseMaintenanceScope();
-        if (maintenance?.ownsSchemaMaintenance) {
-          maintenance.assertAdmission();
-        } else {
+        // Candidate/finalize Doctor and update repair already own offline schema
+        // maintenance. Preserve the migration owner's existing access/refusal order.
+        if (!getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
           assertGatewayServiceSchemaMigrationAllowed(
             pathname,
             previousVersion,
             OPENCLAW_STATE_SCHEMA_VERSION,
           );
         }
+        if (previousVersion === 0 && !isUninitializedNativeStartupDatabase(db)) {
+          throw new Error(
+            "Unrecognized native bootstrap database; preserve it and run openclaw doctor --fix.",
+          );
+        }
+        if (previousVersion > 0) {
+          // Doctor-owned legacy repairs must keep their diagnostic before credential extraction.
+          assertCanonicalStateSchemaShape(db, pathname);
+        }
+        prepareClientCredentialMigration(db, {
+          path: pathname,
+          env,
+          fromVersion: previousVersion,
+          custody: credentialCustody,
+        });
         const schema = getAdmittedSqliteSchemaFacts(db);
         if (previousVersion === 0 && schema?.tables.size === 0 && schema.views.size === 0) {
           // The admitted empty catalog has no history to migrate or indexes to repair.
@@ -134,6 +159,13 @@ export function ensureOpenClawStateRuntimeSchema(
             includeVersionLazyAdditiveTables: true,
             includeAgentDeletionJournal:
               initialization.kind === "fresh" || initialization.nativeBootstrapEligible === true,
+          });
+          migrateCronDefaultStoreIdentity(db, {
+            previousVersion,
+            legacyDefaultStoreKey:
+              legacyCronDefaultStoreKey ?? resolveCronIdentityMigrationDefaultStoreKey(env),
+            fresh: true,
+            nowMs: now,
           });
           writeCurrentStateSchemaMetadata(db, now);
           runtimeReady = true;
@@ -161,15 +193,31 @@ export function ensureOpenClawStateRuntimeSchema(
         }
 
         openClawStateMigrationAssertions.get(previousVersion)?.(db, { pathname });
-        assertStateDatabaseIntegrityOnce(db, pathname);
-        const boundedChanges = migrateBoundedStateSchema(db, previousVersion);
+        const migrationIntegrity = resolveSchemaMigrationIntegrityCheck({
+          kind: "state",
+          foundVersion: previousVersion,
+          supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+        });
+        if (migrationIntegrity.check === "quick") {
+          assertSqliteIntegrity(db, pathname, migrationIntegrity);
+        } else {
+          assertStateDatabaseIntegrityOnce(db, pathname);
+        }
+        const boundedChanges = migrateBoundedStateSchema(db, previousVersion, {
+          env,
+          legacyCronDefaultStoreKey,
+        });
         if (boundedChanges) {
           writeCurrentStateSchemaMetadata(db, now);
           assertCurrentStateRuntimeSchema(db, pathname);
+          assertMigratedStateTableIntegrity(db, pathname, previousVersion);
           runtimeReady = true;
           return boundedChanges;
         }
 
+        // Bounded selection can defer for unrelated additive columns; consume the
+        // historical shape before the full runner publishes its newer marker too.
+        const historicalChanges = migrateHistoricalStateImports(db, previousVersion);
         const includeAgentDeletionJournal =
           tableExists(db, "agent_deletion_journal") ||
           hasPreJournalStateSchema(db) ||
@@ -196,7 +244,7 @@ export function ensureOpenClawStateRuntimeSchema(
         // v21 only derives predicates; don't replay legacy payload repair on v20 rows.
         ensureAdditiveStateColumns(db, previousVersion < 20 ? "repair" : "runtime");
         for (const migration of versionedStateMigrations) {
-          if (migration.migrate(db, previousVersion)) {
+          if (migration.migrate(db, previousVersion, { env, legacyCronDefaultStoreKey })) {
             changes.push(migration.applied);
           }
         }
@@ -232,9 +280,10 @@ export function ensureOpenClawStateRuntimeSchema(
         });
         writeCurrentStateSchemaMetadata(db, now);
         assertOpenClawStateDatabaseForMaintenance(db, { pathname });
+        assertMigratedStateTableIntegrity(db, pathname, previousVersion, true);
         runtimeReady = true;
         warnAgentPathMigration(stateDbLog, pathMigration, pathname);
-        return changes;
+        return [...historicalChanges, ...changes];
       },
       { busyTimeoutMs, databaseLabel: pathname, operationLabel: "state.schema.ensure" },
     );

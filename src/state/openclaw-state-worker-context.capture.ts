@@ -2,12 +2,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
-import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
+import {
+  isArtifactPreservingStateRead,
+  isLiveStateRead,
+} from "./artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
+import { resolveLegacyCronDefaultStoreKey } from "./openclaw-state-db-cron-identity-migration.js";
 import { captureOpenClawStateSchemaReadAdmission } from "./openclaw-state-db-schema-policy.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
@@ -15,21 +20,27 @@ import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context
 /** Capture read authority without constructing a worker environment. */
 export function captureOpenClawStateReadContextWithAdmission(
   pathname: string,
-  captureAdmission: (pathname: string) => OpenClawStateWorkerContext["admission"],
+  captureAdmission: (
+    pathname: string,
+    preparedIdentity?: DatabasePathIdentity,
+  ) => OpenClawStateWorkerContext["admission"],
   knownIdentity: (pathname: string) => DatabasePathIdentity | undefined,
+  preparedIdentity?: DatabasePathIdentity,
 ): Pick<
   OpenClawStateWorkerContext,
   | "admission"
+  | "databaseEngineSelection"
   | "maintenanceScope"
   | "existingSchemaPath"
   | "gatewayServiceInstallation"
   | "runInCapturedSchemaScope"
   | "stateIntegrity"
   | "artifactPreservingReads"
+  | "liveStateReads"
 > & { assertPublicationCurrent: () => void } {
   const schema = captureOpenClawStateSchemaReadAdmission(pathname);
-  const capturedAdmission = captureAdmission(pathname);
-  const installation = getGatewayServiceInstallation();
+  const capturedAdmission = captureAdmission(pathname, preparedIdentity);
+  const serviceInstallation = getGatewayServiceInstallation();
   const integrity = capturedAdmission.captureIntegrity?.();
   const assertPublicationCurrent = capturedAdmission.assertCurrent;
   let admission = capturedAdmission;
@@ -55,20 +66,22 @@ export function captureOpenClawStateReadContextWithAdmission(
       });
   }
   return {
+    databaseEngineSelection: getDatabaseEngineSelection(),
     maintenanceScope: getOpenClawDatabaseMaintenanceScope(),
     admission,
     assertPublicationCurrent,
     existingSchemaPath: schema?.path,
-    // The admission owner already knows aliases; warm capture does not read the filesystem.
-    // Unrelated installations must not change policy on an actor with active work.
+    // An unrelated installed service cannot change this database's worker policy.
+    // Admission already resolved its aliases; warm captures need no filesystem reads.
     gatewayServiceInstallation:
-      installation &&
-      knownIdentity(installation.databasePath)?.key === capturedAdmission.identity.key
-        ? installation
+      serviceInstallation &&
+      knownIdentity(serviceInstallation.databasePath)?.key === capturedAdmission.identity.key
+        ? serviceInstallation
         : undefined,
     stateIntegrity: integrity,
     runInCapturedSchemaScope,
     artifactPreservingReads: isArtifactPreservingStateRead("agent", pathname) || undefined,
+    liveStateReads: isLiveStateRead() || undefined,
   };
 }
 
@@ -111,6 +124,7 @@ export function captureOpenClawStateWorkerContextWithAdmission(
   );
   return {
     ...context,
+    initializationCronDefaultStoreKey: resolveLegacyCronDefaultStoreKey(options.env ?? process.env),
     initializationEnvironment: mergeProcessEnv([
       options.env ?? process.env,
       { OPENCLAW_STATE_DIR: undefined, OPENCLAW_SUPERVISOR_MODE: undefined },

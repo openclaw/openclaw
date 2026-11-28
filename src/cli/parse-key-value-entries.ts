@@ -1,5 +1,5 @@
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import { throwExpectedCliError } from "./failure-output.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 export function parseKeyValueEntries(
   values: readonly string[] | undefined,

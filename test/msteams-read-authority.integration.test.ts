@@ -5,10 +5,8 @@ import { msteamsPlugin } from "../extensions/msteams/api.js";
 import { createOperationalRunInstanceRef } from "../src/agents/admitted-run-context.js";
 import { wrapToolWithGatewayCallerIdentity } from "../src/agents/tools/gateway-caller-context.js";
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
-import type {
-  ChannelMessageActionContext,
-  ChannelMessageActionName,
-} from "../src/channels/plugins/types.js";
+import type { ChannelMessageActionName } from "../src/channels/plugins/message-action-names.js";
+import type { ChannelMessageActionContext } from "../src/channels/plugins/types.core.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../src/config/config.js";
 import type { OpenClawConfig } from "../src/config/types.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../src/gateway/agent-runtime-approval-authority.js";
@@ -317,13 +315,6 @@ async function createFixture(
       senderIsOwner: options.senderIsOwner,
       messageActionTurnCapability: turnCapability,
       config: cfg,
-      getScopedChannelsCommandSecretTargets: () => ({ targetIds: new Set<string>() }),
-      resolveCommandSecretRefsViaGateway: async ({ config }) => ({
-        resolvedConfig: config,
-        diagnostics: [],
-        targetStatesByPath: {},
-        hadUnresolvedTargets: false,
-      }),
     }),
     {
       ...capabilityParams,
@@ -865,7 +856,11 @@ describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin)
         local ? "member-info" : "read",
         local ? { userId: requesterId } : { target, messageId },
       );
-      const rejected = expect(result).rejects.toThrow(/no longer active|authority/i);
+      const rejected = expect(result).rejects.toThrow(
+        (stage === "turn-token" || stage === "run-response") && route === "gateway"
+          ? "The message turn has ended. Start a new turn to retry."
+          : /no longer active|authority/i,
+      );
       if (heldToken) {
         await started.promise;
         if (stage === "turn-token") {

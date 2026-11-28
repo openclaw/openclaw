@@ -44,7 +44,6 @@ type ExecAuthorizationTransport =
       kind: "shell-wrapper";
       wrapperSegment: ExecCommandSegment;
       wrapperArgv: string[];
-      wrapperPrefix: string;
       inlineCommand: string;
     };
 
@@ -53,7 +52,6 @@ type ExecAuthorizationTrustMode = "executable" | "exact-command" | "prompt-only"
 export type ExecAuthorizationCandidate = {
   sourceSegment: ExecCommandSegment;
   sourceStep: CommandStep;
-  sourceStepId?: string;
   transport: ExecAuthorizationTransport;
   trustMode: ExecAuthorizationTrustMode;
   allowAlways: boolean;
@@ -61,7 +59,6 @@ export type ExecAuthorizationCandidate = {
 };
 
 type ExecAuthorizationGroup = {
-  opToNext?: ShellChainOperator | null;
   candidates: ExecAuthorizationCandidate[];
 };
 
@@ -116,29 +113,30 @@ function normalizePlanningPlatform(platform?: string | null): NodeJS.Platform | 
   }
 }
 
-function commandSegmentFromStep(step: CommandStep, context: PlanningContext): ExecCommandSegment {
-  return {
-    raw: step.text,
-    argv: step.argv,
-    resolution: resolveCommandResolutionFromArgv(
-      step.argv,
-      context.cwd,
-      context.env,
-      context.platform,
-    ),
-  };
+async function commandSegmentFromStep(
+  step: CommandStep,
+  context: PlanningContext,
+): Promise<ExecCommandSegment> {
+  const segment = await commandSegmentFromArgv(step.argv, context);
+  segment.raw = step.text;
+  return segment;
 }
 
-function commandSegmentFromArgv(
+async function commandSegmentFromArgv(
   argv: string[],
   context: PlanningContext,
   sourceArgv?: string[],
-): ExecCommandSegment {
+): Promise<ExecCommandSegment> {
   return {
     raw: argv.join(" "),
     argv,
     sourceArgv,
-    resolution: resolveCommandResolutionFromArgv(argv, context.cwd, context.env, context.platform),
+    resolution: await resolveCommandResolutionFromArgv(
+      argv,
+      context.cwd,
+      context.env,
+      context.platform,
+    ),
   };
 }
 
@@ -154,7 +152,7 @@ const AUTHORIZATION_OPERATOR_BY_KIND: Record<CommandOperator["kind"], Authorizat
   background: "&",
 };
 
-function isPathScopedExecutableToken(token: string): boolean {
+export function isPathScopedExecutableToken(token: string): boolean {
   return token.includes("/") || token.includes("\\");
 }
 
@@ -207,10 +205,10 @@ function hasCommandPrelude(step: CommandStep): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(wrapperPrefixForStep(step).trimStart());
 }
 
-function positionalCarrierSteps(params: {
+async function positionalCarrierSteps(params: {
   wrapper: CommandStepWithSegment;
   context: PlanningContext;
-}): CommandStepWithSegment[] | null {
+}): Promise<CommandStepWithSegment[] | null> {
   const inlineMatch = resolveInlineCommandMatch(
     params.wrapper.segment.argv,
     POSIX_INLINE_COMMAND_FLAGS,
@@ -258,7 +256,7 @@ function positionalCarrierSteps(params: {
   return [
     {
       step,
-      segment: commandSegmentFromArgv(
+      segment: await commandSegmentFromArgv(
         carriedArgv,
         params.context,
         params.wrapper.segment.sourceArgv,
@@ -303,7 +301,6 @@ function createCandidate(params: {
   return {
     sourceSegment: params.segment,
     sourceStep: params.step,
-    ...(params.step.id ? { sourceStepId: params.step.id } : {}),
     transport: params.transport,
     trustMode,
     allowAlways:
@@ -320,15 +317,11 @@ function groupsFromSteps(params: {
   transport: ExecAuthorizationTransport;
   risks: readonly CommandRisk[];
 }): ExecAuthorizationGroup[] {
-  const finalizeGroup = (
-    steps: CommandStepWithSegment[],
-    opToNext: ShellChainOperator | null,
-  ): ExecAuthorizationGroup => {
+  const finalizeGroup = (steps: CommandStepWithSegment[]): ExecAuthorizationGroup => {
     const transport = params.transport;
     const risks = params.risks;
     const relationship = steps.length > 1 ? "pipeline" : "simple";
     return {
-      opToNext,
       candidates: steps.map((entry) =>
         createCandidate({
           step: entry.step,
@@ -365,12 +358,12 @@ function groupsFromSteps(params: {
       current.push(entry);
       continue;
     }
-    groups.push(finalizeGroup(current, operator ?? ";"));
+    groups.push(finalizeGroup(current));
     current = [entry];
   }
 
   if (current.length > 0) {
-    groups.push(finalizeGroup(current, null));
+    groups.push(finalizeGroup(current));
   }
 
   return groups;
@@ -387,14 +380,14 @@ function shellWrapperRiskForStep(
   return risk ?? null;
 }
 
-function wrapperPayloadPlan(params: {
+async function wrapperPayloadPlan(params: {
   context: PlanningContext;
   allowNestedPayload: boolean;
   topLevelSteps: CommandStepWithSegment[];
   nestedSteps: CommandStepWithSegment[];
   operators: readonly CommandOperator[];
   risks: readonly CommandRisk[];
-}): ExecAuthorizationGroup[] | null {
+}): Promise<ExecAuthorizationGroup[] | null> {
   const wrapper = params.topLevelSteps[0];
   if (!wrapper) {
     return null;
@@ -412,7 +405,7 @@ function wrapperPayloadPlan(params: {
   if (!params.allowNestedPayload) {
     return null;
   }
-  const carriedSteps = positionalCarrierSteps({ wrapper, context: params.context });
+  const carriedSteps = await positionalCarrierSteps({ wrapper, context: params.context });
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
@@ -427,7 +420,6 @@ function wrapperPayloadPlan(params: {
     kind: "shell-wrapper",
     wrapperSegment: wrapper.segment,
     wrapperArgv: wrapper.segment.argv,
-    wrapperPrefix: wrapperPrefixForStep(wrapper.step),
     inlineCommand: wrapperRisk.payload,
   };
   const operatorsForWrapper = wrapper.step.id
@@ -468,21 +460,21 @@ function unanalyzablePlan(params: {
   };
 }
 
-function planFromExplanation(params: {
+async function planFromExplanation(params: {
   command: string;
   explanation: CommandExplanation;
   context: PlanningContext;
-}): ExecAuthorizationPlan {
-  const topLevelSteps = params.explanation.topLevelCommands.map((step) => ({
-    step,
-    segment: commandSegmentFromStep(step, params.context),
-  }));
-  const nestedSteps = params.explanation.nestedCommands
-    .filter((step) => step.context === "wrapper-payload")
-    .map((step) => ({
-      step,
-      segment: commandSegmentFromStep(step, params.context),
-    }));
+}): Promise<ExecAuthorizationPlan> {
+  const topLevelSteps: CommandStepWithSegment[] = [];
+  for (const step of params.explanation.topLevelCommands) {
+    topLevelSteps.push({ step, segment: await commandSegmentFromStep(step, params.context) });
+  }
+  const nestedSteps: CommandStepWithSegment[] = [];
+  for (const step of params.explanation.nestedCommands) {
+    if (step.context === "wrapper-payload") {
+      nestedSteps.push({ step, segment: await commandSegmentFromStep(step, params.context) });
+    }
+  }
   const blockingRisk = hasBlockingRisk(params.explanation);
   const unanalyzableRisk = findUnanalyzableRisk(params.explanation);
   const topLevelStep = topLevelSteps[0]?.step;
@@ -501,7 +493,7 @@ function planFromExplanation(params: {
     });
   }
 
-  const payloadPlan = wrapperPayloadPlan({
+  const payloadPlan = await wrapperPayloadPlan({
     context: params.context,
     allowNestedPayload: !blockingRisk,
     topLevelSteps,
@@ -550,7 +542,7 @@ export async function planShellAuthorization(params: {
   }
   try {
     const explanation = await explainShellCommand(params.command);
-    return planFromExplanation({
+    return await planFromExplanation({
       command: params.command,
       explanation,
       context: {
@@ -573,7 +565,6 @@ export async function planExecAuthorization(params: {
   command?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  platform?: string | null;
 }): Promise<ExecAuthorizationPlan> {
   const command =
     params.command ??
@@ -606,7 +597,6 @@ export async function planExecAuthorization(params: {
         command: inlineCommand,
         cwd: params.cwd,
         env: params.env,
-        platform: params.platform,
       });
       if (shellPlan.ok) {
         const nestedSegments = shellPlan.groups.flatMap((group) =>
@@ -621,7 +611,6 @@ export async function planExecAuthorization(params: {
                 kind: "shell-wrapper",
                 wrapperSegment,
                 wrapperArgv: wrapperSegment.argv,
-                wrapperPrefix: "",
                 inlineCommand,
               };
               return {
@@ -643,38 +632,40 @@ export async function planExecAuthorization(params: {
     }
   }
 
-  const steps = params.analysis.segments.map((segment, index) => ({
-    step: {
-      context: "top-level" as const,
-      executable: segment.argv[0] ?? "",
-      argv: segment.argv,
-      text: segment.raw,
-      span: {
-        startIndex: index,
-        endIndex: index + segment.raw.length,
-        startPosition: { row: 0, column: index },
-        endPosition: { row: 0, column: index + segment.raw.length },
+  const steps: CommandStepWithSegment[] = [];
+  for (const [index, segment] of params.analysis.segments.entries()) {
+    steps.push({
+      step: {
+        context: "top-level" as const,
+        executable: segment.argv[0] ?? "",
+        argv: segment.argv,
+        text: segment.raw,
+        span: {
+          startIndex: index,
+          endIndex: index + segment.raw.length,
+          startPosition: { row: 0, column: index },
+          endPosition: { row: 0, column: index + segment.raw.length },
+        },
+        executableSpan: {
+          startIndex: index,
+          endIndex: index + (segment.argv[0]?.length ?? 0),
+          startPosition: { row: 0, column: index },
+          endPosition: { row: 0, column: index + (segment.argv[0]?.length ?? 0) },
+        },
       },
-      executableSpan: {
-        startIndex: index,
-        endIndex: index + (segment.argv[0]?.length ?? 0),
-        startPosition: { row: 0, column: index },
-        endPosition: { row: 0, column: index + (segment.argv[0]?.length ?? 0) },
-      },
-    },
-    segment:
-      segment.resolution === null
-        ? commandSegmentFromArgv(
-            segment.argv,
-            {
-              cwd: params.cwd,
-              env: params.env,
-              platform: normalizePlanningPlatform(params.platform),
-            },
-            segment.sourceArgv,
-          )
-        : segment,
-  }));
+      segment:
+        segment.resolution === null
+          ? await commandSegmentFromArgv(
+              segment.argv,
+              {
+                cwd: params.cwd,
+                env: params.env,
+              },
+              segment.sourceArgv,
+            )
+          : segment,
+    });
+  }
   const groups = groupsFromSteps({
     steps,
     transport: { kind: "direct" },

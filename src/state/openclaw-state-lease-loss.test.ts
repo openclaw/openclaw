@@ -3,12 +3,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { createUpdateErrorFact } from "../infra/update-failure-facts.js";
-import {
-  createUpdateRun,
-  finishUpdateRun,
-  getUpdateRun,
-  recordUpdateRunStep,
-} from "../infra/update-run-ledger.js";
+import { updateRunFixture } from "../infra/update-run-fixture.test-support.js";
 import { renderUpdateRunReport } from "../infra/update-run-report.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import {
@@ -91,6 +86,7 @@ it.each([
           ? { reason, owner: "[redacted]" }
           : { reason };
     expect(lost).toMatchObject({ code: "OPENCLAW_STATE_LEASE_LOST", loss });
+    expect(lost).toHaveProperty("message", expect.stringContaining("retry the operation"));
     const transported = new Error("worker envelope");
     retainOpenClawStateWorkerErrorPayload(transported, encodeOpenClawStateWorkerError(lost));
     const hydrated = hydrateOpenClawStateWorkerError(transported);
@@ -103,14 +99,10 @@ it.each([
       new Error("x".repeat(400), { cause: hydrated }),
       env,
     );
-    const run = createUpdateRun({ trigger: "cli" }, options);
-    recordUpdateRunStep(
-      run.runId,
-      { step: "plugin-finalization", status: "failed", failureFacts: [fact] },
-      options,
-    );
-    finishUpdateRun(run.runId, { status: "failed", reason: "plugin-finalization-failed" }, options);
-    const record = getUpdateRun(run.runId, options);
+    const run = updateRunFixture(options);
+    run.step({ step: "plugin-finalization", status: "failed", failureFacts: [fact] });
+    run.finish({ status: "failed", reason: "plugin-finalization-failed" });
+    const record = run.read();
     expect(
       record?.steps.find((step) => step.step === "plugin-finalization")?.failureFacts?.[0],
     ).toMatchObject({ leaseLoss: loss });
@@ -134,7 +126,7 @@ it("preserves the generic loss when the diagnostic row cannot be read", () => {
   ).toThrowError(
     expect.objectContaining({
       code: "OPENCLAW_STATE_LEASE_LOST",
-      message: "state lease synthetic/diagnostics was lost",
+      message: "state lease synthetic/diagnostics was lost; retry the operation",
     }),
   );
 });

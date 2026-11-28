@@ -11,7 +11,7 @@ import { readUpdateRecoveryBaselineIdentity } from "./update-recovery-backup-rea
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-async function retainedBaseline(spelling: "alias" | "case" = "alias") {
+async function retainedBaseline(spelling: "alias" | "state-alias" | "case" = "alias") {
   const root = tempDirs.make("update-recovery-scope-");
   const home = path.join(root, "home");
   const stateDir = path.join(home, "state");
@@ -20,7 +20,11 @@ async function retainedBaseline(spelling: "alias" | "case" = "alias") {
   if (spelling === "alias") {
     await fs.symlink(home, recordedHome, process.platform === "win32" ? "junction" : "dir");
   }
-  const recordedState = path.join(recordedHome, "state");
+  const recordedState =
+    spelling === "state-alias" ? path.join(home, "old-state") : path.join(recordedHome, "state");
+  if (spelling === "state-alias") {
+    await fs.symlink(stateDir, recordedState, process.platform === "win32" ? "junction" : "dir");
+  }
   const configPath = path.join(stateDir, "openclaw.json");
   const recordedConfig = path.join(recordedState, "openclaw.json");
   const runId = "retained-baseline";
@@ -94,11 +98,14 @@ async function expectRetained(fixture: Awaited<ReturnType<typeof retainedBaselin
   );
 }
 
-it("admits an older alias spelling with an absent config and preserves its seal", async () => {
-  const fixture = await retainedBaseline();
-  await expectRetained(fixture);
-  await expect(fs.lstat(fixture.configPath)).rejects.toMatchObject({ code: "ENOENT" });
-});
+it.each(["alias", "state-alias"] as const)(
+  "admits an older %s spelling with an absent config and preserves its seal",
+  async (spelling) => {
+    const fixture = await retainedBaseline(spelling);
+    await expectRetained(fixture);
+    await expect(fs.lstat(fixture.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it.skipIf(process.platform !== "win32")(
   "admits Windows directory case aliases in a retained baseline",

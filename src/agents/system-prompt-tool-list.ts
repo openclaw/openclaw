@@ -10,6 +10,12 @@ type SystemPromptToolListParams = {
   acpSpawnRuntimeEnabled: boolean;
 };
 
+/** Server-level guidance an MCP server published in its initialize result. */
+export type McpServerInstruction = {
+  server: string;
+  instructions: string;
+};
+
 /**
  * Render the tool list with stable core ordering and caller-provided names.
  *
@@ -37,7 +43,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     find: "Find files by glob",
     ls: "List directories",
     exec: params.codeModeActive
-      ? "Run JavaScript Code Mode; call exact catalog tools from code, never shell/Python/imports"
+      ? "Run JavaScript Code Mode; call exact catalog tools from code"
       : promptSurface === "cli_backend"
         ? "Run shell on configured exec target"
         : "Run shell; pty for TTY CLIs",
@@ -77,6 +83,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     subagents: "Subagent status; never wait-loop",
     session_status: "Session/model/usage/time/status; model override",
     skill_workshop: "Author reusable skills",
+    skill_library: "Author personal-library skills",
     view_image: "",
     image_generate: "Generate/edit images",
   };
@@ -93,7 +100,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     computer: "Drive a paired node's screen, keyboard, and mouse",
   };
 
-  const resolveToolName = (normalized: string) => visibleTools.get(normalized) ?? normalized;
   // Session-stable surface: names visible now, plus callable capabilities that
   // carry curated guidance. Bare capability names are deliberately excluded so
   // the deferred-schema directory remains their only listing.
@@ -107,7 +113,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   const enabledTools = toolOrder.filter((tool) => mirroredTools.has(tool));
   return [...enabledTools, ...extraTools.toSorted()].map((tool) => {
     const summary = summaries[tool];
-    const name = resolveToolName(tool);
+    const name = visibleTools.get(tool) ?? tool;
     return summary ? `- ${name}: ${summary}` : `- ${name}`;
   });
 }
@@ -120,6 +126,7 @@ export function buildSystemPromptToolingSection(params: {
   promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   webSearchUnconfigured?: boolean;
+  mcpServerInstructions?: readonly McpServerInstruction[];
 }): string[] {
   const {
     includeToolGuidance,
@@ -127,6 +134,7 @@ export function buildSystemPromptToolingSection(params: {
     toolSchemaDirectoryPrompt,
     promptSurface,
     availableTools,
+    mcpServerInstructions = [],
   } = params;
   return [
     ...(includeToolGuidance
@@ -142,6 +150,17 @@ export function buildSystemPromptToolingSection(params: {
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),
           "The AGENTS.md Tools section guides usage; it never grants availability.",
+          ...(mcpServerInstructions.length > 0
+            ? [
+                "",
+                "## MCP Server Instructions",
+                "Server-wide guidance published by the MCP servers behind the tools above; it applies to that server's tools.",
+                ...mcpServerInstructions.flatMap((entry) => [
+                  `### ${entry.server}`,
+                  entry.instructions,
+                ]),
+              ]
+            : []),
         ]
       : []),
     ...(params.webSearchUnconfigured && !availableTools.has("web_search")

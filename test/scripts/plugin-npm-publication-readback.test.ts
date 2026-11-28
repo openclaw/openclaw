@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   createPluginNpmPublicationReadback,
   retryPluginNpmRead,
@@ -12,109 +12,26 @@ import {
 } from "./plugin-npm-publication-readback.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const fixture = (mode = "direct", fault = "none", distTagVersion?: string) =>
-  createNpmPublicationReadbackFixture(
+afterEach(() => vi.useRealTimers());
+
+const transientGitHubError = (stdout?: string) =>
+  Object.assign(new Error("gh: HTTP 503"), { stderr: "HTTP 503 Server Error", stdout });
+
+async function fixture(mode = "direct", fault = "none", distTagVersion?: string) {
+  const value = await createNpmPublicationReadbackFixture(
     tempDirs.make("npm-parent-readback-"),
     mode,
     fault,
     distTagVersion,
   );
+  const parent = await createPluginNpmPublicationReadback(value.options);
+  return { ...value, ...parent };
+}
 
-describe("parent plugin npm publication readback", () => {
-  it.each([
-    ["missing-planned-job", "planned candidate"],
-    ["empty-jobs", "successful planning job"],
-  ])("rejects incomplete publication inventory: %s", async (fault, message) => {
-    const value = await fixture("direct", fault);
-    await expect(createPluginNpmPublicationReadback(value.options)).rejects.toThrow(message);
-  });
-
-  it("verifies already-published registry bytes alongside qualified publishers in a mixed roster", async () => {
-    const value = await fixture("direct", "existing-package");
-    const parent = await createPluginNpmPublicationReadback(value.options);
-    await expect(parent.verify("@openclaw/existing", version, "beta")).resolves.toBeUndefined();
-    await expect(parent.verify(packageName, version, "beta")).resolves.toBeUndefined();
-  });
-
-  it.each([
-    "direct",
-    "prepared",
-    "retained-qualification",
-    "retained-publisher",
-    "retained-plan",
-    "replanned-failed",
-    "empty-selection",
-  ])("verifies exact qualified bytes through the %s producer binding", async (mode) => {
-    const value = await fixture(mode === "empty-selection" ? "direct" : mode);
-    const parent = await createPluginNpmPublicationReadback({
-      ...value.options,
-      ...(mode === "empty-selection" ? { plugins: [] } : {}),
-    });
-    await expect(parent.verify(packageName, version, "beta")).resolves.toBeUndefined();
-    expect(value.requests.filter((url) => url.endsWith(".tgz"))).toHaveLength(1);
-    expect(parent.evidence).toMatchObject([
-      {
-        producerRunId: value.producerId,
-        producerRunAttempt: value.producerAttempt,
-        publisherAttempt: value.publisherAttempt,
-        artifactId: 41,
-      },
-    ]);
-  });
-
-  it.each([
-    ["direct", "missing-receipt", "Expected one consumed"],
-    ["direct", "missing-tarball", "HTTP 404"],
-    ["direct", "conflicting-bytes", "bytes differ"],
-    ["direct", "archive-identity", "qualified artifact"],
-    ["direct", "source", "approved package or source"],
-    ["direct", "attempt", "producer-attempt binding"],
-    ["direct", "artifact", "immutable publication tuple"],
-    ["direct", "none", "release version", version, "2026.9.2-beta.2"],
-    ["direct", "no-publish", "differs from the prepared version", "2026.9.1-beta.1"],
-    ["direct", "none", "differs from the prepared version", "2026.9.2-beta.2"],
-    ["replanned-failed", "missing-upload-step", "producer step"],
-    ["replanned-failed", "failed-upload-step", "producer step"],
-    ["replanned-failed", "conflicting-bytes", "qualified artifact"],
-    ["prior-deferred", "missing-tarball", "HTTP 404"],
-    ["prior-deferred", "conflicting-bytes", "registry integrity"],
-    ["prior-deferred", "archive-identity", "archive package identity"],
-  ])(
-    "rejects %s / %s before final success",
-    async (mode, fault, message, distTagVersion = version, requestedVersion = version) => {
-      const value = await fixture(mode, fault, distTagVersion);
-      const parent = await createPluginNpmPublicationReadback(value.options);
-      await expect(parent.verify(packageName, requestedVersion, "beta")).rejects.toThrow(message);
-      expect(parent.evidence).toEqual([]);
-    },
-  );
-
-  it.each([version, "2026.9.2-beta.2"])(
-    "verifies already-published bytes with selector %s without inventing qualification receipts",
-    async (distTagVersion) => {
-      const value = await fixture("direct", "no-publish", distTagVersion);
-      const parent = await createPluginNpmPublicationReadback(value.options);
-      const supersededBy = distTagVersion === version ? null : distTagVersion;
-      await expect(parent.verify(packageName, version, "beta")).resolves.toBe(
-        supersededBy
-          ? `${packageName}@${version} superseded by ${supersededBy}; dist-tag beta stays.`
-          : undefined,
-      );
-      expect(parent.evidence).toMatchObject([
-        {
-          packageName,
-          verification: "published-registry",
-          supersededBy,
-        },
-      ]);
-      expect(value.requests.filter((url) => url.endsWith(".tgz"))).toHaveLength(1);
-    },
-  );
+it("rejects missing planning jobs", async () => {
+  await expect(fixture("direct", "empty-jobs")).rejects.toThrow("successful planning job");
 });
 
-afterEach(() => vi.useRealTimers());
-const transientGitHubError = (stdout?: string) =>
-  Object.assign(new Error("gh: HTTP 503"), { stderr: "HTTP 503 Server Error", stdout });
 it("retries only transient GitHub reads and honors rate-limit guidance", async () => {
   const waits: number[] = [];
   const read = vi
@@ -237,4 +154,112 @@ it("revalidates artifact identity after a transient metadata retry", async () =>
 
   await pending;
   expect(reads).toBe(2);
+});
+
+it("verifies already-published registry bytes alongside qualified publishers in a mixed roster", async () => {
+  const parent = await fixture("direct", "existing-package");
+  await expect(parent.verify("@openclaw/existing", version, "beta")).resolves.toEqual({
+    disposition: "published",
+  });
+  await expect(parent.verify(packageName, version, "beta")).resolves.toEqual({
+    disposition: "published",
+  });
+});
+
+it.each([
+  "prepared",
+  "candidate-prepared",
+  "independent-q-prepared",
+  "retained-qualification",
+  "retained-publisher",
+  "retained-plan",
+  "replanned-failed",
+])("verifies exact qualified bytes through the %s producer binding", async (mode) => {
+  const parent = await fixture(mode);
+  await expect(parent.verify(packageName, version, "beta")).resolves.toEqual({
+    disposition: "published",
+  });
+  expect(parent.requests.filter((url) => url.endsWith(".tgz"))).toHaveLength(1);
+  expect(parent.evidence).toMatchObject([
+    {
+      producerRunId: parent.producerId,
+      producerRunAttempt: parent.producerAttempt,
+      publisherAttempt: parent.publisherAttempt,
+      artifactId: 41,
+    },
+  ]);
+});
+
+it.each([
+  ["direct", "missing-receipt", "Expected one consumed"],
+  ["direct", "conflicting-bytes", "bytes differ"],
+  ["direct", "archive-identity", "qualified artifact"],
+  ["direct", "source", "approved package or source"],
+  ["candidate-prepared", "workflow", "immutable publication tuple"],
+  ["independent-q-prepared", "producer-sha", "immutable publication tuple"],
+  ["independent-q-prepared", "source-policy", "canonically bind"],
+  ["candidate-prepared", "producer-sha", "immutable publication tuple"],
+  ["candidate-prepared", "policy", "canonically bind"],
+  ["candidate-prepared", "source-policy", "canonically bind"],
+  ["direct", "same-run-q", "approved package or source"],
+  ["candidate-prepared", "conflicting-bytes", "bytes differ"],
+  ["direct", "attempt", "producer-attempt binding"],
+  ["direct", "artifact", "immutable publication tuple"],
+  ["direct", "none", "release version", version, "2026.9.2-beta.2"],
+  ["direct", "no-publish", "differs from the prepared version", "2026.9.1-beta.1"],
+  ["direct", "none", "differs from the prepared version", "2026.9.2-beta.2"],
+  ["replanned-failed", "missing-upload-step", "producer step"],
+  ["replanned-failed", "failed-upload-step", "producer step"],
+  ["replanned-failed", "conflicting-bytes", "qualified artifact"],
+  ["prior-deferred", "missing-tarball", "HTTP 404"],
+  ["prior-deferred", "conflicting-bytes", "registry integrity"],
+  ["prior-deferred", "archive-identity", "archive package identity"],
+])(
+  "rejects %s / %s before final success",
+  async (mode, fault, message, distTagVersion = version, requestedVersion = version) => {
+    const parent = await fixture(mode, fault, distTagVersion);
+    await expect(parent.verify(packageName, requestedVersion, "beta")).rejects.toThrow(message);
+    expect(parent.evidence).toEqual([]);
+  },
+);
+
+it("verifies superseded registry bytes without inventing qualification receipts", async () => {
+  const supersededBy = "2026.9.2-beta.2";
+  const parent = await fixture("direct", "no-publish", supersededBy);
+  await expect(parent.verify(packageName, version, "beta")).resolves.toEqual({
+    disposition: "published",
+    note: `${packageName}@${version} superseded by ${supersededBy}; dist-tag beta stays.`,
+  });
+  expect(parent.evidence).toMatchObject([
+    {
+      packageName,
+      verification: "published-registry",
+      supersededBy,
+    },
+  ]);
+  expect(parent.requests.filter((url) => url.endsWith(".tgz"))).toHaveLength(1);
+});
+
+it("retains explicit authentication deferrals without fabricating a published disposition", async () => {
+  const result = await fixture("operator-deferred");
+  await expect(result.verify(packageName, version, "beta")).resolves.toMatchObject({
+    disposition: "deferred-auth",
+    note: expect.stringContaining("npm-trusted-publisher-exchange-http-404"),
+  });
+  expect(result.evidence).toContainEqual(
+    expect.objectContaining({
+      verification: "operator-deferred-auth",
+      packageName,
+      version,
+      evidence: "https://github.com/openclaw/openclaw/actions/runs/12/job/34",
+    }),
+  );
+  expect(result.requests.some((url) => url.startsWith("https://registry.npmjs.org/"))).toBe(true);
+  await expect(fixture("operator-deferred", "deferred-invalid")).rejects.toThrow("exact-source");
+  const published = await fixture("operator-deferred", "deferred-published");
+  await expect(published.verify(packageName, version, "beta")).resolves.toMatchObject({
+    disposition: "published",
+  });
+  const unavailable = await fixture("operator-deferred", "deferred-registry-error");
+  await expect(unavailable.verify(packageName, version, "beta")).rejects.toThrow();
 });

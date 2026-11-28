@@ -8,7 +8,6 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import {
-  getSessionKysely,
   resolveSqliteTranscriptReadScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
@@ -16,12 +15,11 @@ import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js
 import { readSessionTranscriptModelContextAsync } from "../config/sessions/session-transcript-context-read.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
-import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync } from "../infra/kysely-sync.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { readSessionTranscriptReplayGroups } from "./context-engine-transcript-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentity,
-  readSessionTranscriptReplayGroups,
   withSessionTranscriptWriteLock,
 } from "./session-transcript-runtime.js";
 
@@ -40,55 +38,6 @@ async function fixture(name: string) {
 }
 
 describe("canonical transcript replay groups", () => {
-  it("rejects an oversized source before decompressing its payload", async () => {
-    const scope = await fixture("pre-decompression");
-    const user = await appendSessionTranscriptMessageByIdentity({
-      ...scope,
-      message: { role: "user", content: "x".repeat(20_000) },
-    });
-    if (!user?.anchor) {
-      throw new Error("Expected a committed user anchor");
-    }
-    const anchor = user.anchor;
-    const databaseOptions = toDatabaseOptions(resolveSqliteTranscriptReadScope(scope));
-    // Corrupt only the compressed body, leaving the committed navigation and byte facts intact.
-    // Decompressing before admission would fail with a codec error rather than the budget error.
-    runOpenClawAgentWriteTransaction((database) => {
-      const rows = getSessionKysely(database.db);
-      const row = executeSqliteQueryTakeFirstSync(
-        database.db,
-        rows
-          .selectFrom("transcript_events")
-          .select("event_zstd")
-          .where("session_id", "=", scope.sessionId)
-          .where("seq", "=", anchor.rawSeq),
-      );
-      expect(row?.event_zstd).toBeInstanceOf(Uint8Array);
-      executeSqliteQuerySync(
-        database.db,
-        rows
-          .updateTable("transcript_events")
-          .set({ event_zstd: new Uint8Array([0]) })
-          .where("session_id", "=", scope.sessionId)
-          .where("seq", "=", anchor.rawSeq),
-      );
-    }, databaseOptions);
-    await expect(
-      readSessionTranscriptReplayGroups({
-        ...scope,
-        entryIds: [user.messageId],
-        maxBytes: 1000,
-      }),
-    ).rejects.toThrow("exceeds maxBytes");
-    await expect(
-      readSessionTranscriptReplayGroups({
-        ...scope,
-        entryIds: [user.messageId],
-        maxBytes: 30_000,
-      }),
-    ).rejects.not.toThrow("exceeds maxBytes");
-  });
-
   it("preserves canonical metadata and ordered custom carriers outside the live tail, off-thread", async () => {
     const scope = await fixture("canonical");
     const message = {

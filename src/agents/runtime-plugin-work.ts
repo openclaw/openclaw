@@ -1,57 +1,26 @@
-import {
-  getPluginValueInstance,
-  type PluginInstanceHandle,
-} from "../plugins/plugin-instance-scope.js";
+import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
+import type {
+  PluginRetainedReference,
+  PluginRetentionReason,
+  PluginWorkRelease,
+} from "../plugins/plugin-instance.types.js";
 import { collectRegistryInvocationInstances } from "../plugins/plugin-invocation-scope.js";
+import { watchPluginReplacement } from "../plugins/plugin-replacement-watchers.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 
-/** A turn owns only exact capabilities resolved or invoked during its lifetime. */
-export function createRuntimePluginWork() {
-  const instances = new Set<PluginInstanceHandle>();
-  const releases: Array<() => void> = [];
-  let closed = false;
-  return {
-    instances,
-    retain(instance: PluginInstanceHandle) {
-      if (closed) {
-        throw new Error("Plugin execution custody has been released");
-      }
-      if (!instances.has(instance)) {
-        releases.push(instance.retainWork());
-        instances.add(instance);
-      }
-    },
-    release: () => {
-      closed = true;
-      releases.splice(0).forEach((release) => release());
-      instances.clear();
-    },
-  };
-}
-
-/** Retain callbacks selected now that can first execute during fallback or finalization. */
-export function retainDeferredRuntimePluginCapabilities(
+/**
+ * Mark finite host custody without granting execution or joining instance disposal.
+ * `onReplacementRequested` hears which held plugin a reload reserved; calling its
+ * `yieldHold` releases this holder's work count on that plugin while it keeps the
+ * rest of its custody.
+ */
+export function retainRuntimePluginWork(
   registries: Iterable<PluginRegistry>,
-  work: ReturnType<typeof createRuntimePluginWork>,
-): void {
-  for (const registry of registries) {
-    for (const value of [
-      ...registry.providers.map(({ provider }) => provider),
-      ...registry.typedHooks.map(({ handler }) => handler),
-      ...registry.legacyInternalHooks.map(({ handler }) => handler),
-    ]) {
-      const instance = getPluginValueInstance(value);
-      if (instance) {
-        work.retain(instance);
-      }
-    }
-  }
-}
-
-/** Finite registry construction only; execution uses createRuntimePluginWork. */
-export function retainRuntimePluginWork(registries: Iterable<PluginRegistry>): () => void {
-  const work = createRuntimePluginWork();
+  reason: PluginRetentionReason = "unknown",
+  onReplacementRequested?: (pluginId: string, yieldHold: () => void) => void,
+): PluginWorkRelease {
+  const work = createRuntimePluginWork(reason, onReplacementRequested);
   try {
     for (const registry of registries) {
       for (const instance of collectRegistryInvocationInstances(registry)) {
@@ -65,16 +34,60 @@ export function retainRuntimePluginWork(registries: Iterable<PluginRegistry>): (
   }
 }
 
+/** A turn acquires work custody when it resolves or invokes an exact plugin capability. */
+export function createRuntimePluginWork(
+  reason: PluginRetentionReason,
+  onReplacementRequested?: (pluginId: string, yieldHold: () => void) => void,
+) {
+  const instances = new Set<PluginInstanceHandle>();
+  const releases: PluginWorkRelease[] = [];
+  const release: PluginWorkRelease = Object.assign(
+    () => {
+      releases.splice(0).forEach((close) => close());
+      instances.clear();
+    },
+    {
+      setCleanupState: (state: PluginRetainedReference["cleanupState"]) =>
+        releases.forEach((close) => close.setCleanupState?.(state)),
+    },
+  );
+  return {
+    instances,
+    release,
+    retain(instance: PluginInstanceHandle) {
+      if (instances.has(instance)) {
+        return;
+      }
+      const close = instance.retainWork(reason);
+      releases.push(close);
+      instances.add(instance);
+      if (onReplacementRequested) {
+        releases.push(
+          watchPluginReplacement(instance, () =>
+            onReplacementRequested(instance.pluginId, () => {
+              instances.delete(instance);
+              close();
+            }),
+          ),
+        );
+      }
+    },
+  };
+}
+
 /** Keep replacement blocked through physical cleanup, including retained cleanup failures. */
 export async function releaseRuntimePluginWork(
   release: (() => void | Promise<void>) | undefined,
-  releaseWork: () => void,
+  releaseWork: PluginWorkRelease,
 ): Promise<void> {
+  releaseWork.setCleanupState?.("pending");
   try {
     await release?.();
   } catch (error) {
     if (!hasRetainedPluginRuntimeCloseError(error)) {
       releaseWork();
+    } else {
+      releaseWork.setCleanupState?.("failed");
     }
     throw error;
   }

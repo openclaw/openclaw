@@ -1,6 +1,9 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { isSqliteLockError, sqlitePrimaryResultCode } from "./sqlite-error-diagnostics.js";
+import { discardSqliteTransactionState } from "./sqlite-post-commit.js";
 import { classifySqliteMutation } from "./sqlite-schema-mutation.js";
+import { wrapSqliteWorkerError } from "./sqlite-worker-error.js";
 
 declare module "node:sqlite" {
   interface StatementSync {
@@ -17,6 +20,41 @@ const pending = resolveGlobalSingleton(
   () => new WeakMap<DatabaseSync, number>(),
 );
 
+const preparedMutations = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqlitePreparedNativeMutation"),
+  () =>
+    new WeakMap<
+      DatabaseSync,
+      { phase: "armed" | "observing" | "preparing" | "executing" | "finished"; prepare: () => void }
+    >(),
+);
+
+/** The writer certifies one default-ABORT statement without triggers or native callbacks. */
+export function withSqlitePreparedNativeMutation<T>(
+  database: DatabaseSync,
+  prepare: () => void,
+  statement: () => T,
+): T {
+  if (
+    database.isTransaction ||
+    hasPendingSqliteNativeExecution(database) ||
+    preparedMutations.has(database)
+  ) {
+    throw new Error("Prepared SQLite mutations require exclusive autocommit custody");
+  }
+  preparedMutations.set(database, { phase: "armed", prepare });
+  try {
+    return statement();
+  } finally {
+    preparedMutations.delete(database);
+  }
+}
+
+/** Only the native begin callback may consume the pending autocommit receipt. */
+export function isPreparingSqliteNativeMutation(database: DatabaseSync): boolean {
+  return preparedMutations.get(database)?.phase === "preparing";
+}
+
 /** Execution custody is not evidence of COMMIT or complete authority write-set coverage. */
 export function hasPendingSqliteNativeExecution(database: DatabaseSync): boolean {
   return (pending.get(database) ?? 0) > 0;
@@ -25,7 +63,7 @@ export function hasPendingSqliteNativeExecution(database: DatabaseSync): boolean
 export type SqliteNativeMutation = ReturnType<typeof classifySqliteMutation>;
 type NativePhase = "exec" | "execute" | "bind" | "iterate";
 type NativeOperation = {
-  finish: (succeeded: boolean, abandoned?: boolean) => void;
+  finish: (succeeded: boolean, abandoned?: boolean, noEffect?: boolean) => void;
   stepped?: () => void;
 };
 type IteratorLifetime = {
@@ -120,13 +158,26 @@ export function observeSqliteNativeOperations(
   observe: (mutation: SqliteNativeMutation, phase: NativePhase) => NativeOperation,
 ): <T>(operation: () => T, mutation: SqliteNativeMutation) => T {
   const begin = (mutation: SqliteNativeMutation, phase: NativePhase): NativeOperation => {
+    const prepared = preparedMutations.get(database);
+    if (prepared) {
+      if (
+        prepared.phase !== "armed" ||
+        phase !== "execute" ||
+        !mutation.dataChange ||
+        mutation.schemaChange ||
+        mutation.control
+      ) {
+        throw new Error("Prepared SQLite mutations must execute exactly one data statement");
+      }
+      prepared.phase = "observing";
+    }
     const observed = observe(mutation, phase);
     pending.set(database, (pending.get(database) ?? 0) + 1);
     return {
       ...observed,
-      finish(succeeded, abandoned) {
+      finish(succeeded, abandoned, noEffect) {
         try {
-          observed.finish(succeeded, abandoned);
+          observed.finish(succeeded, abandoned, noEffect);
         } finally {
           const remaining = (pending.get(database) ?? 1) - 1;
           if (remaining === 0) {
@@ -144,17 +195,48 @@ export function observeSqliteNativeOperations(
     mutation: SqliteNativeMutation,
     phase: NativePhase = "execute",
   ): T => {
+    const prepared = preparedMutations.get(database);
     const observed = begin(mutation, phase);
     let succeeded = false;
+    let nativeCompleted = false;
+    let noEffect = false;
     try {
+      if (prepared) {
+        prepared.phase = "preparing";
+        prepared.prepare();
+        prepared.phase = "executing";
+      }
       const result = operation();
+      nativeCompleted = true;
       if (phase !== "bind") {
         observed.stepped?.();
       }
       succeeded = true;
       return result;
+    } catch (error) {
+      // The certified statement uses ABORT semantics. I/O and unknown failures
+      // retain the ordinary conservative receipt and crash-recovery behavior.
+      noEffect = Boolean(
+        prepared &&
+        (prepared.phase === "preparing" ||
+          (!nativeCompleted &&
+            (isSqliteLockError(error) || sqlitePrimaryResultCode(error) === 19))),
+      );
+      if (prepared && !noEffect) {
+        const failure = wrapSqliteWorkerError(
+          "Prepared SQLite mutation outcome is unknown",
+          "outcome-unknown",
+          error,
+        );
+        discardSqliteTransactionState(database, failure);
+        throw failure;
+      }
+      throw error;
     } finally {
-      observed.finish(succeeded);
+      if (prepared) {
+        prepared.phase = "finished";
+      }
+      observed.finish(succeeded, false, noEffect);
     }
   };
   database.exec = (sql) =>
@@ -165,7 +247,11 @@ export function observeSqliteNativeOperations(
     );
   database.prepare = (...prepareArgs) => {
     const statement = native.DatabaseSync.prototype.prepare.call(database, ...prepareArgs);
-    const mutation = classifySqliteMutation(prepareArgs[0], "statement");
+    // Native prepare ignores trailing SQL. Defer the compiled-source read so empty
+    // statements keep the runtime's native prepare/execute error ordering.
+    let mutation: SqliteNativeMutation | undefined;
+    const resolveMutation = () =>
+      (mutation ??= classifySqliteMutation(statement.sourceSQL, "statement"));
     const run = Object.hasOwn(statement, "run") ? statement.run.bind(statement) : undefined;
     const get = Object.hasOwn(statement, "get") ? statement.get.bind(statement) : undefined;
     const all = Object.hasOwn(statement, "all") ? statement.all.bind(statement) : undefined;
@@ -193,7 +279,7 @@ export function observeSqliteNativeOperations(
     const wrap =
       <Result>(resolve: () => Parameters<typeof callStatement<Result>>[0]) =>
       (...bindings: Parameters<typeof callStatement<Result>>[1]): Result =>
-        execute(() => reset(() => callStatement(resolve(), bindings)), mutation);
+        execute(() => reset(() => callStatement(resolve(), bindings)), resolveMutation());
     statement.run = wrap(() => run ?? native.StatementSync.prototype.run.bind(statement));
     statement.get = wrap(() => get ?? native.StatementSync.prototype.get.bind(statement));
     statement.all = wrap(() => all ?? native.StatementSync.prototype.all.bind(statement));
@@ -234,7 +320,7 @@ export function observeSqliteNativeOperations(
           lifetime.finished = false;
           active.add(lifetime);
         }
-        lifetime.observed ??= begin(mutation, "iterate");
+        lifetime.observed ??= begin(resolveMutation(), "iterate");
         activeIterators.add(lifetime);
         const result = nativeNext.apply(this, args);
         if (result.done) {

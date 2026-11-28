@@ -20,6 +20,7 @@ import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
   isSessionTranscriptReplayMetadataType,
+  validateSessionTranscriptReplaySelection,
   type SessionTranscriptReplayGroup,
   type SessionTranscriptReplaySelection,
 } from "./session-transcript-replay.types.js";
@@ -35,8 +36,7 @@ export function readSessionTranscriptReplayGroupsCore(
   selection: SessionTranscriptReplaySelection,
   options: { resolvedScope?: ResolvedTranscriptReadScope } = {},
 ): SessionTranscriptReplayGroup[] {
-  // The delta-reader operation boundary has validated and captured this request.
-  const maxBytes = selection.maxBytes ?? 8 * 1024 * 1024;
+  const maxBytes = validateSessionTranscriptReplaySelection(selection);
   return withCurrentProjectionSnapshot(
     scope,
     (projection) => {

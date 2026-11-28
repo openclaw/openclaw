@@ -82,9 +82,10 @@ export function assertMaintenancePreservationCompatible(
         .filter(Boolean);
     }),
   );
+  // A provider that became pending after planning may not yet name a row this plan archives.
   if (
-    current.deferArchiving &&
-    !sent.deferArchiving &&
+    current.archivingDeferred &&
+    !sent.archivingDeferred &&
     (!plans || plans.some((plan) => plan.archivedEntries.length > 0))
   ) {
     throw new SqliteSessionMutationConflictError("session maintenance");

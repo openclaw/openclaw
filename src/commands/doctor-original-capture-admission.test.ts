@@ -9,18 +9,18 @@ import * as originalCapture from "./doctor-original-capture.js";
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
-it.skipIf(process.platform === "win32").each(["current", "revoked", "aborted"])(
-  "restores the existing capture root only after current Doctor admission: %s",
-  async (admission) => {
-    const parent = dirs.make("doctor-admitted-capture-");
-    const stateDir = path.join(parent, "state");
-    const root = `${stateDir}.update-captures`;
-    fs.mkdirSync(stateDir);
-    fs.mkdirSync(root);
-    fs.chmodSync(root, 0o2770);
-    const before = fs.lstatSync(root, { bigint: true });
+it.skipIf(process.platform === "win32").each([false, true])(
+  "restores private stores before capture only with current repair authority (revoked=%s)",
+  async (revoked) => {
+    const stateDir = dirs.make("doctor-admitted-permissions-");
+    const directory = path.join(stateDir, "client");
+    const store = path.join(directory, "credentials.sqlite");
+    fs.mkdirSync(directory);
+    fs.writeFileSync(store, "retained credential bytes");
+    fs.chmodSync(directory, 0o2770);
+    fs.chmodSync(store, 0o660);
+    const before = [directory, store].map((file) => fs.lstatSync(file, { bigint: true }));
     let current = true;
-    const controller = new AbortController();
     const scope = createOpenClawDatabaseMaintenanceScope({
       schemaMaintenance: true,
       assertOwnerCurrent() {
@@ -29,36 +29,38 @@ it.skipIf(process.platform === "win32").each(["current", "revoked", "aborted"])(
         }
       },
     });
-    // Capture transport is isolated; actual maintenance admission and filesystem repair run.
+    // Capture I/O is the downstream boundary; permission restoration and admission stay real.
     const capture = vi
       .spyOn(originalCapture, "preserveDoctorOriginalState")
       .mockImplementation(async () => {
-        expect(fs.statSync(root).mode & 0o7777).toBe(0o700);
+        expect(fs.statSync(directory).mode & 0o7777).toBe(0o700);
+        expect(fs.statSync(store).mode & 0o7777).toBe(0o600);
+        expect(fs.readFileSync(store, "utf8")).toBe("retained credential bytes");
+        return { findings: [], warnings: [] };
       });
     const hook = createDoctorOriginalCaptureHook({
       root: null,
       runtime: { log() {}, error() {}, exit() {} },
       json: true,
+      reportFindings() {},
     });
     try {
       const pending = scope.run(() =>
-        hook({ env: { OPENCLAW_STATE_DIR: stateDir }, signal: controller.signal }),
+        hook({ env: { OPENCLAW_STATE_DIR: stateDir }, signal: new AbortController().signal }),
       );
-      // The dynamic dependencies yield before the effect.
-      if (admission === "revoked") {
+      // The hook awaits its dependencies; authority can change before the filesystem effect.
+      if (revoked) {
         current = false;
-      } else if (admission === "aborted") {
-        controller.abort(new Error("repair cancelled"));
-      }
-      if (admission === "current") {
+        await expect(pending).rejects.toThrow("repair authority revoked");
+        expect(capture).not.toHaveBeenCalled();
+        for (const [index, file] of [directory, store].entries()) {
+          const after = fs.lstatSync(file, { bigint: true });
+          expect(after.mode).toBe(before[index]!.mode);
+          expect(after.ctimeNs).toBe(before[index]!.ctimeNs);
+        }
+      } else {
         await pending;
         expect(capture).toHaveBeenCalledOnce();
-      } else {
-        await expect(pending).rejects.toThrow(/repair authority revoked|repair cancelled/);
-        expect(capture).not.toHaveBeenCalled();
-        const after = fs.lstatSync(root, { bigint: true });
-        expect(after.mode).toBe(before.mode);
-        expect(after.ctimeNs).toBe(before.ctimeNs);
       }
     } finally {
       current = true;

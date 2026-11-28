@@ -1,5 +1,4 @@
 import type { ModelCatalogContextWindowOption } from "@openclaw/model-catalog-core/model-catalog-types";
-/** Shared normalization for thinking, verbosity, tracing, reasoning, and usage directives. */
 import {
   type FastMode,
   normalizeFastMode,
@@ -55,6 +54,10 @@ export type ThinkingCatalogEntry = {
     /** Numeric per-level efforts; their keys are mapped levels for exposure purposes. */
     numericReasoningEfforts?: Record<string, number>;
     defaultThinkingLevel?: string;
+    thinkingLevels?: readonly string[];
+    adaptiveThinking?: boolean;
+    thinkingRequired?: boolean;
+    thinkingLevelLabels?: Record<string, string>;
   } | null;
 };
 

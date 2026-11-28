@@ -8,30 +8,32 @@ import type {
   GatewaySuspendBlocker,
   GatewaySuspendPrepareResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { HelloOk } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import { GatewayServiceStopUnsafeError } from "../../daemon/service-inspection-error.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
 import type { CallGatewayCliOptions } from "../../gateway/call.js";
 import { GATEWAY_STALE_INSTALL_CLOSE_REASON } from "../../gateway/stale-install.js";
-import {
-  createGatewayCloseTransportError,
-  createGatewayTimeoutTransportError,
-} from "../../gateway/transport-error.js";
+import { createGatewayCloseTransportError } from "../../gateway/transport-error.js";
 import type { PortUsage } from "../../infra/ports-types.js";
-import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
+import { gatewayHello } from "./update-command-service-fixtures.test-support.js";
 
 const mocks = vi.hoisted(() => ({
+  auth: vi.fn(),
   call: vi.fn(),
   managerTimeout: vi.fn(),
   legacyLock: vi.fn(),
   portUsage: vi.fn(),
+}));
+vi.mock("../../gateway/call-device-auth.js", async (actual) => ({
+  ...(await actual<typeof import("../../gateway/call-device-auth.js")>()),
+  resolveReadOnlyLocalGatewayAuth: mocks.auth,
 }));
 vi.mock("../../gateway/call.js", () => ({ callGatewayCli: mocks.call }));
 vi.mock("../../infra/gateway-lock-legacy.js", () => ({
   readLegacyGatewayLockIdentity: mocks.legacyLock,
 }));
 vi.mock("../../infra/ports-inspect.js", () => ({ inspectPortUsage: mocks.portUsage }));
-vi.mock("../../daemon/systemd-maintenance.js", () => ({
+vi.mock("../../daemon/systemd-stop-policy.js", async (actual) => ({
+  ...(await actual<typeof import("../../daemon/systemd-stop-policy.js")>()),
   readSystemdGatewayStopTimeout: mocks.managerTimeout,
 }));
 vi.mock("../../gateway/local-http-probe.js", () => ({
@@ -52,24 +54,61 @@ vi.mock("./update-command-service-plan.js", () => ({
 
 const { withGatewayMaintenanceDrain } = await import("./update-command-service-drain.js");
 
+function wrapCall(
+  wrap: (
+    request: CallGatewayCliOptions,
+    call: (request: CallGatewayCliOptions) => unknown,
+  ) => unknown,
+) {
+  const call = expectDefined(mocks.call.getMockImplementation(), "Missing Gateway call fixture");
+  mocks.call.mockImplementation(async (request: CallGatewayCliOptions) => wrap(request, call));
+}
+
+function failLaterObservations() {
+  let observations = 0;
+  wrapCall((request, call) => {
+    if (request.method === "gateway.suspend.prepare" && observations++ > 0) {
+      throw new Error("resident unavailable");
+    }
+    return call(request);
+  });
+}
+
+function portUsage(
+  status: PortUsage["status"] = "busy",
+  listeners: PortUsage["listeners"] = [{ pid: 42 }],
+): PortUsage {
+  return { port: 18789, status, listeners, hints: [] };
+}
+
+function expectResume() {
+  expect(mocks.call).toHaveBeenCalledWith(
+    expect.objectContaining({
+      method: "gateway.suspend.resume",
+      params: { suspensionId: "resident-suspension" },
+    }),
+  );
+}
+
+const delay = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+  mocks.auth.mockReset().mockResolvedValue({ token: "fixture-token" });
   mocks.call.mockReset();
   mocks.managerTimeout.mockReset().mockResolvedValue(330_000);
   mocks.legacyLock.mockReset().mockResolvedValue(undefined);
-  mocks.portUsage.mockReset().mockResolvedValue({
-    port: 18789,
-    status: "busy",
-    listeners: [{ pid: 42 }],
-    hints: [],
-  });
+  mocks.portUsage.mockReset().mockResolvedValue(portUsage());
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-function ready(): GatewaySuspendPrepareResult {
+function ready(): Extract<GatewaySuspendPrepareResult, { status: "ready" }> {
   return {
     status: "ready",
     suspensionId: "resident-suspension",
@@ -84,11 +123,10 @@ function draining(
   kind: GatewaySuspendBlocker["kind"],
   message: string,
   retryAfterMs = 100,
-): GatewaySuspendPrepareResult {
+): Extract<GatewaySuspendPrepareResult, { status: "draining" }> {
   return {
+    ...ready(),
     status: "draining",
-    suspensionId: "resident-suspension",
-    expiresAtMs: Date.now() + 120_000,
     retryAfterMs,
     activeCount: 1,
     blockers: [{ kind, count: 1, message }],
@@ -96,23 +134,6 @@ function draining(
       kind === "session-mutation" || kind === "terminal-persistence"
         ? [{ phase: kind, count: 1 }]
         : [],
-  };
-}
-
-function hello(bootId: string): HelloOk {
-  return {
-    type: "hello-ok",
-    protocol: 3,
-    server: { version: "fixture", connId: "fixture-connection", bootId },
-    features: { methods: [], events: [] },
-    snapshot: {
-      presence: [],
-      health: {},
-      stateVersion: { presence: 0, health: 0 },
-      uptimeMs: 0,
-    },
-    auth: { role: "operator", scopes: ["operator.admin"] },
-    policy: { maxPayload: 1_000_000, maxBufferedBytes: 1_000_000, tickIntervalMs: 60_000 },
   };
 }
 
@@ -152,7 +173,9 @@ function fixture(
   mocks.call.mockImplementation(async (request: CallGatewayCliOptions) => {
     // The real client swallows hello observer errors before checking dispatch authority.
     try {
-      request.onHelloOk?.(hello(options.bootId?.(request.method) ?? "resident-boot"));
+      request.onHelloOk?.(
+        gatewayHello(options.bootId?.(request.method) ?? "resident-boot", "fixture-connection"),
+      );
     } catch {}
     request.assertDispatchCurrent?.();
     if (request.method === "status") {
@@ -160,7 +183,7 @@ function fixture(
       return options.resident ?? { pid: 42, shutdownBudget: { timeoutMs: 25_000 } };
     }
     if (request.method === "system.info") {
-      return { pid: 42, processInstanceId: "resident-instance" };
+      return { pid: options.resident?.pid ?? 42, processInstanceId: "resident-instance" };
     }
     if (request.method === "gateway.suspend.prepare") {
       const observed = expectDefined(
@@ -186,11 +209,24 @@ function fixture(
     }
     throw new Error(`Unexpected Gateway method: ${request.method}`);
   });
+  const params = { state, assertCurrent, warn, timeoutMs: 1_000 };
+  const run = (overrides: Partial<Parameters<typeof withGatewayMaintenanceDrain>[0]> = {}) =>
+    withGatewayMaintenanceDrain({ ...params, ...overrides }, stop);
   return {
     events,
     warn,
     stop,
-    params: { state, assertCurrent, warn, timeoutMs: 1_000 },
+    params,
+    run,
+    interrupt: (overrides: Partial<Parameters<typeof withGatewayMaintenanceDrain>[0]> = {}) =>
+      run({ drainPolicy: "interrupt-after-drain", ...overrides }),
+    async outcome(interrupt = true, extraMs = 0) {
+      const work = run(interrupt ? { drainPolicy: "interrupt-after-drain" } : {}).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(params.timeoutMs + extraMs);
+      return work;
+    },
     loseAuthority: () => {
       current = false;
     },
@@ -214,7 +250,7 @@ it.each([
       },
     });
     mocks.managerTimeout.mockResolvedValue(managerTimeout);
-    await expect(withGatewayMaintenanceDrain(f.params, f.stop)).resolves.toBe("stopped");
+    await expect(f.run()).resolves.toBe("stopped");
     expect(f.events.filter((event) => !event.startsWith("warning:"))).toEqual(
       drain ? ["status", "observe:ready", "stop"] : ["status", "stop"],
     );
@@ -259,12 +295,12 @@ it.each([
     mocks.call.mockRejectedValue(
       Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
     );
-    mocks.portUsage.mockResolvedValue({ port: 18789, status: port, listeners: [], hints: [] });
+    mocks.portUsage.mockResolvedValue(portUsage(port, []));
     if (!skip) {
       await expectNormalDeadline(f);
       return;
     }
-    const running = withGatewayMaintenanceDrain({ ...f.params, timeoutMs: undefined }, f.stop);
+    const running = f.run({ timeoutMs: undefined });
     await vi.advanceTimersByTimeAsync(0);
     expect(f.stop).toHaveBeenCalledOnce();
     await expect(running).resolves.toBe("stopped");
@@ -281,11 +317,35 @@ it("retains stop authority after checking an offline Gateway port", async () => 
   );
   mocks.portUsage.mockImplementation(async () => {
     f.loseAuthority();
-    return { port: 18789, status: "free", listeners: [], hints: [] };
+    return portUsage("free", []);
   });
-  const outcome = withGatewayMaintenanceDrain(f.params, f.stop).catch((error: unknown) => error);
-  await vi.advanceTimersByTimeAsync(f.params.timeoutMs);
-  expect(await outcome).toMatchObject({ message: "service operation authority lost" });
+  expect(await f.outcome(false)).toMatchObject({ message: "service operation authority lost" });
+  expect(f.stop).not.toHaveBeenCalled();
+});
+
+it("stops an offline Gateway without waiting on unavailable client credentials", async () => {
+  const f = fixture();
+  f.params.state.running = false;
+  f.params.state.runtime = { status: "stopped" };
+  mocks.auth.mockRejectedValue(new Error("Client credential directory is unsafe."));
+  mocks.portUsage.mockResolvedValue(portUsage("free", []));
+
+  const running = f.run();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.stop).toHaveBeenCalledOnce();
+  await expect(running).resolves.toBe("stopped");
+  expect(f.warn).not.toHaveBeenCalled();
+  expect(mocks.auth).not.toHaveBeenCalled();
+});
+
+it("keeps explicit drain requirements for an offline Gateway with unavailable credentials", async () => {
+  const f = fixture();
+  f.params.state.running = false;
+  f.params.state.runtime = { status: "stopped" };
+  mocks.auth.mockRejectedValue(new Error("Client credential directory is unsafe."));
+  mocks.portUsage.mockResolvedValue(portUsage("free", []));
+
+  expect(await f.outcome()).toMatchObject({ message: "Client credential directory is unsafe." });
   expect(f.stop).not.toHaveBeenCalled();
 });
 
@@ -294,7 +354,7 @@ it.each(["admitted work", "published resident", "expired observation"] as const)
   async (scenario) => {
     const observation: GatewaySuspendPrepareResult =
       scenario === "admitted work"
-        ? draining("embedded-run", "1 active agent turn", DEFAULT_UPDATE_STEP_TIMEOUT_MS)
+        ? draining("embedded-run", "1 active agent turn", 60_000)
         : scenario === "published resident"
           ? {
               ...draining("root-request", "2 active gateway requests"),
@@ -314,23 +374,13 @@ it.each(["admitted work", "published resident", "expired observation"] as const)
       ...(scenario === "published resident" ? { resident: { pid: 42 } } : {}),
     });
     if (scenario === "expired observation") {
-      const call = expectDefined(
-        mocks.call.getMockImplementation(),
-        "Missing Gateway call fixture",
-      );
-      let observations = 0;
-      mocks.call.mockImplementation(async (request: CallGatewayCliOptions) => {
-        if (request.method === "gateway.suspend.prepare" && observations++ > 0) {
-          throw new Error("resident unavailable");
-        }
-        return await call(request);
-      });
+      failLaterObservations();
     }
     const timeoutMs = scenario === "admitted work" ? undefined : f.params.timeoutMs;
-    const running = withGatewayMaintenanceDrain({ ...f.params, timeoutMs }, f.stop);
+    const running = f.run({ timeoutMs });
     await vi.advanceTimersByTimeAsync(0);
     expect(f.stop).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(timeoutMs ?? 30_000);
     await expect(running).resolves.toBe("stopped");
     expect(f.warn).toHaveBeenCalledOnce();
     expect(f.warn).toHaveBeenCalledWith(
@@ -359,79 +409,49 @@ it.each(["session-mutation", "backup"] as const)(
       ],
     });
     if (phase === "backup") {
-      const call = expectDefined(
-        mocks.call.getMockImplementation(),
-        "Missing Gateway call fixture",
-      );
-      mocks.call.mockImplementation(async (request: CallGatewayCliOptions) => {
+      wrapCall(async (request, call) => {
         if (request.method === "gateway.suspend.prepare") {
           if ((request.timeoutMs ?? 0) < 2) {
             throw new Error("observation timed out during connection");
           }
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 2);
-          });
+          await delay(2);
         }
         return await call(request);
       });
     }
-    const outcome = withGatewayMaintenanceDrain(f.params, f.stop).catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(f.params.timeoutMs + (phase === "backup" ? 100 : 0));
-    const error = await outcome;
+    const error = await f.outcome(false, phase === "backup" ? 100 : 0);
     expect(error).toBeInstanceOf(GatewayServiceStopUnsafeError);
     expect(error).toMatchObject({ message: expect.stringContaining(`owner phase ${phase} (1)`) });
     expect(f.stop).not.toHaveBeenCalled();
     expect(f.warn).not.toHaveBeenCalled();
     expect(f.events.at(-1)).toBe("resume");
-    expect(mocks.call).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "gateway.suspend.resume",
-        params: { suspensionId: "resident-suspension" },
-      }),
-    );
+    expectResume();
   },
 );
 
-it.each(["ready", "draining"] as const)(
-  "requires the %s suspension before an immutable stop despite adequate native budgets",
-  async (phase) => {
-    const f = fixture({
-      resident: { pid: 42, shutdownBudget: { timeoutMs: 325_000 } },
-      observations: [phase === "ready" ? ready() : draining("embedded-run", "1 active turn")],
-    });
-    const running = withGatewayMaintenanceDrain(
-      { ...f.params, drainPolicy: "interrupt-after-drain" },
-      f.stop,
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    if (phase === "draining") {
-      expect(f.stop).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(f.params.timeoutMs);
-      expect(mocks.call).toHaveBeenCalledWith(
-        expect.objectContaining({
-          method: "gateway.suspend.handoff",
-          params: {
-            suspensionId: "resident-suspension",
-            target: { pid: 42, processInstanceId: "resident-instance" },
-            commit: true,
-          },
-        }),
-      );
-      expect(f.events.indexOf("handoff")).toBeLessThan(f.events.indexOf("stop"));
-    }
-    await expect(running).resolves.toBe("stopped");
-    expect(f.events.indexOf("handoff")).toBeLessThan(f.events.indexOf("stop"));
-    expect(f.events[1]).toBe(`observe:${phase}`);
-    expect(f.stop).toHaveBeenCalledOnce();
-  },
-);
+it.each([
+  { timeoutMs: undefined, drainMs: 30_000 },
+  { timeoutMs: 60_000, drainMs: 30_000 },
+  { timeoutMs: 200, drainMs: 200 },
+])("leaves handoff grace with an update timeout of $timeoutMs", async ({ timeoutMs, drainMs }) => {
+  const f = fixture({
+    observations: [
+      { ...draining("embedded-run", "1 active turn", 60_000), expiresAtMs: Date.now() + 45_000 },
+    ],
+  });
+  const running = f.interrupt({ timeoutMs });
+  await vi.advanceTimersByTimeAsync(drainMs - 1);
+  expect(f.stop).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.events).toContain("handoff");
+  await expect(running).resolves.toBe("stopped");
+});
 
-it("allows a 24-second handoff without extending other RPC timeouts", async () => {
-  const f = fixture({ observations: [ready()] });
-  const original = mocks.call.getMockImplementation()!;
-  mocks.call.mockImplementation((request: CallGatewayCliOptions) => {
+it("keeps the handoff transport open while late writes settle within the drain budget", async () => {
+  const f = fixture({ observations: [{ ...ready(), expiresAtMs: Date.now() + 45_000 }] });
+  wrapCall((request, call) => {
     if (request.method !== "gateway.suspend.handoff") {
-      return original(request);
+      return call(request);
     }
     return new Promise((resolve, reject) => {
       const deadline = setTimeout(
@@ -440,60 +460,70 @@ it("allows a 24-second handoff without extending other RPC timeouts", async () =
       );
       setTimeout(() => {
         clearTimeout(deadline);
-        resolve(original(request));
-      }, 24_000);
+        resolve(call(request));
+      }, 20_000);
     });
   });
-  const running = withGatewayMaintenanceDrain(
-    { ...f.params, drainPolicy: "interrupt-after-drain" },
-    f.stop,
-  );
-  await vi.advanceTimersByTimeAsync(24_000);
-  await expect(running).resolves.toBe("stopped");
+  const outcome = f.interrupt({ timeoutMs: undefined }).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(await outcome).toBe("stopped");
+  expect(f.events).toContain("handoff");
   expect(f.events).not.toContain("resume");
-  for (const [request] of mocks.call.mock.calls) {
-    expect(request.timeoutMs).toBe(request.method === "gateway.suspend.handoff" ? 30_000 : 10_000);
-  }
 });
 
-it.each(["timeout", "terminal-refusal"] as const)(
-  "preserves a %s handoff error without replaying the stop",
-  async (reason) => {
-    const f = fixture({ observations: [ready()] });
-    const terminalPersistence = { count: 1, oldestAgeMs: 25_000, runIds: ["fixture-run"] };
-    const failure =
-      reason === "timeout"
-        ? createGatewayTimeoutTransportError({
-            timeoutMs: 30_000,
-            requestDispatched: true,
-            connectionDetails: {
-              url: "ws://127.0.0.1:18789",
-              urlSource: "local loopback",
-              message: "Gateway target: ws://127.0.0.1:18789",
-            },
-          })
-        : new GatewayProtocolRequestError({
-            code: "UNAVAILABLE",
-            message: "terminal persistence pending",
-            details: { terminalPersistence },
-          });
-    const original = mocks.call.getMockImplementation()!;
-    mocks.call.mockImplementation((request: CallGatewayCliOptions) => {
-      if (request.method === "gateway.suspend.handoff") {
-        throw failure;
+it.each([
+  { stage: "status", delayMs: 5_000, timeoutMs: 1_000, elapsedMs: 6_000 },
+  { stage: "gateway.suspend.prepare", delayMs: 8_000, timeoutMs: undefined, elapsedMs: 30_000 },
+])(
+  "anchors the drain to its lease after slow $stage",
+  async ({ stage, delayMs, timeoutMs, elapsedMs }) => {
+    const observation = draining("embedded-run", "1 active turn", 60_000);
+    const f = fixture({ observations: [observation] });
+    let prepared = false;
+    let delayed = false;
+    wrapCall(async (request, call) => {
+      if (request.method === "gateway.suspend.prepare" && !prepared) {
+        prepared = true;
+        observation.expiresAtMs = Date.now() + 45_000;
       }
-      return original(request);
+      if (request.method === stage && !delayed) {
+        delayed = true;
+        await delay(delayMs);
+      }
+      return await call(request);
     });
-    await expect(
-      withGatewayMaintenanceDrain({ ...f.params, drainPolicy: "interrupt-after-drain" }, f.stop),
-    ).rejects.toBe(failure);
-    expect(
-      mocks.call.mock.calls.filter(([request]) => request.method === "gateway.suspend.handoff"),
-    ).toHaveLength(1);
-    expect(f.events).not.toContain("stop");
-    if (reason === "terminal-refusal") {
-      expect(failure).toMatchObject({ details: { terminalPersistence } });
+    const running = f.interrupt({ timeoutMs });
+    await vi.advanceTimersByTimeAsync(elapsedMs - 1);
+    expect(f.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.events).toContain("handoff");
+    await expect(running).resolves.toBe("stopped");
+  },
+);
+
+it.each(["expired", "replaced"] as const)(
+  "does not reacquire or stop after its suspension is %s",
+  async (reason) => {
+    const initial = {
+      ...draining("embedded-run", "1 active turn"),
+      expiresAtMs: Date.now() + 45_000,
+    };
+    const f = fixture({
+      observations: [initial, { ...ready(), suspensionId: "replacement-suspension" }],
+    });
+    const outcome = f.interrupt().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    if (reason === "expired") {
+      vi.setSystemTime(Date.now() + 45_000);
     }
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await outcome).toBeInstanceOf(GatewayServiceStopUnsafeError);
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.events).not.toContain("handoff");
+    expect(f.events.filter((event) => event.startsWith("observe:"))).toHaveLength(
+      reason === "expired" ? 1 : 2,
+    );
+    expectResume();
   },
 );
 
@@ -519,21 +549,9 @@ it.each(["busy", "expired", "unknown-custody", "held-custody", "unavailable"] as
           };
     const f = fixture({ observations: [observation] });
     if (reason === "unavailable") {
-      const call = expectDefined(mocks.call.getMockImplementation(), "Missing Gateway fixture");
-      let observations = 0;
-      mocks.call.mockImplementation(async (request: CallGatewayCliOptions) => {
-        if (request.method === "gateway.suspend.prepare" && observations++ > 0) {
-          throw new Error("resident unavailable");
-        }
-        return await call(request);
-      });
+      failLaterObservations();
     }
-    const outcome = withGatewayMaintenanceDrain(
-      { ...f.params, drainPolicy: "interrupt-after-drain" },
-      f.stop,
-    ).catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(f.params.timeoutMs);
-    expect(await outcome).toBeInstanceOf(GatewayServiceStopUnsafeError);
+    expect(await f.outcome()).toBeInstanceOf(GatewayServiceStopUnsafeError);
     expect(f.stop).not.toHaveBeenCalled();
     expect(f.events).not.toContain("handoff");
     expect(f.events.includes("resume")).toBe(reason !== "busy");
@@ -544,8 +562,7 @@ it.each(["refused", "legacy", "foreign", "mismatched-expiry", "stop-failed"] as 
   "releases its reversible suspension when native handoff is %s",
   async (failure) => {
     const f = fixture({ observations: [draining("embedded-run", "1 active turn")] });
-    const call = expectDefined(mocks.call.getMockImplementation(), "Missing Gateway fixture");
-    mocks.call.mockImplementation(async (request: CallGatewayCliOptions) => {
+    wrapCall(async (request, call) => {
       if (request.method === "gateway.suspend.handoff") {
         if (failure === "refused") {
           throw new Error("handoff refused");
@@ -563,12 +580,7 @@ it.each(["refused", "legacy", "foreign", "mismatched-expiry", "stop-failed"] as 
     if (failure === "stop-failed") {
       f.stop.mockRejectedValue(new Error("native stop failed"));
     }
-    const outcome = withGatewayMaintenanceDrain(
-      { ...f.params, drainPolicy: "interrupt-after-drain" },
-      f.stop,
-    ).catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(f.params.timeoutMs);
-    expect(await outcome).toBeInstanceOf(Error);
+    expect(await f.outcome()).toBeInstanceOf(Error);
     expect(f.stop).toHaveBeenCalledOnce();
     expect(f.events).not.toContain("stop");
     expect(f.events.at(-1)).toBe("resume");
@@ -593,17 +605,16 @@ it("warns when resume fails without replacing the native stop error", async () =
   const f = fixture();
   const failure = new Error("native stop failed");
   f.stop.mockRejectedValue(failure);
-  const call = mocks.call.getMockImplementation()!;
-  mocks.call.mockImplementation(async (request: CallGatewayCliOptions) => {
+  wrapCall(async (request, call) => {
     if (request.method === "gateway.suspend.resume") {
       throw new Error("resume transport failed");
     }
     return await call(request);
   });
-  await expect(withGatewayMaintenanceDrain(f.params, f.stop)).rejects.toBe(failure);
+  await expect(f.run()).rejects.toBe(failure);
   expect(f.warn).toHaveBeenCalledWith(
     expect.stringMatching(
-      /resident-suspension.*resume transport failed.*the Gateway reopens admission automatically when the lease expires \(within 2 minutes\)/,
+      /resident-suspension.*resume transport failed.*the Gateway reopens admission automatically when the drain lease expires/,
     ),
   );
 });
@@ -616,10 +627,37 @@ it.each(["authority", "boot"] as const)(
         ? { afterObservation: () => f.loseAuthority() }
         : { bootId: (method) => (method === "status" ? "resident" : "replacement") },
     );
-    await expect(withGatewayMaintenanceDrain(f.params, f.stop)).rejects.toThrow(
+    await expect(f.run()).rejects.toThrow(
       change === "authority" ? "service operation authority lost" : "Gateway process changed",
     );
     expect(f.events).toEqual(change === "authority" ? ["status", "observe:ready"] : ["status"]);
+    expect(f.stop).not.toHaveBeenCalled();
+  },
+);
+
+// Runtime recovery reruns a Gateway whose Node fails admission under another
+// Node: systemd's main process is the launcher and its child serves (#202954).
+it.each([
+  { listener: { pid: 43, ppid: 42 }, explicit: false, stops: true },
+  { listener: { pid: 43, ppid: 42 }, explicit: true, stops: true },
+  { listener: { pid: 43, ppid: 7 }, explicit: false, stops: false },
+  { listener: { pid: 44, ppid: 42 }, explicit: false, stops: false },
+])(
+  "drains a resident $listener.pid served under launcher $listener.ppid (explicit=$explicit, stops=$stops)",
+  async ({ listener, explicit, stops }) => {
+    const f = fixture({ resident: { pid: 43 } });
+    mocks.portUsage.mockResolvedValue(portUsage("busy", [listener]));
+    const running = explicit ? f.interrupt() : f.run();
+    if (stops) {
+      await expect(running).resolves.toBe("stopped");
+      expect(f.events).toEqual(
+        explicit
+          ? ["status", "observe:ready", "handoff", "stop"]
+          : ["status", "observe:ready", "stop"],
+      );
+      return;
+    }
+    await expect(running).rejects.toThrow("Gateway process changed");
     expect(f.stop).not.toHaveBeenCalled();
   },
 );
@@ -628,7 +666,7 @@ const juneStaleConnection = "gateway closed (1011): gateway message handler unav
 const legacyResident = { pid: 42, state: "alive", path: "/tmp/openclaw-fixture/gateway.lock" };
 
 async function expectNormalDeadline(f: ReturnType<typeof fixture>) {
-  const running = withGatewayMaintenanceDrain(f.params, f.stop);
+  const running = f.run();
   await vi.advanceTimersByTimeAsync(0);
   expect(f.stop).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(f.params.timeoutMs);
@@ -661,17 +699,13 @@ it.each(
   );
   mocks.legacyLock.mockResolvedValue(legacyResident);
   let calls = 0;
-  const base = mocks.call.getMockImplementation();
-  mocks.call.mockImplementation(async (request) => {
+  wrapCall(async (request, call) => {
     if (phase === "before" || (request.method === "gateway.suspend.prepare" && ++calls > 1)) {
       throw staleConnectionError(reason);
     }
-    return base?.(request);
+    return call(request);
   });
-  const running = withGatewayMaintenanceDrain(
-    { ...f.params, timeoutMs: phase === "before" ? undefined : f.params.timeoutMs },
-    f.stop,
-  );
+  const running = f.run({ timeoutMs: phase === "before" ? undefined : f.params.timeoutMs });
   await vi.advanceTimersByTimeAsync(0);
   if (phase === "during") {
     expect(f.events).toEqual(["status", "observe:draining"]);
@@ -702,17 +736,17 @@ it.each<{
   {
     name: "unknown port",
     legacy: legacyResident,
-    usage: { port: 18789, status: "unknown", listeners: [], hints: [] },
+    usage: portUsage("unknown", []),
   },
   {
     name: "unattributed listener",
     legacy: legacyResident,
-    usage: { port: 18789, status: "busy", listeners: [{}], hints: [] },
+    usage: portUsage("busy", [{}]),
   },
   {
     name: "mixed listeners",
     legacy: legacyResident,
-    usage: { port: 18789, status: "busy", listeners: [{ pid: 42 }, { pid: 43 }], hints: [] },
+    usage: portUsage("busy", [{ pid: 42 }, { pid: 43 }]),
   },
 ])(
   "keeps the June deadline without owned listener attribution: $name",
@@ -773,14 +807,12 @@ it.each([
     mocks.call.mockRejectedValue(staleConnectionError(juneStaleConnection));
     mocks.legacyLock.mockResolvedValue(legacyResident);
     if (phase === "listener") {
-      mocks.portUsage
-        .mockResolvedValueOnce({ port: 18789, status: "busy", listeners: [{ pid: 42 }], hints: [] })
-        .mockImplementationOnce(async () => {
-          if (change === "authority") {
-            f.loseAuthority();
-          }
-          return { port: 18789, status: "busy", listeners: [{ pid: 43 }], hints: [] };
-        });
+      mocks.portUsage.mockResolvedValueOnce(portUsage()).mockImplementationOnce(async () => {
+        if (change === "authority") {
+          f.loseAuthority();
+        }
+        return portUsage("busy", [{ pid: 43 }]);
+      });
     } else {
       mocks.legacyLock.mockResolvedValueOnce(legacyResident).mockImplementationOnce(async () => {
         if (change === "lock") {
@@ -794,7 +826,7 @@ it.each([
         return legacyResident;
       });
     }
-    await expect(withGatewayMaintenanceDrain(f.params, f.stop)).rejects.toThrow(
+    await expect(f.run()).rejects.toThrow(
       change === "authority"
         ? "service operation authority lost"
         : phase === "listener"

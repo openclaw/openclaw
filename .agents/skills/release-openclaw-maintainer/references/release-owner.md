@@ -63,12 +63,8 @@ signing and workflow environment gates still apply.
 Carry explicit channel/contact restrictions and approved gate exceptions through
 candidate changes and handoffs alongside that authority. A version-wide grant
 remains scoped to that version; an attempt-bound grant does not expand to later
-attempts. Resolve decision ownership from the actual admitted route: P supplies
-the admitted verifier's state and summary scripts, while Q declares frozen
-coverage. Apply only a matching grant supported by that admitted P and Q contract;
-a fresh conversational approval does not bypass mandatory gates. A failed-job
-grant does not authorize not-run coverage. Preserve original measurements and
-raw failures; policy re-evaluation is not a new measurement.
+attempts. Resolve eligibility from pinned P’s checked-in policy, not a fresh
+conversational approval or a blanket “performance cannot be waived” rule.
 Distinguish required failures from advisory results using the selected coverage
 and policy. Neither an advisory warning nor an optional confidence check creates
 a new approval gate; an operator instruction alone cannot bypass enforced gates.
@@ -159,7 +155,8 @@ do not re-arm a watcher that has no new transition or work.
 Apply the existing blocker/flake policy: diagnose first, repair the owner,
 retry the affected surface within its budget, and retain successful exact-input
 evidence where allowed. P-only, credential, or infrastructure recovery does not
-change C/Q. A qualification-harness repair does. Do not scan moving main for
+change C/Q. A qualification-only repair may preserve C and newly admit an
+explicit reviewed exact Q; it requires a new request and successful parent. Do not scan moving main for
 opportunistic additions or let unrelated red main CI become the release queue.
 
 Keep the progress card compact: current validation/publication run link,
@@ -178,8 +175,10 @@ replace final tags or rebuild immutable published versions.
 Track every selected surface independently in the handoff table. A successful
 parent does not prove detached ClawHub or native-app completion. Preserve the
 track's scope: extended-stable excludes native apps and ClawHub. Native
-publication does not hold the priority npm/GitHub/main-closeout path; pending
-platform work still needs an owner and an accurate status.
+publication does not hold the priority npm/GitHub/main-closeout path. ClawHub
+starts at its existing dispatch point and runs independently thereafter; its
+authorization, failures, and recovery never block core or the closeout and
+retrospective PRs. Pending work still needs an owner and an accurate status.
 
 Finish the [hotfix ledger integrity check](hotfix-ledger-management.md#final-closeout-integrity-check),
 `$verify-release`, required platform work, applicable
@@ -191,6 +190,8 @@ boundaries; the retrospective PR is the explicitly required open deliverable.
 Report verified artifacts, included/deferred fixes, evidence gaps, retrospective
 PR, and any explicitly handed-off work. Do not call a pending handoff or
 publication approval wait “released.”
+
+Track ledger repairs in the [per-agent tracker](retrospective.md#track-in-flight-fixes-per-agent).
 
 ## Resume or hand off
 

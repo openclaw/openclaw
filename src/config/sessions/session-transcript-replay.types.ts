@@ -1,3 +1,4 @@
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 
 export type SessionTranscriptReplayGroup = {
@@ -16,7 +17,7 @@ export function isSessionTranscriptReplayMetadataType(type: unknown, customType:
   return (
     type === "thinking_level_change" ||
     type === "model_change" ||
-    (type === "custom" && customType !== "openclaw.background-result-placement") ||
+    (type === "custom" && customType !== BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
     type === "label" ||
     type === "session_info"
   );

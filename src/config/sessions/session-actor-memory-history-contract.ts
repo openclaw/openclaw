@@ -14,10 +14,12 @@ import type {
   SessionActorMemoryAnchorReads,
 } from "./session-actor-memory-history-facts-contract.js";
 import type {
+  SessionContextSeedRequest,
   PreparedSessionTranscriptHydration,
   SessionModelContextLimits,
   SessionTranscriptModelContext,
   SessionTranscriptContextSnapshot,
+  SessionTranscriptContextSelection,
 } from "./session-history-read.types.js";
 import type {
   SessionTranscriptReplayGroup,
@@ -41,11 +43,11 @@ export type SessionActorMemoryHistoryReads = ProjectionReads &
       output: SessionTranscriptReplayGroup[];
     };
     "session.history.hydrate": {
-      input: Target & { limits?: { maxBytes: number; maxEvents: number }; maxEventBytes?: number };
+      input: Target & { limits?: SessionTranscriptContextSelection; maxEventBytes?: number };
       output: PreparedSessionTranscriptHydration;
     };
     "session.history.context-messages": {
-      input: Target;
+      input: Target & { seed?: SessionContextSeedRequest };
       output: SessionTranscriptContextSnapshot;
     };
     "session.history.context": {

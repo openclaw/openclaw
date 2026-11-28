@@ -1,71 +1,71 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { applyFileBackedSessionStoreMaintenance } from "../config/sessions/store-maintenance-operations.js";
-import { assertMaintenancePreservationCompatible } from "../config/sessions/store-maintenance-preserve-snapshot.js";
-import { prepareSessionMaintenancePreservation } from "../config/sessions/store-maintenance-preserve.js";
-import {
-  type ResolvedSessionMaintenanceConfig,
-  resolveMaintenanceConfigFromInput,
-} from "../config/sessions/store-maintenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { CronJob } from "../cron/types.js";
+import { parentRowFactsFromEntry } from "../cron/execution-context-admission.js";
+import { classifyScheduledParent, resolveScheduledPrincipal } from "../cron/execution-context.js";
+import type { CronStoredJob } from "../cron/types.js";
 import {
   expectSessionAutomationSource,
-  markSessionAutomationSourceUnavailable,
   registerSessionAutomationSource,
+  reportSessionAutomationSourceLoadFailed,
+  createSessionAutomationSource,
   unregisterSessionAutomationSource,
 } from "./session-automation-index.js";
 
-const DAY = 24 * 60 * 60 * 1000;
-const storePath = "/synthetic/agents/main/sessions/sessions.json";
-const cfg: OpenClawConfig = { session: { mainKey: "home" } };
-const parent = "agent:main:dashboard:parent";
-const delivery = "agent:main:dashboard:delivery";
-const target = "agent:main:dashboard:target";
-const other = "agent:main:dashboard:other";
-const protectedKeys = [parent, delivery, target, "agent:main:home", "agent:main:cron:isolated"];
-const phases = [
-  ["dashboard", { archiveDashboardAfterMs: 7 * DAY }, "stale-dashboard"],
-  ["age", { pruneAfterMs: 30 * DAY }, "age-retention"],
-  ["cap", { maxEntries: protectedKeys.length }, "active-session-cap"],
-] as const;
-const off: ResolvedSessionMaintenanceConfig = {
-  ...resolveMaintenanceConfigFromInput({ maxDiskBytes: false }),
-  pruneAfterMs: 365 * DAY,
-  archiveDashboardAfterMs: null,
+const DAY_MS = 24 * 60 * 60 * 1000;
+const chatKey = "agent:main:dashboard:00000000-0000-4000-8000-000000000001";
+const otherKey = "agent:main:dashboard:00000000-0000-4000-8000-000000000002";
+const storePath = "/tmp/openclaw-sessions/automation-parent-maintenance.json";
+
+type Maintenance = NonNullable<
+  Parameters<typeof applyFileBackedSessionStoreMaintenance>[0]["maintenanceConfig"]
+>;
+const off: Maintenance = {
+  mode: "enforce",
+  pruneAfterMs: 365 * DAY_MS,
   maxEntries: 500,
+  archiveDashboardAfterMs: null,
+  modelRunPruneAfterMs: DAY_MS,
+  resetArchiveRetentionMs: null,
+  maxDiskBytes: null,
+  highWaterBytes: null,
 };
+const phases: [string, Partial<Maintenance>, string][] = [
+  ["stale-dashboard", { archiveDashboardAfterMs: 7 * DAY_MS }, "stale-dashboard"],
+  ["pruneAfter", { pruneAfterMs: 30 * DAY_MS }, "age-retention"],
+  ["maxEntries", { maxEntries: 1 }, "active-session-cap"],
+];
 
-function jobs(enabled = true): CronJob[] {
-  return [
-    {
-      id: "isolated",
-      enabled,
-      sessionTarget: "isolated",
-      sessionKey: delivery,
-      sourceConversation: { sessionKey: parent, sessionId: "parent-session" },
-    },
-    { id: "main", enabled, sessionTarget: "main" },
-    { id: "named", enabled, sessionTarget: `session:${target}` },
-  ] as CronJob[];
+function parentJob(enabled: boolean): CronStoredJob {
+  return {
+    id: "hourly-report",
+    enabled,
+    sessionTarget: "isolated",
+    sourceConversation: { sessionKey: chatKey, sessionId: "chat-session" },
+  } as CronStoredJob;
 }
 
-function source(currentJobs: readonly CronJob[] | undefined, config = cfg) {
-  return { getJobs: () => currentJobs, getDefaultAgentId: () => "main", getConfig: () => config };
+const subagentKey = "agent:main:subagent:00000000-0000-4000-8000-000000000003";
+
+function registerJobs(jobs: CronStoredJob[]) {
+  registerSessionAutomationSource({ getJobs: () => jobs, getDefaultAgentId: () => "main" });
 }
 
-async function maintain(overrides: Partial<typeof off>) {
-  const store: Record<string, SessionEntry> = Object.fromEntries(
-    [...protectedKeys, other].map((key, index) => [
-      key,
-      { sessionId: `session-${index}`, updatedAt: Date.now() - (40 - index) * DAY },
-    ]),
-  );
+async function maintain(jobs: CronStoredJob[] | "not-loaded", overrides: Partial<Maintenance>) {
+  if (jobs !== "not-loaded") {
+    registerJobs(jobs);
+  }
+  const now = Date.now();
+  const store: Record<string, SessionEntry> = {
+    [chatKey]: { sessionId: "chat-session", updatedAt: now - 40 * DAY_MS },
+    [otherKey]: { sessionId: "other-session", updatedAt: now - 35 * DAY_MS },
+    [subagentKey]: { sessionId: "subagent-session", updatedAt: now - 35 * DAY_MS },
+  };
   await applyFileBackedSessionStoreMaintenance({
     store,
     storePath,
     maintenanceConfig: { ...off, ...overrides },
-    log: { warn() {}, info() {} },
+    log: { warn: () => {}, info: () => {} },
     artifacts: {
       archiveRemovedSessionTranscripts: async () => new Set<string>(),
       cleanupArchivedSessionTranscripts: async () => {},
@@ -74,106 +74,96 @@ async function maintain(overrides: Partial<typeof off>) {
   return store;
 }
 
-afterEach(() => registerSessionAutomationSource(null));
+/** The occurrence admission classification that pauses a job whose parent was archived. */
+function nextOccurrenceParentState(job: CronStoredJob, entry: SessionEntry | undefined) {
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: "main" });
+  if ("error" in principal || principal.kind !== "parent") {
+    throw new Error("expected a parent-linked job");
+  }
+  const state = classifyScheduledParent(parentRowFactsFromEntry(entry, false));
+  return typeof state === "string" ? state : "current";
+}
 
-describe.each(phases)("%s automation maintenance", (_phase, overrides, archiveReason) => {
-  it("preserves every enabled release binding, not just the creating conversation", async () => {
-    registerSessionAutomationSource(source(jobs()));
-    const store = await maintain(overrides);
-    for (const key of protectedKeys) {
-      expect(store[key], key).toBeDefined();
-      expect(store[key]?.archivedAt, key).toBeUndefined();
+afterEach(() => {
+  // Registration settles any pending load before the next test.
+  registerJobs([]);
+  registerSessionAutomationSource(null);
+});
+
+describe.each(phases)("%s maintenance", (_phase, overrides, archiveReason) => {
+  // Under maxEntries a protected chat still counts toward the cap, like a pinned chat.
+  it("keeps an idle chat whose enabled automation it created, so the job keeps running", async () => {
+    const job = parentJob(true);
+    const store = await maintain([job], overrides);
+    expect(store[chatKey]?.archivedAt).toBeUndefined();
+    expect(job.enabled).toBe(true);
+    expect(nextOccurrenceParentState(job, store[chatKey])).toBe("current");
+    expect(store[otherKey]).toMatchObject({ archiveReason });
+  });
+
+  it.each([
+    ["a disabled automation", [parentJob(false)]],
+    ["no automation", []],
+  ])("archives the idle chat with %s as before", async (_label, jobs) => {
+    const store = await maintain(jobs, overrides);
+    expect(store[chatKey]).toMatchObject({ archivedAt: expect.any(Number), archiveReason });
+  });
+});
+
+describe.each(phases)("%s maintenance before cron loads", (_phase, overrides, archiveReason) => {
+  it("defers archiving until the Gateway's cron jobs register, then protects the parent", async () => {
+    expectSessionAutomationSource();
+    const pending = await maintain("not-loaded", overrides);
+    expect(pending[chatKey]?.archivedAt).toBeUndefined();
+    expect(pending[otherKey]?.archivedAt).toBeUndefined();
+    if (overrides.pruneAfterMs !== undefined) {
+      // Disposable runtime rows are still pruned; only archiving waits.
+      expect(pending[subagentKey]).toBeUndefined();
     }
-    expect(store[other]).toMatchObject({ archiveReason });
+
+    const loaded = await maintain([parentJob(true)], overrides);
+    expect(loaded[chatKey]?.archivedAt).toBeUndefined();
+    expect(loaded[otherKey]).toMatchObject({ archiveReason });
   });
 
-  it.each(["disabled", "removed"] as const)("releases %s job bindings", async (state) => {
-    registerSessionAutomationSource(source(state === "disabled" ? jobs(false) : []));
-    const store = await maintain(overrides);
-    expect(store[parent]).toMatchObject({ archiveReason });
-  });
-
-  it("defers archives for unavailable jobs, then uses the loaded snapshot", async () => {
-    expectSessionAutomationSource(cfg, true);
-    const pending = await maintain(overrides);
-    expect(pending[parent]?.archivedAt).toBeUndefined();
-    expect(pending[other]?.archivedAt).toBeUndefined();
-    registerSessionAutomationSource(source(jobs()));
-    expect((await maintain(overrides))[other]).toMatchObject({ archiveReason });
+  it("archives as before when no cron service will load", async () => {
+    const store = await maintain("not-loaded", overrides);
+    expect(store[chatKey]).toMatchObject({ archiveReason });
   });
 });
 
-it("keeps replacement failures unavailable despite stale completion and stop", async () => {
-  const predecessor = source(jobs());
-  const oldEpoch = expectSessionAutomationSource(cfg, true);
-  registerSessionAutomationSource(predecessor, oldEpoch);
-  const nextEpoch = expectSessionAutomationSource(cfg, true);
-  markSessionAutomationSourceUnavailable(nextEpoch);
+it("keeps archiving paused after a failed cron load and warns once per process", async () => {
+  expectSessionAutomationSource();
+  expect(reportSessionAutomationSourceLoadFailed(new Error("store unavailable"))).toBe(true);
+  expect(reportSessionAutomationSourceLoadFailed(new Error("store unavailable"))).toBe(false);
+  const store = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(store[chatKey]?.archivedAt).toBeUndefined();
+  expect(store[otherKey]?.archivedAt).toBeUndefined();
+});
+
+it("keeps archiving deferred while a hot-reloaded cron service replaces a registered one", async () => {
+  const jobs = [parentJob(true)];
+  const predecessor = { getJobs: () => jobs, getDefaultAgentId: () => "main" };
+  registerSessionAutomationSource(predecessor);
+  // The replacement is built while the predecessor still serves, then the predecessor stops.
+  expectSessionAutomationSource();
   unregisterSessionAutomationSource(predecessor);
-  registerSessionAutomationSource(predecessor, oldEpoch);
-  const prepared = await prepareSessionMaintenancePreservation(storePath);
-  try {
-    expect(prepared.capture().deferArchiving).toBe(true);
-    registerSessionAutomationSource(source([]), nextEpoch);
-    expect(prepared.capture().deferArchiving).toBeUndefined();
-    markSessionAutomationSourceUnavailable(oldEpoch);
-    expect(prepared.capture().deferArchiving).toBeUndefined();
-    expectSessionAutomationSource(cfg, true);
-    const disabledEpoch = expectSessionAutomationSource(cfg, false);
-    markSessionAutomationSourceUnavailable(disabledEpoch);
-    expect(prepared.capture().deferArchiving).toBeUndefined();
-  } finally {
-    prepared.dispose();
-  }
+  const reloading = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(reloading[chatKey]?.archivedAt).toBeUndefined();
+  expect(reloading[otherKey]?.archivedAt).toBeUndefined();
+
+  const replaced = await maintain(jobs, { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(replaced[chatKey]?.archivedAt).toBeUndefined();
+  expect(replaced[otherKey]).toMatchObject({ archiveReason: "stale-dashboard" });
 });
 
-it("qualifies global bindings by physical store owner and honors the job agent", async () => {
-  const globalConfig: OpenClawConfig = { session: { scope: "global" } };
-  registerSessionAutomationSource(
-    source(
-      [{ id: "work-main", enabled: true, agentId: "work", sessionTarget: "main" } as CronJob],
-      globalConfig,
-    ),
-  );
-  const main = await prepareSessionMaintenancePreservation(storePath);
-  const work = await prepareSessionMaintenancePreservation(
-    "/synthetic/agents/work/sessions/sessions.json",
-  );
-  try {
-    expect(main.capture().providerKeys).not.toContain("global");
-    expect(work.capture().providerKeys).toContain("global");
-  } finally {
-    work.dispose();
-    main.dispose();
-  }
-});
+it("a hot reload to disabled cron releases the deferral left by an unloaded enabled service", async () => {
+  const cron = { getLoadedJobs: () => undefined, getDefaultAgentId: () => "main" };
+  createSessionAutomationSource(cron, true);
+  const deferred = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(deferred[otherKey]?.archivedAt).toBeUndefined();
 
-it("invalidates archive plans when a loaded snapshot becomes unavailable, but allows deletion-only plans", async () => {
-  const epoch = expectSessionAutomationSource(cfg, true);
-  registerSessionAutomationSource(source([]), epoch);
-  const prepared = await prepareSessionMaintenancePreservation(storePath);
-  try {
-    const sent = prepared.capture();
-    markSessionAutomationSourceUnavailable(epoch);
-    const current = prepared.refreshCandidates([parent]);
-    const plan = {
-      archivedEntries: [{ sessionKey: parent }],
-      entryRemovals: [],
-      stateDeletePlans: [],
-    };
-    expect(() => assertMaintenancePreservationCompatible(sent, current, [plan])).toThrow(
-      "session maintenance",
-    );
-    expect(() =>
-      assertMaintenancePreservationCompatible(sent, current, [
-        {
-          archivedEntries: [],
-          entryRemovals: [{ sessionKey: "agent:main:subagent:disposable" }],
-          stateDeletePlans: [],
-        },
-      ]),
-    ).not.toThrow();
-  } finally {
-    prepared.dispose();
-  }
+  createSessionAutomationSource(cron, false);
+  const released = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(released[otherKey]).toMatchObject({ archiveReason: "stale-dashboard" });
 });

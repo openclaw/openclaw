@@ -27,6 +27,7 @@ import type { AnthropicEffort } from "../provider-options.js";
 import type {
   Context,
   Model,
+  ModelRequestHeaders,
   ModelThinkingLevel,
   SimpleStreamOptions,
   StopReason,
@@ -121,10 +122,24 @@ export function resetLearnedClaudeCodeVersionForTest(): void {
   learnedClaudeCodeVersion = undefined;
 }
 
+/** Whether Anthropic rejected a request because the model has no native fast mode. */
+export function isUnsupportedClaudeFastModeError(error: unknown): boolean {
+  if (!isRecord(error) || error.status !== 400) {
+    return false;
+  }
+  const body = error.errorBody ?? error.error;
+  const payload = isRecord(body) && isRecord(body.error) ? body.error : body;
+  return (
+    isRecord(payload) &&
+    typeof payload.message === "string" &&
+    payload.message.includes("does not support the `speed` parameter")
+  );
+}
+
 /** Build OAuth headers and the matching billing identity from one request snapshot. */
 export function buildAnthropicClaudeCodeIdentity(
   betaHeader: string | undefined,
-  ...headerSources: (Record<string, string> | undefined)[]
+  ...headerSources: (ModelRequestHeaders | undefined)[]
 ): { headers: Record<string, string>; version: string } {
   const headers = new Headers({
     accept: "application/json",
@@ -134,7 +149,11 @@ export function buildAnthropicClaudeCodeIdentity(
   });
   for (const source of headerSources) {
     for (const [name, value] of Object.entries(source ?? {})) {
-      headers.set(name, value);
+      if (value === null) {
+        headers.delete(name);
+      } else {
+        headers.set(name, value);
+      }
     }
   }
   const floor = currentClaudeCodeVersionFloor();
@@ -301,15 +320,13 @@ export function prepareClaudeNoPrefillRequestContext(model: Model, context: Cont
     : { ...context, messages: context.messages.slice(0, end) };
 }
 
-type ClaudeSamplingRequestParams = {
-  temperature?: unknown;
-  top_p?: unknown;
-  top_k?: unknown;
-  service_tier?: unknown;
-};
-
 export function applyClaudeRequestContract(
-  params: ClaudeSamplingRequestParams,
+  params: {
+    temperature?: unknown;
+    top_p?: unknown;
+    top_k?: unknown;
+    service_tier?: unknown;
+  },
   model: {
     id?: string;
     params?: Record<string, unknown>;
@@ -349,31 +366,43 @@ function resolveReplayClaudeIdentity(ref: ReplayModelRef): string | undefined {
   return identity.startsWith("claude-") ? identity : undefined;
 }
 
-export function resolveModelBoundThinkingReplayMode(params: {
-  source: ReplayModelRef;
-  target: ReplayModelRef;
-}): "default" | "preserve" | "drop" {
-  const sourceApi = normalizeApi(params.source.api);
-  const targetApi = normalizeApi(params.target.api);
-  const sourceIdentity = resolveReplayClaudeIdentity(params.source);
-  const targetIdentity = resolveReplayClaudeIdentity(params.target);
-  const sameRoute =
-    normalizeLowercaseStringOrEmpty(params.source.provider) ===
-      normalizeLowercaseStringOrEmpty(params.target.provider) &&
-    sourceApi === targetApi &&
-    normalizeModelId(params.source.modelId) === normalizeModelId(params.target.modelId);
-  if (!sourceIdentity && !targetIdentity) {
-    return "default";
-  }
-  if (sourceIdentity && targetIdentity && sourceApi === targetApi) {
-    // Prefix-bound blocks cannot follow a switch: its system prompt and tools differ.
-    // Unbound blocks stay; the API drops whichever blocks the target cannot read.
-    return sourceIdentity === targetIdentity || !bindsClaudeThinkingPrefix({ id: sourceIdentity })
-      ? "preserve"
-      : "drop";
-  }
-  if (!sourceIdentity && !hasConcreteResponseModel(params.source) && targetIdentity && sameRoute) {
-    return "preserve";
-  }
-  return sourceApi === targetApi && sourceIdentity === targetIdentity ? "preserve" : "drop";
+/** The destination is fixed during one synchronous history transform. */
+export function prepareModelBoundThinkingReplay(
+  target: Pick<Model, "api" | "provider" | "id" | "params">,
+) {
+  const targetApi = normalizeApi(target.api);
+  const targetIdentity = resolveReplayClaudeIdentity({
+    api: target.api,
+    modelId: target.id,
+    modelParams: target.params,
+  });
+  const targetProvider = normalizeLowercaseStringOrEmpty(target.provider);
+  const targetModelId = normalizeModelId(target.id);
+  return (source: ReplayModelRef): "default" | "preserve" | "drop" => {
+    const sourceApi = normalizeApi(source.api);
+    const sourceIdentity = resolveReplayClaudeIdentity(source);
+    if (!sourceIdentity && !targetIdentity) {
+      return "default";
+    }
+    if (sourceIdentity && targetIdentity && sourceApi === targetApi) {
+      // A prefix-bound block is valid only after the exact system prompt and
+      // tools it was produced with, and those differ per model, so it cannot
+      // follow a switch. Unbound blocks stay; the API itself drops what the
+      // target cannot read, so OpenClaw keeps no table of which model reads which.
+      return sourceIdentity === targetIdentity || !bindsClaudeThinkingPrefix({ id: sourceIdentity })
+        ? "preserve"
+        : "drop";
+    }
+    if (
+      !sourceIdentity &&
+      !hasConcreteResponseModel(source) &&
+      targetIdentity &&
+      normalizeLowercaseStringOrEmpty(source.provider) === targetProvider &&
+      sourceApi === targetApi &&
+      normalizeModelId(source.modelId) === targetModelId
+    ) {
+      return "preserve";
+    }
+    return sourceApi === targetApi && sourceIdentity === targetIdentity ? "preserve" : "drop";
+  };
 }

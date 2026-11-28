@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -10,6 +11,8 @@ import {
   replaceConfigFile,
   resolveConfigSnapshotHash,
 } from "../../config/config.js";
+import { redactConfigObject } from "../../config/redact-snapshot.js";
+import { invalidateGatewayRuntimeConfigSchema } from "../../config/runtime-schema.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
@@ -24,6 +27,7 @@ import {
 } from "../../infra/restart-sentinel.js";
 import { scheduleGatewayRestart } from "../../infra/restart.js";
 import { redactToolDetail } from "../../logging/redact.js";
+import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
 import { isRecord } from "../../utils.js";
@@ -36,8 +40,10 @@ import {
 } from "../config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "../config-reload-settings.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
+import { openClawIdAccessWarning } from "../openclaw-id/access-plugin.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { resolveSharedGatewaySessionGeneration } from "../server/ws-shared-generation.js";
+import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { parseRestartRequestParams } from "./restart-request.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -187,11 +193,11 @@ function isCliRoutedConfigPatch(
  */
 export function respondConfigWriteApplicationOutcome(params: {
   outcome: RuntimeConfigWriteApplicationStatus;
-  mode: "config.set" | "config.patch" | "config.apply" | "Agent configuration";
+  mode: "config.set" | "config.patch" | "config.apply";
   client: Parameters<typeof resolveControlPlaneActor>[0];
   respond: RespondFn;
   success: Record<string, unknown>;
-  persistedConfig?: Record<string, unknown>;
+  persistedConfig: Record<string, unknown>;
 }): boolean {
   const { outcome, mode } = params;
   if (outcome === "applied") {
@@ -222,7 +228,7 @@ export function respondConfigWriteApplicationOutcome(params: {
     undefined,
     errorShape(ErrorCodes.UNAVAILABLE, message, {
       details: {
-        ...(params.persistedConfig ? { persistedConfig: params.persistedConfig } : {}),
+        persistedConfig: params.persistedConfig,
         ...(deferred ? { application: deferred } : {}),
       },
     }),
@@ -253,6 +259,65 @@ export function shouldAwaitGatewayConfigApplication(params: {
   );
 }
 
+type ModelRouteFields = Partial<Record<"model" | "models" | "subagents" | "heartbeat", unknown>>;
+const pickModelRouteKeys = (value: ModelRouteFields | undefined) => [
+  value?.model,
+  value?.models,
+  value?.subagents,
+  value?.heartbeat,
+];
+
+/** The config inputs a billing route depends on; workspace, tools, and identity edits are not. */
+function billingRouteInputs(cfg: OpenClawConfig) {
+  return {
+    models: cfg.models,
+    auth: cfg.auth,
+    // A required cloud worker profile forces the embedded runtime for every model.
+    requiredProfile: cfg.cloudWorkers?.requiredProfile,
+    defaults: pickModelRouteKeys(cfg.agents?.defaults),
+    entries: Object.entries(cfg.agents?.entries ?? {}).map(([id, entry]) => [
+      id,
+      pickModelRouteKeys(entry),
+    ]),
+    refs: collectConfiguredModelRefs(cfg),
+  };
+}
+
+/**
+ * Names model consumers whose billing route (API key, subscription, or a CLI runtime's own
+ * login) the committed write moved. Advisory: the write already succeeded, so a comparison
+ * failure is logged and never fails the response.
+ */
+async function collectConfigWriteBillingRouteWarnings(params: {
+  before: OpenClawConfig | undefined;
+  after: OpenClawConfig;
+  context?: GatewayRequestContext;
+}): Promise<string[]> {
+  // A first write has no source config yet.
+  const before = params.before ?? {};
+  const { after } = params;
+  try {
+    // Most writes touch no model or credential input; skip the auth-store reads for them.
+    if (isDeepStrictEqual(billingRouteInputs(before), billingRouteInputs(after))) {
+      return [];
+    }
+    const { collectModelBillingRouteMigrationWarnings } =
+      await import("../../commands/doctor/shared/model-billing-route-migration.js");
+    const warnings = await collectModelBillingRouteMigrationWarnings({
+      before,
+      after,
+      // The published snapshot can predate this write's plugin changes; a write that also
+      // installs or removes a provider plugin may compare that provider's refs without it.
+      metadataSnapshot: getCurrentPluginMetadataSnapshot({ config: after }),
+    });
+    // The success reply logs these; an error reply means the write moved nothing.
+    return warnings;
+  } catch (error) {
+    params.context?.logGateway?.warn(`billing route comparison skipped: ${String(error)}`);
+    return [];
+  }
+}
+
 /** Persists a gateway config write and returns follow-up work that must run after response. */
 export async function commitGatewayConfigWrite(params: {
   snapshot: ConfigWriteSnapshot;
@@ -262,13 +327,7 @@ export async function commitGatewayConfigWrite(params: {
   disconnectSharedAuthClients?: boolean;
   awaitRuntimeApplication?: boolean;
   respond?: RespondFn;
-}): Promise<{
-  path: string;
-  config: OpenClawConfig;
-  hash: string | null;
-  application?: Promise<RuntimeConfigWriteApplicationStatus>;
-  queueFollowUp: () => void;
-}> {
+}) {
   const previousRuntimeConfig =
     params.context?.getCommittedRuntimeConfig?.() ?? params.snapshot.config;
   const application = params.awaitRuntimeApplication
@@ -293,9 +352,21 @@ export async function commitGatewayConfigWrite(params: {
     ),
     afterWrite: { mode: "auto" },
   });
+  const billingRouteWarnings = await collectConfigWriteBillingRouteWarnings({
+    before: params.snapshot.sourceConfig,
+    after: params.nextConfig,
+    context: params.context,
+  });
   return {
     path: resolveGatewayConfigPath(params.snapshot),
     config: result.nextConfig,
+    ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
+    reply: replyWithBillingRouteWarnings(
+      params.respond,
+      billingRouteWarnings,
+      params.context,
+      openClawIdAccessWarning(result.nextConfig),
+    ),
     // Acknowledge this commit; a later config.get can observe an external edit.
     hash: result.persistedHash,
     ...(application
@@ -321,6 +392,42 @@ export async function commitGatewayConfigWrite(params: {
       }
     },
   };
+}
+
+/** Complete a saved configuration write only after its runtime owner reports the outcome. */
+export async function finishGatewayConfigWrite(params: {
+  write: Awaited<ReturnType<typeof commitGatewayConfigWrite>>;
+  context: GatewayRequestContext;
+  client: Parameters<typeof resolveControlPlaneActor>[0];
+  uiHints: Parameters<typeof redactConfigObject>[1];
+  successDetails: Record<string, unknown>;
+}): Promise<void> {
+  const { write } = params;
+  invalidateGatewayRuntimeConfigSchema();
+  const persistedConfig = {
+    ...(write.hash
+      ? { hash: params.context.configRevisionProjector.projectRawHash(write.hash) }
+      : {}),
+    config: redactConfigObject(write.config, params.uiHints),
+  };
+  if (
+    !write.application ||
+    !respondConfigWriteApplicationOutcome({
+      outcome: await write.application,
+      mode: "config.set",
+      client: params.client,
+      respond: write.reply,
+      success: {},
+      persistedConfig,
+    })
+  ) {
+    write.reply(
+      true,
+      { ok: true, path: write.path, ...persistedConfig, ...params.successDetails },
+      undefined,
+    );
+  }
+  write.queueFollowUp();
 }
 
 export async function resolveGatewayConfigRestartWriteResult(params: {

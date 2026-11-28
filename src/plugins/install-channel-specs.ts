@@ -1,10 +1,10 @@
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
-import type { NpmSpecResolution } from "../infra/install-source-utils.js";
 import {
   isExactSemverVersion,
   parseRegistryNpmSpec,
-  type ParsedRegistryNpmSpec,
   resolveOpenClawReleaseCohortVersion,
+  type NpmSpecResolution,
+  type ParsedRegistryNpmSpec,
 } from "../infra/npm-registry-spec.js";
 import { selectNpmChannelVersion, type UpdateChannel } from "../infra/update-channels.js";
 import { CLAWHUB_INSTALL_ERROR_CODE, isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
@@ -75,14 +75,20 @@ export async function installWithSourceFallback<T>(params: {
   throw new Error("Plugin has no declared remote install source.");
 }
 
-type ChannelInstallSpecs = {
+type NpmChannelInstallSpecs = {
+  installSpec: string;
+  recordSpec: string;
+  npmResolution?: NpmSpecResolution;
+  channelTag?: "beta" | "latest";
+  channelReason?: "tag-behind-latest";
+  minimumStableVersion?: string;
+};
+
+type ClawHubChannelInstallSpecs = {
   installSpec: string;
   recordSpec: string;
   fallbackSpec?: string;
   fallbackLabel?: string;
-  npmResolution?: NpmSpecResolution;
-  channelTag?: "beta" | "latest";
-  channelReason?: "tag-behind-latest";
   minimumStableVersion?: string;
 };
 
@@ -161,7 +167,7 @@ function resolveCoreBoundNpmSpec(
 
 export async function resolveNpmInstallSpecsForUpdateChannel(
   params: ChannelInstallParams,
-): Promise<ChannelInstallSpecs> {
+): Promise<NpmChannelInstallSpecs> {
   if (params.followStableChannel) {
     const installSpec = resolveCoreBoundNpmSpec(params, true)!;
     const { resolveNpmSpecMetadata } = await import("../infra/install-source-utils.js");
@@ -239,7 +245,7 @@ export function resolveClawHubInstallSpecsForUpdateChannel(params: {
   /** Managed installs may prefer the host build; updates retain their registry target. */
   preferCoreVersion?: boolean;
   followStableChannel?: boolean;
-}): ChannelInstallSpecs {
+}): ClawHubChannelInstallSpecs {
   const parsed = parseClawHubPluginSpec(params.spec);
   if (
     parsed &&

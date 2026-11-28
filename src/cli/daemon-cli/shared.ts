@@ -1,3 +1,4 @@
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveIsNixMode } from "../../config/paths.js";
 import {
@@ -13,10 +14,12 @@ import {
   type GatewayServiceCommandConfig,
 } from "../../daemon/service-types.js";
 import { hasSudoToRootSystemdUserManagerMismatch } from "../../daemon/systemd-user-transport.js";
+import { formatGatewayCrash, type GatewayCrashRecord } from "../../infra/gateway-crash.js";
 import { resolveGatewayServiceMutationError } from "../../infra/gateway-supervision.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
+import { ExpectedCliError } from "../expected-cli-error.js";
 import { createDaemonActionContext } from "./response.js";
 export { formatRuntimeStatus } from "../../daemon/runtime-format.js";
 
@@ -71,6 +74,22 @@ export function resolveDaemonInstallBlockMessage(
   return undefined;
 }
 
+/** Service-policy refusals carry their own remedy; show it instead of the generic CLI failure. */
+export function assertGatewayServiceActionAllowed(
+  label: "start" | "stop" | "uninstall" | "restart",
+  action: string,
+): void {
+  const refusal = resolveGatewayServiceMutationError(action);
+  if (refusal) {
+    throw new ExpectedCliError({
+      message: refusal.message,
+      humanOutput: `Gateway ${label} blocked: ${refusal.message}`,
+      machineOutput: refusal.message,
+      cause: refusal,
+    });
+  }
+}
+
 export function formatDaemonServiceInstallCommand(env: NodeJS.ProcessEnv, port?: number): string {
   const servicePort = port ?? parseTcpPort(env.OPENCLAW_GATEWAY_PORT);
   return formatCliCommand(
@@ -101,13 +120,15 @@ export function resolveDaemonServiceInstallGuidance(
 
 export function formatGatewayServiceInstallationDrift(
   drift: GatewayServiceInstallationDrift,
-  targetRole?: "target" | "diagnostic-only",
   env: NodeJS.ProcessEnv = process.env,
   service?: { stopped?: boolean; port?: number; command?: GatewayServiceCommandConfig | null },
 ): string {
   const { serviceRoot, serviceVersion, activeRoot, activeVersion } = drift;
-  const facts = `Gateway service targets a different OpenClaw install: ${serviceRoot} (${serviceVersion ?? "version unknown"}); active CLI: ${activeRoot} (${activeVersion ?? "version unknown"}).`;
-  const guidance = resolveDaemonServiceInstallGuidance(targetRole, env, service);
+  const recovery = hasGatewayServiceLauncherOverride(service?.command)
+    ? `Use the CLI from ${serviceRoot} to check or repair this Gateway.`
+    : `Run \`${formatCliCommand("openclaw update", env)}\` or use the CLI from ${serviceRoot}.`;
+  const facts = `CLI ${activeVersion ?? "version unknown"} at ${activeRoot} differs from the Gateway service's ${serviceVersion ?? "version unknown"} at ${serviceRoot}. ${recovery}`;
+  const guidance = resolveDaemonServiceInstallGuidance(undefined, env, service);
   return guidance ? `${facts} ${guidance}` : facts;
 }
 
@@ -117,6 +138,20 @@ export function formatGatewayServiceRootRedirect(redirect: {
   previousRoot: string;
 }): string {
   return `Only the Gateway installation at ${redirect.root} will be updated. Your CLI at ${redirect.previousRoot} will remain unchanged and may become incompatible with shared config and plugins. Use the CLI from ${redirect.root} after updating.`;
+}
+
+export type GatewayCrashHistory = {
+  recentCrashes?: readonly GatewayCrashRecord[];
+  crashHistoryError?: string;
+};
+
+export function formatGatewayCrashHistory(history?: GatewayCrashHistory): string[] {
+  return history?.crashHistoryError
+    ? [terminalText`Recent Gateway crashes unavailable: ${history.crashHistoryError}`]
+    : (history?.recentCrashes ?? []).map(
+        (crash) =>
+          terminalText`Previous Gateway run ended unexpectedly (${new Date(crash.detectedAtMs).toISOString()}): ${formatGatewayCrash(crash)}`,
+      );
 }
 
 export function createCliStatusTextStyles() {
@@ -141,23 +176,6 @@ export function resolveRuntimeStatusColor(status: string | undefined): (value: s
       : runtimeStatus === "unknown"
         ? theme.muted
         : theme.warn;
-}
-
-export function pickProbeHostForBind(
-  bindMode: string,
-  tailnetIPv4: string | undefined,
-  customBindHost?: string,
-) {
-  if (bindMode === "custom" && customBindHost?.trim()) {
-    return customBindHost.trim();
-  }
-  if (bindMode === "tailnet") {
-    return tailnetIPv4 ?? "127.0.0.1";
-  }
-  // Same as call.ts: self-connections should always target loopback.
-  // bind=lan controls which interfaces the server listens on (0.0.0.0),
-  // but co-located CLI probes should connect via 127.0.0.1.
-  return "127.0.0.1";
 }
 
 const SAFE_DAEMON_ENV_KEYS = [
@@ -207,6 +225,24 @@ export function projectDaemonServiceForJson<
 
 export function safeDaemonEnv(env: Record<string, string> | undefined): string[] {
   return Object.entries(filterDaemonEnv(env)).map(([key, value]) => `${key}=${value}`);
+}
+
+export function resolveLaunchdInspectionWarnings(service: {
+  foreignLaunchdInspectionError?: string;
+  staleLaunchdInspectionError?: string;
+}): string[] {
+  const warnings: string[] = [];
+  if (service.foreignLaunchdInspectionError) {
+    warnings.push(
+      terminalText`Could not inspect foreign launchd jobs: ${service.foreignLaunchdInspectionError}`,
+    );
+  }
+  if (service.staleLaunchdInspectionError) {
+    warnings.push(
+      terminalText`Could not inspect stale OpenClaw updater launchd jobs: ${service.staleLaunchdInspectionError}; interrupted-update leftovers were NOT checked. Check launchctl availability and rerun ${formatCliCommand("openclaw doctor")}.`,
+    );
+  }
+  return warnings;
 }
 
 export function normalizeListenerAddress(raw: string): string {

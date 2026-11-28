@@ -17,17 +17,18 @@ import { ensureGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
 import {
   acquirePluginRegistryForInspection,
+  loadOpenClawPluginsAsync,
   loadPluginRegistryHandle,
   type PluginLoadOptions,
 } from "../plugins/loader.js";
 import { adoptRuntimeMemoryRegistrations } from "../plugins/memory-state.js";
-import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import {
   collectRegistryInvocationInstances,
   PluginInvocationScope,
 } from "../plugins/plugin-invocation-scope.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { inheritPreparedSyntheticAuthScope } from "../plugins/provider-synthetic-auth.js";
 import { getPluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import {
   bindPluginRegistryGatewayOwner,
@@ -52,12 +53,7 @@ import {
   type AgentHarnessPluginSelection,
   type RuntimePluginLoadPurpose,
 } from "./harness/runtime-plugin-load-plan.js";
-import {
-  createRuntimePluginWork,
-  releaseRuntimePluginWork,
-  retainRuntimePluginWork,
-  retainDeferredRuntimePluginCapabilities,
-} from "./runtime-plugin-work.js";
+import { releaseRuntimePluginWork, retainRuntimePluginWork } from "./runtime-plugin-work.js";
 
 type AgentRuntimePluginRegistryParams = {
   config?: OpenClawConfig;
@@ -84,12 +80,10 @@ function resolveAgentRuntimePluginRegistryLoad(
 ): PluginLoadOptions {
   const loadOptions: PluginLoadOptions = {
     config: params.config,
+    metadataSnapshot: params.metadataSnapshot,
     activationSourceConfig: params.config && projectConfigOntoRuntimeSourceSnapshot(params.config),
     env: params.env,
-    workspaceDir:
-      typeof params.workspaceDir === "string" && params.workspaceDir.trim()
-        ? resolveUserPath(params.workspaceDir)
-        : undefined,
+    workspaceDir: params.workspaceDir?.trim() ? resolveUserPath(params.workspaceDir) : undefined,
     runtimeOptions: params.allowGatewaySubagentBinding
       ? { allowGatewaySubagentBinding: true }
       : undefined,
@@ -144,11 +138,13 @@ function resolveAgentRuntimePluginRegistryLoad(
     // SAFETY: Typed config inputs project only the planner's plugin-policy edits onto authored config.
     activationSourceConfig = projectedSource as OpenClawConfig;
   }
+  inheritPreparedSyntheticAuthScope(params.config, plan.config);
   return {
     ...loadOptions,
     config: plan.config,
     activationSourceConfig,
     workspaceDir,
+    metadataSnapshot,
     discovery: metadataSnapshot.discovery,
     installRecords: extractPluginInstallRecordsFromInstalledPluginIndex(metadataSnapshot.index),
     manifestRegistry: metadataSnapshot.manifestRegistry,
@@ -251,13 +247,7 @@ export type AcquiredAgentRuntimePluginRegistry =
     };
 
 /** Prepared read-only owners reuse the load plan while owning fresh, uncached registrations. */
-export function acquireAgentRuntimePluginRegistry(
-  params: AgentRuntimePluginRegistryParams,
-): Promise<AcquiredAgentRuntimePluginRegistry> {
-  return pluginInvocationContext.exit(() => acquireAgentRuntimePluginRegistryUnscoped(params));
-}
-
-async function acquireAgentRuntimePluginRegistryUnscoped(
+export async function acquireAgentRuntimePluginRegistry(
   params: AgentRuntimePluginRegistryParams,
 ): Promise<AcquiredAgentRuntimePluginRegistry> {
   const loadOptions = resolveAgentRuntimePluginRegistryLoad(params);
@@ -279,7 +269,7 @@ async function acquireAgentRuntimePluginRegistryUnscoped(
       channelSource,
     );
     // Fence replacement before adopting donors, including the await back to the build owner.
-    releaseWork = retainRuntimePluginWork([registry]);
+    releaseWork = retainRuntimePluginWork([registry], "registry-construction");
     const primaryResources = getPluginRegistryInspectionResources(acquired.registry);
     if (!primaryResources) {
       throw new Error("Acquired prepared registry has no registration resource owner");
@@ -322,15 +312,6 @@ export function loadAgentRuntimePluginRegistryHandle(
   params: AgentRuntimePluginRegistryParams,
   onPrimaryRegistry?: (registry: PluginRegistry) => void,
 ): PluginRegistry {
-  return pluginInvocationContext.exit(() =>
-    loadAgentRuntimePluginRegistryHandleUnscoped(params, onPrimaryRegistry),
-  );
-}
-
-function loadAgentRuntimePluginRegistryHandleUnscoped(
-  params: AgentRuntimePluginRegistryParams,
-  onPrimaryRegistry?: (registry: PluginRegistry) => void,
-): PluginRegistry {
   const loadOptions = resolveAgentRuntimePluginRegistryLoad(params);
   const reusable = reusableAgentRuntimeRegistry(params, loadOptions);
   if (reusable) {
@@ -346,6 +327,27 @@ function loadAgentRuntimePluginRegistryHandleUnscoped(
     ? withPluginMetadataSnapshotScope(params.metadataSnapshot, load)
     : load();
   // Media providers remain owned by this source when full-only donors require a copy.
+  onPrimaryRegistry?.(pluginRegistry);
+  return adoptAgentRuntimeRegistrations(pluginRegistry, params, loadOptions.config, channelSource)
+    .registry;
+}
+
+/** Async hosts keep cached registry ownership while awaiting cold database admission. */
+export async function loadAgentRuntimePluginRegistryHandleAsync(
+  params: AgentRuntimePluginRegistryParams,
+  onPrimaryRegistry?: (registry: PluginRegistry) => void,
+): Promise<PluginRegistry> {
+  const loadOptions = resolveAgentRuntimePluginRegistryLoad(params);
+  const reusable = reusableAgentRuntimeRegistry(params, loadOptions);
+  if (reusable) {
+    onPrimaryRegistry?.(reusable);
+    return bindAdmittingGateway(reusable);
+  }
+  const load = () => loadOpenClawPluginsAsync({ ...loadOptions, activate: false });
+  const channelSource = captureRuntimeChannelSource(getActivePluginRegistry());
+  const pluginRegistry = await (params.metadataSnapshot
+    ? withPluginMetadataSnapshotScope(params.metadataSnapshot, load)
+    : load());
   onPrimaryRegistry?.(pluginRegistry);
   return adoptAgentRuntimeRegistrations(pluginRegistry, params, loadOptions.config, channelSource)
     .registry;
@@ -379,7 +381,9 @@ export async function withAgentPluginRegistry<T>(params: {
       : { metadataSnapshot: loadPluginMetadataSnapshot(params) }),
   });
   // The resolver inherits request or configured scope; an empty override drops hook-only plugins.
-  const pluginRegistry = loadAgentRuntimePluginRegistryHandle({
+  // Gateway ingress runs land here too: load incrementally so a cold registry never holds the
+  // shared event loop for the whole plugin set.
+  const pluginRegistry = await loadAgentRuntimePluginRegistryHandleAsync({
     config: params.config,
     env: context.env,
     metadataSnapshot: context.metadataSnapshot,
@@ -390,19 +394,11 @@ export async function withAgentPluginRegistry<T>(params: {
   // Tool policy dispatches through the global runner; without a process root it
   // would not exist, and this run's before_tool_call hooks would never fire.
   ensureGlobalHookRunner();
-  const work = createRuntimePluginWork();
   const invocations = new PluginInvocationScope(
     pluginRegistry,
     collectRegistryInvocationInstances(pluginRegistry),
-    { work },
   );
-  try {
-    retainDeferredRuntimePluginCapabilities([pluginRegistry], work);
-    return await withPluginRuntimeRegistryScope(pluginRegistry, () =>
-      invocations.run(() => params.run(pluginRegistry)),
-    );
-  } finally {
-    invocations.release();
-    work.release();
-  }
+  return await withPluginRuntimeRegistryScope(pluginRegistry, () =>
+    invocations.run(() => params.run(pluginRegistry)),
+  );
 }

@@ -3,16 +3,17 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareTranscriptPayload } from "../config/sessions/transcript-payload.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawAgentDatabases } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { prepareTrajectoryPayload } from "../trajectory/runtime-payload.js";
 import { mergeProcessEnv } from "./process-env.js";
 
 const tempDir = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(() => {
-    closeOpenClawAgentDatabasesForTest();
-    closeOpenClawStateDatabaseForTest();
+    closeOpenClawAgentDatabases();
+    closeOpenClawStateDatabase();
     cleanup();
   });
 });
@@ -57,10 +58,51 @@ it("completes compressed history under a 256 MiB heap with long nonmatching and 
         payload.navigation_json,
       );
   }
+  const providerEvent = JSON.stringify({
+    type: "message",
+    id: "masked",
+    message: {
+      role: "assistant",
+      provider: "***",
+      model: "fixture-model",
+      content: [{ type: "text", text: "Retained answer" }],
+    },
+  });
+  database.db.exec(`INSERT INTO session_nodes
+    (session_key,current_session_id,entry_json,updated_at)
+    VALUES('agent:main:provider','provider','{}',1);
+    INSERT INTO session_windows(session_id,session_key,created_at,updated_at)
+    VALUES('provider','agent:main:provider',1,1)`);
+  database.db
+    .prepare(`INSERT INTO transcript_events(session_id,seq,event_json,created_at)
+    VALUES('provider',0,?,1)`)
+    .run(providerEvent);
+  const trajectory = prepareTrajectoryPayload(
+    database.db,
+    JSON.stringify({
+      modelId: "fixture-model",
+      provider: "fixture-provider",
+      data: "x".repeat(65_536),
+    }),
+  );
+  expect(trajectory.event_payload).not.toBeNull();
+  database.db
+    .prepare(`WITH RECURSIVE n(i) AS (
+    VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1 < ?
+  ) INSERT INTO trajectory_runtime_events
+    (session_id,seq,run_id,event_json,event_payload,event_codec,event_utf8_bytes,created_at)
+    SELECT 'provider',i,'synthetic',?,?,?,?,1 FROM n`)
+    .run(
+      rowsPerSession,
+      trajectory.event_json,
+      trajectory.event_payload,
+      trajectory.event_codec,
+      trajectory.event_utf8_bytes,
+    );
   database.db.exec("COMMIT");
   const databasePath = database.path;
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  closeOpenClawAgentDatabases();
+  closeOpenClawStateDatabase();
   // Keep tsx's unrelated cache inventory out of the constrained child heap.
   const loaderTempDir = tempDir.make("loader-", stateDir);
   const result = spawnSync(
@@ -92,10 +134,16 @@ it("completes compressed history under a 256 MiB heap with long nonmatching and 
     },
   );
   expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout)).toEqual({ changes: [], warnings: [] });
+  expect(JSON.parse(result.stdout)).toEqual({
+    changes: [
+      `Restored masked provider on 1 historical transcript row(s) in ${databasePath} from recorded session runtime facts.`,
+      `Repaired historical transcripts in ${databasePath}: 1 active session(s), 0 archived transcript(s).`,
+    ],
+    warnings: [],
+  });
   using verified = new DatabaseSync(databasePath, { readOnly: true });
   expect(verified.prepare("SELECT COUNT(*) AS count FROM transcript_events").get()?.count).toBe(
-    rowsPerSession * payloads.length,
+    rowsPerSession * payloads.length + 1,
   );
   for (const [index, payload] of payloads.entries()) {
     expect(
@@ -112,6 +160,18 @@ it("completes compressed history under a 256 MiB heap with long nonmatching and 
     ).toBe(0);
   }
   expect(
+    verified
+      .prepare(`SELECT event_json FROM transcript_events
+    WHERE session_id = 'provider' AND seq = 0`)
+      .get()?.event_json,
+  ).toBe(providerEvent.replace('"provider":"***"', '"provider":"fixture-provider"'));
+  expect(
+    verified
+      .prepare(`SELECT COUNT(*) AS count FROM trajectory_runtime_events
+    WHERE event_payload = ? AND event_utf8_bytes = ?`)
+      .get(trajectory.event_payload, trajectory.event_utf8_bytes)?.count,
+  ).toBe(rowsPerSession);
+  expect(
     JSON.parse(
       String(
         verified
@@ -120,5 +180,5 @@ it("completes compressed history under a 256 MiB heap with long nonmatching and 
           .get()?.app_version,
       ),
     ),
-  ).toEqual({ phase: "complete" });
+  ).toEqual({ phase: "complete", version: 2 });
 }, 70_000);

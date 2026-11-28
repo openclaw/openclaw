@@ -1,12 +1,6 @@
-export type QaThinkingLevel =
-  | "off"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "adaptive"
-  | "max"
+import type { CliBackendThinkingLevel } from "openclaw/plugin-sdk/cli-backend";
+
+export type QaThinkingLevel = CliBackendThinkingLevel
   | "ultra";
 
 export function normalizeQaThinkingLevel(input: unknown): QaThinkingLevel | undefined {

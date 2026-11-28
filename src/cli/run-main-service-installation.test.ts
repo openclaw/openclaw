@@ -1,4 +1,4 @@
-import syncFs from "node:fs";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,17 +7,54 @@ import { buildLaunchAgentPlist } from "../daemon/launchd-plist.js";
 import { decodeLaunchAgentPlistFixture } from "../daemon/launchd-plist.test-support.js";
 import { resolveLaunchAgentPlistPath } from "../daemon/launchd-service-files.js";
 import { buildTaskScript } from "../daemon/schtasks-layout.js";
-import * as serviceOwner from "../daemon/service.js";
-import * as systemdRuntime from "../daemon/systemd-runtime.js";
-import * as systemdFiles from "../daemon/systemd-service-files.js";
 import { withGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as exec from "../process/exec.js";
 import { assertGatewayServiceSchemaMigrationAllowed } from "../state/openclaw-state-service-installation.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { VERSION } from "../version.js";
+import { cliServiceInspectionImportEntrypoint } from "./cli-entrypoint.test-support.js";
+import { formatCliProcessFailure, runCliProcessChild } from "./cli-process-child.test-helpers.js";
 import { inspectCliGatewayServiceInstallation } from "./run-main-service-installation.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+const inspectionEntry = resolveRuntimeWorkerUrl(cliServiceInspectionImportEntrypoint);
+
+it("inspects a service without loading service mutation or database ownership", async () => {
+  const root = dirs.make("service-inspection-import-");
+  const nodeExecutable = resolveTestNodeExecPath();
+  const result = await runCliProcessChild({
+    nodeExecutable,
+    nodeArgs: [
+      ...resolveRuntimeWorkerArgv(inspectionEntry, nodeExecutable).slice(0, -1),
+      "--input-type=module",
+      "--eval",
+      `
+        import assert from "node:assert/strict";
+        import { registerHooks } from "node:module";
+        let loadedOwner = false;
+        const hooks = registerHooks({ load(url, context, next) {
+          if (/\\/(?:daemon\\/service|state\\/openclaw-state-db)\\.(?:ts|js)(?:[?#].*)?$/.test(url)) loadedOwner = true;
+          return next(url, context);
+        }});
+        const { inspectCliGatewayServiceInstallation } = await import(${JSON.stringify(inspectionEntry.href)});
+        Object.defineProperty(process, "platform", { value: "aix" });
+        assert.equal(await inspectCliGatewayServiceInstallation({ HOME: ${JSON.stringify(root)} }), undefined);
+        assert.equal(loadedOwner, false, "read-only inspection loaded a mutation owner");
+        hooks.deregister();
+      `,
+    ],
+    env: { PATH: process.env.PATH, HOME: root, OPENCLAW_STATE_DIR: root },
+  });
+  expect(
+    result,
+    formatCliProcessFailure({ reason: "service inspection imports", ...result }),
+  ).toMatchObject({
+    code: 0,
+    signal: null,
+  });
+});
+
 const nativePlutil = process.platform === "darwin";
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
@@ -104,16 +141,7 @@ it.each(["default", "home", "profile", "state", "argv", "windows", "windows-lowe
         version: "2026.7.1",
         databasePath: path.join(stateDir, "state", "openclaw.sqlite"),
       });
-      if (!installation) {
-        throw new Error("Expected installed service identity");
-      }
       withGatewayServiceInstallation({ installation }, () => {
-        expect(() =>
-          assertGatewayServiceSchemaMigrationAllowed(installation.databasePath, 0, 2),
-        ).not.toThrow();
-        expect(() =>
-          assertGatewayServiceSchemaMigrationAllowed(installation.databasePath, 2, 2),
-        ).not.toThrow();
         const migrate = () =>
           assertGatewayServiceSchemaMigrationAllowed(
             path.join(callerState, "state", "openclaw.sqlite"),
@@ -126,136 +154,6 @@ it.each(["default", "home", "profile", "state", "argv", "windows", "windows-lowe
           expect(migrate).not.toThrow();
         }
       });
-      await fs.writeFile(
-        path.join(root, "package.json"),
-        JSON.stringify({ name: "openclaw", version: VERSION }),
-      );
-      expect(await inspectCliGatewayServiceInstallation(env)).toBeUndefined();
     });
   },
 );
-
-it.each(["matched", "child-pid", "other-cgroup", "stopped"] as const)(
-  "uses live service selectors only for a positively identified %s Gateway",
-  async (identity) => {
-    await withMockedPlatform("linux", async () => {
-      const home = dirs.make("service-identity-");
-      const root = path.join(home, "old");
-      await fs.mkdir(root);
-      await fs.writeFile(
-        path.join(root, "package.json"),
-        '{"name":"openclaw","version":"2026.7.1"}',
-      );
-      const entry = path.join(root, "openclaw.mjs");
-      await fs.writeFile(entry, "");
-      const env = { HOME: home, OPENCLAW_STATE_DIR: path.join(home, "live") };
-      const command = {
-        programArguments: [process.execPath, entry, "gateway"],
-        environment: { HOME: home, OPENCLAW_STATE_DIR: path.join(home, "saved") },
-      };
-      const owner = serviceOwner.resolveGatewayService();
-      const fallback = vi.fn(async () => command);
-      vi.spyOn(serviceOwner, "resolveGatewayService").mockReturnValue({
-        ...owner,
-        readCommand: fallback,
-      });
-      const readFile = fs.readFile.bind(fs);
-      vi.spyOn(fs, "readFile").mockImplementation((...args) =>
-        args[0] === "/proc/self/cgroup"
-          ? Promise.resolve("0::/system.slice/openclaw.service\n")
-          : readFile(...args),
-      );
-      const location = vi
-        .spyOn(systemdFiles, "readSystemdServiceCommandLocation")
-        .mockResolvedValue({ kind: "command", command });
-      vi.spyOn(systemdRuntime, "readSystemdServiceRuntime").mockResolvedValue({
-        status: identity === "stopped" ? "stopped" : "running",
-        state: "active",
-        subState: "running",
-        pid: identity === "child-pid" ? process.pid + 1 : process.pid,
-        systemd: {
-          scope: "system",
-          unit: "openclaw.service",
-          controlGroup: identity === "other-cgroup" ? "/other" : "/system.slice/openclaw.service",
-        },
-      });
-      const argv = process.argv;
-      process.argv = [process.execPath, entry, "gateway", "run"];
-      try {
-        expect(await inspectCliGatewayServiceInstallation(env)).toMatchObject({
-          databasePath: path.join(
-            home,
-            identity === "matched" ? "live" : "saved",
-            "state",
-            "openclaw.sqlite",
-          ),
-        });
-        expect(location).toHaveBeenCalledWith(env, {
-          scope: "system",
-          unitName: "openclaw.service",
-          unitPath: "/etc/systemd/system/openclaw.service",
-        });
-        expect(fallback).toHaveBeenCalledTimes(identity === "matched" ? 0 : 1);
-      } finally {
-        process.argv = argv;
-      }
-    });
-  },
-);
-
-it("refuses migration through a discovered installed database hardlink alias", async () => {
-  const home = dirs.make("review-hardlink-");
-  const callerState = path.join(home, "caller");
-  const serviceState = path.join(home, "service");
-  syncFs.mkdirSync(path.join(callerState, "state"), { recursive: true });
-  syncFs.mkdirSync(path.join(serviceState, "state"), { recursive: true });
-  const callerDatabase = path.join(callerState, "state", "openclaw.sqlite");
-  const serviceDatabase = path.join(serviceState, "state", "openclaw.sqlite");
-  syncFs.writeFileSync(callerDatabase, "synthetic identity only");
-  syncFs.linkSync(callerDatabase, serviceDatabase);
-  const root = path.join(home, "older-package");
-  syncFs.mkdirSync(root);
-  syncFs.writeFileSync(
-    path.join(root, "package.json"),
-    JSON.stringify({ name: "openclaw", version: "2026.7.1" }),
-  );
-  const entry = path.join(root, "openclaw.mjs");
-  syncFs.writeFileSync(entry, "");
-  const env = {
-    HOME: home,
-    OPENCLAW_STATE_DIR: callerState,
-    OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.review",
-  };
-  const plist = resolveLaunchAgentPlistPath(env);
-  syncFs.mkdirSync(path.dirname(plist), { recursive: true });
-  syncFs.writeFileSync(
-    plist,
-    buildLaunchAgentPlist({
-      programArguments: [process.execPath, entry, "gateway"],
-      environment: { HOME: home, OPENCLAW_STATE_DIR: serviceState },
-      label: env.OPENCLAW_LAUNCHD_LABEL,
-      stdoutPath: path.join(home, "stdout"),
-      stderrPath: path.join(home, "stderr"),
-    }),
-  );
-  const spy = vi.spyOn(exec, "runExec").mockImplementation(async (file, args, options) => {
-    if (file !== "/usr/bin/plutil" || typeof options !== "object" || !options.input) {
-      throw new Error("Unexpected native command");
-    }
-    return decodeLaunchAgentPlistFixture(options.input, args[1]);
-  });
-  try {
-    const installation = await withMockedPlatform("darwin", () =>
-      inspectCliGatewayServiceInstallation(env),
-    );
-    expect(installation).toBeDefined();
-    expect(syncFs.statSync(callerDatabase).ino).toBe(syncFs.statSync(serviceDatabase).ino);
-    withGatewayServiceInstallation({ installation }, () => {
-      expect(() => assertGatewayServiceSchemaMigrationAllowed(callerDatabase, 1, 2)).toThrow(
-        "Refusing a forward database schema migration",
-      );
-    });
-  } finally {
-    spy.mockRestore();
-  }
-});

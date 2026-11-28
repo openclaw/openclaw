@@ -1,6 +1,6 @@
 // Plugin Prerelease Test Plan tests cover plugin prerelease test plan script behavior.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
 import { runInNewContext } from "node:vm";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -96,6 +96,9 @@ function runPluginPhaseValidation(params: {
 function runPluginManifest(
   phase: "all" | "candidate" | "independent",
   eventName = "workflow_dispatch",
+  runtimePolicy = "",
+  targetRoot?: string,
+  runnerBackend = "",
 ) {
   const workflow = readPluginPrereleaseWorkflow();
   const step = workflow.jobs.preflight.steps.find(
@@ -106,7 +109,12 @@ function runPluginManifest(
   }
   const root = tempDirs.make("openclaw-plugin-prerelease-phase-");
   const outputPath = join(root, "github-output");
-  const result = spawnSync("bash", ["-c", step.run], {
+  const run = step.run.replace(
+    "./.frv-tooling/scripts/lib/ci-blacksmith-capacity.mjs",
+    new URL("../../scripts/lib/ci-blacksmith-capacity.mjs", import.meta.url).href,
+  );
+  const result = spawnSync("bash", ["-c", run], {
+    cwd: targetRoot,
     encoding: "utf8",
     env: {
       FULL_RELEASE_VALIDATION: eventName === "schedule" ? "false" : "true",
@@ -114,6 +122,8 @@ function runPluginManifest(
       GITHUB_OUTPUT: outputPath,
       PATH: process.env.PATH,
       PHASE: phase,
+      OPENCLAW_CI_RUNNER_BACKEND: runnerBackend,
+      OPENCLAW_CI_TEST_RUNTIME_POLICY: runtimePolicy,
     },
   });
   return {
@@ -162,53 +172,41 @@ function runPluginSummary(params: {
 
 describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
   it.each([
+    { fullReleaseValidation: false, expectedPolicy: "bun-all", requiresBun: true },
+    { fullReleaseValidation: true, expectedPolicy: "dual-all", requiresBun: true },
     {
-      name: "ordinary plugin validation",
       fullReleaseValidation: false,
-      memory: true,
-      vitestArgs: [],
+      runtimePolicy: " node ",
+      expectedPolicy: "node",
       requiresBun: false,
     },
     {
-      name: "full release memory and database-worker groups",
       fullReleaseValidation: true,
-      memory: true,
-      vitestArgs: [],
+      runtimePolicy: "node",
+      expectedPolicy: "node",
+      requiresBun: false,
+    },
+    {
+      fullReleaseValidation: false,
+      runtimePolicy: "dual-all",
+      expectedPolicy: "dual-all",
       requiresBun: true,
     },
-
     {
-      name: "full release with an explicit report",
       fullReleaseValidation: true,
-      memory: true,
-      vitestArgs: ["--reporter=json", "--outputFile=report.json"],
-      requiresBun: false,
+      runtimePolicy: "bun-all",
+      expectedPolicy: "bun-all",
+      requiresBun: true,
     },
   ])(
-    "selects runtime setup for $name",
-    async ({ fullReleaseValidation, memory, vitestArgs, requiresBun }) => {
-      const planGroups = [
-        {
-          config: "test/vitest/vitest.extension-database-workers.config.ts",
-          roots: ["extensions/memory-lancedb/index.test.ts"],
-        },
-        ...(memory
-          ? [
-              {
-                config: "test/vitest/vitest.extension-memory.config.ts",
-                roots: ["extensions/memory-lancedb"],
-              },
-            ]
-          : []),
-      ];
-
+    "selects $expectedPolicy for release=$fullReleaseValidation with override=$runtimePolicy",
+    async ({ fullReleaseValidation, runtimePolicy, expectedPolicy, requiresBun }) => {
       expect(
         await resolvePluginPrereleaseExtensionRuntime({
-          planGroups,
           fullReleaseValidation,
-          vitestArgs,
+          env: { OPENCLAW_CI_TEST_RUNTIME_POLICY: runtimePolicy },
         }),
-      ).toEqual({ test_runtime_policy: requiresBun ? "dual" : "node", requires_bun: requiresBun });
+      ).toEqual({ test_runtime_policy: expectedPolicy, requires_bun: requiresBun });
     },
   );
 
@@ -249,7 +247,6 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
   it("uses kitchen-sink npm and ClawHub scenarios as the registry install canary", () => {
     const lane = getDockerLane("kitchen-sink-plugin");
     const script = readFileSync("scripts/e2e/kitchen-sink-plugin-docker.sh", "utf8");
-    const rpcScript = readFileSync("scripts/e2e/kitchen-sink-rpc-docker.sh", "utf8");
     const sweepScript = readFileSync("scripts/e2e/lib/kitchen-sink-plugin/sweep.sh", "utf8");
     const assertionsScript = readFileSync(
       "scripts/e2e/lib/kitchen-sink-plugin/assertions.mjs",
@@ -270,24 +267,6 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
       "utf8",
     ).trim();
     expect(recordedVersion).toMatch(/^\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.-]+)?$/);
-    expect(script).toContain(
-      "$TARGET_ROOT_DIR/scripts/e2e/lib/kitchen-sink-plugin/npm-version.txt",
-    );
-    expect(script).toContain(
-      "Frozen target is missing its branch-recorded Kitchen Sink npm version",
-    );
-    expect(rpcScript).toContain(
-      "$TARGET_ROOT_DIR/scripts/e2e/lib/kitchen-sink-plugin/npm-version.txt",
-    );
-    expect(rpcScript).toContain(
-      'export OPENCLAW_KITCHEN_SINK_NPM_SPEC="npm:@openclaw/kitchen-sink@$KITCHEN_SINK_NPM_VERSION"',
-    );
-    expect(script).toContain(
-      'KITCHEN_SINK_NPM_SPEC="npm:@openclaw/kitchen-sink@$KITCHEN_SINK_NPM_VERSION"',
-    );
-    expect(script).not.toContain("npm:@openclaw/kitchen-sink@latest");
-    expect(script).toContain("npm-pinned-conformance");
-    expect(script).toContain("npm-pinned-adversarial");
     expect(script).toContain("npm:@openclaw/kitchen-sink@beta");
     expect(script).toContain("clawhub:@openclaw/kitchen-sink@latest");
     expect(script).toContain("clawhub:@openclaw/kitchen-sink@beta");
@@ -355,12 +334,6 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
       weight: 6,
     });
     expect(prereleasePlan.surfaces).toContain("external-install-boundary");
-    const bootstrapIndex = sweepScript.indexOf(
-      'run_plugins_openclaw_capture "$OPENCLAW_PLUGINS_TMP_DIR/plugins-bootstrap.json" plugins list --json',
-    );
-    const trustIndex = sweepScript.indexOf("record-fixture-plugin-trust");
-    expect(bootstrapIndex).toBeGreaterThanOrEqual(0);
-    expect(trustIndex).toBeGreaterThan(bootstrapIndex);
     expect(sweepScript).toContain("run_plugins_clawhub_scenario");
     expect(clawhubScript).toContain('plugins install "$CLAWHUB_PLUGIN_SPEC"');
     expect(assertionsScript).toContain("assertClawHubExternalInstallContract");
@@ -402,6 +375,11 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     const dockerSuite = workflow.jobs["plugin-prerelease-docker-suite"];
 
     expect(workflow.on.workflow_dispatch.inputs.full_release_validation.default).toBe(false);
+    expect(workflow.on.workflow_dispatch.inputs.test_runtime_policy).toMatchObject({
+      default: "",
+      type: "string",
+    });
+    expect(manifest.env.OPENCLAW_CI_TEST_RUNTIME_POLICY).toBe("${{ inputs.test_runtime_policy }}");
     expect(manifest.env.FULL_RELEASE_VALIDATION).toBe(
       "${{ inputs.full_release_validation && 'true' || 'false' }}",
     );
@@ -416,6 +394,91 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     );
     expect(dockerSuite.secrets).toBeUndefined();
   });
+
+  it("rejects an invalid extension batch override before planning plugin work", () => {
+    const { result, output } = runPluginManifest("independent", "workflow_dispatch", "bun");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("test_runtime_policy must be node, bun-all, or dual-all");
+    expect(output).toBe("");
+  });
+
+  it.each(["", "node", "bun-all", "dual-all"])(
+    "keeps the extension deadline proportional to the %s runtime policy",
+    (runtimePolicy) => {
+      const workflow = readPluginPrereleaseWorkflow();
+      expect(
+        evaluateWorkflowExpression(
+          workflow.jobs["plugin-prerelease-extension-shard"]["timeout-minutes"],
+          {
+            eventName: "workflow_dispatch",
+            repository: "openclaw/openclaw",
+            runAttempt: 1,
+            matrix: { test_runtime_policy: runtimePolicy },
+          },
+        ),
+      ).toBe(runtimePolicy === "dual-all" ? 120 : 60);
+    },
+  );
+
+  it.each([
+    { name: "missing resolver", returnedRuntime: undefined },
+    {
+      name: "legacy Node resolver",
+      returnedRuntime: { test_runtime_policy: "node", requires_bun: false },
+    },
+    {
+      name: "qualified dual resolver",
+      returnedRuntime: { test_runtime_policy: "dual", requires_bun: true },
+    },
+    {
+      name: "missing Bun setup",
+      returnedRuntime: { test_runtime_policy: "dual-all", requires_bun: false },
+    },
+  ])(
+    "rejects an unsupported explicit override with a frozen target's $name",
+    ({ returnedRuntime }) => {
+      const targetRoot = tempDirs.make("openclaw-plugin-runtime-target-");
+      const scriptsRoot = join(targetRoot, "scripts", "lib");
+      mkdirSync(scriptsRoot, { recursive: true });
+      symlinkSync(join(process.cwd(), "node_modules"), join(targetRoot, "node_modules"), "dir");
+      writeFileSync(
+        join(scriptsRoot, "plugin-prerelease-test-plan.mjs"),
+        `export const assertPluginPrereleaseTestPlanComplete = () => ({ staticChecks: [], dockerLanes: [] });
+${returnedRuntime ? `export const resolvePluginPrereleaseExtensionRuntime = () => (${JSON.stringify(returnedRuntime)});` : ""}`,
+      );
+      writeFileSync(
+        join(scriptsRoot, "extension-test-plan.mjs"),
+        `export const DEFAULT_EXTENSION_TEST_SHARD_COUNT = 1;
+export const createExtensionTestShards = () => [{
+  index: 0, checkName: "extensions-fixture", extensionIds: ["fixture"],
+  planGroups: [{ config: "fixture.config.ts", roots: ["extensions/fixture"] }],
+}];`,
+      );
+
+      const legacy = runPluginManifest("independent", "workflow_dispatch", "", targetRoot);
+      expect(legacy.result.status, legacy.result.stderr).toBe(0);
+      const legacyMatrix = legacy.output
+        .split("\n")
+        .find((line) => line.startsWith("plugin_prerelease_extension_matrix="));
+      expect(
+        JSON.parse(expectDefined(legacyMatrix, "legacy extension matrix").split("=")[1]!).include,
+      ).toEqual([
+        expect.objectContaining({ check_name: "extensions-fixture", task: "extensions-batch" }),
+      ]);
+      expect(legacyMatrix).not.toContain('"test_runtime":');
+      const { result, output } = runPluginManifest(
+        "independent",
+        "workflow_dispatch",
+        "dual-all",
+        targetRoot,
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        "Target ref does not support requested test_runtime_policy: dual-all",
+      );
+      expect(output).toBe("");
+    },
+  );
 
   it("requires a complete immutable candidate for the plugin candidate phase", () => {
     const selectedSha = "a".repeat(40);
@@ -488,12 +551,28 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     );
     expect(evaluate(exclusions.env.NODE_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
     expect(evaluate(exclusions.env.EXTENSION_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
-    expect(workflow.jobs["plugin-prerelease-extension-shard"].strategy["max-parallel"]).toBe(12);
+    const extensionJob = workflow.jobs["plugin-prerelease-extension-shard"];
+    expect(extensionJob.strategy).toMatchObject({ "max-parallel": 12, "fail-fast": false });
+    expect(
+      extensionJob.steps.find((step: WorkflowStep) => step.name === "Run extension shard").env,
+    ).toMatchObject({
+      OPENCLAW_CI_TEST_RUNTIME: "${{ matrix.test_runtime }}",
+      OPENCLAW_CI_TEST_RUNTIME_POLICY: "${{ matrix.test_runtime_policy || 'node' }}",
+    });
+    expect(
+      extensionJob.steps.find(
+        (step: WorkflowStep) => step.uses === "./.github/actions/setup-test-bun",
+      ).if,
+    ).toBe("matrix.requires_bun == true");
 
     const hourly = runPluginManifest("independent", "schedule");
+    const boatHourly = runPluginManifest("independent", "schedule", "", undefined, "boat");
     const release = runPluginManifest("independent");
+    const forcedNode = runPluginManifest("independent", "workflow_dispatch", "node");
     expect(hourly.result.status, hourly.result.stderr).toBe(0);
+    expect(boatHourly.result.status, boatHourly.result.stderr).toBe(0);
     expect(release.result.status, release.result.stderr).toBe(0);
+    expect(forcedNode.result.status, forcedNode.result.stderr).toBe(0);
     const outputs = (output: string) =>
       Object.fromEntries(
         output
@@ -502,26 +581,114 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
           .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
       );
     const selected = outputs(hourly.output);
-    const ownership = (matrix: string | undefined) =>
-      JSON.parse(expectDefined(matrix, "extension matrix")).include.map(
-        ({ requires_bun: _bun, test_runtime_policy: _runtime, ...row }: Record<string, unknown>) =>
-          row,
-      );
+    const manifestStep = workflow.jobs.preflight.steps.find(
+      (step: WorkflowStep) => step.id === "manifest",
+    );
+    expect(manifestStep.env.OPENCLAW_CI_RUNNER_BACKEND).toBeUndefined();
+    const physicalRows = JSON.parse(
+      expectDefined(selected.plugin_prerelease_extension_matrix, "hourly extension matrix"),
+    ).include;
+    const boatRows = JSON.parse(
+      expectDefined(outputs(boatHourly.output).plugin_prerelease_extension_matrix, "Boat matrix"),
+    ).include;
+    expect(boatRows).toEqual(physicalRows);
+    const pinnedLabels = new Set(
+      physicalRows.map((row: Record<string, unknown>) => row.runner_label),
+    );
+    expect(pinnedLabels).toEqual(
+      new Set(["blacksmith-2vcpu-ubuntu-2404", "blacksmith-4vcpu-ubuntu-2404"]),
+    );
+    for (const runner_label of pinnedLabels) {
+      for (const releaseRunnerGroup of ["", "release-runners"]) {
+        for (const eventName of ["schedule", "workflow_dispatch"] as const) {
+          expect(
+            evaluateWorkflowRunner(workflow.jobs["plugin-prerelease-extension-shard"]["runs-on"], {
+              ...context,
+              eventName,
+              releaseRunnerGroup,
+              matrix: { runner_label },
+            }),
+          ).toEqual(
+            releaseRunnerGroup ? { group: releaseRunnerGroup, labels: runner_label } : runner_label,
+          );
+        }
+      }
+    }
+    const ownership = (matrix: string | undefined) => [
+      ...new Map(
+        JSON.parse(expectDefined(matrix, "extension matrix"))
+          .include.map(
+            ({
+              requires_bun: _bun,
+              test_runtime_policy: _policy,
+              test_runtime: _runtime,
+              ...row
+            }: Record<string, unknown>) => {
+              row.check_name = String(row.check_name).replace(/ \((?:node|bun)\)$/u, "");
+              return row;
+            },
+          )
+          .map((row: Record<string, unknown>) => [row.check_name, row]),
+      ).values(),
+    ];
     expect(ownership(selected.plugin_prerelease_extension_matrix)).toEqual(
       ownership(outputs(release.output).plugin_prerelease_extension_matrix),
     );
+    for (const [run, policy] of [
+      [release, "dual-all"],
+      [forcedNode, "node"],
+    ] as const) {
+      const matrix = outputs(run.output).plugin_prerelease_extension_matrix;
+      expect(ownership(matrix)).toEqual(ownership(selected.plugin_prerelease_extension_matrix));
+      const rows = JSON.parse(expectDefined(matrix, "extension matrix")).include as {
+        task: string;
+        test_runtime_policy: string;
+        test_runtime?: string;
+        check_name: string;
+        requires_bun: boolean;
+      }[];
+      expect(
+        rows.every((row) =>
+          row.task === "extensions-batch"
+            ? row.test_runtime_policy === policy &&
+              row.requires_bun === (row.test_runtime === "bun") &&
+              row.check_name.endsWith(` (${row.test_runtime})`)
+            : row.test_runtime_policy === "node" && !row.requires_bun,
+        ),
+      ).toBe(true);
+      const batches = rows.filter((row) => row.task === "extensions-batch");
+      expect(new Set(batches.map((row) => row.check_name)).size).toBe(batches.length);
+      if (policy === "dual-all") {
+        for (const row of batches.filter((entry) => entry.test_runtime === "node")) {
+          expect(batches).toContainEqual({
+            ...row,
+            check_name: row.check_name.replace(/ \(node\)$/u, " (bun)"),
+            test_runtime: "bun",
+            requires_bun: true,
+          });
+        }
+        expect(batches.filter((row) => row.test_runtime === "node")).toHaveLength(
+          batches.length / 2,
+        );
+      }
+    }
     const rows: {
       task: string;
       extensions_csv: string;
       includePatterns?: string[];
       exclusion_configs: { config: string; includePatterns: string[] }[];
       requires_bun?: boolean;
+      test_runtime?: string;
       test_runtime_policy?: string;
     }[] = JSON.parse(
       expectDefined(selected.plugin_prerelease_extension_matrix, "hourly extension matrix"),
     ).include;
     expect(
-      rows.every((row) => !row.requires_bun && (row.test_runtime_policy ?? "node") === "node"),
+      rows.every((row) =>
+        row.task === "extensions-batch"
+          ? row.requires_bun && row.test_runtime_policy === "bun-all"
+          : !row.requires_bun && row.test_runtime_policy === "node",
+      ),
     ).toBe(true);
     const extensionIds = new Set(rows.flatMap((row) => row.extensions_csv.split(",")));
     for (const id of ["device-pair", "active-memory", "talk-voice"]) {

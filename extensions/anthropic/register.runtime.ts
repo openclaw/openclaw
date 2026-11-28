@@ -47,8 +47,12 @@ import {
   applyAnthropicConfigDefaults,
   normalizeAnthropicProviderConfigForProvider,
 } from "./config-defaults.js";
-import { resolveFastModeSupport } from "./fast-mode-policy.js";
-import { anthropicMediaUnderstandingProvider } from "./media-understanding-provider.js";
+import {
+  resolveFastModeSupport,
+  setLearnedFastModeUnsupported,
+  whenFastModeAnswersLoaded,
+} from "./fast-mode-policy.js";
+import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
 import anthropicProviderDiscovery from "./provider-discovery.js";
@@ -285,6 +289,8 @@ function buildAnthropicForwardCompatModel(
     id: trimmedModelId,
     name: trimmedModelId,
     provider,
+    // These rows are created by the native owner, whose catalog declares one developer.
+    family: manifest.modelCatalog.providers.anthropic.family,
     ...(compat ? { compat } : {}),
     ...(manifestModel?.contextWindows
       ? {
@@ -310,16 +316,6 @@ function buildAnthropicForwardCompatModel(
       ? { params: { canonicalModelId: resolveAnthropicUnreleasedCanonicalModelId(lower) } }
       : {}),
   };
-}
-
-function resolveAnthropicForwardCompatModel(
-  ctx: ProviderResolveDynamicModelContext,
-): ProviderRuntimeModel | undefined {
-  return (
-    resolveAnthropicSnapshotModel(ctx) ??
-    resolveAnthropic4xForwardCompatModel(ctx) ??
-    buildAnthropicForwardCompatModel(ctx)
-  );
 }
 
 function isAnthropicMandatoryClaude5Model(modelId: string): boolean {
@@ -369,7 +365,7 @@ function hasConfiguredModelOverride(
   override: "context" | "cost",
 ): boolean {
   const providers = config?.models?.providers;
-  if (!providers || typeof providers !== "object") {
+  if (!providers) {
     return false;
   }
   const normalizedProvider = normalizeLowercaseStringOrEmpty(provider);
@@ -377,14 +373,12 @@ function hasConfiguredModelOverride(
   return Object.entries(providers).some(
     ([providerId, providerConfig]) =>
       normalizeLowercaseStringOrEmpty(providerId) === normalizedProvider &&
-      Array.isArray(providerConfig?.models) &&
-      providerConfig.models.some(
+      providerConfig.models?.some(
         (model) =>
           normalizeLowercaseStringOrEmpty(model?.id) === normalizedModelId &&
           (override === "cost"
             ? model?.cost !== undefined
-            : (typeof model?.contextTokens === "number" && model.contextTokens > 0) ||
-              (typeof model?.contextWindow === "number" && model.contextWindow > 0)),
+            : (model.contextTokens ?? 0) > 0 || (model.contextWindow ?? 0) > 0),
       ),
   );
 }
@@ -409,11 +403,9 @@ function normalizeAnthropicResolvedModel(
   if (exactContextWindow && !model.reasoning) {
     patch.reasoning = true;
   }
-  const imageRefs = [contractModelId, model.name].filter(
-    (value): value is string => typeof value === "string",
-  );
+  const imageRefs = [contractModelId, model.name];
   if (imageRefs.some(matchesAnthropicModernModel)) {
-    if (!Array.isArray(model.input) || !model.input.includes("image")) {
+    if (!model.input.includes("image")) {
       patch.input = ["text", "image"];
     }
     const sidePx = imageRefs.some((id) => supportsClaudeNativeXhighEffort({ id })) ? 2576 : 1568;
@@ -431,7 +423,7 @@ function normalizeAnthropicResolvedModel(
   if (
     model.maxTokensSource !== "configured" &&
     isAnthropic128kOutputModel(contractModelId) &&
-    !((model.maxTokens ?? 0) >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
+    !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
   ) {
     patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
   }
@@ -473,9 +465,7 @@ function normalizeAnthropicResolvedModel(
       : Math.max(model.contextWindow ?? 0, fixedContextWindow);
     const contextTokens = exactContextWindow
       ? fixedContextWindow
-      : typeof model.contextTokens === "number"
-        ? Math.max(model.contextTokens, fixedContextWindow)
-        : fixedContextWindow;
+      : Math.max(model.contextTokens ?? fixedContextWindow, fixedContextWindow);
     if (contextWindow !== model.contextWindow || contextTokens !== model.contextTokens) {
       patch.contextWindow = contextWindow;
       patch.contextTokens = contextTokens;
@@ -610,7 +600,10 @@ export function buildAnthropicProvider(): ProviderPlugin {
       normalizeAnthropicProviderConfigForProvider({ provider, providerConfig }),
     applyConfigDefaults: ({ config, env }) => applyAnthropicConfigDefaults({ config, env }),
     resolveDynamicModel: (ctx) => {
-      const model = resolveAnthropicForwardCompatModel(ctx);
+      const model =
+        resolveAnthropicSnapshotModel(ctx) ??
+        resolveAnthropic4xForwardCompatModel(ctx) ??
+        buildAnthropicForwardCompatModel(ctx);
       if (!model) {
         return undefined;
       }
@@ -631,8 +624,12 @@ export function buildAnthropicProvider(): ProviderPlugin {
       (!isAnthropicMandatoryClaude5Model(modelId) ||
         normalizeLowercaseStringOrEmpty(provider) === PROVIDER_ID),
     resolveReasoningOutputMode: () => "native",
-    classifyFailoverReason: ({ code, errorType }) =>
-      classifyAnthropicFailoverDescriptor(errorType) ?? classifyAnthropicFailoverDescriptor(code),
+    // Funding refusals arrive as HTTP 429 rate_limit_error; only error.details.error_code tells them apart.
+    classifyFailoverReason: ({ code, errorType, errorMessage }) =>
+      /"error_code"\s*:\s*"credits_required"/.test(errorMessage)
+        ? "billing"
+        : (classifyAnthropicFailoverDescriptor(errorType) ??
+          classifyAnthropicFailoverDescriptor(code)),
     resolveThinkingProfile,
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
@@ -662,6 +659,13 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     warn: (message) => api.logger.warn?.(message),
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
+  setLearnedFastModeUnsupported(
+    createFastModeUnsupportedModels({
+      openStore: () =>
+        api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
+      warn: (message) => api.logger.warn?.(message),
+    }),
+  );
   api.registerProvider({
     ...buildAnthropicProvider(),
     wrapStreamFn: (ctx) => {
@@ -671,7 +675,14 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
           identity,
         ),
       );
-      return async (...args) => (await loadStream())(...args);
+      // Stored "no fast mode" answers must be loaded before the fast-mode plan runs.
+      return async (...args) => {
+        const stream = await loadStream();
+        if (args[0].provider === PROVIDER_ID) {
+          await whenFastModeAnswersLoaded();
+        }
+        return stream(...args);
+      };
     },
     wrapSimpleCompletionStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
@@ -680,7 +691,15 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
       return async (...args) => (await loadStream())(...args);
     },
   });
-  api.registerMediaUnderstandingProvider(anthropicMediaUnderstandingProvider);
+  api.registerMediaUnderstandingProvider({
+    id: "anthropic",
+    capabilities: ["image"],
+    defaultModels: { image: "claude-opus-5-5" },
+    autoPriority: { image: 20 },
+    nativeDocumentInputs: ["pdf"],
+    describeImage: undefined,
+    describeImages: undefined,
+  });
   registerClaudeSessionDiscovery(api);
   for (const policy of createClaudeSessionNodeInvokePolicies()) {
     api.registerNodeInvokePolicy(policy);

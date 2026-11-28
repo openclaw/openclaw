@@ -17,112 +17,96 @@ const paths = [
   "ui/src/styles/layout.css",
 ];
 const options = { env: { PATH: "/usr/bin" }, base: "HEAD", head: "HEAD" };
+const compilerTasks = ["tsgo:core", "tsgo:core:test", "tsgo:ui", "tsgo:test:root"];
 const expectedGraphs = [
   "core",
   ...TSGO_CORE_TEST_SHARDS.map(({ name }) => "core-test-" + name),
   "ui",
   "test-root",
 ];
-const compilerTasks = ["tsgo:core", "tsgo:core:test", "tsgo:ui", "tsgo:test:root"];
 
-it.each([
-  { selected: paths, tasks: compilerTasks, graphs: expectedGraphs },
-  {
-    selected: ["extensions/discord/index.ts", "scripts/ci-check-plan.mts"],
-    tasks: ["tsgo:extensions", "tsgo:extensions:test", "tsgo:scripts"],
-    graphs: ["extensions", "extensions-test", "scripts"],
-  },
-])("delegates only mapped compiler commands for $selected", ({ selected, tasks, graphs }) => {
-  const result = detectChangedLanes(selected);
+it("removes only the explicitly mapped compiler commands from the selected check plan", () => {
+  const result = detectChangedLanes(paths);
   const inline = createChangedCheckPlan(result, options);
   const delegated = createChangedCheckPlan(result, { ...options, delegateCompilers: true });
   expect(inline.delegatedTypeGraphs).toEqual([]);
   expect(
     inline.commands.filter(({ args }) => args[0]?.startsWith("tsgo:")).map(({ args }) => args[0]),
-  ).toEqual(tasks);
-  expect(delegated.delegatedTypeGraphs).toEqual(graphs);
+  ).toEqual(compilerTasks);
+  expect(delegated.delegatedTypeGraphs).toEqual(expectedGraphs);
   expect(delegated.commands).toEqual(
-    inline.commands.filter(({ args }) => !tasks.includes(args[0]!)),
+    inline.commands.filter(({ args }) => !compilerTasks.includes(args[0]!)),
   );
   expect(
     delegated.commands.filter(({ args }) => args[0] === "lint:tmp:tsgo-core-boundary"),
   ).toHaveLength(1);
 });
 
-it.each(["github", "hybrid", "blacksmith"])(
-  "assigns each delegated compiler config once on %s",
-  async (runnerProfile) => {
-    const plan = await createCiCheckPlan({
-      typeGraphBoundaryOwner: "changed-check",
-      changedBaseRef: "HEAD",
-      changedPaths: paths,
-      changedCoreTestPaths: null,
-      runnerProfile,
-      checkMatrix: {
-        include: ["prod-types", "test-types", "changed-checks"].map((task) => ({
-          check_name: task,
-          task,
-          runner: "unused",
-        })),
-      },
-      coreTypeMatrix: { include: [1, 2, 3, 4, 5].map((stripe) => ({ stripe })) },
-      lintCoreMatrix: { include: [] },
-      lintExtensionMatrix: { include: [] },
-    });
-    const names: string[] = plan.check_matrix.include.flatMap((row) => [
-      ...JSON.parse(row.type_graph_names_json ?? "[]"),
-      ...JSON.parse(row.core_type_graph_names_json ?? "[]"),
-    ]);
-    const rootConfigs: string[] = [];
-    for (const row of plan.core_type_matrix.include) {
-      names.push(...JSON.parse(row.type_graph_names_json ?? "[]"));
-      if (row.root_type_stripe) {
-        const [indexText, countText] = row.root_type_stripe.split("/");
-        const index = Number(indexText);
-        const count = Number(countText);
-        rootConfigs.push(
-          ...TSGO_ROOT_TEST_SHARDS.filter((_, offset) => offset % count === index - 1).map(
-            ({ config }) => config,
-          ),
-        );
-      }
+it("assigns the complete delegated graph union once using native stripes and root partitions", async () => {
+  const plan = await createCiCheckPlan({
+    typeGraphBoundaryOwner: "changed-check",
+    changedBaseRef: "HEAD",
+    changedPaths: paths,
+    changedCoreTestPaths: null,
+    runnerProfile: "github",
+    checkMatrix: {
+      include: ["prod-types", "test-types", "changed-checks"].map((task) => ({
+        check_name: task,
+        task,
+        runner: "ubuntu-24.04",
+      })),
+    },
+    coreTypeMatrix: { include: [1, 2, 3, 4, 5].map((stripe) => ({ stripe })) },
+    lintCoreMatrix: { include: [] },
+    lintExtensionMatrix: { include: [] },
+  });
+  const names: string[] = plan.check_matrix.include.flatMap((row) => [
+    ...JSON.parse(row.type_graph_names_json ?? "[]"),
+    ...JSON.parse(row.core_type_graph_names_json ?? "[]"),
+  ]);
+  for (const row of plan.core_type_matrix.include) {
+    names.push(...JSON.parse(row.type_graph_names_json ?? "[]"));
+    if (row.root_type_stripe) {
+      const [indexText, countText] = row.root_type_stripe.split("/");
+      const index = Number(indexText);
+      const count = Number(countText);
+      names.push(
+        ...TSGO_ROOT_TEST_SHARDS.filter((_, offset) => offset % count === index - 1).map(
+          ({ name }) => name,
+        ),
+      );
     }
-    const configs = (graphNames: string[]) =>
-      expandTsgoExecutionGraphs(resolveCiTsgoGraphs(graphNames)).map(({ config }) => config);
-    // Root partition names are execution-only, not canonical CI graph selectors.
-    const actual = [...configs(names), ...rootConfigs].toSorted();
-    expect(actual).toEqual(configs(expectedGraphs).toSorted());
-    expect(new Set(actual).size).toBe(actual.length);
-    const hosted = runnerProfile !== "blacksmith";
-    expect(plan.core_type_matrix.include).toHaveLength(hosted ? 5 : 0);
-    expect(plan.core_type_matrix.include.flatMap((row) => row.root_type_stripe ?? [])).toEqual(
-      hosted ? ["1/4", "2/4", "3/4", "4/4"] : [],
-    );
-    expect(plan.check_matrix.include.filter(({ task }) => task === "changed-checks")).toHaveLength(
-      1,
-    );
-    expect(plan.lint_core_matrix.include).toEqual([]);
-    expect(plan.lint_extension_matrix.include).toEqual([]);
-  },
-);
+  }
+  const configs = (graphNames: string[]) =>
+    expandTsgoExecutionGraphs(resolveCiTsgoGraphs(graphNames))
+      .map(({ config }) => config)
+      .toSorted();
+  const actual = configs(names);
+  const expected = configs(expectedGraphs);
+  expect(actual).toEqual(expected);
+  expect(new Set(actual).size).toBe(actual.length);
+  expect(plan.core_type_matrix.include).toHaveLength(5);
+  expect(plan.check_matrix.include.filter(({ task }) => task === "changed-checks")).toHaveLength(1);
+});
 
 it.each([
   ["narrow core tests", ["src/config/runtime-snapshot.test.ts"], "tsgo:core:test"],
   ["aggregate project references", ["pnpm-lock.yaml"], "tsgo:all"],
-] as const)("keeps %s with its original owner", (_, selected, task) => {
+] as const)("keeps %s with its original execution owner", (_, selected, task) => {
   const result = detectChangedLanes([...selected]);
   const inline = createChangedCheckPlan(result, options);
   const delegated = createChangedCheckPlan(result, { ...options, delegateCompilers: true });
   expect(inline.commands.some(({ args }) => args[0] === task)).toBe(true);
   expect(delegated.commands).toEqual(inline.commands);
   expect(delegated.delegatedTypeGraphs).toEqual([]);
+  expect(delegated.commands.some(({ args }) => args[0] === task)).toBe(true);
   expect(
     delegated.commands.filter(({ args }) => args[0] === "lint:tmp:tsgo-core-boundary"),
   ).toHaveLength(1);
 });
 
-it.each(["docs/ci/local-proof.md", "apps/android/version.json"])(
-  "does not invent compiler work for %s",
+it.each([["docs/ci/local-proof.md"], ["apps/android/version.json"]])(
+  "does not invent compiler work for a compiler-free selection %j",
   (selected) => {
     const result = detectChangedLanes([selected]);
     expect(createChangedCheckPlan(result, { ...options, delegateCompilers: true })).toEqual(

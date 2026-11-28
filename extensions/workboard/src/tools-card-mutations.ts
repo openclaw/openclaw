@@ -29,6 +29,7 @@ type WorkboardCardMutation = (
 export function createWorkboardCardMutations(
   store: WorkboardStore,
   ownerId: string,
+  runId: string | undefined,
   voiceBoard?: VoiceBoardBinding,
   agentId?: string,
   interaction?: Omit<NonNullable<WorkboardMutationScope["interaction"]>, "at">,
@@ -70,7 +71,7 @@ export function createWorkboardCardMutations(
         ownerId,
         token,
         ...(agentId ? { agentId } : {}),
-        ...(interaction ? { interaction: { ...interaction, at: Date.now() } } : {}),
+        ...(interaction ? { interaction: { ...interaction, at: Date.now(), runId } } : {}),
       },
       card,
     };

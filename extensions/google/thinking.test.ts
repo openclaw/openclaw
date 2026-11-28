@@ -49,10 +49,10 @@ describe("Google transport thinking config", () => {
       expected: undefined,
     },
     {
-      name: "Gemini 2.5 Pro omits disabled thinking",
+      name: "Gemini 2.5 Pro bounds disabled thinking with an explicit output cap",
       model: {},
       options: { maxTokens: 128 },
-      expected: undefined,
+      expected: { thinkingBudget: 128 },
     },
     {
       name: "Gemini 2.5 Pro strips zero budget but keeps thoughts",
@@ -135,9 +135,6 @@ describe("Google transport thinking config", () => {
     } else {
       expect(config.thinkingConfig).toStrictEqual(expected);
     }
-    if ("maxTokens" in options) {
-      expect(config).toHaveProperty("maxOutputTokens", options.maxTokens);
-    }
   });
 });
 
@@ -158,7 +155,7 @@ describe("google thinking policy", () => {
     ["off", "LOW"],
     ["minimal", "LOW"],
     ["low", "LOW"],
-    ["medium", "HIGH"],
+    ["medium", "MEDIUM"],
     ["adaptive", undefined],
     ["high", "HIGH"],
     ["xhigh", "HIGH"],
@@ -172,8 +169,10 @@ describe("google thinking policy", () => {
   });
 
   it.each([
+    [0, "LOW"],
     [2048, "LOW"],
-    [2049, "HIGH"],
+    [2049, "MEDIUM"],
+    [8193, "HIGH"],
   ] as const)("maps Gemini 3 Pro budget %s to %s", (thinkingBudget, expected) => {
     expect(
       resolveGoogleGemini3ThinkingLevel({

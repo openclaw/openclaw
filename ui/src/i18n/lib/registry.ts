@@ -1,8 +1,7 @@
+import { DEFAULT_LOCALE, type Locale } from "../../../../src/shared/control-ui-locale.ts";
 import type { TranslationMap } from "./types.ts";
 
 type LocaleModule = Record<string, TranslationMap>;
-
-export const DEFAULT_LOCALE = "en";
 
 const LAZY_LOCALE_REGISTRY = {
   "zh-CN": () => import("../locales/zh-CN.ts"),
@@ -26,7 +25,9 @@ const LAZY_LOCALE_REGISTRY = {
   fa: () => import("../locales/fa.ts"),
   ru: () => import("../locales/ru.ts"),
   sv: () => import("../locales/sv.ts"),
-} satisfies Record<string, () => Promise<LocaleModule>>;
+  ca: () => import("../locales/ca.ts"),
+} satisfies Record<Exclude<Locale, typeof DEFAULT_LOCALE>, () => Promise<LocaleModule>>;
+
 type LazyLocale = keyof typeof LAZY_LOCALE_REGISTRY;
 
 // Config schema hint copy is only read by Settings surfaces, so it stays a
@@ -53,36 +54,8 @@ const LAZY_LOCALE_CONFIG_HINTS_REGISTRY = {
   fa: () => import("virtual:openclaw-control-ui-locale-config-hints/fa"),
   ru: () => import("virtual:openclaw-control-ui-locale-config-hints/ru"),
   sv: () => import("virtual:openclaw-control-ui-locale-config-hints/sv"),
+  ca: () => import("virtual:openclaw-control-ui-locale-config-hints/ca"),
 } satisfies Record<LazyLocale, () => Promise<{ default: TranslationMap }>>;
-export type Locale = typeof DEFAULT_LOCALE | LazyLocale;
-// SAFETY: The record contract guarantees every own key is a LazyLocale.
-const LAZY_LOCALES = Object.keys(LAZY_LOCALE_REGISTRY) as LazyLocale[];
-
-export const SUPPORTED_LOCALES: ReadonlyArray<Locale> = [DEFAULT_LOCALE, ...LAZY_LOCALES];
-
-export function isSupportedLocale(value: string | null | undefined): value is Locale {
-  return SUPPORTED_LOCALES.some((locale) => locale === value);
-}
-
-export function resolveNavigatorLocale(browserLanguage: string): Locale {
-  const navLang = browserLanguage.toLowerCase();
-  if (navLang.startsWith("zh")) {
-    const [, ...subtags] = navLang.split("-");
-    if (subtags.includes("hant")) {
-      return "zh-TW";
-    }
-    if (subtags.includes("hans")) {
-      return "zh-CN";
-    }
-    return subtags.some((subtag) => subtag === "tw" || subtag === "hk" || subtag === "mo")
-      ? "zh-TW"
-      : "zh-CN";
-  }
-  return (
-    LAZY_LOCALES.find((locale) => navLang.startsWith(locale.split("-")[0]!.toLowerCase())) ??
-    DEFAULT_LOCALE
-  );
-}
 
 export async function loadLazyLocaleTranslation(locale: Locale): Promise<TranslationMap | null> {
   if (locale === DEFAULT_LOCALE) {

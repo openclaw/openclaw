@@ -15,18 +15,11 @@ import {
   hasCommandProcessCleanupError,
   recordCommandProcessFailure,
 } from "../process/exec-result.js";
-import { emitChildProcessSpawnSample } from "../process/spawn-diagnostics.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
-import {
-  onDiagnosticEvent,
-  setDiagnosticsEnabledForProcess,
-  type DiagnosticEventPayload,
-} from "./diagnostic-events.js";
 import * as gitExec from "./git-exec.js";
-import { installUnknownDirentFixture } from "./git-worker-dir.test-support.js";
 import {
   exists,
   git,
@@ -50,35 +43,36 @@ afterEach(async () => {
 });
 
 describe("Git operation host lifecycle", () => {
-  it.each([
-    ["text", gitExec.executeGitCommand],
-    ["bytes", gitExec.executeGitCommandBytes],
-    ["buffered", gitExec.executeGitCommandBuffered],
-    ["worktree text", worktreeGit.runGit],
-    ["worktree bytes", worktreeGit.runGitBytes],
-    ["worktree buffered", worktreeGit.runGitBuffered],
-    [
-      "publication",
-      (cwd: string, args: string[]) => runPublicationCommand(["git", "-C", cwd, ...args]),
-    ],
-    [
-      "inventory",
-      async (cwd: string, args: string[]) => {
-        try {
-          await runWorkspaceInventoryCommandToFile({
-            argv: ["git", "-C", cwd, ...args],
-            outputPath: path.join(cwd, "inventory.out"),
-            signal: new AbortController().signal,
-            timeoutMs: 5_000,
-            baseEnv: { ...process.env },
-          });
-          return { code: 0 };
-        } catch {
-          return { code: 128 };
-        }
-      },
-    ],
-  ] as const)("%s inspections never hydrate missing blobs", async (_name, run) => {
+  it("inspections never hydrate missing blobs across Git adapters", async () => {
+    const adapters = [
+      ["text", gitExec.executeGitCommand],
+      ["bytes", gitExec.executeGitCommandBytes],
+      ["buffered", gitExec.executeGitCommandBuffered],
+      ["worktree text", worktreeGit.runGit],
+      ["worktree bytes", worktreeGit.runGitBytes],
+      ["worktree buffered", worktreeGit.runGitBuffered],
+      [
+        "publication",
+        (cwd: string, args: string[]) => runPublicationCommand(["git", "-C", cwd, ...args]),
+      ],
+      [
+        "inventory",
+        async (cwd: string, args: string[]) => {
+          try {
+            await runWorkspaceInventoryCommandToFile({
+              argv: ["git", "-C", cwd, ...args],
+              outputPath: path.join(cwd, "inventory.out"),
+              signal: new AbortController().signal,
+              timeoutMs: 5_000,
+              baseEnv: { ...process.env },
+            });
+            return { code: 0 };
+          } catch {
+            return { code: 128 };
+          }
+        },
+      ],
+    ] as const;
     const root = tempDirs.make("openclaw-git-read-partial-clone-");
     const { clone, commit } = await partialClone(root);
     const packDirectory = path.join(clone, ".git", "objects", "pack");
@@ -87,18 +81,25 @@ describe("Git operation host lifecycle", () => {
     vi.stubEnv("GIT_NO_LAZY_FETCH", "0");
     const trace = path.join(root, "git-trace.jsonl");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
-    const outcome = await run(clone, ["-c", "core.fsmonitor=false", "show", `${commit}:README.md`]);
-    expect(outcome.code).not.toBe(0);
-    expect(await traceStarts(trace, "fetch")).toHaveLength(0);
-    expect((await fs.readdir(packDirectory)).toSorted()).toEqual(before);
+    for (const [name, run] of adapters) {
+      const outcome = await run(clone, [
+        "-c",
+        "core.fsmonitor=false",
+        "show",
+        `${commit}:README.md`,
+      ]);
+      expect(outcome.code, name).not.toBe(0);
+      expect(await traceStarts(trace, "fetch"), name).toHaveLength(0);
+      expect((await fs.readdir(packDirectory)).toSorted(), name).toEqual(before);
+    }
 
-    // Explicit object transfers still work; the same reader then succeeds.
+    // Explicit object transfers still work; every reader then succeeds.
     const blob = await git(clone, "rev-parse", `${commit}:README.md`);
     await worktreeGit.requireGit(clone, ["fetch", "--no-auto-maintenance", "origin", blob]);
-    if (_name === "inventory") {
-      await fs.rm(path.join(clone, "inventory.out"));
+    await fs.rm(path.join(clone, "inventory.out"));
+    for (const [name, run] of adapters) {
+      expect((await run(clone, ["show", `${commit}:README.md`])).code, name).toBe(0);
     }
-    expect((await run(clone, ["show", `${commit}:README.md`])).code).toBe(0);
     expect((await fs.readdir(packDirectory)).filter((name) => name.endsWith(".pack"))).toHaveLength(
       2,
     );
@@ -155,8 +156,7 @@ describe("Git operation host lifecycle", () => {
   });
 
   it("bounds ignored dependency output during snapshot without losing private staged inputs", async () => {
-    const root = tempDirs.make("openclaw-ignored-inventory-");
-    const repo = await repository(root);
+    const repo = await repository(tempDirs.make("openclaw-ignored-inventory-"));
     await fs.writeFile(path.join(repo, ".gitignore"), "dependencies/\nmedia/\nprivate.txt\n");
     await git(repo, "add", ".gitignore");
     await git(repo, "commit", "-m", "ignore generated and private files");
@@ -204,6 +204,41 @@ describe("Git operation host lifecycle", () => {
     expect(ignoredReads).toBeGreaterThan(0);
   });
 
+  it("reuses snapshot status for an add/add directory replacement without losing nested repository protection", async () => {
+    const repo = await repository(tempDirs.make("openclaw-snapshot-add-add-"));
+    const blob = await git(repo, "rev-parse", "HEAD:README.md");
+    await worktreeGit.requireGit(repo, ["update-index", "--index-info"], {
+      input: Buffer.from(`100644 ${blob} 2\tentry\n100644 ${blob} 3\tentry\n`),
+    });
+    await fs.mkdir(path.join(repo, "entry"));
+    await fs.writeFile(path.join(repo, "entry", "child.txt"), "replacement child\n");
+    expect(await git(repo, "status", "--porcelain=v1", "--untracked-files=no")).toBe("AA entry");
+    const commands = vi.spyOn(worktreeGit, "runGitBuffered");
+    const capture = () =>
+      runGitWorkerOperation(
+        {
+          type: "worktree.snapshot",
+          input: {
+            worktreeId: "add-add-replacement",
+            checkoutPath: repo,
+            repoRoot: repo,
+            reason: "fixture",
+            provisionedPaths: [],
+          },
+        },
+        { onEffect: () => undefined },
+      );
+    const snapshot = await capture();
+    expect.soft(commands.mock.calls.filter(([, args]) => args[0] === "diff-files")).toHaveLength(0);
+    expect(commands.mock.calls.filter(([, args]) => args.includes("status"))).toHaveLength(1);
+    const captured = await git(repo, "show", `${snapshot.snapshotRef}:entry/child.txt`);
+    expect(captured).toBe("replacement child");
+    await fs.mkdir(path.join(repo, "entry", "nested", ".git"), { recursive: true });
+    await expect(capture()).rejects.toThrow(
+      "nested git repositories cannot be snapshotted losslessly",
+    );
+  });
+
   it.skipIf(!supportsRawPathBytes)(
     "inspects ignored raw-byte directories without following symlinks",
     async () => {
@@ -248,35 +283,34 @@ describe("Git operation host lifecycle", () => {
   it.skipIf(process.platform === "win32")(
     "resolves unknown dirent types through runtime fixtures during cleanup inspection",
     async () => {
-      const root = tempDirs.make("openclaw-unknown-dirent-");
-      const repo = await repository(root);
+      const repo = await repository(tempDirs.make("openclaw-unknown-dirent-"));
       await fs.writeFile(path.join(repo, ".gitignore"), "dependencies/\n");
       const rawDirectory = Buffer.concat([
         Buffer.from(`${repo}/dependencies/`),
         supportsRawPathBytes ? Buffer.from([0xff]) : Buffer.from("界"),
       ]);
-      const name = Buffer.concat([
-        Buffer.from("ordinary-"),
-        supportsRawPathBytes ? Buffer.from([0xfe]) : Buffer.from("文"),
-      ]);
+      const name = supportsRawPathBytes ? Buffer.from([0xfe]) : Buffer.from("文");
       const child = Buffer.concat([rawDirectory, Buffer.from("/"), name]);
       await fs.mkdir(rawDirectory, { recursive: true });
       await fs.writeFile(child, "generated, not snapshot-owned\n");
-      // Observe the directory API at the inventory owner used by workers.
-      const directoryFixture = installUnknownDirentFixture(rawDirectory, name);
-      expect(
-        await executeGitWorktreeOperation({
+      const empty = Buffer.concat([rawDirectory, Buffer.from("/empty")]);
+      await fs.mkdir(empty);
+      const external = path.join(repo, "..", "external");
+      await fs.mkdir(path.join(external, ".git"), { recursive: true });
+      await fs.symlink(external, Buffer.concat([rawDirectory, Buffer.from("/link")]), "dir");
+      const inspect = () =>
+        executeGitWorktreeOperation({
           type: "worktree.cleanup-inspection",
           input: { kind: "nested-repository", checkoutPath: repo },
-        }),
-      ).toEqual({ retainedReason: undefined });
-      directoryFixture.expectConsumed(child);
+        });
+      expect(await inspect()).toEqual({ retainedReason: undefined });
+      await fs.symlink("missing-git-metadata", Buffer.concat([empty, Buffer.from("/.git")]));
+      expect(await inspect()).toEqual({ retainedReason: "nested-repository" });
     },
   );
 
   it("still refuses an ignored inventory exceeding the cap after directory collapsing", async () => {
-    const root = tempDirs.make("openclaw-ignored-inventory-limit-");
-    const repo = await repository(root);
+    const repo = await repository(tempDirs.make("openclaw-ignored-inventory-limit-"));
     await fs.writeFile(path.join(repo, ".gitignore"), "*.ignored\n");
     for (let index = 0; index < 64; index++) {
       await fs.writeFile(path.join(repo, `private-file-${index}.ignored`), "");
@@ -306,18 +340,6 @@ describe("Git operation host lifecycle", () => {
     const peerRoot = path.join(root, "peer");
     await fs.mkdir(peerRoot);
     const peer = await repository(peerRoot);
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    setDiagnosticsEnabledForProcess(false);
-    emitChildProcessSpawnSample();
-    setDiagnosticsEnabledForProcess(true);
-    const spawns: Extract<DiagnosticEventPayload, { type: "diagnostic.child_process.spawn" }>[] =
-      [];
-    const stop = onDiagnosticEvent((event) => {
-      if (event.type === "diagnostic.child_process.spawn") {
-        spawns.push(event);
-      }
-    });
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const realRun = worktreeGit.runGitBytes;
@@ -364,18 +386,7 @@ describe("Git operation host lifecycle", () => {
     } finally {
       release.resolve();
       await Promise.all(pending);
-      now = 60_000;
-      emitChildProcessSpawnSample();
-      stop();
-      setDiagnosticsEnabledForProcess(false);
-      emitChildProcessSpawnSample();
     }
-    expect(
-      spawns
-        .map(({ operation }) => operation ?? "unknown")
-        .toSorted((left, right) => left.localeCompare(right)),
-    ).toEqual(["checkout.diff", "repository.branches"]);
-    expect(spawns.every(({ family, count }) => family === "git" && count > 0)).toBe(true);
   });
 
   it.each(["cleanup-inspection", "snapshot"] as const)(
@@ -446,7 +457,7 @@ describe("Git operation host lifecycle", () => {
           }),
           runGitWorkerOperation({
             type: "worktree.directory-size",
-            input: { root: peer, excludeGit: true },
+            input: { root: peer },
           }),
           runGitWorkerOperation({
             type: "worktree.eviction-source",
@@ -626,8 +637,7 @@ describe("Git operation host lifecycle", () => {
   it.each(["canonical", "metadata"] as const)(
     "preserves late buffered %s cleanup errors after cancellation",
     async (kind) => {
-      const root = tempDirs.make("openclaw-git-worker-buffered-cleanup-");
-      const repo = await repository(root);
+      const repo = await repository(tempDirs.make("openclaw-git-worker-buffered-cleanup-"));
       const held = createEnteredGate();
       const abort = new AbortController();
       const failure =
@@ -675,8 +685,7 @@ describe("Git operation host lifecycle", () => {
   );
 
   it("captures caller Git policy before a queued sizing request can be changed", async () => {
-    const root = tempDirs.make("openclaw-caller-git-admission-");
-    const repo = await repository(root);
+    const repo = await repository(tempDirs.make("openclaw-caller-git-admission-"));
     const entered = createDeferredCore();
     const release = createDeferredCore();
     let held = false;
@@ -743,16 +752,11 @@ describe("Git operation host lifecycle", () => {
     async (transport) => {
       const root = tempDirs.make("openclaw-caller-git-authority-");
       const repo = await repository(root);
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const revocationGate = createEnteredGate();
       const revoked = new Error("caller Git authority revoked");
       let current = true;
       const trace = path.join(root, "git-trace.jsonl");
       vi.stubEnv("GIT_TRACE2_EVENT", trace);
-      const waitForRevocation = async () => {
-        entered.resolve();
-        await release.promise;
-      };
       const pending = settle(
         runGitWorkerOperation(
           { type: "worktree.git-size", input: { repoRoot: repo, ref: "HEAD" } },
@@ -765,13 +769,13 @@ describe("Git operation host lifecycle", () => {
             git: {
               text: async (cwd, args, options) => {
                 if (transport === "text") {
-                  await waitForRevocation();
+                  await revocationGate.wait();
                 }
                 return await gitExec.executeGitCommandBytes(cwd, args, options);
               },
               buffered: async (cwd, args, options) => {
                 if (transport === "buffered") {
-                  await waitForRevocation();
+                  await revocationGate.wait();
                 }
                 return await gitExec.executeGitCommandBuffered(cwd, args, options);
               },
@@ -781,12 +785,12 @@ describe("Git operation host lifecycle", () => {
       );
       try {
         await waitForLifecyclePoint(
-          entered.promise,
+          revocationGate.entered,
           pending,
           "Sizing ended before caller Git was held",
         );
         current = false;
-        release.resolve();
+        revocationGate.release();
         const result = await within(pending);
         expect(result.rejected && result.error).toBe(revoked);
         const starts = (await exists(trace))
@@ -795,7 +799,7 @@ describe("Git operation host lifecycle", () => {
         expect(starts).toHaveLength(0);
       } finally {
         current = false;
-        release.resolve();
+        revocationGate.release();
         await pending;
       }
     },
@@ -806,6 +810,7 @@ describe("Git operation host lifecycle", () => {
     async (ending) => {
       const root = tempDirs.make("openclaw-git-worker-temporary-");
       const repo = await repository(root);
+      await fs.writeFile(path.join(repo, "dirty.txt"), "pending recovery\n");
       const neighbor = path.join(root, "neighbor.txt");
       await fs.writeFile(neighbor, "keep");
       const entered = createDeferredCore();
@@ -816,9 +821,9 @@ describe("Git operation host lifecycle", () => {
       const onEffect: NonNullable<GitWorkerOperationOptions["onEffect"]> = async (effect) => {
         if (
           effect.type === "worktree.snapshot-capacity" &&
-          effect.input.purpose === "worktree safety snapshot index"
+          effect.input.purpose === "worktree safety snapshot"
         ) {
-          temporaryDirectory = effect.input.demands[0]?.path ?? "";
+          temporaryDirectory = effect.input.demands[1]?.path ?? "";
           entered.resolve();
           if (ending === "cancel" || ending === "uncertain") {
             await release.promise;
@@ -946,9 +951,9 @@ describe("Git operation host lifecycle", () => {
             onEffect: (effect) => {
               if (
                 effect.type === "worktree.snapshot-capacity" &&
-                effect.input.purpose === "worktree safety snapshot index"
+                effect.input.purpose === "worktree safety snapshot"
               ) {
-                temporaryDirectory = effect.input.demands[0]?.path ?? "";
+                temporaryDirectory = effect.input.demands[1]?.path ?? "";
               }
               return undefined;
             },

@@ -9,13 +9,12 @@ export type {
   BeforeToolCallPolicyDiagnosticState,
   DeferredPluginToolApproval,
   HookContext,
-  ToolOutcomeObservation,
-  ToolOutcomeObserver,
 } from "./agent-tools.before-tool-call.types.js";
 export {
   consumeAdjustedParamsForToolCall,
   consumePreExecutionBlockedToolCall,
   peekAdjustedParamsForToolCall,
+  recordAdjustedParamsForToolCall,
 } from "./agent-tools.before-tool-call.state.js";
 export {
   isToolWrappedWithBeforeToolCallHook,
@@ -34,7 +33,6 @@ export {
 export {
   buildBlockedToolResult,
   getBeforeToolCallFailureDisposition,
-  recordAdjustedParamsForToolCall,
   recordStructuredReplayTrustForToolCall,
   rewrapToolWithBeforeToolCallHook,
   wrapToolWithBeforeToolCallHook,

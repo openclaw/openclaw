@@ -1,5 +1,5 @@
 ---
-summary: "Typed decision provider for the loopback Example ds41 model."
+summary: "Typed decision provider for the loopback Example model."
 read_when:
   - You are installing, configuring, or auditing the example plugin
 title: "Example plugin reference"
@@ -10,7 +10,7 @@ Run `pnpm plugins:inventory:gen` to rebuild it. Hand-written text survives only
 between the openclaw-plugin-reference:manual-start and
 openclaw-plugin-reference:manual-end comment markers. -->
 
-Typed decision provider for the loopback Example ds41 model.
+Typed decision provider for the loopback Example model.
 
 ## Distribution
 

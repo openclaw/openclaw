@@ -12,23 +12,25 @@ import type {
   SessionEntryCreateWithTranscriptPrepareResult,
   SessionEntryCreateWithTranscriptResult,
 } from "./session-accessor.types.js";
+import { acquireSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
-  acquireSessionActorStorage,
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
   type SessionActorStorageBinding,
   type SessionActorStorageScope,
 } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
+import { SessionEntryCreationNotCommittedError } from "./session-creation-operation.js";
 import { mergeSessionEntryPatch } from "./session-entry-patch-operation.js";
 import type { SqliteSessionEntrySnapshotPatchParams } from "./session-entry-patch-source.js";
 import {
   acceptSessionSourceValidation,
+  composeSessionSourceAssertion,
+  prepareSessionSourceEffect,
   prepareSessionSourceAuthority,
   releaseSessionSourceAuthorities,
   type SessionSourceValidation,
 } from "./session-source-authority.js";
-import { assertMaintenancePreservationCompatible } from "./store-maintenance-preserve-snapshot.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -132,7 +134,6 @@ async function patchSessionActorEntry(
     if (config && config.mode !== "warn") {
       maintenancePreservation = await prepareSessionMaintenancePreservation(binding.path);
     }
-    const maintenanceSnapshot = maintenancePreservation?.capture();
     const result = await actor.storage!.mutate(
       {
         type: "session.entry.patch",
@@ -140,13 +141,18 @@ async function patchSessionActorEntry(
           ...input,
           operation: input.operation,
           expected,
-          ...(config && maintenanceSnapshot
-            ? { maintenance: { config, preservation: maintenanceSnapshot } }
+          ...(config && maintenancePreservation
+            ? { maintenance: { config, preservation: maintenancePreservation.capture() } }
             : {}),
         },
       },
       {
         ...authority,
+        workspaceEvidence: [
+          ...(authority.workspaceEvidence ?? []),
+          ...(source.workspaceEvidence ?? []),
+        ],
+        readCustody: [...(authority.readCustody ?? []), ...(source.readCustody ?? [])],
         authorize(stage, facts, publication) {
           authority.authorize(stage, facts, publication);
           if (options.shouldCommit?.() === false) {
@@ -164,52 +170,32 @@ async function patchSessionActorEntry(
         assertCurrent() {
           authority.assertCurrent();
           source.assertCurrent();
+          maintenancePreservation?.capture();
           options.workerGuard?.assertCurrent?.();
           options.workerGuard?.assertMutationAllowed?.();
           options.assertCommitAllowed?.();
         },
       },
       {
-        beforeCommit({ changes }) {
-          if (maintenanceSnapshot && maintenancePreservation) {
-            // The caller's patch is explicit; only sibling maintenance is automatic.
-            const automatic = changes.filter((change) => change.sessionKey !== sessionKey);
-            assertMaintenancePreservationCompatible(
-              maintenanceSnapshot,
-              maintenancePreservation.refreshCandidates(
-                automatic.map((change) => change.sessionKey),
-              ),
-              [
-                {
-                  archivedEntries: automatic.flatMap(({ sessionKey: changedKey, before, after }) =>
-                    before?.entry?.archivedAt === undefined &&
-                    after?.entry?.archivedAt !== undefined
-                      ? [{ sessionKey: changedKey, sessionId: after.entry.sessionId }]
-                      : [],
-                  ),
-                  entryRemovals: automatic.flatMap(({ sessionKey: changedKey, before, after }) =>
-                    before?.entry && !after?.entry
-                      ? [{ sessionKey: changedKey, expectedEntry: before.entry }]
-                      : [],
-                  ),
-                  stateDeletePlans: [],
-                },
-              ],
-            );
-          }
-        },
         committed(outcome) {
           const change = outcome.changes.find((value) => value.sessionKey === sessionKey);
-          if (!outcome.value || isDeepStrictEqual(change?.before?.entry, change?.after?.entry)) {
+          if (
+            !outcome.value ||
+            (!outcome.entryPatchEffects &&
+              isDeepStrictEqual(change?.before?.entry, change?.after?.entry))
+          ) {
             return;
           }
           const predicate = options.workerGuard?.shouldCommitIf;
-          options.onCommitted?.(
-            outcome.value,
+          const transcriptPredicate =
             predicate && change?.before?.entry?.sessionId === outcome.value.sessionId
               ? { sessionId: predicate.sessionId, watermark: change.before.transcript.watermark }
-              : undefined,
-          );
+              : undefined;
+          if (outcome.entryPatchEffects) {
+            options.onCommitted?.(outcome.value, transcriptPredicate, outcome.entryPatchEffects);
+          } else {
+            options.onCommitted?.(outcome.value, transcriptPredicate);
+          }
           const database = actor.target.database;
           if (database.kind !== "memory") {
             throw new Error("Memory patch lost its owner");
@@ -306,30 +292,45 @@ async function createSessionActorEntryWithTranscript<TError>(
       }
       const commit = async (assertSourceCurrent?: () => void) => {
         options.onPhase?.("commit");
-        const entry = readSessionActorStorageResult(
-          await actor.storage!.mutate(
-            {
-              type: "session.entry.create",
-              input: {
-                entry: created.entry,
-                expected: prepared.targetEntry,
-                label: options.label,
-                cwd: options.cwd,
-                transcriptEvents: created.transcriptEvents,
-                owner: options.resolveOwnerAssignment?.(),
-              },
-            },
-            {
-              ...authority,
-              assertCurrent() {
-                authority.assertCurrent();
-                options.commitGuard?.();
-                assertSourceCurrent?.();
-              },
-            },
-            { committed: ({ value }) => options.onLifecycleCommitted?.(value) },
-          ),
+        const source = await prepareSessionSourceEffect(
+          composeSessionSourceAssertion([options.commitGuard, assertSourceCurrent]),
         );
+        await using _ = { [Symbol.asyncDispose]: async () => source.release?.() };
+        const outcome = await actor.storage!.mutate(
+          {
+            type: "session.entry.create",
+            input: {
+              entry: created.entry,
+              expected: prepared.targetEntry,
+              label: options.label,
+              cwd: options.cwd,
+              transcriptEvents: created.transcriptEvents,
+              owner: options.resolveOwnerAssignment?.(),
+            },
+          },
+          {
+            ...authority,
+            workspaceEvidence: [
+              ...(authority.workspaceEvidence ?? []),
+              ...(source.workspaceEvidence ?? []),
+            ],
+            readCustody: [...(authority.readCustody ?? []), ...(source.readCustody ?? [])],
+            assertCurrent() {
+              authority.assertCurrent();
+              source.assertCurrent();
+            },
+          },
+          { committed: ({ value }) => options.onLifecycleCommitted?.(value) },
+        );
+        let entry: SessionEntry;
+        try {
+          entry = readSessionActorStorageResult(outcome);
+        } catch (error) {
+          if (options.certifyNotCommitted && outcome.kind === "rolled-back") {
+            throw new SessionEntryCreationNotCommittedError(error);
+          }
+          throw error;
+        }
         if (options.afterCommitted) {
           const handle = await actor.storage!.acquire(actor.target.sessionKey);
           try {

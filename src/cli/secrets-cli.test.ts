@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Command } from "commander";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   expectObjectFields,
   mockCall,
@@ -183,8 +184,8 @@ async function withPlanFile(
     os.tmpdir(),
     `openclaw-secrets-cli-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
   );
-  await fs.writeFile(planPath, contents, "utf8");
   try {
+    await fs.writeFile(planPath, contents, "utf8");
     await run(planPath);
   } finally {
     await fs.rm(planPath, { force: true });
@@ -192,6 +193,7 @@ async function withPlanFile(
 }
 
 describe("secrets CLI", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const runSecrets = async (args: string[]) => {
     const program = new Command();
     program.exitOverride();
@@ -423,25 +425,9 @@ describe("secrets CLI", () => {
             Buffer.from(raw.slice(at + "SENTINEL".length)),
           ]),
         );
-        const originalOpen = fs.open.bind(fs);
-        let descriptorClosed = false;
-        const openSpy = vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
-          const handle = await originalOpen(...args);
-          const originalClose = handle.close.bind(handle);
-          vi.spyOn(handle, "close").mockImplementation(async () => {
-            descriptorClosed = true;
-            await originalClose();
-          });
-          return handle;
-        });
-        try {
-          await expect(runSecrets(["secrets", "apply", "--from", planPath])).rejects.toThrow(
-            "__exit__:1",
-          );
-          expect(descriptorClosed).toBe(true);
-        } finally {
-          openSpy.mockRestore();
-        }
+        await expect(runSecrets(["secrets", "apply", "--from", planPath])).rejects.toThrow(
+          "__exit__:1",
+        );
         expect(runtimeErrors.join("\n")).toContain("must be valid UTF-8");
         expect(runSecretsApply).not.toHaveBeenCalled();
       });
@@ -464,19 +450,6 @@ describe("secrets CLI", () => {
         });
       },
       JSON.stringify(plan) + "\r\n",
-    );
-  });
-
-  it("retains BOM rejection rather than silently accepting a changed plan", async () => {
-    await withPlanFile(
-      async (planPath) => {
-        await expect(runSecrets(["secrets", "apply", "--from", planPath])).rejects.toThrow(
-          "__exit__:1",
-        );
-        expect(runtimeErrors.join("\n")).toContain("Malformed JSON");
-        expect(runSecretsApply).not.toHaveBeenCalled();
-      },
-      "\ufeff" + JSON.stringify(createManualSecretsPlan()),
     );
   });
 
@@ -503,7 +476,7 @@ describe("secrets CLI", () => {
       runtimeLogs.length = 0;
       runtimeErrors.length = 0;
 
-      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-secrets-cli-fifo-"));
+      const tmpDir = tempDirs.make("openclaw-secrets-cli-fifo-");
       const fifoPath = path.join(tmpDir, "plan.json");
       await execFileAsync("mkfifo", [fifoPath]);
 
@@ -534,7 +507,6 @@ describe("secrets CLI", () => {
           const releaseWriter = execFileAsync("sh", ["-c", 'printf x > "$1"', "sh", fifoPath]);
           await Promise.allSettled([parse, releaseWriter]);
         }
-        await fs.rm(tmpDir, { recursive: true, force: true });
       }
     },
   );

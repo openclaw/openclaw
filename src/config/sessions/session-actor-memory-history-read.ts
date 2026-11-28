@@ -13,7 +13,6 @@ import { readSessionActorMemoryHistoryFacts } from "./session-actor-memory-histo
 import {
   readSessionActorMemoryProjection,
   readSessionActorMemoryRawDelta,
-  readSessionActorMemoryVisibleDelta,
   type SessionActorMemoryHistoryScope,
 } from "./session-actor-memory-history-projection.js";
 import { readSessionActorMemoryHistory } from "./session-actor-memory-history.js";
@@ -22,6 +21,7 @@ import {
   resolveSessionActorMemoryWindow,
   type SessionActorMemoryState,
 } from "./session-actor-memory-state.js";
+import { readSessionActorMemoryVisibleDelta } from "./session-actor-memory-visible-delta.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 
 /** Runs synchronously in the actor's owner-wide FIFO. The facade detaches its result. */
@@ -82,7 +82,7 @@ export function readSessionActorMemoryHistoryQuery(
       return readSessionActorMemoryHistory(window, query.input.limits);
     }
     case "session.history.context-messages":
-      return readSessionActorMemoryContextMessages(window);
+      return readSessionActorMemoryContextMessages(window, query.input.seed);
     case "session.history.context":
       return readSessionActorMemoryContext(window, scope, query.input.through, query.input.limits);
     case "session.history.raw-delta":

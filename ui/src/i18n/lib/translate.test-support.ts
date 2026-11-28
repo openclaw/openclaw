@@ -1,5 +1,7 @@
+import { onTestFinished, vi } from "vitest";
 import { getSafeLocalStorage } from "../../local-storage.ts";
-import type { Locale } from "./registry.ts";
+import type { Locale } from "../../../../src/shared/control-ui-locale.ts";
+import * as registry from "./registry.ts";
 import { i18n } from "./translate.ts";
 import type { TranslationMap } from "./types.ts";
 
@@ -22,10 +24,12 @@ function getTestApi(): TranslateTestApi {
 }
 
 export function createI18nManagerForTesting(
-  loadLocaleTranslation: LocaleTranslationLoader,
+  load: typeof registry.loadLazyLocaleTranslation,
   loadLocaleConfigHints?: LocaleTranslationLoader,
 ): typeof i18n {
-  return getTestApi().createI18nManager(loadLocaleTranslation, loadLocaleConfigHints);
+  const spy = vi.spyOn(registry, "loadLazyLocaleTranslation").mockImplementation(load);
+  onTestFinished(() => spy.mockRestore());
+  return getTestApi().createI18nManager(load, loadLocaleConfigHints);
 }
 
 /** Restores locale, preference, and document attributes after a shared-worker test. */
