@@ -108,7 +108,7 @@ Each entry lists the package, distribution route, and description.
 
 - **[elevenlabs](/plugins/reference/elevenlabs)** (`@openclaw/elevenlabs-speech`) - included in OpenClaw. Adds media understanding provider support. Adds realtime transcription provider support. Adds text-to-speech provider support.
 
-- **[example](/plugins/reference/example)** (`@openclaw/example`) - included in OpenClaw. Typed decision provider for the loopback Example ds41 model.
+- **[example](/plugins/reference/example)** (`@openclaw/example`) - included in OpenClaw. Typed decision provider for the loopback Example model.
 
 - **[fal](/plugins/reference/fal)** (`@openclaw/fal-provider`) - included in OpenClaw. Adds fal model provider support to OpenClaw.
 

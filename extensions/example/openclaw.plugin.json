@@ -1,7 +1,7 @@
 {
   "id": "example",
   "name": "Example Decisions",
-  "description": "Typed decision provider for the loopback Example ds41 model.",
+  "description": "Typed decision provider for the loopback Example model.",
   "categories": [
     "developer-tools"
   ],
