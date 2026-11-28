@@ -283,8 +283,9 @@ initial naming runs after submission; Start never waits for the speculative call
 The sidebar adds no placeholder row while a session is being created: the row
 appears once the Gateway lists the session and fades in. While the initial name
 is pending, the chat header shows a subtle loading bar instead of "New session",
-and the sidebar row stays blank. The title fades in when it is ready.
-Reduced-motion preferences skip the fades and keep the placeholder still.
+and the sidebar shows a short, still bar in the title slot. The title fades in
+when it is ready. Reduced-motion preferences skip the fades and keep the header
+placeholder still.
 Explicit worktree names are preserved, and typing never creates a worktree or
 runs setup.
 
