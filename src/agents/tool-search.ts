@@ -278,30 +278,34 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       }),
       execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
         const request = readToolSearchRequest(args, config);
-        if (request.kind === "single") {
-          return formatToolSearchControlResult(
-            await runtime.search(request.search.query, {
-              limit: request.search.limit,
-              parentToolCallId: toolCallId,
-            }),
-            runtime,
-            { parentToolCallId: toolCallId, allowPartial: true },
+        try {
+          if (request.kind === "single") {
+            return formatToolSearchControlResult(
+              await runtime.search(request.search.query, {
+                limit: request.search.limit,
+                parentToolCallId: toolCallId,
+              }),
+              runtime,
+              { parentToolCallId: toolCallId, allowPartial: true },
+            );
+          }
+          const results = await Promise.all(
+            request.searches.map(async (search) => ({
+              query: search.query,
+              candidates: await runtime.search(search.query, {
+                limit: search.limit,
+                parentToolCallId: toolCallId,
+              }),
+            })),
           );
+          return formatToolSearchBatchResponse(
+            results,
+            runtime.hasNetworkContent(toolCallId),
+            runtime.resultBudget,
+          );
+        } finally {
+          runtime.clearControlInvocation(toolCallId);
         }
-        const results = await Promise.all(
-          request.searches.map(async (search) => ({
-            query: search.query,
-            candidates: await runtime.search(search.query, {
-              limit: search.limit,
-              parentToolCallId: toolCallId,
-            }),
-          })),
-        );
-        return formatToolSearchBatchResponse(
-          results,
-          runtime.hasNetworkContent(toolCallId),
-          runtime.resultBudget,
-        );
       },
     },
     {
@@ -313,12 +317,17 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
         id: Type.String({ description: "Tool search result id or tool name." }),
       }),
       prepareArguments: prepareToolSearchDispatcherArguments,
-      execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> =>
-        formatToolSearchControlResult(
-          await runtime.describe(readToolSearchId(args), { parentToolCallId: toolCallId }),
-          runtime,
-          { parentToolCallId: toolCallId, allowPartial: true },
-        ),
+      execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
+        try {
+          return formatToolSearchControlResult(
+            await runtime.describe(readToolSearchId(args), { parentToolCallId: toolCallId }),
+            runtime,
+            { parentToolCallId: toolCallId, allowPartial: true },
+          );
+        } finally {
+          runtime.clearControlInvocation(toolCallId);
+        }
+      },
     },
     {
       name: TOOL_CALL_RAW_TOOL_NAME,
@@ -377,6 +386,8 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           });
         } catch (error) {
           throw formatToolSearchControlError(error, runtime, toolCallId, signal ?? ctx.abortSignal);
+        } finally {
+          runtime.clearControlInvocation(toolCallId);
         }
       },
     },
