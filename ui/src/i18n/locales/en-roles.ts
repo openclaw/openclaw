@@ -62,6 +62,8 @@ const enRoles = {
     summaryReadAll: "Read every session",
     summaryInvitationsUpTo: "Invitations up to {access}",
     summarySuggest: "Read every session and suggest messages",
+    summaryNoWrite:
+      "Gateway permissions do not allow this role to work in all other people’s sessions.",
     summaryWrite: "Work in anyone’s session, like its owner",
     summaryPrivate: "Drafts and incognito sessions stay private",
     peopleHeading: "People with this role",

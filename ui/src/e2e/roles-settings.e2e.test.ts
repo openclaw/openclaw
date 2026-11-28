@@ -250,6 +250,51 @@ suite.define(() => {
     });
   });
 
+  it("does not promise work in all sessions to a read-only role", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const config = rolesConfig();
+      const role = config.gateway.roles.definitions.collaborator;
+      role.sessions.others = "write";
+      role.scopes = ["operator.sessions.read"];
+      await openRoles(page, undefined, "?role=collaborator", { config });
+      const summary = page.locator(".roles-summary");
+      await summary.waitFor();
+      const text = await summary.textContent();
+      expect(text).not.toContain("Work in anyone’s session, like its owner");
+      const description = page
+        .locator(".settings-row")
+        .filter({ has: page.getByLabel("Other people’s sessions", { exact: true }) })
+        .locator(".settings-row__desc");
+      const noWrite =
+        "Gateway permissions do not allow this role to work in all other people’s sessions.";
+      expect(text).toContain(noWrite);
+      expect(await description.textContent()).toContain(noWrite);
+
+      await page.getByRole("checkbox", { name: /Work in sessions they can access/ }).check();
+      await expect.poll(() => summary.textContent()).toContain("Start sessions");
+      expect(await summary.textContent()).toContain(noWrite);
+      expect(await description.textContent()).toContain(noWrite);
+
+      const reach = page.getByLabel("Other people’s sessions", { exact: true });
+      await reach.selectOption("suggest");
+      await expect.poll(() => summary.textContent()).toContain(noWrite);
+      expect(await description.textContent()).toContain(noWrite);
+
+      await reach.selectOption("write");
+      await page
+        .locator("label.roles-scope")
+        .filter({
+          hasText: "operator.write",
+        })
+        .locator("input")
+        .check();
+      await expect
+        .poll(() => summary.textContent())
+        .toContain("Work in anyone’s session, like its owner");
+      expect(await description.textContent()).not.toContain(noWrite);
+    });
+  });
+
   it("blocks saving a role that could not connect", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await openRoles(page, undefined, "?role=collaborator");

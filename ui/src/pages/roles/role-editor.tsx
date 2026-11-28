@@ -30,7 +30,7 @@ import {
   type SessionsOthers,
 } from "./role-catalog.ts";
 import { RolePerson } from "./role-person.tsx";
-import { PERMISSION_KEYS, RoleSummary } from "./role-summary.tsx";
+import { lacksOthersWriteScope, PERMISSION_KEYS, RoleSummary } from "./role-summary.tsx";
 import type { RolesState } from "./use-roles.ts";
 
 const OTHERS: readonly SessionsOthers[] = ["none", "invited", "view", "suggest", "write"];
@@ -238,7 +238,9 @@ export function RoleEditor(props: {
           title={t("rolesPage.others")}
           description={
             <>
-              {t("rolesOptions.others." + view().sessions.others + ".description")}{" "}
+              {lacksOthersWriteScope(view())
+                ? t("rolesPage.summaryNoWrite")
+                : t("rolesOptions.others." + view().sessions.others + ".description")}{" "}
               <RawId>sessions.others</RawId>
             </>
           }
