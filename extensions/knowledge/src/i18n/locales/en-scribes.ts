@@ -185,6 +185,8 @@ export default {
       connect: "Connect {plugin}…",
       readyNotice: "{state}. This scribe reads through the {plugin} plugin.",
       blockedNotice: "{state}. Connect it before starting this scribe.",
+      on: "{plugin} plugin on",
+      runChecks: "Each run first checks {checks}, and stops with a failure that says which is missing.",
     },
     howOften: "How often",
     keepLearning: "Keep learning",
