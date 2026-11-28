@@ -5,6 +5,7 @@ import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
 import { normalizeCronRunDiagnosticsCore } from "../run-diagnostics-normalize.js";
 import { createCronExecutionId } from "../run-id.js";
+import { isJobEnabled } from "../service/jobs-scheduling.js";
 import type { CronStoredJob } from "../types.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 import { parseCronScheduledRunId } from "./run-request-id.js";
@@ -20,7 +21,7 @@ export function restoreLegacyTimedEnds(
   for (const job of jobs) {
     const state = job.state;
     if (
-      job.enabled !== false ||
+      isJobEnabled(job) ||
       job.schedule.kind !== "at" ||
       state.oneShotEnded !== undefined ||
       state.lastRunAtMs === undefined ||
