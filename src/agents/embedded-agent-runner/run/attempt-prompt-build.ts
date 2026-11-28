@@ -20,18 +20,14 @@ import {
   buildAgentInternalEventContext,
   resolveInternalEventPromptBody,
 } from "../../internal-events.js";
-import {
-  projectRuntimeContextFragments,
-  type RuntimeContextFragment,
-} from "../../internal-runtime-context.js";
+import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
 import { buildRuntimeFactsContext } from "../../runtime-facts-prompt.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import { wrapUntrustedPromptDataBlock } from "../../sanitize-for-prompt.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import {
   appendModelIdentitySystemPrompt,
   buildModelIdentityPromptLine,
-} from "../../system-prompt.js";
+} from "../../system-prompt-model-identity.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { log } from "../logger.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
@@ -62,6 +58,7 @@ import {
 import { applyResolvedToolPromptFinalizer } from "./attempt-prompt-support.js";
 import { composeSystemPromptWithHookContext } from "./attempt-thread-helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { buildMcpDiagnosticPromptFragments } from "./mcp-diagnostic-prompt.js";
 import {
   buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
@@ -399,6 +396,8 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   appendOnlyRuntimeContext?: boolean;
   executionHost?: boolean;
   inHistorySystemUpdates?: boolean;
+  /** The route drops turn-scoped system updates after the next user message. */
+  clearsTurnScopedSystemUpdates?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -477,14 +476,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     ...(attempt.runtimeContextFragments ?? []),
     ...(input.prompt.runtimeContextFragments ?? []),
     ...(input.systemPromptRuntimeContextFragments ?? []),
-    ...(input.mcpDiagnostics ?? []).map((diagnostic): RuntimeContextFragment => ({
-      kind: "conversation-data",
-      text: wrapUntrustedPromptDataBlock({
-        label: "MCP server availability",
-        text: `MCP server ${diagnostic.serverName} unavailable: ${diagnostic.message}. Check server reachability or retry on a later turn.`,
-        maxChars: 2_000,
-      }),
-    })),
+    ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
     ...(input.prompt.originContext
       ? escapedProjection
         ? input.prompt.originContext.fragments
@@ -529,7 +521,21 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
           sessionTarget: attempt.sessionTarget,
           runId: attempt.runId,
           agentId: input.sessionAgentId,
-          includeEmptySnapshots: input.appendOnlyRuntimeContext === true,
+          // Diff base: earlier carriers this request sends. Routes that do not retain
+          // carriers send none; routes that clear turn-scoped updates drop those.
+          sentHistory: input.appendOnlyRuntimeContext
+            ? sessionMessages.filter(
+                (message) =>
+                  !input.clearsTurnScopedSystemUpdates ||
+                  !(
+                    "details" in message &&
+                    typeof message.details === "object" &&
+                    message.details !== null &&
+                    "turnScoped" in message.details &&
+                    message.details.turnScoped === true
+                  ),
+              )
+            : [],
         });
   // A dispatched user's projection is frozen. Fresh fallback hooks belong to
   // the continuation context, never a second copy of the user or their images.
@@ -545,12 +551,11 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const runtimeContextMessageForCurrentTurn =
     isDispatchedCanonicalFallback && runtimeContextForHook
       ? buildSystemUpdateMessage(
-          escapedProjection || input.inHistorySystemUpdates
-            ? projectRuntimeContextFragments(contextFragments)
-            : runtimeContextForHook,
+          runtimeContextForHook,
           "runtime-context",
           true,
           "append",
+          escapedProjection || input.inHistorySystemUpdates ? contextFragments : undefined,
         )
       : buildRuntimeContextCustomMessage(
           runtimeContextForHook,
@@ -572,10 +577,12 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       ? { currentUserTimestamp: preparedUserTurnTimestamp }
       : {}),
   };
-  const hookMessagesForCurrentPrompt = normalizeMessagesForCurrentPromptBoundary({
-    ...boundaryInput,
-    messages: messagesForCurrentPrompt,
-  });
+  const projectHistoryForCurrentPrompt = (messages: AgentMessage[]) =>
+    normalizeMessagesForCurrentPromptBoundary({
+      ...boundaryInput,
+      messages,
+    });
+  const hookMessagesForCurrentPrompt = projectHistoryForCurrentPrompt(messagesForCurrentPrompt);
   if (input.systemPromptReport) {
     input.systemPromptReport.currentTurn = {
       ...(attempt.currentInboundEventKind ? { kind: attempt.currentInboundEventKind } : {}),
@@ -606,6 +613,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     prePromptMessageCount,
     promptForModel,
     promptForSession,
+    projectHistoryForCurrentPrompt,
     promptSubmission,
     promptToolResultAggregateMaxChars,
     promptToolResultMaxChars,

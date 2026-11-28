@@ -23,17 +23,10 @@ extension OpenClawChatViewModel {
             return nil
         }
         switch evt {
+        case .personalPinsChanged:
+            break // The Mac sidebar owner refreshes in handleSidebarEvent.
         case let .health(ok):
-            let reconnected = ok && !self.healthOK
-            applyTransportHealth(ok)
-            if reconnected {
-                self.refreshAfterHealthRecovery()
-            } else if !ok {
-                self.sourcePreviewState.invalidate()
-                self.invalidateAgentCatalog()
-                self.modelAvailabilityIsSessionScoped = false
-                self.invalidateComposerCapabilities()
-            }
+            self.handleTransportHealth(ok)
         case .tick:
             let context = self.currentSessionSnapshot()
             Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
@@ -105,6 +98,19 @@ extension OpenClawChatViewModel {
             }
         }
         return nil
+    }
+
+    private func handleTransportHealth(_ ok: Bool) {
+        let reconnected = ok && !self.healthOK
+        applyTransportHealth(ok)
+        if reconnected {
+            self.refreshAfterHealthRecovery()
+        } else if !ok {
+            self.sourcePreviewState.invalidate()
+            self.invalidateAgentCatalog()
+            self.modelAvailabilityIsSessionScoped = false
+            self.invalidateComposerCapabilities()
+        }
     }
 
     /// Transcript recovery gets the first round trip. A newer reconnect replaces
@@ -345,9 +351,14 @@ extension OpenClawChatViewModel {
         }
         var updated = self.sessions
         updated[index] = merged
-        self.sessions = OpenClawChatSessionListOrganizer.organize(updated)
+        if self.sidebarData != nil {
+            self.sessions = updated // Preserve live membership order across this field-only write.
+            updated = self.sessions // Only cache rows accepted by the roster owner.
+        }
+        let organized = OpenClawChatSessionListOrganizer.organize(updated)
+        if self.sidebarData == nil { self.sessions = organized }
         self.persistSessionsToCache(
-            self.sessions,
+            organized,
             agentID: self.currentSessionSnapshot().deliveryAgentID)
         return true
     }
@@ -502,7 +513,18 @@ extension OpenClawChatViewModel {
         }
         guard var message = payload.message else { return }
         message.transcriptMessageID = message.transcriptMessageID ?? payload.messageId
-        let ingested = message.ingestedMessages.map { Self.stripInboundMetadata(from: $0) }
+        let ingested = message.ingestedMessages.map { incoming in
+            var row = Self.stripInboundMetadata(from: incoming)
+            // A streamed result can arrive without prepared activity after history recorded an unpaired call.
+            // Carry the matching terminal item with the result so its provisional outcome is replaced on merge.
+            if isCurrentSession, row.isToolResult, row.activity == nil, let id = row.toolCallId,
+               let run = row.workRunID, let call = self.turnToolCallsById[id], call.runID == run,
+               let activity = call.activity, activity.phase == "end"
+            {
+                row.activity = [activity]
+            }
+            return row
+        }
         // Confirmation is gateway-scoped, not presentation-scoped. A flush
         // can drain session A while session B is visible, and A's event must
         // still retire its durable row before this handler returns early.
@@ -949,7 +971,12 @@ extension OpenClawChatViewModel {
     /// left the turn with neither for that round trip; the transcript collapsed and lost its
     /// scroll position.
     private func clearStreamingActivityAfterHistory(_ context: HistoryRequest) -> Task<Void, Never> {
-        if self.liveText(self.streamingAssistantText) == nil {
+        #if os(iOS)
+        let waitingForToolReceipts = !self.toolActivities.isEmpty
+        #else
+        let waitingForToolReceipts = false
+        #endif
+        if !waitingForToolReceipts, self.liveText(self.streamingAssistantText) == nil {
             self.clearStreamingActivity()
         }
         return Task {
