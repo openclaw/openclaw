@@ -11,6 +11,7 @@ import {
   hasActiveNativeApprovalRoute,
   type ApprovalNativeRouteCoordinator,
 } from "../infra/approval-native-route-coordinator.js";
+import { matchesApprovalRequestFilters } from "../infra/approval-request-filters.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import {
   CHANNEL_NOTIFICATION_PREFERENCES_KEY,
@@ -49,7 +50,11 @@ import {
   type NotificationIntent,
 } from "./notification-intent.js";
 import { notificationPersonClient } from "./notification-person-authority.js";
-import { isApprovalRecordVisibleToClient } from "./server-methods/approval-record-lookup.js";
+import { ADMIN_SCOPE } from "./operator-scopes.js";
+import {
+  canAccessApprovalSession,
+  readApprovalRequestSource,
+} from "./server-methods/approval-record-lookup.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
 const log = createSubsystemLogger("gateway/channel-notifications");
@@ -65,6 +70,8 @@ type ChannelNotificationCandidate = {
 
 type ApprovalDelivery = {
   kind: ChannelApprovalKind;
+  /** The request's agent and session, matched against forwarding filters. */
+  route: { agentId?: string; sessionKey?: string };
   /** The chat route the request came from; the forwarder already answers there. */
   origin?: ChannelRoute;
 };
@@ -96,7 +103,17 @@ function sessionOrigin(
   return context ? { channel: context.channel, accountId: context.accountId } : undefined;
 }
 
-/** True when existing approval forwarding or a native approval handler already covers this DM. */
+/** True when a forwarding target names this person's DM: the same target, or their sender id. */
+function forwardTargetMatches(forwardedTo: string, target: ChannelDirectTarget, senderId: string) {
+  const to = forwardedTo.trim();
+  return to === target.to || to === senderId || to.endsWith(`:${senderId}`);
+}
+
+/**
+ * True when existing approval forwarding or a native approval handler already covers this DM.
+ * An account with an active native approval handler owns approval delivery on that account,
+ * even for requests its own filters skip; that rare gap is accepted over request-level routing.
+ */
 function isApprovalAlreadyForwarded(params: {
   cfg: OpenClawConfig;
   approval: ApprovalDelivery;
@@ -120,13 +137,22 @@ function isApprovalAlreadyForwarded(params: {
       : approval.kind === "plugin"
         ? cfg.approvals?.plugin
         : undefined;
-  if (!forwarding?.enabled || forwarding.mode === "session") {
+  if (
+    !forwarding?.enabled ||
+    (forwarding.mode ?? "session") === "session" ||
+    !matchesApprovalRequestFilters({
+      request: approval.route,
+      agentFilter: forwarding.agentFilter,
+      sessionFilter: forwarding.sessionFilter,
+      fallbackAgentIdFromSessionKey: true,
+    })
+  ) {
     return false;
   }
   return (forwarding.targets ?? []).some(
     (forwarded) =>
       forwarded.channel === identity.channelId &&
-      forwarded.to === target.to &&
+      forwardTargetMatches(forwarded.to, target, identity.senderId) &&
       (!forwarded.accountId || forwarded.accountId === identity.accountId),
   );
 }
@@ -327,6 +353,8 @@ export function createChannelNotificationDestination(params: {
                 ? { threadId: message.target.threadId }
                 : {}),
               payloads: [{ text: message.text }],
+              // Live only: recovery would replay without this destination's link and access checks.
+              skipQueue: true,
             }),
           }));
         } finally {
@@ -379,21 +407,37 @@ export function createChannelNotificationDestination(params: {
         terminal: false,
         ...(agentId ? { agentId } : {}),
         ...(sessionKey ? { sessionKey } : {}),
+        // A person has no device or connection, so the device-bound requester rules cannot
+        // match. Administrators see every approval; otherwise only the requesting person, while
+        // the request is not restricted to reviewer devices and the session stays visible.
         canReceive: ({ cfg, client, sessionAccess }) =>
-          isApprovalRecordVisibleToClient({ record, client, cfg, prepared: sessionAccess() }),
+          client.connect.scopes?.includes(ADMIN_SCOPE) === true ||
+          (Boolean(record.requestedByProfileId) &&
+            record.requestedByProfileId === client.authenticatedUserProfile?.profileId &&
+            (record.approvalReviewerDeviceIds ?? []).length === 0 &&
+            canAccessApprovalSession({
+              cfg,
+              client,
+              ...readApprovalRequestSource(record),
+              prepared: sessionAccess(),
+            })),
       });
-      const sent = await deliverIntent(intent, {
-        kind,
-        ...(originChannel
-          ? {
-              origin: {
-                channel: originChannel,
-                accountId: normalizeOptionalString(source?.turnSourceAccountId),
-              },
-            }
-          : {}),
-        isCurrent: () => record.resolvedAtMs === undefined && record.expiresAtMs > Date.now(),
-      });
+      const sent = await deliverIntent(
+        { ...intent, visibilityScopes: [ADMIN_SCOPE] },
+        {
+          kind,
+          route: { ...(agentId ? { agentId } : {}), ...(sessionKey ? { sessionKey } : {}) },
+          ...(originChannel
+            ? {
+                origin: {
+                  channel: originChannel,
+                  accountId: normalizeOptionalString(source?.turnSourceAccountId),
+                },
+              }
+            : {}),
+          isCurrent: () => record.resolvedAtMs === undefined && record.expiresAtMs > Date.now(),
+        },
+      );
       return sent > 0;
     },
   };

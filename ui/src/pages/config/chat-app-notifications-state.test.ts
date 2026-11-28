@@ -104,6 +104,41 @@ describe("chat app notification settings", () => {
     }
   });
 
+  it("releases a mutation left pending by a reconnect", async () => {
+    const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+    let finish = () => {};
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ status: "ok" });
+        }),
+    );
+    const pending = state.update(state.accounts[0]!, { enabled: true });
+    expect(state.busy).toBe(true);
+
+    state.sync({
+      phase: "connected",
+      client: { request } as unknown as GatewayBrowserClient,
+      selfUser: { id: "alice" },
+      hello: { server: { connId: "c2" }, auth: { role: "operator", scopes: ["operator.read"] } },
+    } as unknown as ApplicationGatewaySnapshot);
+    finish();
+    await pending;
+
+    expect(state.busy).toBe(false);
+    expect(
+      state.settingsFor(
+        state.accounts[0] ?? {
+          channelId: "telegram",
+          accountId: "default",
+          senderId: "42",
+          channelLabel: "",
+        },
+      ).enabled,
+    ).toBeUndefined();
+  });
+
   it("stores the dismissal and per-account switches in the preference record", async () => {
     const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
     await vi.waitFor(() => expect(state.accounts).toHaveLength(1));

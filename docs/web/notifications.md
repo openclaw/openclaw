@@ -118,6 +118,8 @@ Some notifications are skipped because you already see them:
 - Any session you are currently viewing in the Control UI.
 - Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
 
+An approval alert reaches the person who requested it, or anyone whose role includes `operator.admin`. A request restricted to specific reviewer devices reaches administrators only. An account whose native approval handler is running is skipped for every approval, even ones that handler filters out.
+
 Approval messages announce the request only. When it is resolved or expires, OpenClaw sends nothing more; the link opens the approval page, which shows the current state.
 
 When an OpenClaw ID invitation waits for owner approval, the person linked to the claw's OpenClaw ID owner account gets an **Approval requested** alert with a link to the Control UI. The approval itself still happens on an owner device.

@@ -113,6 +113,8 @@ export class ChatAppNotificationsState {
     this.settings = {};
     this.prompt = null;
     this.error = null;
+    this.loading = false;
+    this.busy = false;
     if (available) {
       void this.load();
     }
@@ -183,7 +185,11 @@ export class ChatAppNotificationsState {
     }
   }
 
-  private async run(work: (client: GatewayBrowserClient) => Promise<void>) {
+  /** Runs one mutation; `apply` publishes its result only while the same connection is current. */
+  private async run(
+    work: (client: GatewayBrowserClient) => Promise<void>,
+    apply: () => void = () => {},
+  ) {
     const client = this.client;
     const generation = this.generation;
     if (!client || this.busy) {
@@ -194,6 +200,9 @@ export class ChatAppNotificationsState {
     this.publish();
     try {
       await work(client);
+      if (generation === this.generation) {
+        apply();
+      }
     } catch (error) {
       if (generation === this.generation) {
         this.error = formatUiError(error);
@@ -207,10 +216,16 @@ export class ChatAppNotificationsState {
   }
 
   private save(next: StoredSettings) {
-    return this.run(async (client) => {
-      await client.request("users.prefs.set", { entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next } });
-      this.settings = next;
-    });
+    return this.run(
+      async (client) => {
+        await client.request("users.prefs.set", {
+          entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next },
+        });
+      },
+      () => {
+        this.settings = next;
+      },
+    );
   }
 
   update(account: ChatAppAccount, patch: ChatAppAccountSettings) {
@@ -230,17 +245,22 @@ export class ChatAppNotificationsState {
     if (!prompt || !profileId) {
       return Promise.resolve();
     }
-    return this.run(async (client) => {
-      await client.request("users.linkChannelIdentity", {
-        profileId,
-        identity: {
-          channelId: prompt.channelId,
-          accountId: prompt.accountId,
-          senderId: prompt.senderId,
-        },
-      });
-      this.prompt = null;
-    }).then(() => this.load());
+    const generation = this.generation;
+    return this.run(
+      async (client) => {
+        await client.request("users.linkChannelIdentity", {
+          profileId,
+          identity: {
+            channelId: prompt.channelId,
+            accountId: prompt.accountId,
+            senderId: prompt.senderId,
+          },
+        });
+      },
+      () => {
+        this.prompt = null;
+      },
+    ).then(() => (generation === this.generation ? this.load() : undefined));
   }
 
   dismissPrompt() {

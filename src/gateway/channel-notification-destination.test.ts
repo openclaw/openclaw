@@ -72,8 +72,9 @@ vi.mock("./notification-authority.js", async (importOriginal) => ({
       publication: (prepare?: () => Promise<void>) => prepare,
     }),
 }));
-vi.mock("./server-methods/approval-record-lookup.js", () => ({
-  isApprovalRecordVisibleToClient: mocks.approvalVisible,
+vi.mock("./server-methods/approval-record-lookup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./server-methods/approval-record-lookup.js")>()),
+  canAccessApprovalSession: mocks.approvalVisible,
 }));
 
 const SLACK = { channelId: "slack", accountId: "work", senderId: "U1" };
@@ -183,6 +184,7 @@ describe("channel notification destination", () => {
       channel: "slack",
       to: "user:U1",
       accountId: "work",
+      skipQueue: true,
       payloads: [
         {
           text: "OpenClaw agent finished\nAn agent completed its response.\nhttps://claw.example/chat/research/thread%2E1",
@@ -328,6 +330,9 @@ describe("channel notification destination", () => {
       ({
         id: "approval-1",
         request: { agentId: "research", sessionKey: "agent:research:thread.1" },
+        requestedByProfileId: "alice",
+        requestedByDeviceId: "alice-laptop",
+        requestedByClientId: "openclaw-control-ui",
         createdAtMs: Date.now(),
         expiresAtMs: Date.now() + 60_000,
         ...overrides,
@@ -347,19 +352,73 @@ describe("channel notification destination", () => {
       );
     });
 
-    it("skips a DM that approval forwarding already targets", async () => {
-      const forwarding = {
-        ...cfg,
-        approvals: {
-          exec: { enabled: true, mode: "targets", targets: [{ channel: "slack", to: "user:U1" }] },
-        },
-      } as OpenClawConfig;
-      const destination = createChannelNotificationDestination({
-        getRuntimeConfig: () => forwarding,
-      });
+    it("alerts only the requesting person unless the role is administrative", async () => {
+      link("bob", TELEGRAM);
+      enable("bob", [[TELEGRAM, { enabled: true, categories: { approvalRequested: true } }]]);
+      const destination = createChannelNotificationDestination({ getRuntimeConfig: () => cfg });
 
-      expect(await destination.handleApprovalRequested(record(), "exec")).toBe(false);
+      expect(await destination.handleApprovalRequested(record(), "exec")).toBe(true);
+      expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
+
+      mocks.send.mockClear();
+      expect(
+        await destination.handleApprovalRequested(
+          record({ approvalReviewerDeviceIds: ["reviewer-phone"] } as Partial<ExecApprovalRecord>),
+          "exec",
+        ),
+      ).toBe(false);
+
+      const admins = {
+        ...cfg,
+        gateway: {
+          ...cfg.gateway,
+          roles: {
+            default: "admin",
+            definitions: {
+              admin: {
+                sessions: { others: "write" },
+                agents: "*",
+                scopes: ["operator.read", "operator.approvals", "operator.admin"],
+              },
+            },
+          },
+        },
+      } as unknown as OpenClawConfig;
+      const adminDestination = createChannelNotificationDestination({
+        getRuntimeConfig: () => admins,
+      });
+      expect(await adminDestination.handleApprovalRequested(record(), "exec")).toBe(true);
+      expect(mocks.send.mock.calls.map(([call]) => call.channel).toSorted()).toEqual([
+        "slack",
+        "telegram",
+      ]);
+    });
+
+    it("skips a DM that approval forwarding already targets", async () => {
+      const forwarding = (exec: Record<string, unknown>) =>
+        ({ ...cfg, approvals: { exec: { enabled: true, ...exec } } }) as OpenClawConfig;
+      const send = async (exec: Record<string, unknown>) =>
+        createChannelNotificationDestination({
+          getRuntimeConfig: () => forwarding(exec),
+        }).handleApprovalRequested(record(), "exec");
+
+      // Bare and team-qualified Slack targets name the same DM.
+      expect(await send({ mode: "targets", targets: [{ channel: "slack", to: "U1" }] })).toBe(
+        false,
+      );
+      expect(
+        await send({ mode: "both", targets: [{ channel: "slack", to: "team:T1:user:U1" }] }),
+      ).toBe(false);
       expect(mocks.send).not.toHaveBeenCalled();
+      // Session mode (the default) and filtered-out requests do not use the targets.
+      expect(await send({ targets: [{ channel: "slack", to: "U1" }] })).toBe(true);
+      expect(
+        await send({
+          mode: "targets",
+          agentFilter: ["ops"],
+          targets: [{ channel: "slack", to: "U1" }],
+        }),
+      ).toBe(true);
     });
 
     it("skips an account whose native approval handler delivers approvals", async () => {
