@@ -136,6 +136,13 @@ gbrain's open loops: what the owner promised, and who is waiting on whom.
 The prompt names how far back to start (today, or the last 7 or 30 days, in the
 owner's time zone) and whether threads with mail the owner sent are listed too.
 
+The working files below hold the owner's mail. Before step 1, make a private
+folder with `mktemp -d` and run every command of the run from inside it, so
+the relative paths below and the Composio CLI's own saved answers land there.
+Call this skill's `scripts/` by their full path from the skill's directory.
+When the run ends, whether it finished, stopped early or failed, remove that
+folder with `rm -rf`. Never leave copies of mail anywhere else.
+
 1. **Connection.** Run `node scripts/gmail-read.mjs check`. It prints
    `{"ok": true, "account": "<address>"}`, or `{"ok": false, "problem", "detail"}`.
    Stop on a failure, with the status line its problem names:
@@ -237,3 +244,4 @@ owner's time zone) and whether threads with mail the owner sent are listed too.
 9. Count threads listed, left out by the prefilter, triaged, skipped, ingested
    and left for a later run, and pages and claims written. The status line
    gives counts only: never a subject, sender, address or message text.
+   Remove the run's working folder before writing it.
