@@ -345,8 +345,8 @@ all unsuppressed over-cap files.
 `pnpm check:baseline-ratchets --base <commit> --no-merge-base` runs the CI
 ratchets in two managed child slots, retaining all results after ordinary
 failures. `RATCHET_PR_HEAD_SHA` adds the existing PR-only line-cap comparison.
-The database-worker inventory starts first and shares the runner with at most
-one smaller check; it never runs two semantic inventories concurrently. When
+One slot runs the database-worker and database-dialect inventories in sequence;
+the other slot drains smaller checks. When
 the complete current and historical source snapshots have identical paths and
 contents, its fresh current analysis also supplies the comparison counts.
 Changed snapshots retain both full analyses and historical-cache validation.

@@ -9,15 +9,17 @@ export async function main(argv = process.argv.slice(2)) {
   if (parseRatchetArgs(argv).prune) {
     throw new Error("CI baseline ratchets cannot prune baselines.");
   }
-  const checks = [
-    // Only one large semantic inventory runs; the second slot drains smaller checks.
+  // One slot owns both large compiler checks before it joins the smaller queue.
+  const largeChecks = [
     { name: "database-worker", args: ["check:database-worker-ratchet", ...argv] },
+    { name: "database-dialect", args: ["check:database-dialect-ratchet", ...argv] },
+  ];
+  const checks = [
     { name: "max-lines", args: ["check:max-lines-ratchet", ...argv] },
     ...(process.env.RATCHET_PR_HEAD_SHA
       ? [{ name: "line-cap", args: ["check:line-cap-ratchet", ...argv] }]
       : []),
     { name: "assertion-safety", args: ["check:assertion-safety", ...argv] },
-    { name: "database-dialect", args: ["check:database-dialect-ratchet", ...argv] },
     { name: "session-identity", args: ["check:session-identity-ratchet", ...argv] },
     { name: "timeout-race", args: ["check:test-timeout-race-ratchet", ...argv] },
     { name: "mock-exports", args: ["check:test-mock-exports", ...argv] },
@@ -27,18 +29,17 @@ export async function main(argv = process.argv.slice(2)) {
   ];
   const controller = new AbortController();
   const timings: Array<{ name: string; durationMs: number; status: number }> = [];
-  let next = 0;
   let stopped: number | undefined;
   const stop = (code: number) => {
     stopped ??= code;
     controller.abort();
   };
-  const worker = async () => {
-    while (next < checks.length) {
-      if (stopped !== undefined) {
+  const worker = async (reserved: typeof checks = []) => {
+    for (;;) {
+      const check = reserved.shift() ?? checks.shift();
+      if (!check || stopped !== undefined) {
         return;
       }
-      const check = checks[next++]!;
       const output: Buffer[] = [];
       const started = performance.now();
       let status = 1;
@@ -76,7 +77,7 @@ export async function main(argv = process.argv.slice(2)) {
       }
     }
   };
-  await Promise.all([worker(), worker()]);
+  await Promise.all([worker(largeChecks), worker()]);
   printTimingSummary("baseline-ratchets", timings);
   return stopped ?? (timings.some((result) => result.status !== 0) ? 1 : 0);
 }
