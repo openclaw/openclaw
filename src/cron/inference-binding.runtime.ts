@@ -28,7 +28,7 @@ import {
   resolveCronModelSelectionOwner,
 } from "./isolated-agent/model-selection.js";
 
-/** Capture a current owner; null means an explicit, validated native CLI account selection. */
+/** Capture an owner; null means an explicit, validated native login or configured-key recovery. */
 export async function captureCronInferenceBinding(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -43,6 +43,8 @@ export async function captureCronInferenceBinding(params: {
   runtimeSessionEntry?: Pick<SessionEntry, "agentRuntimeOverride">;
   /** Existing stored-account edits retain this runtime; native adoption must also work without it. */
   recordedRuntime?: string;
+  /** Recover onto a configured host key only when this retired stored profile is absent. */
+  recoverConfiguredKeyFrom?: string;
   authorizeProfile?: (profileId: string, inherited: boolean) => Promise<(() => void) | undefined>;
   retainAuthorization?: (authority: AuthProfileAuthorization) => void;
 }): Promise<CronInferenceBinding | null | undefined> {
@@ -213,6 +215,20 @@ export async function captureCronInferenceBinding(params: {
     if (attempt?.kind !== "profile") {
       // A configured key keeps the job unbound, the same rule its runs follow.
       const source = attempt?.plan.credentialSource;
+      if (
+        params.recoverConfiguredKeyFrom &&
+        !Object.hasOwn(store.profiles, params.recoverConfiguredKeyFrom) &&
+        source?.kind === "direct" &&
+        (source.evidence === "environment" || source.evidence === "provider-config")
+      ) {
+        const { runtime } = resolveExecution(params.runtimeSessionEntry);
+        if (params.recordedRuntime && params.recordedRuntime !== runtime) {
+          throw new Error(
+            `The automation runs on runtime ${params.recordedRuntime}, which is unavailable for this account; the edit would move it to runtime ${runtime}.`,
+          );
+        }
+        return null;
+      }
       if (source?.kind === "direct" && !isConfiguredKeyAuthSource(source)) {
         throw new Error(
           "Automation requires a stored inference account or a key in the environment or provider config. Select an account with model@profile.",

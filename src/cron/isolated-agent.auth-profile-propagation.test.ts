@@ -308,7 +308,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
           "Runtime claude-cli would run openai/gpt-4o with stored account claude-cli:personal",
         );
         expect(result.error).toContain(
-          "openclaw automations edit <jobId> --model openai/gpt-4o@claude-cli:personal",
+          "openclaw automations edit test-job --model openai/gpt-4o@claude-cli:personal",
         );
         expect(h.runCliAgentMock).not.toHaveBeenCalled();
       } else {
