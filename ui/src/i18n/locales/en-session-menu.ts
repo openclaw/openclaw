@@ -93,7 +93,6 @@ const catalog = {
     copyMarkdown: "Conversation as Markdown",
     openNewTab: "New tab",
     openNewWindow: "New window",
-    openPullRequest: "Open PR",
     stopWorker: sharedSessions.stopWorker,
     stopWorkerConfirm: sharedSessions.stopWorkerConfirm,
     stopWorkerDescription: sharedSessions.stopWorkerDescription,

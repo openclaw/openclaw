@@ -186,7 +186,6 @@ const enSessionOrganization = {
     copyTranscriptChanged: sharedSessions.copyTranscriptChanged,
     openWindowBlocked: sharedSessions.openWindowBlocked,
     splitUnavailable: sharedSessions.splitUnavailable,
-    openPullRequest: "Open PR",
     groupDefaultsTitle: "New session defaults for “{group}”",
     groupDefaultsCwd: "Working directory",
     groupDefaultsCwdPlaceholder: "Use the agent workspace",

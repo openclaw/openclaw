@@ -389,7 +389,6 @@ it("loads workspace actions with the session menu before session management", as
 
   await import("../components/session-menu-solid.tsx");
 
-  expect(manager.t("sessionsView.openPullRequest")).toBe("Open PR");
   expect(manager.t("sessionsView.stopCloudWorker")).toBe("Stop cloud device…");
   expect(manager.t("sessionsView.groupDefaultsTitle")).toBe("sessionsView.groupDefaultsTitle");
 });
