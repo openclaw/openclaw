@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { satisfies } from "semver";
 import {
@@ -10,11 +11,13 @@ import {
 } from "../cli/update-cli/schema-preflight.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
+import { resolveServiceAccountName } from "../daemon/systemd-service-account-command.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
@@ -41,7 +44,6 @@ export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
   prefix: string;
-  stateDir: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
@@ -52,9 +54,10 @@ export async function preflight(params: {
     reason,
     message,
   });
-  let reason = "unsupported-install";
+  let reason = "prefix-not-writable";
   try {
     const ancestor = await existingAncestor(params.prefix);
+    reason = "unsupported-install";
     const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
     if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
@@ -187,6 +190,43 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    if (
+      (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
+      (hasErrnoCode(error, "EACCES") ||
+        hasErrnoCode(error, "EPERM") ||
+        hasErrnoCode(error, "EROFS"))
+    ) {
+      try {
+        const ancestor = await fs.realpath(await existingAncestor(params.prefix));
+        let message = `'${ancestor}' is not writable; check its permissions or read-only filesystem.`;
+        if (hasErrnoCode(error, "EROFS")) {
+          message = `'${ancestor}' is on a read-only filesystem.`;
+        } else if (process.platform !== "win32") {
+          const owner = await fs.stat(ancestor);
+          const user = os.userInfo();
+          if (owner.uid === user.uid) {
+            message = `'${ancestor}' is owned by you but not writable; check its permissions or read-only filesystem.`;
+          } else if (user.uid !== 0 && owner.uid !== 0) {
+            const account = await resolveServiceAccountName(String(owner.uid)).catch(
+              () => `uid ${owner.uid}`,
+            );
+            message = `'${ancestor}' is owned by ${account}; update as that user, or run sudo openclaw update.`;
+          } else if (user.uid !== 0) {
+            const relative = path.relative(await fs.realpath(user.homedir), ancestor);
+            const outsideHome =
+              relative === ".." ||
+              relative.startsWith(`..${path.sep}`) ||
+              path.isAbsolute(relative);
+            message = outsideHome
+              ? `The installation at '${ancestor}' is owned by root. Run: sudo openclaw update`
+              : `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
+          }
+        }
+        return refuse("prefix-not-writable", message);
+      } catch {
+        // Preserve the original permission failure if ownership cannot be inspected.
+      }
+    }
     return refuse(reason, formatErrorMessage(error));
   }
 }

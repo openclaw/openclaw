@@ -784,7 +784,6 @@ describe("update preflight", () => {
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -806,7 +805,6 @@ describe("update preflight", () => {
           engines: { node: ">=999" },
         },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -821,7 +819,6 @@ describe("update preflight", () => {
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });
@@ -836,7 +833,6 @@ describe("update preflight", () => {
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "dirty" });
@@ -849,14 +845,13 @@ describe("update preflight", () => {
       runningRoot: target.checkout,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
-      stateDir: path.join(root, "data"),
       node,
     };
     expect(
       await preflight({ ...params, statfs: async () => ({ bavail: 1, bsize: 1 }) }),
     ).toMatchObject({ ok: false, reason: "insufficient-install-space" });
-    await fs.mkdir(path.join(params.stateDir, "state"), { recursive: true });
-    const database = path.join(params.stateDir, "state", "openclaw.sqlite");
+    await fs.mkdir(path.join(root, "data", "state"), { recursive: true });
+    const database = path.join(root, "data", "state", "openclaw.sqlite");
     await fs.writeFile(database, "");
     await fs.truncate(database, 3_000_000_000);
     expect(
@@ -877,7 +872,6 @@ describe("update preflight", () => {
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
         env: { ...process.env, container: "podman" },
         statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
