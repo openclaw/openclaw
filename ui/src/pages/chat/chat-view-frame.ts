@@ -62,7 +62,6 @@ export type ChatProps = Omit<
   | "agents"
   | "queuedMessageAction"
   | "onRetryQueuedMessage"
-  | "onDiscardQueuedMessage"
   | "onDismissPendingInput"
   | "onSteerNow"
   | "onFocusComposer"
@@ -294,7 +293,7 @@ export function createChatViewFrame(
         }
       : undefined,
     onRetryQueuedMessage: props.connected && canCompose ? props.onQueueRetry : undefined,
-    onDiscardQueuedMessage: props.onQueueRemove,
+    onDiscardQueuedMessage: props.onDiscardQueuedMessage ?? props.onQueueRemove,
     onDismissPendingInput: dismissPendingInput,
     onSteerNow:
       props.connected && props.canSteerNow && historyState
