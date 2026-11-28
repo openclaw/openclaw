@@ -123,7 +123,7 @@ it("keeps messages from before /new out of a later idle reset's tail", async () 
   const cleared = await latestResetBoundary(scope);
   expect(cleared).toMatchObject({ reason: "new" });
   // Short enough that the recent-tail cap alone would reach back past /new.
-  appendMessage(scope, "user-1", String((cleared as { id: string }).id), {
+  appendMessage(scope, "user-1", (cleared as { id: string }).id, {
     role: "user",
     content: "start the job",
     timestamp: 1,
