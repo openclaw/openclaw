@@ -59,6 +59,7 @@ import {
 import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
+  captureCronPromptInference,
   captureCronUpdatedInferenceBinding,
   normalizeCronUpdateRequest,
 } from "./cron-input-validation.js";
@@ -176,10 +177,20 @@ export const cronHandlers: GatewayRequestHandlers = {
       Object.keys(patch).length === 1 &&
       Object.keys(patch.payload).length === 2 &&
       Boolean(currentJob.inferenceBinding || splitTrailingAuthProfile(patch.payload.model).profile);
+    const convertsUnboundReminder =
+      currentJob.payload.kind === "systemEvent" &&
+      patch.payload?.kind === "agentTurn" &&
+      !accountOnly &&
+      !currentJob.inferenceBinding &&
+      !currentJob.runtimeAuthority &&
+      !currentJob.runtimeAuthorityRecoveryRequired &&
+      !currentJob.ownerTransferPending;
     const definitionPatch = accountOnly ? {} : patch;
     const expectedRevision =
       p.expectedConfigRevision ??
-      (accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
+      (accountOnly || convertsUnboundReminder
+        ? resolveCronJobConfigRevision(currentJob)
+        : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, currentJob, patch);
@@ -339,13 +350,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           "This automation’s runtime owns its account; a host account cannot replace it.",
         );
       }
-      inference = runtimeAuthority
-        ? undefined
-        : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, {
-            client,
-            context,
-            signal,
-          });
+      if (!runtimeAuthority) {
+        const caller = { client, context, signal };
+        inference = convertsUnboundReminder
+          ? await captureCronPromptInference(nextJob, cfg, caller, { editingScope: creatorScope })
+          : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
+      }
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();

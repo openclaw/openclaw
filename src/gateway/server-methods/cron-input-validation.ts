@@ -15,6 +15,7 @@ import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-a
 import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
+import { resolveCanonicalMainSessionKey } from "../../config/sessions/main-session-key.js";
 import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -112,6 +113,7 @@ async function loadCronRuntimeSessionEntry(params: {
 async function captureCronInferenceForCaller(
   params: Parameters<typeof captureCronInferenceBinding>[0],
   caller: InferenceCaller,
+  creatorProfileId?: string,
 ) {
   let selection: UserModelAccountSelection | undefined;
   let authority: AuthProfileAuthorization | undefined;
@@ -123,7 +125,7 @@ async function captureCronInferenceForCaller(
     authorizeProfile: async (profileId, inherited) => {
       // Trusted creator selections already carry their owner's permission. New
       // personal selections require the same live human authority as chat.
-      if (isUserModelAuthProfileId(profileId) && !inherited) {
+      if (isUserModelAuthProfileId(profileId) && !(inherited && profileId === creatorProfileId)) {
         selection = await preparePersonalModelAccountSelection(caller, profileId);
         return selection.assertCurrent;
       }
@@ -323,6 +325,76 @@ export async function assertCronDoesNotTargetAgentHarness(
   throw new Error(AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE);
 }
 
+/** Capture the account for a scheduled prompt at the definition mutation boundary. */
+export async function captureCronPromptInference(
+  job: CronJobCreate,
+  cfg: OpenClawConfig,
+  caller: InferenceCaller,
+  context: {
+    creatingSession?: SessionEntry;
+    editingScope?: Pick<CronCallerScope, "sessionKey" | "agentId">;
+    loaded?: { key: string; entry?: SessionEntry };
+    creatorAgentId?: string;
+  },
+) {
+  if (job.payload.kind !== "agentTurn") {
+    return undefined;
+  }
+  const main = job.sessionTarget === "main";
+  const agentId = resolveCronJobEffectiveAgentId(
+    main ? { agentId: job.agentId } : { ...job, agentId: job.agentId ?? context.creatorAgentId },
+    tryResolveAmbientOwnerAgentId(cfg),
+  );
+  const executionKey = main
+    ? resolveCanonicalMainSessionKey({
+        agentId,
+        mainKey: cfg.session?.mainKey,
+        sessionScope: cfg.session?.scope,
+      })
+    : resolveCronSessionTargetSessionKey(job.sessionTarget);
+  const executionEntry = executionKey
+    ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId }))?.entry
+    : undefined;
+  if (main && executionEntry?.modelSelectionLocked) {
+    return undefined;
+  }
+  const accountSession = main ? executionEntry : context.creatingSession;
+  const editingScope = context.editingScope;
+  const authorizingSession =
+    accountSession?.authProfileOverride && editingScope?.sessionKey
+      ? (
+          await loadGatewaySessionEntryReadOnlyInWorker({
+            cfg,
+            key: editingScope.sessionKey,
+            agentId: editingScope.agentId,
+          })
+        )?.entry
+      : context.creatingSession;
+  const hookKey = executionKey ?? "";
+  return await captureCronInferenceForCaller(
+    {
+      cfg,
+      agentId,
+      model: job.payload.model,
+      isGmailHook:
+        (job.payload.externalContentSource ??
+          resolveHookExternalContentSource(parseAgentSessionKey(hookKey)?.rest ?? hookKey)) ===
+        "gmail",
+      sessionEntry: accountSession,
+      executionSessionEntry: executionEntry,
+      runtimeSessionEntry: await loadCronRuntimeSessionEntry({
+        cfg,
+        job,
+        agentId,
+        executionEntry,
+        loaded: context.loaded,
+      }),
+    },
+    caller,
+    authorizingSession?.authProfileOverride,
+  );
+}
+
 export async function captureCronCreatorSession(
   job: CronJobCreate & Partial<Pick<CronStoredJob, "operatorSource" | "streamOperatorSource">>,
   callerScope: CronCallerScope | undefined,
@@ -365,44 +437,14 @@ export async function captureCronCreatorSession(
         callerScope.agentId,
       )
     : legacyActor;
-  const executionSessionKey = resolveCronSessionTargetSessionKey(job.sessionTarget) ?? "";
-  const executionSession =
-    !hasRuntimeAuthority && job.payload.kind === "agentTurn" && executionSessionKey
-      ? await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionSessionKey, agentId })
-      : undefined;
-  const runtimeSessionEntry =
-    !hasRuntimeAuthority && job.payload.kind === "agentTurn"
-      ? await loadCronRuntimeSessionEntry({
-          cfg,
-          job,
-          agentId,
-          executionEntry: executionSession?.entry,
-          loaded: sessionKey ? { key: sessionKey, entry: loaded?.entry } : undefined,
-        })
-      : undefined;
-  const inference =
-    // A creator runtime grant owns its own inference identity. Never bind an ambient host profile.
-    !hasRuntimeAuthority && job.payload.kind === "agentTurn" && job.sessionTarget !== "main"
-      ? await captureCronInferenceForCaller(
-          {
-            cfg,
-            agentId: resolveCronJobEffectiveAgentId(
-              { ...job, agentId },
-              tryResolveAmbientOwnerAgentId(cfg),
-            ),
-            model: job.payload.model,
-            isGmailHook:
-              (job.payload.externalContentSource ??
-                resolveHookExternalContentSource(
-                  parseAgentSessionKey(executionSessionKey)?.rest ?? executionSessionKey,
-                )) === "gmail",
-            sessionEntry: callerScope ? creatorSession : undefined,
-            executionSessionEntry: executionSession?.entry,
-            runtimeSessionEntry,
-          },
-          caller,
-        )
-      : undefined;
+  // A creator runtime grant owns its own inference identity. Never bind an ambient host profile.
+  const inference = !hasRuntimeAuthority
+    ? await captureCronPromptInference(job, cfg, caller, {
+        creatingSession: callerScope ? creatorSession : undefined,
+        loaded: sessionKey ? { key: sessionKey, entry: loaded?.entry } : undefined,
+        creatorAgentId: agentId,
+      })
+    : undefined;
   const directControlUi =
     caller.client?.internal?.authenticatedControlUi === true &&
     !caller.client.internal.syntheticClient &&
