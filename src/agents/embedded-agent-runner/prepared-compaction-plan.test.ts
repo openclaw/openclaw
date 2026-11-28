@@ -575,14 +575,15 @@ it.each(["active", "empty-tools", "no-tools", "model-change"])(
         array.preparation.summaryTokenBudget,
       );
       if (maxSummaryChars === 20000) {
-        expect(native.plan.requestBudget?.fixedTokens).toBe(variant === "active" ? 10640 : 32);
+        expect(native.plan.requestBudget?.fixedTokens).toBe(variant === "active" ? 7992 : 32);
       } else {
-        // Upstream's 3577/12417 less the carry's checkpoint line. The replay budget is
+        // Upstream's 5784/12417 less the carry's checkpoint line. The replay budget is
         // floor((window - reserve - replacement) / 1.2) - 1, which upstream leaves at
-        // floor(4294 / 1.2) - 1 and floor(14902 / 1.2) - 1. "\n[compaction checkpoint
+        // floor(6942 / 1.2) - 1 and floor(14902 / 1.2) - 1 (6942 is 11.10's 4294 plus the 2648
+        // fixed tokens #204925 removed from the active variant). "\n[compaction checkpoint
         // compaction: shadows N earlier entries]" adds 21 estimated tokens to the replacement:
-        // floor(4273 / 1.2) - 1 = 3559 and floor(14881 / 1.2) - 1 = 12399.
-        expect(native.plan.summaryReplayTokenBudget).toBe(variant === "active" ? 3559 : 12399);
+        // floor(6921 / 1.2) - 1 = 5766 and floor(14881 / 1.2) - 1 = 12399.
+        expect(native.plan.summaryReplayTokenBudget).toBe(variant === "active" ? 5766 : 12399);
       }
     }
   },

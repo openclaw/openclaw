@@ -21,7 +21,6 @@ import { normalizeStateDirEnv, resolveGatewayPort } from "../../config/paths.js"
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../../config/types.secrets.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../../daemon/constants.js";
-import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
 import {
   defaultGatewayBindMode,
   isContainerEnvironment,
@@ -86,6 +85,10 @@ import {
 } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
 import {
+  createConfiguredGatewayHealthProbe,
+  isGatewayHealthzResponse,
+} from "./run-supervised-health.js";
+import {
   createGatewayZombieDetectionLog,
   EXIT_CONFIG_ERROR,
   resolveGatewayLockErrorExitCode,
@@ -104,7 +107,6 @@ import { createGatewayCliStartupTrace } from "./startup-trace.js";
 const gatewayLog = createSubsystemLogger("gateway");
 
 const SUPERVISED_GATEWAY_LOCK_RETRY_MS = 5000;
-const SUPERVISED_GATEWAY_HEALTH_PROBE_TIMEOUT_MS = 1000;
 
 type GatewayRunLogger = Pick<ReturnType<typeof createSubsystemLogger>, "info" | "warn">;
 
@@ -213,34 +215,6 @@ function isGatewayRetryableLockError(err: unknown): boolean {
     err.message.includes("gateway already running") ||
     err.message.includes("another gateway instance is already listening")
   );
-}
-
-function isGatewayHealthzResponse(statusCode: number | undefined, body: string): boolean {
-  if (statusCode !== 200) {
-    return false;
-  }
-  try {
-    const payload = JSON.parse(body) as { ok?: unknown; status?: unknown };
-    return payload.ok === true && payload.status === "live";
-  } catch {
-    return false;
-  }
-}
-
-function createConfiguredGatewayHealthProbe(cfg: OpenClawConfig) {
-  const probe = createConfiguredGatewayLocalProbe(cfg);
-  return async (params: { host: string; port: number }): Promise<boolean> => {
-    const result = await probe.requestHttp({
-      ...params,
-      pathname: "/healthz",
-      // This is the probe supervised-lock recovery actually runs in production
-      // (wired at the runGatewayCommandOnce call site); without the strict marker a
-      // draining gateway answers 200 and the zombie/drain detection never fires.
-      strictLiveProbe: true,
-      timeoutMs: SUPERVISED_GATEWAY_HEALTH_PROBE_TIMEOUT_MS,
-    });
-    return isGatewayHealthzResponse(result?.statusCode, result?.body ?? "");
-  };
 }
 
 async function runGatewayLoopWithSupervisedLockRecovery(params: {
@@ -803,6 +777,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       lockPort: port,
       lifecycleLockDeadlineMs,
       healthHost,
+      healthConfig: cfg,
       beginBoot,
       completeBoot,
       onRestartStartupFailure: recoverStartupFailure,
