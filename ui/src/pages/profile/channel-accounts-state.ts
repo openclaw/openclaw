@@ -27,6 +27,8 @@ export class ChannelAccountsState {
   private profileId: string | null = null;
   private connectionId: string | null = null;
   private generation = 0;
+  // Each read or write takes a newer number; only the latest read may publish accounts.
+  private sequence = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   constructor(readonly publish: () => void) {}
   sync(snapshot: ApplicationGatewaySnapshot) {
@@ -77,11 +79,12 @@ export class ChannelAccountsState {
   }
   async load() {
     const generation = this.generation;
+    const sequence = ++this.sequence;
     this.loading = true;
     this.publish();
     try {
       const result = await this.request({ action: "status" });
-      if (generation !== this.generation) {
+      if (generation !== this.generation || sequence !== this.sequence) {
         return;
       }
       this.accounts = result.accounts ?? [];
@@ -96,11 +99,11 @@ export class ChannelAccountsState {
       }
       this.error = null;
     } catch (error) {
-      if (generation === this.generation) {
+      if (generation === this.generation && sequence === this.sequence) {
         this.error = formatUiError(error);
       }
     } finally {
-      if (generation === this.generation) {
+      if (generation === this.generation && sequence === this.sequence) {
         this.loading = false;
         this.publish();
       }
@@ -113,6 +116,7 @@ export class ChannelAccountsState {
     }
     const generation = this.generation;
     const key = channelAccountKey(account);
+    this.sequence++;
     this.busy = key;
     this.error = null;
     this.publish();

@@ -144,7 +144,9 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     emitMessageReceivedHooks();
     let queuedFinal = false;
     let routedFinalCount = 0;
-    if (!suppressDelivery && fast.payload) {
+    // A link-code reply is the only answer its sender gets, so only a send-policy denial withholds it.
+    const deliver = fast.logKind === "channel_link" ? !state.sendPolicyDenied : !suppressDelivery;
+    if (deliver && fast.payload) {
       const contextFreeCommand = fast.logKind !== "fast_abort";
       if (contextFreeCommand) {
         setReplyPayloadMetadata(fast.payload, { commandReply: true, contextFreeCommand: true });
@@ -212,7 +214,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         });
         queuedFinal = sent.queued;
       }
-    } else if (suppressDelivery) {
+    } else if (!deliver) {
       logVerbose(
         `dispatch-from-config: ${fast.logKind} reply suppressed by ${deliverySuppressionReason} (session=${sessionKey ?? "unknown"})`,
       );

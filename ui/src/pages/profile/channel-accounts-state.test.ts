@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/users.ts";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -71,4 +72,29 @@ it("does not load for the shared Owner profile", () => {
   const owner = setup(request, GATEWAY_OWNER_PROFILE_ID);
   expect(owner.available).toBe(false);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps a removal visible when an older status read finishes later", async () => {
+  const linked = { ...slack, senderIds: ["U0123456789"] };
+  const stale = createDeferred<unknown>();
+  let reads = 0;
+  const request = vi.fn(async (_method: string, params?: unknown) => {
+    if ((params as { action: string }).action === "disconnect") {
+      return { status: "ready" };
+    }
+    reads += 1;
+    return reads === 1
+      ? { status: "ready", accounts: [linked] }
+      : reads === 2
+        ? stale.promise
+        : { status: "ready", accounts: [slack] };
+  });
+  const owner = setup(request);
+  await vi.waitFor(() => expect(owner.accounts).toEqual([linked]));
+  const background = owner.load();
+  await owner.mutate("disconnect", linked);
+  expect(owner.accounts).toEqual([slack]);
+  stale.resolve({ status: "ready", accounts: [linked] });
+  await background;
+  expect(owner.accounts).toEqual([slack]);
 });

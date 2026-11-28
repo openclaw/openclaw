@@ -429,7 +429,13 @@ describe("dispatchReplyFromConfig", () => {
       SessionKey: "agent:main:telegram:direct:peer",
     });
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    // Message-tool-only visibility has no agent turn to answer, so the link reply still goes out.
+    await dispatchReplyFromConfig({
+      ctx,
+      cfg: { messages: { visibleReplies: "message_tool" } } as OpenClawConfig,
+      dispatcher,
+      replyResolver,
+    });
 
     expect(mocks.tryRedeemChannelLinkCode).toHaveBeenCalledOnce();
     await settleReplyDispatcher({ dispatcher });
