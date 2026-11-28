@@ -183,6 +183,8 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   /** Parent initialization fact; its authority owner validates the raw tool list. */
   onNativeTools?: (tools: unknown) => void;
   onAssistantMessage?: (message: unknown) => void;
+  /** Raw model field named by a parent init or assistant frame; validation and de-duplication happen downstream. */
+  onObservedModel?: (model: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
   onContextTokens?: (tokens: number) => void;
   /** Semantic subagent work for an active parent Agent call. Not a parent-lane event. */
