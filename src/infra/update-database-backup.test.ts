@@ -1025,15 +1025,17 @@ it.each(["tight", "unknown"] as const)(
       );
       // The image volume is measured; source volumes are restore's own check, made when it runs.
       expect(backup.warnings).toEqual([]);
-      const retainedDatabases = (await listDirectoryTreeStrict(backup.directory))
-        .map((entry) => entry.relativePath)
-        .filter((file) => file.endsWith(".sqlite"));
-      expect(retainedDatabases).toEqual(
-        backup.databases
-          .map((entry) => path.relative(backup.directory, entry.snapshotPath))
-          .toSorted(),
+      const sources = JSON.parse(
+        await fs.readFile(path.join(backup.directory, "sources.json"), "utf8"),
       );
+      const images = (await listDirectoryTreeStrict(backup.directory))
+        .map((entry) => entry.relativePath.split(path.sep).join("/"))
+        .filter((file) => file.endsWith(".sqlite"));
+      expect(Object.keys(sources).toSorted()).toEqual(images);
       for (const entry of backup.databases) {
+        expect(
+          sources[path.relative(backup.directory, entry.snapshotPath).split(path.sep).join("/")],
+        ).toBe(entry.path);
         await expectSnapshot(entry, [
           entry.path === f.shared ? "retained" : path.basename(path.dirname(entry.path)),
         ]);

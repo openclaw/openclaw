@@ -18,11 +18,7 @@ import {
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import type { BackupEngine } from "./database-engine/types.js";
-import {
-  ensureDurableDirectory,
-  requireDirectorySync,
-  syncDirectory,
-} from "./directory-durability.js";
+import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessageWithCode } from "./errors.js";
 import { isSqliteSnapshotFile } from "./sqlite-file-header.js";
@@ -357,18 +353,26 @@ export async function createUpdateDatabaseBackupInProcess(
             "PostgreSQL update capture requires exclusive ownership; stop through the service owner, then rerun.",
           );
         }
-        // The receipt maps images to source paths. Repeating those paths here can
-        // exceed SQLite's pathname limit even when the original databases open.
-        const payloadDirectory = path.join(directory, "payload");
-        for (const [index, sourcePath] of inventory.present.entries()) {
+        const sources = Object.fromEntries(
+          inventory.present.map((source, index) => [`payload/${index}.sqlite`, source]),
+        );
+        if (inventory.present.length > 0) {
+          await createPrivateSqliteDirectory(path.join(directory, "payload"));
+          // Retained images must be identifiable even if capture stops or history is compacted.
+          await fs.writeFile(
+            path.join(directory, "sources.json"),
+            `${JSON.stringify(sources, null, 2)}\n`,
+            {
+              flag: "wx",
+              mode: 0o600,
+              flush: true,
+            },
+          );
+          requireDirectorySync(await syncDirectory(directory), "Database backup source map");
+        }
+        for (const [relativePath, sourcePath] of Object.entries(sources)) {
           input.onProgress?.({ phase: "pre-migration database backup", path: sourcePath });
-          if (index === 0) {
-            await ensureDurableDirectory({
-              directoryPath: payloadDirectory,
-              create: createPrivateSqliteDirectory,
-            });
-          }
-          const snapshotPath = path.join(payloadDirectory, `${index}.sqlite`);
+          const snapshotPath = path.join(directory, relativePath);
           const retainGeneration =
             !input.stopped && !input.originalState && !originalCaptureSources.has(sourcePath);
           const before = retainGeneration
