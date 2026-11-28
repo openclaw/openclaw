@@ -33,6 +33,7 @@ async function selectProject(page: Page, name: string) {
 }
 
 suite.define(() => {
+  const openPage = createPageOpener(suite);
   it("keeps long project errors and their recovery controls inside the picker", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const failure = {
@@ -112,7 +113,6 @@ suite.define(() => {
       expect(await trigger.getAttribute("data-project-id")).toBe("observatory");
     });
   });
-  const openPage = createPageOpener(suite);
   it("drafts a session with a browsed folder and creates it on first message", async () => {
     const page = await openPage({
       locale: "en-US",
