@@ -156,6 +156,8 @@ type SessionsSendDeliveryParams = {
     inputProvenance: InputProvenance;
     sourceReplyDeliveryMode: "automatic" | "message_tool_only";
   };
+  /** Verified attribution for local steering only; not part of the agent request. */
+  localInputProvenance?: InputProvenance;
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   allowActiveRunQueueDelivery?: boolean;
@@ -240,7 +242,10 @@ export async function trySessionsSendActiveRunDelivery(
     ) {
       throw new Error("active run session incarnation changed");
     }
-    const { inputProvenance, message: messageText } = params.sendParams;
+    const inputProvenance = params.localInputProvenance ?? params.sendParams.inputProvenance;
+    const messageText = params.localInputProvenance
+      ? annotateInterSessionPromptText(params.sendParams.message, inputProvenance)
+      : params.sendParams.message;
     if (activeOperation && activeRunSessionId && messageText) {
       const requesterOrigin = selection.requesterOrigin;
       if (!requesterOrigin) {

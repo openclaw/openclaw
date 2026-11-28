@@ -70,6 +70,8 @@ it("ignores headers without the generated explanation or with unknown fields", (
   const generated = annotateInterSessionPromptText("x", { kind: "inter_session" });
   const unknownField = generated.replace("isUser=false", "sourceRole=user isUser=false");
   expect(readInterSessionPromptEnvelope(unknownField)).toBeUndefined();
+  const unknownRelation = generated.replace("isUser=false", "sourceRelation=peer isUser=false");
+  expect(readInterSessionPromptEnvelope(unknownRelation)).toBeUndefined();
   expect(readInterSessionPromptEnvelope(`quoted ${generated}`)).toBeUndefined();
 });
 it("marks only explicit scheduled execution inputs as hidden at creation", () => {

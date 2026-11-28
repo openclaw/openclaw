@@ -11,6 +11,7 @@ import {
   findAuthorizedSwarmCollectorRequest,
   findSwarmCollectorSession,
 } from "../../agents/subagents/registry/subagent-registry-memory.js";
+import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { isPrivateSubagentCoordinationFromEntry } from "../../agents/subagents/spawn/subagent-depth-policy.js";
 import { resolveSwarmConfig } from "../../agents/subagents/swarm/swarm-config.js";
 import { validateStructuredOutputSchema } from "../../agents/subagents/swarm/swarm-output-schema.js";
@@ -216,6 +217,10 @@ export async function prepareAgentRequestPreflight(params: {
     );
   }
   const inputProvenance = normalizeInputProvenance(request.inputProvenance);
+  if (inputProvenance) {
+    // The agent request carries only wire provenance. Parent attribution is host-derived.
+    delete inputProvenance.sourceRelation;
+  }
   if (isProgressCardRefreshInputProvenance(inputProvenance) && !canUseInternalRuntimeHandoff) {
     return rejectInvalidRequest("Progress refresh input is reserved for progressCard.refresh.");
   }
@@ -234,6 +239,25 @@ export async function prepareAgentRequestPreflight(params: {
           )
         : undefined;
     const sourceEntry = sourceTarget ? sourceTarget.store[sourceTarget.canonicalKey] : undefined;
+    if (
+      canUseInternalRuntimeHandoff &&
+      sourceEntry &&
+      sourceTarget &&
+      requestSessionKey &&
+      parsedRequestSessionKey?.rest.startsWith("dashboard:") &&
+      selectedAgentId
+    ) {
+      const relation = await withGatewaySessionStoreTarget(
+        { cfg, key: requestSessionKey, agentId: selectedAgentId, projection: "full" },
+        (target) =>
+          visibleParentInputProvenance(
+            sourceTarget.canonicalKey,
+            target.canonicalKey,
+            target.store[target.canonicalKey],
+          ),
+      );
+      Object.assign(inputProvenance, relation);
+    }
     let sourceIsSubagent = Boolean(
       sourceTarget &&
       isPrivateSubagentCoordinationFromEntry(sourceTarget.canonicalKey, sourceEntry),

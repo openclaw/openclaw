@@ -5,6 +5,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { createAgentTurnTestContext } from "./agent-run-dispatch.test-support.js";
@@ -81,3 +82,62 @@ it.each([
     });
   },
 );
+
+it.each([
+  { name: "parent", source: "parent", trusted: true, visibleSpawn: true, related: true },
+  { name: "peer", source: "peer", trusted: true, visibleSpawn: true, related: false },
+  { name: "unattested", source: "parent", trusted: false, visibleSpawn: true, related: false },
+  { name: "operator child", source: "parent", trusted: true, visibleSpawn: false, related: false },
+])("renders $name follow-up with the inter-session warning", async (spec) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
+    await state.writeConfig(cfg);
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env: state.env });
+    const parent = "agent:main:dashboard:parent";
+    const sender = `agent:main:dashboard:${spec.source}`;
+    const child = "agent:main:dashboard:child";
+    await replaceSessionEntry(
+      { agentId: "main", storePath, sessionKey: sender },
+      { sessionId: "sender-id", updatedAt: 1 },
+    );
+    await replaceSessionEntry(
+      { agentId: "main", storePath, sessionKey: child },
+      {
+        // A reset changes the incarnation, not the stable spawning-parent key.
+        sessionId: "replacement-child-id",
+        lifecycleRevision: "replacement-child-revision",
+        updatedAt: 2,
+        parentSessionKey: parent,
+        ...(spec.visibleSpawn
+          ? { spawnedBy: parent, spawnDepth: 1, createdVia: "spawn" as const }
+          : { createdVia: "operator" as const }),
+      },
+    );
+    const context = createAgentTurnTestContext();
+    context.getRuntimeConfig = () => cfg;
+    const message = "Save the demo profile.";
+    const result = await prepareAgentRequestPreflight({
+      request: {
+        message,
+        sessionKey: child,
+        idempotencyKey: "lineage-run",
+        inputProvenance: {
+          kind: "inter_session",
+          sourceTool: "sessions_send",
+          sourceSessionKey: sender,
+        },
+      },
+      context,
+      client: {
+        connect: { client: { mode: "backend" } },
+        internal: { localBackendClient: spec.trusted },
+      } as never,
+      io: createAgentTurnIo(vi.fn()),
+    });
+    expect(result?.inputProvenance?.sourceRelation).toBe(spec.related ? "parent" : undefined);
+    const prompt = annotateInterSessionPromptText(message, result?.inputProvenance);
+    expect(prompt).toContain("not a direct end-user instruction");
+    expect(prompt.includes("sourceRelation=parent")).toBe(spec.related);
+    expect(prompt).not.toContain("Spawning-parent assignment");
+  });
+});

@@ -27,6 +27,7 @@ import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
+import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
@@ -547,10 +548,18 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
+        const parentProvenance = visibleParentInputProvenance(
+          requesterSessionKey,
+          targetSession.canonicalKey,
+          targetSessionEntry,
+        );
+        const localInputProvenance = parentProvenance.sourceRelation
+          ? { ...inputProvenance, ...parentProvenance }
+          : undefined;
         if (mode === "notify") {
           return await notifySessionsSendSession({
             message,
-            inputProvenance,
+            inputProvenance: localInputProvenance ?? inputProvenance,
             sessionKey: resolvedKey,
             targetAgentId,
             runId,
@@ -606,6 +615,7 @@ export async function executeSessionsSend(
           mode,
           callDurableGateway: communication.callDurableGateway,
           sendParams,
+          localInputProvenance,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
