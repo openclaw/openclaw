@@ -54,6 +54,7 @@ const enRoles = {
     summarySandboxed: "Every session runs in their own sandbox",
     summaryInheritSandbox: "Sessions follow the agent’s sandbox setting",
     summaryAdmin: "Change Gateway settings, roles and secrets",
+    summaryAdminSessions: "Role session limits don’t apply to administrators.",
     summaryNone: "Can’t see anyone else’s sessions, even when invited",
     summaryInvited: "See a session only after someone invites them",
     summaryInvitedAccess: "Each invitation can give them up to {access}",

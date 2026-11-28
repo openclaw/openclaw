@@ -250,6 +250,36 @@ suite.define(() => {
     });
   });
 
+  it("explains administrator access instead of claiming other sessions are hidden", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const config = rolesConfig();
+      config.gateway.roles.definitions.administrator.sessions.others = "none";
+      await openRoles(page, undefined, "?role=administrator", { config });
+      const summary = page.locator(".roles-summary");
+      await summary.getByText("Change Gateway settings, roles and secrets").waitFor();
+      expect(await summary.textContent()).toContain("session limits don’t apply to administrators");
+      expect(await summary.textContent()).not.toContain(
+        "Drafts and incognito sessions stay private",
+      );
+      const description = page
+        .locator(".settings-row")
+        .filter({ has: page.getByLabel("Other people’s sessions", { exact: true }) })
+        .locator(".settings-row__desc");
+      expect(await description.textContent()).toContain(
+        "Role session limits don’t apply to administrators.",
+      );
+      expect(
+        await page.getByText("Only their own sessions. Invitations don’t open anything.").count(),
+      ).toBe(0);
+      await page.locator(".roles-back").click();
+      const row = page.locator(".settings-row--nav").filter({ hasText: "administrator" });
+      await row.waitFor();
+      expect(await row.textContent()).toContain(
+        "Role session limits don’t apply to administrators.",
+      );
+    });
+  });
+
   it("blocks saving a role that could not connect", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await openRoles(page, undefined, "?role=collaborator");

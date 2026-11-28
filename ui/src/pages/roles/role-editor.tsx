@@ -20,6 +20,7 @@ import {
   DEFAULT_PARTICIPANT_TOOLS,
   acceptsInvitations,
   buildRoleEdit,
+  isAdminRole,
   normalizeRoleDefinition,
   participantTools,
   roleIssues,
@@ -238,7 +239,9 @@ export function RoleEditor(props: {
           title={t("rolesPage.others")}
           description={
             <>
-              {t("rolesOptions.others." + view().sessions.others + ".description")}{" "}
+              {isAdminRole(view())
+                ? t("rolesPage.summaryAdminSessions")
+                : t("rolesOptions.others." + view().sessions.others + ".description")}{" "}
               <RawId>sessions.others</RawId>
             </>
           }
