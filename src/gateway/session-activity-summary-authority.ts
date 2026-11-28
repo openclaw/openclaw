@@ -10,6 +10,11 @@ import {
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
 
+/** Why a session owner may not run a recap now; the next activity asks again. */
+export type ActivitySummaryRefusal = {
+  reason: "profile-unavailable" | "agent-denied" | "role-policy";
+};
+
 /** Bind the session owner's restriction, independently of the viewer requesting a refresh. */
 export function createActivitySummaryAuthority({
   agentId,
@@ -29,7 +34,7 @@ export function createActivitySummaryAuthority({
   const assertOwnerCurrent = () => {
     assertCurrent();
     if (!active || sessionPersonalProfileId(getEntry()) !== profileId) {
-      throw new Error("Activity recap operator ownership is no longer current");
+      throw new Error("session owner is no longer current");
     }
   };
   return {
@@ -38,20 +43,23 @@ export function createActivitySummaryAuthority({
       assertOwnerCurrent();
       authority?.assertCurrent();
     },
-    async prepare(this: void): Promise<{
-      operatorAuthority?: AdmittedRunOperatorAuthority;
-      roleRefusesUtility?: true;
-    }> {
+    async prepare(
+      this: void,
+    ): Promise<
+      | { operatorAuthority?: AdmittedRunOperatorAuthority; refused?: never }
+      | { refused: ActivitySummaryRefusal; operatorAuthority?: never }
+    > {
       assertOwnerCurrent();
       if (!profileId) {
         return {};
       }
+      const refuse = (reason: ActivitySummaryRefusal["reason"]) => ({ refused: { reason } });
       const prepared = await prepareUserProfileCatalog();
       catalog = prepared;
       assertOwnerCurrent();
       const original = prepared.readCurrentIdentity(profileId);
       if (!original) {
-        throw new Error("Activity recap operator profile is unavailable");
+        return refuse("profile-unavailable");
       }
       const canonicalProfileId = original.profileId;
       const assignedRole = original.role || null;
@@ -59,6 +67,27 @@ export function createActivitySummaryAuthority({
       // Resolve historical aliases once; effect checks retain the same catalog
       // and canonical identity without rebuilding the alias set.
       const source = captureResidentUserProfileAccess(profileId);
+      const readRole = () => {
+        const profile = source.assertCurrent();
+        if (
+          profile.id !== canonicalProfileId ||
+          (profile.role || null) !== assignedRole ||
+          (profile.githubLogin ?? null) !== githubLogin
+        ) {
+          throw new Error("Activity recap operator role changed");
+        }
+        return resolveOperatorRolePolicyForAssignment(
+          canonicalProfileId,
+          assignedRole,
+          getConfig(),
+          githubLogin,
+        );
+      };
+      const deniesAgent = (role: ReturnType<typeof readRole>) =>
+        role && role.agents !== "*" && !role.agents.includes(agentId);
+      if (deniesAgent(readRole())) {
+        return refuse("agent-denied");
+      }
       authority = captureChannelOperatorRunAuthority({
         profileId: canonicalProfileId,
         assignedRole,
@@ -68,21 +97,7 @@ export function createActivitySummaryAuthority({
         getRuntimeConfig: getConfig,
         assertCurrent: () => {
           assertOwnerCurrent();
-          const profile = source.assertCurrent();
-          if (
-            profile.id !== canonicalProfileId ||
-            (profile.role || null) !== assignedRole ||
-            (profile.githubLogin ?? null) !== githubLogin
-          ) {
-            throw new Error("Activity recap operator role changed");
-          }
-          const role = resolveOperatorRolePolicyForAssignment(
-            canonicalProfileId,
-            assignedRole,
-            getConfig(),
-            githubLogin,
-          );
-          if (role && role.agents !== "*" && !role.agents.includes(agentId)) {
+          if (deniesAgent(readRole())) {
             throw new Error("Activity recap operator role cannot access this agent");
           }
         },
@@ -92,12 +107,9 @@ export function createActivitySummaryAuthority({
         agentId,
         modelPolicy: authority.modelPolicy,
       });
-      return {
-        operatorAuthority: authority,
-        ...("disabled" in utility && utility.disabled === "role-policy"
-          ? { roleRefusesUtility: true as const }
-          : {}),
-      };
+      return "disabled" in utility && utility.disabled === "role-policy"
+        ? refuse("role-policy")
+        : { operatorAuthority: authority };
     },
     // The recap owner joins preparation and completion before releasing this lease.
     release(this: void) {
