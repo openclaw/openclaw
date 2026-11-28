@@ -9,7 +9,7 @@ import type { CronStoredJob } from "../types.js";
 import { parseCronScheduledRunId } from "./run-request-id.js";
 import { getCronStoreKysely } from "./schema.js";
 
-/** Project an older timed occurrence onto the decoded jobs only when its scheduled receipt still exists. */
+/** Identify settled legacy occurrences for the scheduler’s startup recovery transaction. */
 export function restoreLegacyTimedEnds(
   db: EngineConnection,
   storeKey: string,

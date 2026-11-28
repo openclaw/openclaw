@@ -181,7 +181,16 @@ it("recovers a legacy one-shot end only for its completed scheduled run", async 
   await finishOk(receipt, 1020);
   await finishOk(claimCronRunReceiptForTest(storePath, job, 2010), 2020);
   const readEnd = async () => (await loadCronStore(storePath)).jobs[0]?.state.oneShotEnded;
-  expect(await readEnd()).toBeUndefined();
+  const recoverEnd = async () => {
+    const service = makeState(storePath);
+    try {
+      await start(service);
+    } finally {
+      stop(service);
+    }
+    return readEnd();
+  };
+  expect(await recoverEnd()).toBeUndefined();
 
   const db = openOpenClawStateDatabase().db;
   const rawState = () =>
@@ -192,8 +201,6 @@ it("recovers a legacy one-shot end only for its completed scheduled run", async 
     slot,
     receipt.receiptId,
   );
-  db.prepare("UPDATE cron_run_receipts SET status = 'skipped' WHERE receipt_id = ?").run(slot);
-  expect(await readEnd()).toBeUndefined();
   db.prepare("UPDATE cron_run_receipts SET status = 'error' WHERE receipt_id = ?").run(slot);
   const storeKey = cronStoreKey(storePath);
   const runId = `${createCronExecutionId(job.id, 1010)}:${slot}`;
@@ -229,21 +236,16 @@ it("recovers a legacy one-shot end only for its completed scheduled run", async 
       }),
     );
   writeSettlement(3010);
-  expect(await readEnd()).toBeUndefined();
+  expect(await recoverEnd()).toBeUndefined();
   db.prepare("UPDATE task_runs SET detail_json = '{' WHERE run_id = ?").run(runId);
-  expect(await readEnd()).toBeUndefined();
+  expect(await recoverEnd()).toBeUndefined();
   writeSettlement();
-  expect(await readEnd()).toBe(true);
+  expect(await readEnd()).toBeUndefined();
   expect(rawState()).toEqual(original);
   db.prepare("UPDATE cron_run_receipts SET status = 'skipped' WHERE receipt_id = ?").run(slot);
-  expect(await readEnd()).toBeUndefined();
+  expect(await recoverEnd()).toBeUndefined();
   writeSettlement(undefined, true);
-  const service = makeState(storePath);
-  try {
-    await start(service);
-  } finally {
-    stop(service);
-  }
+  expect(await recoverEnd()).toBe(true);
   db.prepare("DELETE FROM task_runs WHERE run_id = ?").run(runId);
   expect(await readEnd()).toBe(true);
 });
