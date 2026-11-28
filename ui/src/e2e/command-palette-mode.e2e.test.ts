@@ -24,7 +24,12 @@ suite.define(() => {
         palette.getByRole("tab", { name, exact: true }).getAttribute("aria-selected");
       await input.press("Tab");
       await expect.poll(() => selected("Compose")).toBe("true");
+      await input.fill("test");
       await input.press("Escape");
+      await input.waitFor({ state: "hidden" });
+      await page.keyboard.press("ControlOrMeta+K");
+      await input.waitFor({ state: "visible" });
+      expect(await input.inputValue()).toBe("test");
       await page.reload();
       await page.locator(".agent-chat__composer-combobox textarea:visible").waitFor();
       const held = await holdModuleResponse(
