@@ -53,6 +53,7 @@ const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
   "release-update",
   "mobile-pairing-reconnect",
   "abandoned-update",
+  "boot-plugin-convergence",
   "projects-doctor",
   "channel-owner-policy",
   "projects-startup-migration",
@@ -73,6 +74,7 @@ export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
 const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
   (scenario) =>
     scenario !== "abandoned-update" &&
+    scenario !== "boot-plugin-convergence" &&
     scenario !== "git-release" &&
     scenario !== "pnpm-first-hop" &&
     scenario !== "release-update" &&
