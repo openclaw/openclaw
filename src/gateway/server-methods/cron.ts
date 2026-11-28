@@ -345,8 +345,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         const caller = { client, context, signal };
         inference = convertsUnboundReminder
           ? await captureCronPromptInference(nextJob, cfg, caller, {
-              agentId: creatorScope?.agentId,
-              creatorKey: creatorScope?.sessionKey,
+              editingScope: creatorScope,
             })
           : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
       }

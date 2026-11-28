@@ -85,24 +85,42 @@ describe("cron handler inference binding persistence", () => {
     expect((await fixture.reload()).inferenceBinding?.profileId).toBe(personal.profileId);
   });
 
-  it("records the scheduled account when a reminder becomes an isolated prompt", async ({
+  it("records the execution agent's account when the owner converts a moved reminder", async ({
     fixture,
   }) => {
-    fixture.setScheduledProfile(subscriptionId, "default", true);
-    await fixture.invoke("cron.add", {
-      ...createParams(),
-      sessionTarget: "main",
-      payload: { kind: "systemEvent", text: "Reminder" },
-    });
+    fixture.addAgent("secondary");
+    fixture.setSystemAgent("main");
+    fixture.setScheduledProfile(subscriptionId, "agent", true);
+    await fixture.setCreator(subscriptionId);
+    const owner = creatorClient();
+    await fixture.invoke(
+      "cron.add",
+      {
+        ...createParams(),
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Reminder" },
+      },
+      owner,
+    );
     const reminder = await fixture.reload();
     expect(reminder.inferenceBinding).toBeUndefined();
-    await fixture.invoke("cron.update", {
-      id: reminder.id,
-      patch: { sessionTarget: "isolated", payload: { kind: "agentTurn", message: "Prompt" } },
-    });
+    await fixture.invoke("cron.update", { id: reminder.id, patch: { agentId: "secondary" } });
+    await fixture.invoke(
+      "cron.update",
+      {
+        id: reminder.id,
+        patch: {
+          sessionTarget: "isolated",
+          payload: { kind: "agentTurn", message: "Prompt", toolsAllow: [] },
+        },
+      },
+      owner,
+    );
     expect(await fixture.reload()).toMatchObject({
       id: reminder.id,
-      inferenceBinding: { profileId: subscriptionId },
+      agentId: "secondary",
+      owner: { agentId: "main", sessionKey },
+      inferenceBinding: { profileId: platformId },
       payload: { kind: "agentTurn", message: "Prompt" },
     });
   });

@@ -279,8 +279,8 @@ export async function captureCronPromptInference(
   cfg: OpenClawConfig,
   caller: InferenceCaller,
   context: {
-    agentId?: string;
-    creatorKey?: string;
+    creatingSession?: SessionEntry;
+    editingScope?: Pick<CronCallerScope, "sessionKey" | "agentId">;
     loaded?: { key: string; entry?: SessionEntry };
   },
 ) {
@@ -289,7 +289,7 @@ export async function captureCronPromptInference(
   }
   const main = job.sessionTarget === "main";
   const agentId = resolveCronJobEffectiveAgentId(
-    main ? { agentId: job.agentId } : { ...job, agentId: context.agentId ?? job.agentId },
+    main ? { agentId: job.agentId } : job,
     tryResolveAmbientOwnerAgentId(cfg),
   );
   const executionKey = main
@@ -305,16 +305,18 @@ export async function captureCronPromptInference(
   if (main && executionEntry?.modelSelectionLocked) {
     return undefined;
   }
-  const creator = context.creatorKey
-    ? (context.loaded?.key === context.creatorKey
-        ? context.loaded
-        : await loadGatewaySessionEntryReadOnlyInWorker({
+  const accountSession = main ? executionEntry : context.creatingSession;
+  const editingScope = context.editingScope;
+  const authorizingSession =
+    accountSession?.authProfileOverride && editingScope?.sessionKey
+      ? (
+          await loadGatewaySessionEntryReadOnlyInWorker({
             cfg,
-            key: context.creatorKey,
-            agentId: context.agentId,
+            key: editingScope.sessionKey,
+            agentId: editingScope.agentId,
           })
-      )?.entry
-    : undefined;
+        ).entry
+      : context.creatingSession;
   const hookKey = executionKey ?? "";
   return await captureCronInferenceForCaller(
     {
@@ -325,7 +327,7 @@ export async function captureCronPromptInference(
         (job.payload.externalContentSource ??
           resolveHookExternalContentSource(parseAgentSessionKey(hookKey)?.rest ?? hookKey)) ===
         "gmail",
-      sessionEntry: main ? executionEntry : creator,
+      sessionEntry: accountSession,
       executionSessionEntry: executionEntry,
       runtimeSessionEntry: await loadCronRuntimeSessionEntry({
         cfg,
@@ -336,7 +338,7 @@ export async function captureCronPromptInference(
       }),
     },
     caller,
-    creator?.authProfileOverride,
+    authorizingSession?.authProfileOverride,
   );
 }
 
@@ -386,8 +388,7 @@ export async function captureCronCreatorSession(
     : legacyActor;
   const inference = !hasRuntimeAuthority
     ? await captureCronPromptInference(job, cfg, caller, {
-        agentId,
-        creatorKey: callerScope?.sessionKey,
+        creatingSession: callerScope ? creatorSession : undefined,
         loaded: sessionKey ? { key: sessionKey, entry: loaded?.entry } : undefined,
       })
     : undefined;
