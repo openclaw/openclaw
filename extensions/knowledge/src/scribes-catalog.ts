@@ -117,8 +117,6 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   {
     id: "mail",
     title: "Learn from Mail",
-    blurb:
-      "Reads your Gmail through Composio, picks out the threads worth remembering, and saves their decisions, commitments in both directions and news, keeping the people and projects in them up to date. It never sends, labels or deletes mail. Run it once, or keep it learning as mail arrives.",
     skill: "knowledge-source-ingest",
     icon: "mail",
     tone: "amber",
@@ -129,10 +127,6 @@ export const SCRIBES: readonly ScribeDefinition[] = [
       checkedByRun: "the Composio CLI's sign-in and its Gmail link",
     },
     modes: ["ongoing", "once"],
-    cadence: "Once or ongoing",
-    startLabel: "Set up…",
-    dialogTitle: "Learn from Mail",
-    submitLabel: "Start",
   },
   {
     id: "memory",

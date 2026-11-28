@@ -73,7 +73,8 @@ export const pluginStateText = (plugin: ScribePlugin, readiness: PluginReadiness
 
 /** What each run checks that the page can't, for a plugin that has such checks. */
 export const runCheckText = (plugin: ScribePlugin) =>
-  plugin.checkedByRun && t("knowledge.scribeDialog.plugin.runChecks", { checks: plugin.checkedByRun });
+  plugin.checkedByRun &&
+  t("knowledge.scribeDialog.plugin.runChecks", { checks: plugin.checkedByRun });
 
 // The control that fixes a needed plugin, by readiness; a ready plugin needs none.
 const PLUGIN_ACTION: Record<Exclude<PluginReadiness, "ready">, string> = {
