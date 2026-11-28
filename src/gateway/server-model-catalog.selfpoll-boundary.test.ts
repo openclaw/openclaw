@@ -10,6 +10,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { GatewayClient } from "./client.js";
@@ -47,14 +48,13 @@ function multiAgentNoDefaultConfig(port: number, token: string): Record<string, 
   };
 }
 
+// Startup answers either with the handshake's "gateway startup" error or, once connected, with a
+// retryable UNAVAILABLE from a projection that has not published yet ("Chat metadata is starting").
 function isStartupUnavailable(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "message" in err &&
-    typeof (err as { message: unknown }).message === "string" &&
-    (err as { message: string }).message.includes("gateway startup")
-  );
+  if (err instanceof GatewayClientRequestError) {
+    return err.gatewayCode === "UNAVAILABLE" && err.retryable;
+  }
+  return err instanceof Error && err.message.includes("gateway startup");
 }
 
 // Wait out the transient gateway startup phase. The client already treats the structured
