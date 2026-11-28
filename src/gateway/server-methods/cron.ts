@@ -58,6 +58,7 @@ import {
 import {
   captureCronPromptInference,
   captureCronUpdatedInferenceBinding,
+  resolveCronReminderAccountEdit,
 } from "./cron-inference-account.js";
 import {
   assertValidCronUpdatePatch,
@@ -166,16 +167,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    const convertsUnboundReminder =
-      currentJob.payload.kind === "systemEvent" &&
-      patch.payload?.kind === "agentTurn" &&
-      !currentJob.inferenceBinding &&
-      !currentJob.runtimeAuthority &&
-      !currentJob.runtimeAuthorityRecoveryRequired &&
-      !currentJob.ownerTransferPending;
+    const { accountOnly, convertsUnboundReminder } = resolveCronReminderAccountEdit(
+      currentJob,
+      patch,
+    );
+    const definitionPatch = accountOnly ? {} : patch;
     const expectedRevision =
       p.expectedConfigRevision ??
-      (convertsUnboundReminder ? resolveCronJobConfigRevision(currentJob) : undefined);
+      (accountOnly || convertsUnboundReminder
+        ? resolveCronJobConfigRevision(currentJob)
+        : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, currentJob, patch);
@@ -247,7 +248,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         cfg,
         defaultAgentId: context.cron.getDefaultAgentId(),
         currentJob: jobToUpdate,
-        patch,
+        patch: definitionPatch,
       });
       targetAccess?.release();
       targetAccess = undefined;
@@ -312,7 +313,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         (sourceBound &&
           (requiresStreamExec ||
             patch.enabled === true ||
-            sealed?.executionRevision !== nextSourceRevision))
+            sealed?.executionRevision !== nextSourceRevision ||
+            accountOnly))
       ) {
         operatorSourceExecutionRevision = nextSourceRevision;
         operatorCapture = await captureCronCreatorSession(
@@ -329,6 +331,14 @@ export const cronHandlers: GatewayRequestHandlers = {
           capture: operatorCapture,
           context,
         });
+      }
+      if (
+        accountOnly &&
+        (runtimeAuthority || nextJob.runtimeAuthority || nextJob.runtimeAuthorityRecoveryRequired)
+      ) {
+        throw new TypeError(
+          "This automation’s runtime owns its account; a host account cannot replace it.",
+        );
       }
       if (!runtimeAuthority) {
         const caller = { client, context, signal, hasCurrentClientAuthority };
@@ -363,7 +373,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(operatorCapture?.operatorSource
         ? { operatorSource: operatorCapture.operatorSource, operatorSourceExecutionRevision }
         : {}),
-      ...(touchesToolRuntime || narrowsTrustedJob
+      ...((touchesToolRuntime && !accountOnly) || narrowsTrustedJob
         ? {
             scheduledToolPolicy:
               callerScope?.manageAll && !capture
@@ -447,7 +457,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           }
           return context.cron.updateWithPrecondition(
             jobId,
-            patch,
+            definitionPatch,
             async (lockedJob) => {
               if (
                 !cronJobMatchesCallerScope({
