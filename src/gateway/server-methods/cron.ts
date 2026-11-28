@@ -56,9 +56,12 @@ import {
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
+  captureCronPromptInference,
+  captureCronUpdatedInferenceBinding,
+} from "./cron-inference-account.js";
+import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
-  captureCronUpdatedInferenceBinding,
   normalizeCronUpdateRequest,
 } from "./cron-input-validation.js";
 import {
@@ -163,6 +166,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
+    const convertsUnboundReminder =
+      currentJob.payload.kind === "systemEvent" &&
+      patch.payload?.kind === "agentTurn" &&
+      !currentJob.inferenceBinding &&
+      !currentJob.runtimeAuthority &&
+      !currentJob.runtimeAuthorityRecoveryRequired &&
+      !currentJob.ownerTransferPending;
+    const expectedRevision =
+      p.expectedConfigRevision ??
+      (convertsUnboundReminder ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, currentJob, patch);
@@ -317,13 +330,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           context,
         });
       }
-      inference = runtimeAuthority
-        ? undefined
-        : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, {
-            client,
-            context,
-            signal,
-          });
+      if (!runtimeAuthority) {
+        const caller = { client, context, signal, hasCurrentClientAuthority };
+        inference = convertsUnboundReminder
+          ? await captureCronPromptInference(nextJob, cfg, caller, { editingScope: creatorScope })
+          : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
+      }
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();
@@ -446,11 +458,11 @@ export const cronHandlers: GatewayRequestHandlers = {
               ) {
                 throw new Error(`unknown cron job id: ${jobId}`);
               }
-              if (p.expectedConfigRevision !== undefined) {
+              if (expectedRevision !== undefined) {
                 const actualConfigRevision = resolveCronJobConfigRevision(lockedJob);
-                if (actualConfigRevision !== p.expectedConfigRevision) {
+                if (actualConfigRevision !== expectedRevision) {
                   throw new CronJobConfigRevisionConflictError(
-                    p.expectedConfigRevision,
+                    expectedRevision,
                     actualConfigRevision,
                   );
                 }
