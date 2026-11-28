@@ -1,12 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { listAgentIds } from "../agents/agent-roster.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
-import {
-  isLocalSandboxWorkspaceBackend,
-  resolveSandboxConfigForAgent,
-  resolveSandboxScope,
-} from "../agents/sandbox/config.js";
+import { resolveSandboxConfigForAgent, resolveSandboxScope } from "../agents/sandbox/config.js";
 import {
   DEFAULT_SANDBOX_BROWSER_IMAGE,
   DEFAULT_SANDBOX_COMMON_IMAGE,
@@ -16,12 +13,14 @@ import {
   SANDBOX_CONTAINERS_DIR,
   SANDBOX_REGISTRY_PATH,
 } from "../agents/sandbox/constants.js";
+import type { SandboxContainerEngine } from "../agents/sandbox/container-engine.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   isDockerDaemonUnavailable,
   PODMAN_SANDBOX_ENGINE,
   validateSandboxContainerEngineTarget,
 } from "../agents/sandbox/docker.js";
+import type { SandboxConfig } from "../agents/sandbox/types.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
@@ -169,50 +168,84 @@ async function probeCodexBwrapNamespaces(
   }
 }
 
+type EnabledSandboxBackend = {
+  sandbox: SandboxConfig;
+  /** Resolved mode; "off" only where a gateway role requires a sandbox anyway. */
+  mode: SandboxConfig["mode"];
+  backend: string;
+  containerEngine: SandboxContainerEngine | undefined;
+  /** The agent this sandbox belongs to; undefined for the defaults. */
+  agentId?: string;
+};
+
 /**
- * Resolves the enabled sandbox backend and its local container engine, when it has one.
- * A role that requires a sandbox enables it for that role's sessions even when mode is off.
+ * Resolves every sandbox the runtime can start, through the runtime's own per-agent resolver,
+ * so an agent's own `sandbox.mode` and images count. A role that requires a sandbox starts one
+ * for any agent, even with its mode off. Settings the resolver rejects are reported, not thrown.
  */
-function resolveEnabledSandboxBackend(cfg: OpenClawConfig) {
-  const sandbox = cfg.agents?.defaults?.sandbox ?? {};
-  const mode = sandbox.mode ?? "off";
+function resolveEnabledSandboxBackends(cfg: OpenClawConfig) {
   const roleRequired = Object.values(cfg.gateway?.roles?.definitions ?? {}).some(
     (role) => role.sandbox === "required",
   );
-  if (mode === "off" && !roleRequired) {
-    return undefined;
+  const enabled: EnabledSandboxBackend[] = [];
+  const invalid: string[] = [];
+  for (const agentId of [undefined, ...listAgentIds(cfg)]) {
+    let sandbox: SandboxConfig;
+    try {
+      sandbox = resolveSandboxConfigForAgent(cfg, agentId);
+    } catch (error) {
+      invalid.push(`${agentId ? `agent "${agentId}"` : "defaults"}: ${String(error)}`);
+      continue;
+    }
+    if (sandbox.mode === "off" && !roleRequired) {
+      continue;
+    }
+    const backend = sandbox.backend.toLowerCase();
+    const containerEngine =
+      backend === "podman"
+        ? PODMAN_SANDBOX_ENGINE
+        : backend === "docker"
+          ? DOCKER_SANDBOX_ENGINE
+          : undefined;
+    enabled.push({ sandbox, mode: sandbox.mode, backend, containerEngine, agentId });
   }
-  const backend = (sandbox.backend?.trim() || "docker").toLowerCase();
-  const containerEngine =
-    backend === "podman"
-      ? PODMAN_SANDBOX_ENGINE
-      : backend === "docker"
-        ? DOCKER_SANDBOX_ENGINE
-        : undefined;
-  return { sandbox, mode, backend, containerEngine };
+  // An enabled mode names the cause of a missing engine before a role-only requirement.
+  enabled.sort((a, b) => Number(a.mode === "off") - Number(b.mode === "off"));
+  return { enabled, invalid };
+}
+
+/** Each container engine once, with the sandboxes that use it. */
+function groupByContainerEngine(enabled: readonly EnabledSandboxBackend[]) {
+  const groups = new Map<string, EnabledSandboxBackend[]>();
+  for (const entry of enabled) {
+    if (entry.containerEngine) {
+      groups.set(entry.containerEngine.id, [
+        ...(groups.get(entry.containerEngine.id) ?? []),
+        entry,
+      ]);
+    }
+  }
+  return [...groups.values()];
+}
+
+/** Each distinct image a group of sandboxes inspects once. */
+function resolveDistinctImageTargets(group: readonly EnabledSandboxBackend[]) {
+  const targets = new Map<string, ReturnType<typeof resolveSandboxImageTargets>[number]>();
+  for (const target of group.flatMap(resolveSandboxImageTargets)) {
+    targets.set(`${target.engineCommand}\0${target.image}`, target);
+  }
+  return [...targets.values()];
 }
 
 export async function noteCodexBwrapNamespaceWarnings(
   cfg: OpenClawConfig,
   options: SandboxHealthOptions = {},
 ): Promise<void> {
-  const roleRequired = Object.values(cfg.gateway?.roles?.definitions ?? {}).some(
-    (role) => role.sandbox === "required",
+  const containers = resolveEnabledSandboxBackends(cfg).enabled.filter(
+    (entry) => entry.containerEngine,
   );
-  const containers = [undefined, ...Object.keys(cfg.agents?.entries ?? {})]
-    .map((id) => resolveSandboxConfigForAgent(cfg, id))
-    .filter(
-      (sandbox) =>
-        isLocalSandboxWorkspaceBackend(sandbox.backend) && (sandbox.mode !== "off" || roleRequired),
-    );
-  const enabled = containers.find((sandbox) => sandbox.mode !== "off");
-  const containerEngine =
-    enabled?.backend === "podman"
-      ? PODMAN_SANDBOX_ENGINE
-      : enabled
-        ? DOCKER_SANDBOX_ENGINE
-        : undefined;
-  const needsNetworkNamespace = containers.some((sandbox) =>
+  const containerEngine = containers.find((entry) => entry.mode !== "off")?.containerEngine;
+  const needsNetworkNamespace = containers.some(({ sandbox }) =>
     ["", "none"].includes(sandbox.docker.network.trim().toLowerCase()),
   );
   if (process.platform !== "linux" || !containerEngine) {
@@ -316,56 +349,19 @@ async function handleMissingSandboxImage(
   return warning;
 }
 
-/**
- * Checks configured sandbox images and optionally runs bundled build scripts for missing defaults.
- *
- * Non-container backends skip image checks.
- */
-export async function maybeRepairSandboxImages(
-  cfg: OpenClawConfig,
-  runtime: RuntimeEnv,
-  prompter: DoctorPrompter,
-): Promise<string[]> {
-  const enabled = resolveEnabledSandboxBackend(cfg);
-  if (!enabled) {
-    return [];
-  }
-  const { sandbox, mode, backend, containerEngine } = enabled;
+/** The images {@link maybeRepairSandboxImages} inspects, with the bundled script that builds each. */
+function resolveSandboxImageTargets(enabled: EnabledSandboxBackend) {
+  const { sandbox, containerEngine } = enabled;
   if (!containerEngine) {
-    if (sandbox.browser?.enabled) {
-      note(
-        `Sandbox backend "${backend}" selected. Docker browser health checks are skipped; browser sandbox currently requires the docker backend.`,
-        "Sandbox",
-      );
-    }
     return [];
   }
-
-  const engineAvailable = await isContainerEngineAvailable(containerEngine.command);
-  if (!engineAvailable) {
-    const name = containerEngine.displayName;
-    const lines = [
-      mode === "off"
-        ? `A gateway role requires a sandbox but ${name} is not available.`
-        : `Sandbox mode is enabled (mode: "${mode}") but ${name} is not available.`,
-      containerEngine.id === "docker"
-        ? "Docker is required for sandbox mode to function."
-        : "Podman is required by the selected sandbox backend.",
-      `Isolated sessions (automations, sub-agents) will fail without ${name}.`,
-      "",
-      "Options:",
-      `- Install ${name} and restart the gateway`,
-      mode === "off"
-        ? "- Stop requiring a sandbox: set gateway.roles.definitions.<role>.sandbox to inherit"
-        : "- Disable sandbox mode: openclaw config set agents.defaults.sandbox.mode off",
-    ];
-    note(lines.join("\n"), "Sandbox");
-    return [lines.join("\n")];
-  }
-  await validateSandboxContainerEngineTarget(containerEngine);
-
   const dockerImage = sandbox.docker?.image?.trim() || DEFAULT_SANDBOX_IMAGE;
-  const baseWarning = await handleMissingSandboxImage(
+  const targets: Array<{
+    engineCommand: "docker" | "podman";
+    kind: string;
+    image: string;
+    buildScript?: string;
+  }> = [
     {
       engineCommand: containerEngine.command,
       kind: "base",
@@ -379,26 +375,90 @@ export async function maybeRepairSandboxImages(
               ? "scripts/sandbox-image-build.sh"
               : undefined,
     },
-    runtime,
-    prompter,
-  );
-  const warnings = baseWarning ? [baseWarning] : [];
-
+  ];
   if (sandbox.browser?.enabled && containerEngine.id === "docker") {
-    const browserWarning = await handleMissingSandboxImage(
-      {
-        engineCommand: containerEngine.command,
-        kind: "browser",
-        image: sandbox.browser.image?.trim() || DEFAULT_SANDBOX_BROWSER_IMAGE,
-        buildScript: "scripts/sandbox-browser-setup.sh",
-      },
-      runtime,
-      prompter,
+    targets.push({
+      engineCommand: containerEngine.command,
+      kind: "browser",
+      image: sandbox.browser.image?.trim() || DEFAULT_SANDBOX_BROWSER_IMAGE,
+      buildScript: "scripts/sandbox-browser-setup.sh",
+    });
+  }
+  return targets;
+}
+
+/**
+ * Checks configured sandbox images and optionally runs bundled build scripts for missing defaults.
+ *
+ * Non-container backends skip image checks.
+ */
+export async function maybeRepairSandboxImages(
+  cfg: OpenClawConfig,
+  runtime: RuntimeEnv,
+  prompter: DoctorPrompter,
+): Promise<string[]> {
+  const { enabled, invalid } = resolveEnabledSandboxBackends(cfg);
+  const warnings: string[] = [];
+  if (invalid.length > 0) {
+    const message = ["Doctor could not resolve these sandbox settings:", ...invalid].join("\n- ");
+    note(message, "Sandbox");
+    warnings.push(message);
+  }
+  const browserOnNonContainer = enabled.find(
+    (entry) => !entry.containerEngine && entry.sandbox.browser?.enabled,
+  );
+  if (browserOnNonContainer) {
+    note(
+      `Sandbox backend "${browserOnNonContainer.backend}" selected. Docker browser health checks are skipped; browser sandbox currently requires the docker backend.`,
+      "Sandbox",
     );
-    if (browserWarning) {
-      warnings.push(browserWarning);
+  }
+  for (const group of groupByContainerEngine(enabled)) {
+    warnings.push(...(await repairContainerEngineImages(group, runtime, prompter)));
+  }
+  return warnings;
+}
+
+async function repairContainerEngineImages(
+  group: readonly EnabledSandboxBackend[],
+  runtime: RuntimeEnv,
+  prompter: DoctorPrompter,
+): Promise<string[]> {
+  // Sorted: an enabled mode, when any, names the cause before a role-only requirement.
+  const { mode, agentId, containerEngine } = group[0]!;
+  const engine = containerEngine!;
+  if (!(await isContainerEngineAvailable(engine.command))) {
+    const name = engine.displayName;
+    const lines = [
+      mode === "off"
+        ? `A gateway role requires a sandbox but ${name} is not available.`
+        : `Sandbox mode is enabled (mode: "${mode}"${agentId ? ` for agent "${agentId}"` : ""}) but ${name} is not available.`,
+      engine.id === "docker"
+        ? "Docker is required for sandbox mode to function."
+        : "Podman is required by the selected sandbox backend.",
+      `Isolated sessions (automations, sub-agents) will fail without ${name}.`,
+      "",
+      "Options:",
+      `- Install ${name} and restart the gateway`,
+      mode === "off"
+        ? "- Stop requiring a sandbox: set gateway.roles.definitions.<role>.sandbox to inherit"
+        : agentId
+          ? `- Disable sandbox mode: set sandbox.mode to off for agent "${agentId}"`
+          : "- Disable sandbox mode: openclaw config set agents.defaults.sandbox.mode off",
+    ];
+    note(lines.join("\n"), "Sandbox");
+    return [lines.join("\n")];
+  }
+  await validateSandboxContainerEngineTarget(engine);
+
+  const warnings: string[] = [];
+  for (const target of resolveDistinctImageTargets(group)) {
+    const warning = await handleMissingSandboxImage(target, runtime, prompter);
+    if (warning) {
+      warnings.push(warning);
     }
-  } else if (sandbox.browser?.enabled) {
+  }
+  if (engine.id !== "docker" && group.some((entry) => entry.sandbox.browser?.enabled)) {
     note(
       "Podman sandbox selected. Browser sandbox health checks are skipped because browser sandboxing requires the Docker engine.",
       "Sandbox",
