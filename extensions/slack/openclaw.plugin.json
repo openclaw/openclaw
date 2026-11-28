@@ -32,5 +32,15 @@
     "Help me plan Slack access for this agent and the channels I choose.",
     "Summarize decisions and open questions in a Slack thread without replying.",
     "Draft a reply to a Slack message or thread for my review without sending it."
-  ]
+  ],
+  "controlUi": {
+    "entry": "dist/control-ui/index.js",
+    "settingsViews": [
+      {
+        "section": "channels",
+        "panel": "detail",
+        "channelId": "slack"
+      }
+    ]
+  }
 }

@@ -8,7 +8,7 @@ import {
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
 import type { ResolvedSlackAccount } from "./accounts.js";
-import { DEFAULT_SLACK_SUGGESTED_PROMPTS } from "./channel-meta.js";
+import { buildSlackAppManifest } from "./app-manifest.js";
 
 export const SLACK_CHANNEL = "slack" as const;
 
@@ -39,89 +39,7 @@ export function buildSlackAllowFromPrompt() {
 }
 
 export function buildSlackManifest() {
-  const manifest = {
-    display_information: {
-      name: "OpenClaw",
-      description: "OpenClaw app for OpenClaw",
-    },
-    features: {
-      bot_user: {
-        display_name: "OpenClaw",
-        always_online: true,
-      },
-      app_home: {
-        home_tab_enabled: true,
-        messages_tab_enabled: true,
-        messages_tab_read_only_enabled: false,
-      },
-      agent_view: {
-        agent_description: "OpenClaw connects Slack Agent View conversations to OpenClaw agents.",
-        suggested_prompts: DEFAULT_SLACK_SUGGESTED_PROMPTS,
-      },
-      slash_commands: [
-        {
-          command: "/openclaw",
-          description: "Send a message to OpenClaw",
-          should_escape: false,
-        },
-      ],
-    },
-    oauth_config: {
-      scopes: {
-        bot: [
-          "app_mentions:read",
-          "assistant:write",
-          "channels:history",
-          "channels:manage",
-          "channels:read",
-          "channels:write.invites",
-          "chat:write",
-          "commands",
-          "emoji:read",
-          "files:read",
-          "files:write",
-          "groups:history",
-          "groups:read",
-          "im:history",
-          "im:read",
-          "im:write",
-          "mpim:history",
-          "mpim:read",
-          "mpim:write",
-          "pins:read",
-          "pins:write",
-          "reactions:read",
-          "reactions:write",
-          "usergroups:read",
-          "users:read",
-        ],
-      },
-    },
-    settings: {
-      socket_mode_enabled: true,
-      event_subscriptions: {
-        bot_events: [
-          "app_home_opened",
-          "app_mention",
-          "app_context_changed",
-          "agent_session_stopped",
-          "agent_session_title_changed",
-          "channel_rename",
-          "member_joined_channel",
-          "member_left_channel",
-          "message.channels",
-          "message.groups",
-          "message.im",
-          "message.mpim",
-          "pin_added",
-          "pin_removed",
-          "reaction_added",
-          "reaction_removed",
-        ],
-      },
-    },
-  };
-  return JSON.stringify(manifest, null, 2);
+  return JSON.stringify(buildSlackAppManifest(), null, 2);
 }
 
 export function buildSlackSetupLines(): string[] {

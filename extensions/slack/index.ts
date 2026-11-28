@@ -1,4 +1,8 @@
-import { defineBundledChannelEntry } from "openclaw/plugin-sdk/channel-entry-contract";
+import {
+  defineBundledChannelEntry,
+  loadBundledEntryExportSync,
+} from "openclaw/plugin-sdk/channel-entry-contract";
+import type { registerSlackAdminMethods } from "./admin-api.js";
 
 export default defineBundledChannelEntry({
   id: "slack",
@@ -20,5 +24,11 @@ export default defineBundledChannelEntry({
   accountInspect: {
     specifier: "./account-inspect-api.js",
     exportName: "inspectSlackReadOnlyAccount",
+  },
+  registerFull(api) {
+    loadBundledEntryExportSync<typeof registerSlackAdminMethods>(import.meta.url, {
+      specifier: "./admin-api.js",
+      exportName: "registerSlackAdminMethods",
+    })(api);
   },
 });
