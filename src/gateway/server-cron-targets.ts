@@ -224,6 +224,16 @@ export function createGatewayCronTargetResolver(
     }
     const { jobId, ...eventOpts } = opts ?? {};
     const enqueue = (expectedTarget = eventOpts.expectedTarget) => {
+      const generation =
+        jobId && expectedTarget?.sessionId && expectedTarget.storePath
+          ? {
+              agentId,
+              sessionKey,
+              storePath: expectedTarget.storePath,
+              sessionId: expectedTarget.sessionId,
+              lifecycleRevision: expectedTarget.lifecycleRevision ?? null,
+            }
+          : undefined;
       const receipt = enqueueSessionEventForHost(text, {
         ...eventOpts,
         ...(expectedTarget ? { expectedTarget } : {}),
@@ -231,9 +241,28 @@ export function createGatewayCronTargetResolver(
         sessionKey,
         source: "cron",
       });
-      void receipt.settled.then((result) => {
-        if (result.status !== "completed") {
-          log.warn({ result }, "Session event did not complete");
+      void receipt.settled.then(async (result) => {
+        if (result.status === "completed") {
+          return;
+        }
+        log.warn({ result }, "Session event did not complete");
+        // A job notice is fixed runtime text. A turn that failed for good before it started
+        // never showed it, for example when the conversation's own model cannot run: post the
+        // text directly, with no model turn. Retained events still own their text.
+        if (
+          generation &&
+          result.status === "failed" &&
+          !result.executionStarted &&
+          !result.retryable
+        ) {
+          await postCronNotice({
+            text,
+            generation,
+            idempotencyKey: `cron-notice:${receipt.id}`,
+            deliver: eventOpts.deliver !== false && expectedTarget?.deliver !== false,
+          }).catch((error: unknown) => {
+            log.warn({ jobId, error: String(error) }, "cron: notice was not posted");
+          });
         }
       });
       return receipt.accepted;
@@ -255,4 +284,34 @@ export function createGatewayCronTargetResolver(
     );
   };
   return { resolveCronAgent, resolveCronTarget, deferSessionEvent, enqueueSessionEvent };
+}
+
+/**
+ * Posts a fixed cron notice through the session notice writer: one transcript row, a durable
+ * send to the conversation's channel when it has one, and the text as context for the next turn.
+ */
+async function postCronNotice(params: {
+  text: string;
+  generation: import("../sessions/session-notice.js").SessionGeneration;
+  idempotencyKey: string;
+  deliver: boolean;
+}): Promise<void> {
+  // Delivery and transcript runtimes stay lazy, as in the plugin notice runtime: most cron
+  // notices are carried by their turn and never reach this path.
+  const { postSessionNotice } = await import("../sessions/session-notice.js");
+  const posted = await postSessionNotice({
+    config: getRuntimeConfig(),
+    // Core cron is the producer; no plugin owns or gates this notice.
+    pluginId: "cron",
+    generation: params.generation,
+    notice: { type: "system-notice", text: params.text, data: {} },
+    idempotencyKey: params.idempotencyKey,
+    systemEvent: params.text,
+    ...(params.deliver ? { deliver: {} } : {}),
+  });
+  if (posted.status !== "posted") {
+    throw new Error(
+      posted.status === "skipped" ? posted.reason : `${posted.stage}: ${posted.error}`,
+    );
+  }
 }
