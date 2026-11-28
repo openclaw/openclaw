@@ -27,12 +27,42 @@ import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
+import {
+  resolveRuntimeChannelPromptContext,
+  resolveSessionPromptRoute,
+} from "../runtime-capabilities.js";
 import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
 import { appendModelIdentitySystemPrompt, buildModelIdentityPromptLine } from "../system-prompt.js";
 import { buildProactiveSubagentOrchestrationSection } from "../ultra-orchestration.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliSkillsPrompt } from "./skills-prompt.js";
 import type { CliReusableSession, RunCliAgentParams } from "./types.js";
+
+export function resolveCliPromptPresentation(
+  params: RunCliAgentParams,
+  chatType: RunCliAgentParams["chatType"],
+  skipsTurnPrefix: boolean,
+) {
+  const route = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
+    channel: params.messageChannel ?? params.messageProvider,
+    accountId: params.agentAccountId,
+    requester: params,
+    chatType,
+  });
+  const { runtimeChannel, runtimeCapabilities, customInlineButtonHint, messageToolHints } =
+    resolveRuntimeChannelPromptContext({
+      ...route,
+      cfg: params.config,
+      channel: skipsTurnPrefix ? undefined : route.channel,
+    });
+  return {
+    runtimeChannel,
+    runtimeChatType: route.chatType,
+    runtimeCapabilities,
+    customInlineButtonHint,
+    messageToolHints,
+  };
+}
 
 export function finalizeCliSystemPrompt(
   systemPrompt: string,
