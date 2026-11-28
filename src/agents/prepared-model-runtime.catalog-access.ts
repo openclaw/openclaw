@@ -66,7 +66,7 @@ export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
 
 export async function createFullModelCatalogAccess(
-  params: PreparedModelRuntimeCatalogAccessParams,
+  { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
   assertBuildCurrent: () => void,
 ): Promise<PreparedModelRuntimeCatalogAccess> {
   assertBuildCurrent();
@@ -146,6 +146,7 @@ export async function createFullModelCatalogAccess(
       eligibleProviders,
       pluginFingerprint,
       nativeSource,
+      seedInventory,
     );
   if (retainedInventory) {
     setCatalogAuth(retainedInventory.catalog, currentAuth);

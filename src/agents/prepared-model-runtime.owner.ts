@@ -500,11 +500,19 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       (params.isOwnerRegistered?.(key, owner) ?? params.owners.get(key) === owner);
     const isCurrent = () => (params.isPublicationCurrent?.() ?? true) && isGenerationCurrent();
     const isPublished = params.isOwnerPublished;
+    const configured =
+      owner.provenance !== "configured" && input.agentId
+        ? resolveConfiguredOwner(params.owners, input)
+        : undefined;
     return {
       catalogMode: owner.catalogMode,
       input,
       catalogOwner: owner.catalogOwner,
       inventoryOwner: owner,
+      seedInventory:
+        configured?.input.agentId === input.agentId && configured?.input.agentDir === input.agentDir
+          ? configured?.catalogInventory
+          : undefined,
       pluginGeneration: owner.pendingPluginGeneration,
       prepareInboundPluginRegistry: owner.provenance === "configured",
       inspectRegistry:

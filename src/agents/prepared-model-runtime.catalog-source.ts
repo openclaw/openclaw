@@ -71,9 +71,12 @@ export function prepareRetainedProviderCatalog(
   eligibleProviders: readonly string[],
   pluginFingerprint: string,
   nativeSource: string,
+  seed?: PreparedModelCatalogInventory,
 ) {
   const facts = params.agentFacts;
-  const inventory = params.inventoryOwner.catalogInventory;
+  const inventory =
+    params.inventoryOwner.catalogInventory ??
+    (seed?.pluginFingerprint === pluginFingerprint ? seed : undefined);
   const providerSource = (provider: string) =>
     preparedProviderCatalogSource(
       params.agentFacts,
