@@ -30,7 +30,7 @@ it.each(["port", "orphan-window repair"])(
       PRAGMA user_version = ${currentVersion};
       INSERT INTO schema_meta VALUES ('primary', 'agent', ${currentVersion - 1}, 'main', NULL, 1, 1);`);
     await expect(
-      Promise.resolve().then(() =>
+      Promise.resolve().then(async () =>
         operation === "port"
           ? descriptor.inspectSqliteSource!(db)
           : repairDoctorSessionWindowOrphans(db, "retained.sqlite", () => {}),
