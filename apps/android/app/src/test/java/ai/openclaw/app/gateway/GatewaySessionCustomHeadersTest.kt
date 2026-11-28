@@ -223,6 +223,45 @@ class GatewaySessionCustomHeadersTest {
     }
 
   @Test
+  @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
+  fun basicProxyGatewayUnavailableKeepsAutomaticReconnect() =
+    runBlocking {
+      val tls = sourceFaviconTls()
+      FixtureGatewayTls.defaultTrust = tls.third
+      val server = startCapturingGatewayServer(tls = tls.first) {}
+      val gateway = server.dispatcher
+      val unavailable = AtomicBoolean(true)
+      server.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse = if (unavailable.getAndSet(false)) MockResponse().setResponseCode(502) else gateway.dispatch(request)
+        }
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+      val failures = ConcurrentLinkedQueue<Pair<String, Boolean>>()
+      val connected = CompletableDeferred<Unit>()
+      val endpoint = GatewayEndpoint.manual("127.0.0.1", server.port, true)
+      val session =
+        ingressSession(
+          scope,
+          GatewayBasicProxyAuthorization(endpoint, GatewayProxyCredentials("alice", "secret"), isCurrent = { true }),
+          onFailure = { error, paused -> failures.add(error.code to paused) },
+          onConnected = { connected.complete(Unit) },
+          socketFactory = { client, request, listener -> client.newWebSocket(request, listener) },
+        )
+      try {
+        connectIngressSession(session, endpoint = endpoint, tls = GatewayTlsParams(null, requireSystemTrust = true))
+        withTimeout(TEST_TIMEOUT_MS) { connected.await() }
+        assertEquals(listOf("NETWORK_UNREACHABLE" to false), failures.toList())
+        assertEquals(2, server.requestCount)
+        repeat(2) { assertEquals("Basic YWxpY2U6c2VjcmV0", server.takeRequest().getHeader("Authorization")) }
+      } finally {
+        session.disconnectAndJoin()
+        scope.cancel()
+        server.shutdown()
+        FixtureGatewayTls.defaultTrust = null
+      }
+    }
+
+  @Test
   fun sourceFaviconsUseReadAuthContextPathBoundsAndCurrentConnection() =
     runBlocking {
       assertSourceFavicons(contextPath = "/socket", basePath = "/ui")

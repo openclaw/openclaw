@@ -1675,7 +1675,8 @@ class GatewaySession(
               ?.takeIf {
                 target.tls != null && it.code == 401 && it.challenges().any { challenge -> challenge.scheme.equals("Basic", ignoreCase = true) }
               }?.let { GatewayExternalAuthorizationException("This destination requires a proxy username and password.", "PROXY_AUTH_REQUIRED") }
-            ?: if (hasBasicProxyAuthorization && response != null) {
+            // A proxy 5xx usually means the Gateway behind it is restarting; keep the normal retry backoff.
+            ?: if (hasBasicProxyAuthorization && response != null && response.code < 500) {
               GatewayExternalAuthorizationException(
                 if (response.code in 300..399) {
                   "The proxy redirected the connection. Confirm the Gateway destination before trying again."
