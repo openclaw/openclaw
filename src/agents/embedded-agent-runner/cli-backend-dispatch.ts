@@ -243,6 +243,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
       senderIsOwner: params.senderIsOwner,
+      ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
       inputProvenance: params.inputProvenance,
       bootstrapContextMode: params.bootstrapContextMode,
       bootstrapContextRunKind: params.bootstrapContextRunKind,

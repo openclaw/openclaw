@@ -67,6 +67,7 @@ export type RunCliAgentParams = Pick<
   | "skillLibraryAuthoring"
   | "disableTrajectory"
   | "toolBindings"
+  | "memoryAudience"
 > & {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   /** Core lifecycle owner; never forwarded to the plugin execution context. */

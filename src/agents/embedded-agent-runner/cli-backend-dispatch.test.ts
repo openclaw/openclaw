@@ -698,4 +698,13 @@ describe("detached CLI transcript ownership", () => {
       }
     },
   );
+
+  it("forwards a delegated memoryAudience to runCliAgent", async () => {
+    const memoryAudience = {
+      kind: "owner-private",
+      agentId: "main",
+    } as NonNullable<CliDispatchParams["memoryAudience"]>;
+    await runEmbeddedAgentViaCliBackendIfEligible(baseRunParams({ memoryAudience }));
+    expect(runCliAgent.mock.calls[0]?.[0]?.memoryAudience).toBe(memoryAudience);
+  });
 });
