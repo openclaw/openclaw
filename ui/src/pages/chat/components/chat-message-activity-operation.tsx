@@ -99,8 +99,8 @@ export function PreparedActivityRow(props: {
         </span>
         <span class="chat-tool-disclosure__content">
           <span class="chat-tool-row__title">
-            {isDeliveryReport() && detail()
-              ? t("chat.toolCards.subagentReport")
+            {isDeliveryReport()
+              ? t("chat.toolCards.subagentResult")
               : (operationCopy.preparedAutomationLabel(props.activity.name, props.activity.title) ??
                 (props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label))}
           </span>
