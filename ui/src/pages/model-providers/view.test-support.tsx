@@ -80,6 +80,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     onRequestLogout: () => undefined,
     onProfileOrderChange: () => undefined,
     onClearConfigOrder: () => undefined,
+    onRenameProfile: async () => true,
     onAddProviderToggle: () => undefined,
     onAddProviderKeyChange: () => undefined,
     onAddProvider: () => undefined,
