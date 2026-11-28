@@ -272,7 +272,7 @@ export function restoreDraftPlacePreferences(params: {
   if (preferredProject && !preferredRemoteProject) {
     const project = browser.projects.find((candidate) => candidate.id === preferredProject);
     if (project) {
-      browser.selectProject({ kind: "local", id: project.id });
+      browser.selectProject({ kind: "local", project });
       state.folderSelectedByUser = false;
     }
     if (project || browser.projectsReady) {
