@@ -94,15 +94,28 @@ async function finalizeMigratedUpdate(): Promise<void> {
   // This executable bypasses CLI bootstrap but owns the same one-shot database work.
   installDatabaseProcessRole("cli-oneshot");
   if (process.argv[2] === "--early-release-recovery") {
-    const recovery = await import("./update-early-release-recovery.js");
-    const { plan, finish } = recovery.readEarlyGitReleaseRecoveryArgs(process.argv.slice(3));
-    const deps = recovery.defaultRunnerDeps();
+    const [
+      {
+        defaultRunnerDeps,
+        finishEarlyGitReleaseRecovery,
+        readEarlyGitReleaseRecoveryArgs,
+        runEarlyGitReleaseRecovery,
+      },
+      { retireRecoveryJob },
+    ] = await Promise.all([
+      import("./update-early-release-recovery.js"),
+      import("./update-early-release-recovery-service.js"),
+    ]);
+    const { plan, finish } = readEarlyGitReleaseRecoveryArgs(process.argv.slice(3));
+    const deps = defaultRunnerDeps(plan);
     if (finish) {
-      await recovery.finishEarlyGitReleaseRecovery(plan, finish, deps);
+      await finishEarlyGitReleaseRecovery(plan, finish, deps);
     } else {
       // On success the finishing step removed the release this process runs from; nothing more
-      // loads from it. A recovery that did not finish shows as failed in `systemctl --user status`.
-      process.exitCode = (await recovery.runEarlyGitReleaseRecovery(plan, deps)) ? 0 : 1;
+      // loads from it. The job log and `openclaw update status` show a recovery that did not
+      // finish.
+      process.exitCode = (await runEarlyGitReleaseRecovery(plan, deps)) ? 0 : 1;
+      await retireRecoveryJob(plan, deps.run);
     }
     return;
   }
