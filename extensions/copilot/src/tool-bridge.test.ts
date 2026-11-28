@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
@@ -412,6 +413,33 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
+  it("bounds serialized text while preserving the external frame and image", async () => {
+    const wrapped = wrapExternalContent("HEAD\n" + "page-body\n".repeat(5_000) + "TAIL", {
+      source: "web_fetch",
+    });
+    const closing = wrapped.slice(wrapped.lastIndexOf("<<<END_"));
+    const sourceTool = makeTool(
+      {},
+      {
+        content: [
+          { type: "text", text: wrapped },
+          { type: "image", data: "AA==", mimeType: "image/png" },
+        ],
+        details: {},
+      },
+    );
+    const result = await invoke(await toSdk(sourceTool, {}), {});
+    expect(result).toMatchObject({
+      binaryResultsForLlm: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+    });
+    const text = (result as { textResultForLlm: string }).textResultForLlm;
+    expect(text.length).toBeLessThanOrEqual(16_000);
+    expect(text).toContain("HEAD");
+    expect(text).toContain("TAIL");
+    expect(text).toContain(closing + "\n\n[... ");
+    expect(text).not.toContain("Full output:");
+  });
+
   it("returns a failure result when prepareArguments throws", async () => {
     const error = new Error("bad args");
     const sourceTool = makeTool({

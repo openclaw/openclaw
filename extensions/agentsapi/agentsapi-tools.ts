@@ -43,6 +43,7 @@ import {
   recordAgentHarnessToolResultMedia,
   type AgentHarnessMessagingDeliveryFacts,
   type AgentHarnessToolMediaFacts,
+  boundAgentHarnessToolResultText,
   runAgentHarnessToolInvocation,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
@@ -557,19 +558,16 @@ export async function buildAgentsApiToolSurface(
           assertCurrent();
           signal.throwIfAborted();
           dispatchAfterHook(presented);
-          let text = "";
-          for (const block of presented.content) {
-            if (text.length >= maxChars) {
-              break;
-            }
-            const next =
+          const output = presented.content
+            .map((block) =>
               block.type === "text"
                 ? block.text
-                : "[Image result omitted from Agents API function output]";
-            text += `${text ? "\n" : ""}${sliceToolResultTextToBudget(next, maxChars - text.length)}`;
-          }
-          text = sliceToolResultTextToBudget(
-            text || "Tool completed with no text output.",
+                : "[Image result omitted from Agents API function output]",
+            )
+            .filter(Boolean)
+            .join("\n");
+          const text = boundAgentHarnessToolResultText(
+            output || "Tool completed with no text output.",
             maxChars,
           );
           return {

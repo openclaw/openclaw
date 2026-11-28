@@ -23,11 +23,16 @@ import {
   sanitizeToolResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  boundAgentHarnessToolResultText,
   createAgentHarnessToolSurfaceRuntimeAsync,
   type AgentHarnessToolSurfaceRuntime,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { toStringifiedError as toCopilotToolError } from "openclaw/plugin-sdk/error-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  resolveLiveToolResultMaxChars,
+} from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { isRawCopilotModelRun } from "./attempt-mode.js";
 
@@ -504,7 +509,17 @@ function convertOpenClawToolToSdkTool(
       ...(resultError ? { error: resultError } : {}),
       startedAt,
     });
-    return sdkResult;
+    const contextWindowTokens =
+      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow;
+    const maxChars = contextWindowTokens
+      ? resolveLiveToolResultMaxChars({ contextWindowTokens })
+      : DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS;
+    // Limit the exact serialized model payload, including separators and resource text.
+    // Terminal observers still see the original result and no new spill access is granted.
+    return {
+      ...sdkResult,
+      textResultForLlm: boundAgentHarnessToolResultText(sdkResult.textResultForLlm, maxChars),
+    };
   };
 
   return {

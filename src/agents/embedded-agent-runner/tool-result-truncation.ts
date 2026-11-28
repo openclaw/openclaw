@@ -47,6 +47,8 @@ export {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveLiveToolResultMaxChars,
 } from "../tool-result-limits.js";
+import { boundFramedToolResultText } from "./tool-result-frame-bound.js";
+
 const PROMPT_TOOL_RESULT_AGGREGATE_CAP_MULTIPLIER = 4;
 const AGGREGATE_TOOL_RESULT_CONTEXT_SHARE = 0.5;
 const CACHE_TTL_IMAGE_CHARS = 8_000;
@@ -374,6 +376,15 @@ export function truncateToolResultText(
   if (text.length <= maxChars && estimateToolResultTextChars(text, budgetOptions) <= maxChars) {
     return text;
   }
+  const framed = boundFramedToolResultText(
+    [text],
+    maxChars,
+    suffixFactory,
+    options.minimumRawWeight,
+  );
+  if (framed) {
+    return framed[0] ?? "";
+  }
   const initialKeptText = sliceToolResultTextToBudget(text, maxChars, budgetOptions);
   const defaultSuffix = suffixFactory(Math.max(1, text.length - initialKeptText.length));
   const budget = Math.max(
@@ -478,6 +489,25 @@ export function truncateToolResultMessage(
     return msg;
   }
   const suffixFactory = options.suffix ?? truncationNotice.forMessage(msg);
+  const framed = boundFramedToolResultText(
+    content.filter(isToolResultTextBlock).map((block) => block.text),
+    maxChars,
+    suffixFactory,
+    options.minimumRawWeight,
+  );
+  if (framed) {
+    let index = 0;
+    return {
+      ...msg,
+      content: content.map((block) => {
+        if (!isToolResultTextBlock(block)) {
+          return block;
+        }
+        const text = framed[index++] ?? "";
+        return { ...block, text, ...(typeof block.content === "string" ? { content: text } : {}) };
+      }),
+    } as AgentMessage; // SAFETY: All original result block shapes are retained.
+  }
   const minKeepChars = resolveEffectiveMinKeepChars(maxChars, options, suffixFactory);
 
   // A caller's raw-text safety floor changes cost, not which semantic blocks

@@ -1,11 +1,12 @@
-import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import fs from "node:fs/promises";
+import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import path from "node:path";
 import type {
   AgentHarnessAttemptParamsV2,
   AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createAgentHarnessHostCapabilitiesForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, it, vi, type Mock } from "vitest";
@@ -99,6 +100,38 @@ it("serializes mixed tool output and supplies the empty-output fallback", async 
         output,
       });
     }
+  });
+});
+
+it("bounds the serialized image-plus-page result without opening the page frame", async () => {
+  const wrapped = wrapExternalContent("HEAD\n" + "page-body\n".repeat(5_000) + "TAIL", {
+    source: "web_fetch",
+  });
+  const closing = wrapped.slice(wrapped.lastIndexOf("<<<END_"));
+  const tool: AnyAgentTool = {
+    name: "fixture_bounded_page",
+    label: "Bounded page",
+    description: "Synthetic result",
+    parameters: Type.Object({}),
+    execute: async () => ({
+      content: [
+        { type: "image", data: "AA==", mimeType: "image/png" },
+        { type: "text", text: wrapped },
+      ],
+      details: {},
+    }),
+  };
+  await withFixtureTool(tool, async (surface) => {
+    const result = await execute(surface, tool.name, "bounded", {});
+    assert(result.success);
+    expect(
+      result.output.startsWith("[Image result omitted from Agents API function output]\n"),
+    ).toBe(true);
+    expect(result.output.length).toBeLessThanOrEqual(16_000);
+    expect(result.output).toContain("HEAD");
+    expect(result.output).toContain("TAIL");
+    expect(result.output).toContain(closing + "\n\n[... ");
+    expect(result.output).not.toContain("Full output:");
   });
 });
 

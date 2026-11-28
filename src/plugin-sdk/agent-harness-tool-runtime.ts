@@ -35,6 +35,7 @@ export {
   applyGatewayToolPolicy,
   createGatewayToolPolicyAssertion,
 } from "../agents/gateway-tool-policy.js";
+export { boundAgentHarnessToolResultText } from "../agents/embedded-agent-runner/tool-result-frame-bound.js";
 export { runAgentHarnessToolInvocation } from "../agents/harness/tool-invocation.js";
 export { runWithToolExecutionValidation } from "../agents/agent-tools.execution-validation.js";
 export {
