@@ -359,6 +359,16 @@ accepts owner authority only from the exact active, trusted plugin registered fo
 `options.messageChannel`; guest turns retain their non-owner identity. The public
 `agentCommandFromIngress` SDK helper never accepts a caller-supplied owner claim.
 
+Channel-less phone, meeting, and FaceTime bridges must be active and bundled
+or trusted official plugins. They may pass authenticated sender authority and
+`toolBindings` only for their own declared tools.
+
+`consultRealtimeVoiceAgent` from `openclaw/plugin-sdk/realtime-voice` accepts
+`runner: "agent-turn"` to run the consult as a turn of the consult session through
+`runCommandFromIngress`. The agent's runtime selection (including Claude CLI),
+fallbacks, and tool policy then apply as they do for a typed message. The default
+`runner: "embedded"` runs `runEmbeddedAgent` on the given provider and model.
+
 Model-picker integrations use two focused runtime subpaths. Import the typed
 `ModelPickerAction` and `ModelPickerCapabilityProfile` contracts from
 `openclaw/plugin-sdk/interactive-runtime`. Import

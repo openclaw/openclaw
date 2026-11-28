@@ -41,6 +41,7 @@ import {
 } from "./runtime/gateway-request-scope.js";
 import { withNativeSubagentRuntimeGuard } from "./runtime/native-subagent-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
+import { admitPluginToolBindings } from "./tool-contracts.js";
 import type { PluginRegistrationMode } from "./types.js";
 
 // A completed reaction must retain only the emptied holder, not the caller's registry closure.
@@ -569,25 +570,34 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             params,
             commandRuntime,
           ) => {
-            const { senderIsOwner: claimedOwner, messageChannel, ...remainingParams } = params;
-            const senderIsOwner = claimedOwner === true;
-            // Validate and dispatch the same host-owned values; never re-read plugin-owned authority.
-            const ingressParams = { ...remainingParams, senderIsOwner, messageChannel };
+            const { senderIsOwner, messageChannel, toolBindings, ...remainingParams } = params;
+            const owner = senderIsOwner === true;
             if (
-              // Community channels may admit guests; trusted provenance is required only for owner elevation.
-              (senderIsOwner &&
+              // Community channels may admit guests only through their registered channel.
+              ((owner || messageChannel === undefined) &&
                 record.origin !== "bundled" &&
                 record.trustedOfficialInstall !== true) ||
               currentRegistry().plugins.find((entry) => entry.id === pluginId) !== record ||
               !isPluginRecordActive(registry, record) ||
-              !currentRegistry().channels.some(
-                (channel) => channel.pluginId === pluginId && channel.plugin.id === messageChannel,
-              )
+              // Without a channel the turn runs on the plugin's own surface (a phone or meeting bridge).
+              (messageChannel !== undefined &&
+                !currentRegistry().channels.some(
+                  (channel) =>
+                    channel.pluginId === pluginId && channel.plugin.id === messageChannel,
+                ))
             ) {
               throw new Error(
                 `Plugin "${pluginId}" cannot admit authenticated owner authority for channel "${messageChannel ?? "unknown"}".`,
               );
             }
+            const ingressParams = {
+              ...remainingParams,
+              senderIsOwner: owner,
+              messageChannel,
+              ...(toolBindings && {
+                toolBindings: admitPluginToolBindings(pluginId, record.contracts, toolBindings),
+              }),
+            };
             return await runWithPluginScope(() =>
               agent.runCommandFromIngress(ingressParams, commandRuntime),
             );
