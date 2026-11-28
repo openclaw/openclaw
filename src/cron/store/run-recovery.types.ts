@@ -13,6 +13,7 @@ export type CronRunRecoveryInput = {
 };
 
 export type CronRunRecoveryOutcome = {
+  recoveredLegacyEnds?: true;
   jobs: CronJob[];
   removedJobIds: string[];
   interruptedRuns: InterruptedStartupRun[];

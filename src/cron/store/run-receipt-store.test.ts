@@ -181,8 +181,12 @@ it("recovers a legacy one-shot end only for its completed scheduled run", async 
   await finishOk(receipt, 1020);
   await finishOk(claimCronRunReceiptForTest(storePath, job, 2010), 2020);
   const readEnd = async () => (await loadCronStore(storePath)).jobs[0]?.state.oneShotEnded;
+  let announcedEnd: boolean | undefined;
   const recoverEnd = async () => {
     const service = makeState(storePath);
+    service.deps.onDefinitionChange = () => {
+      announcedEnd = service.store?.jobs.find((entry) => entry.id === job.id)?.state.oneShotEnded;
+    };
     try {
       await start(service);
     } finally {
@@ -246,6 +250,7 @@ it("recovers a legacy one-shot end only for its completed scheduled run", async 
   expect(await recoverEnd()).toBeUndefined();
   writeSettlement(undefined, true);
   expect(await recoverEnd()).toBe(true);
+  expect(announcedEnd).toBe(true);
   db.prepare("DELETE FROM task_runs WHERE run_id = ?").run(runId);
   expect(await readEnd()).toBe(true);
 });

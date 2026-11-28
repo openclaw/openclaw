@@ -18,6 +18,7 @@ import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.j
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
+import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
@@ -223,6 +224,10 @@ export function mutateCronJobsInWorker(
             ) {
               throw new CronJobsStoreChangedError(input.storeKey);
             }
+          }
+          // Before startup recovery, an edit or a declaration upsert can replace the evidence for this job.
+          if (expectedCurrent && input.jobMutation.kind !== "remove") {
+            restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
           }
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
           const streamSecurity = input.streamSecurity;

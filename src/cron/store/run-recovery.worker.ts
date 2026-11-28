@@ -25,7 +25,8 @@ export function recoverCronRunsInWorker(
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
       const jobs = loadedCronStoreFromRows(loadCronRows(db, input.storeKey)).store.jobs;
       // Persist confirmed ends through the runtime codec before the original history expires.
-      for (const job of restoreLegacyTimedEnds(db, input.storeKey, jobs)) {
+      const recoveredEnds = restoreLegacyTimedEnds(db, input.storeKey, jobs);
+      for (const job of recoveredEnds) {
         updateCronRuntimeRow(db, input.storeKey, job);
       }
       // Recovery publishes whole jobs back to the Gateway, including their private authority.
@@ -48,6 +49,7 @@ export function recoverCronRunsInWorker(
         }
       }
       const outcome: CronRunRecoveryOutcome = {
+        ...(recoveredEnds.length ? { recoveredLegacyEnds: true } : {}),
         jobs: [],
         removedJobIds: [],
         interruptedRuns: [],
