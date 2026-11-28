@@ -2,14 +2,12 @@
 import { isIP } from "node:net";
 import { constants } from "node:os";
 import path from "node:path";
-import { valid as validSemver } from "semver";
 import { resolveStateDir } from "../config/paths.js";
 import {
   publicConfigIssueMessage,
   redactPublicSupportConfigKey,
   redactPublicSupportDiagnosticLine,
   redactPublicSupportVersion,
-  redactSupportDiagnosticLine,
   redactSupportString,
   type SupportRedactionContext,
 } from "../logging/diagnostic-support-redaction.js";
@@ -30,7 +28,12 @@ import {
 import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
 import { isPublicUpdateFailureCode } from "./update-failure-public-codes.js";
 import { projectPublicUpdateFailureIdentifiers } from "./update-failure-public-identifiers.js";
-import { formatNpmFailureFacts } from "./update-npm-failure.js";
+import {
+  formatNpmFailureFacts,
+  isPublicReleaseVersion,
+  isPublicUpdateSelector,
+  publicNpmPackageSpec,
+} from "./update-npm-failure.js";
 import {
   updatePreflightDetailMessage,
   UPDATE_HANDOFF_BEFORE_TRANSFER_DETAIL,
@@ -121,7 +124,8 @@ function sanitizeFactIdentifier(value: string, context: UpdateFailureReportConte
   }
   // DNS names are not check/reason/plugin identifiers. Numeric versions remain public facts.
   return isIP(value) ||
-    (/^(?:[\p{L}\p{N}-]+\.)+[\p{L}][\p{L}\p{N}-]*(?::\d+)?$/u.test(value) && !validSemver(value))
+    (/^(?:[\p{L}\p{N}-]+\.)+[\p{L}][\p{L}\p{N}-]*(?::\d+)?$/u.test(value) &&
+      !isPublicReleaseVersion(value))
     ? "[redacted-host]"
     : sanitizeReportField(value, context);
 }
@@ -161,6 +165,18 @@ function resolveFailedSteps(input: UpdateFailureReportInput): ReportedFailedStep
   ];
 }
 
+// Fork versions, custom tags and build IDs can name private projects or hosts; publish the
+// release shapes OpenClaw writes and a placeholder otherwise.
+function publicCommit(value: string): string {
+  return /^[0-9a-f]{7,64}$/u.test(value) ? value : "[redacted-sha]";
+}
+
+function publicBuildId(value: string): string {
+  const version =
+    /^(.+?)-(?:release-)?[0-9a-f]{12}-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d(?:\.\d+)?Z$/u.exec(value)?.[1];
+  return version && isPublicReleaseVersion(version) ? value : "[redacted-build]";
+}
+
 function resolveUpdateTarget(
   input: UpdateFailureReportInput,
   context: UpdateFailureReportContext,
@@ -175,7 +191,7 @@ function resolveUpdateTarget(
     // update.run records these two display forms from validated campaign facts.
     // Revalidate their scalar payloads before adding the fixed display words.
     const version = explicit.startsWith("version ") ? explicit.slice("version ".length) : null;
-    if (version && !/\s/u.test(version) && validSemver(version)) {
+    if (version && isPublicReleaseVersion(version)) {
       return `version ${sanitizeReportField(version, context)}`;
     }
     const channel = explicit.endsWith(" channel")
@@ -184,7 +200,11 @@ function resolveUpdateTarget(
     if (channel) {
       return `${channel} channel`;
     }
-    return sanitizeReportField(explicit, context);
+    return /^[0-9a-f]{7,64}$/u.test(explicit) || isPublicUpdateSelector(explicit)
+      ? explicit
+      : input.recordedRun?.target?.sha === explicit
+        ? "[redacted-sha]"
+        : "[redacted-tag]";
   }
   return truncateUtf8Prefix(
     `exact target unavailable; mode: ${sanitizeReportField(resolveUpdateMode(input), context)}`,
@@ -282,14 +302,17 @@ async function renderBoundedDiagnostics(
     ["Before", input.result.before],
     ["After", input.result.after],
   ] as const) {
-    for (const field of ["version", "sha"] as const) {
-      if (identity?.[field]) {
-        diagnostics.push(`${label} ${field}: ${sanitizeReportField(identity[field], context)}`);
-      }
+    if (identity?.version) {
+      diagnostics.push(
+        `${label} version: ${isPublicReleaseVersion(identity.version) ? identity.version : "[redacted-version]"}`,
+      );
+    }
+    if (identity?.sha) {
+      diagnostics.push(`${label} sha: ${publicCommit(identity.sha)}`);
     }
   }
   if (input.result.after?.buildId) {
-    diagnostics.push(`After build: ${sanitizeReportField(input.result.after.buildId, context)}`);
+    diagnostics.push(`After build: ${publicBuildId(input.result.after.buildId)}`);
   }
   for (const step of selectUpdateFailureReportSteps(steps)) {
     const phase = sanitizeFactIdentifier(step.name, context);
@@ -341,7 +364,7 @@ async function renderBoundedDiagnostics(
     const diagnostic = refused
       ? "[redacted-diagnostic]"
       : npm
-        ? [npm.npmErrorCode, npm.packageSpec].filter(Boolean).join(" ")
+        ? [npm.npmErrorCode, publicNpmPackageSpec(npm.packageSpec)].filter(Boolean).join(" ")
         : truncateUtf8Prefix(
             [
               ...new Set(
@@ -368,10 +391,11 @@ async function renderBoundedDiagnostics(
         ? publicDetail
         : `${exit} (${publicDetail})`;
     diagnostics.push(`Failed phase ${phase}: ${detail}${termination}`);
-    diagnostics.push(...formatNpmFailureFacts(facts, context));
+    diagnostics.push(...formatNpmFailureFacts(facts));
     diagnostics.push(
       ...publicFacts
-        .filter((fact) => fact.check !== "npm" && fact.check !== "bun")
+        // Projection can rename the check; npm facts are already summarized above.
+        .filter((_fact, index) => facts[index]?.check !== "npm" && facts[index]?.check !== "bun")
         .map(formatUpdateFailureFact),
     );
     if (
@@ -491,7 +515,8 @@ export async function prepareUpdateFailureReport(
     `- Failed phase: ${phase}`,
     ...(rollback
       ? [
-          `- Rollback outcome: ${{ "not-needed": "not needed", "not-attempted": "not attempted", succeeded: "attempted; succeeded", failed: "attempted; failed" }[rollback.status]} — ${redactSupportDiagnosticLine(rollback.reason, context)}`,
+          // The reason can carry a restore error's text; it stays in the local record.
+          `- Rollback outcome: ${{ "not-needed": "not needed", "not-attempted": "not attempted", succeeded: "attempted; succeeded", failed: "attempted; failed" }[rollback.status]}`,
         ]
       : []),
     ...(recovery !== "not recorded" || !rollback ? [`- Recovery outcome: ${recovery}`] : []),
