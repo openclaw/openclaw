@@ -316,6 +316,41 @@ describe("resolveConversationCapabilityProfile scheduled account authority", () 
     );
   });
 
+  it.each([
+    { name: "configured account", configured: true, messageProvider: undefined, succeeds: true },
+    { name: "removed account", configured: false, messageProvider: undefined, succeeds: false },
+    {
+      name: "different explicit provider",
+      configured: true,
+      messageProvider: "telegram",
+      succeeds: false,
+    },
+  ])(
+    "resolves a scheduled local $name using the execution channel only as a fallback",
+    ({ configured, messageProvider, succeeds }) => {
+      const project = () =>
+        resolveConversationCapabilityProfile({
+          config: { channels: { whatsapp: { accounts: configured ? { work: {} } : {} } } },
+          sessionKey: "agent:main:cron:job:run:turn",
+          agentId: "main",
+          messageChannel: "whatsapp",
+          messageProvider,
+          scheduledToolPolicy: {
+            version: 1,
+            mode: "account",
+            ownerSessionKey: "agent:main:main",
+            ownerAccountId: "work",
+            ownerOrigin: { kind: "local" },
+          },
+        });
+      if (succeeds) {
+        expect(project).not.toThrow();
+      } else {
+        expect(project).toThrow('Scheduled account "work" is unavailable');
+      }
+    },
+  );
+
   it.each<{
     name: string;
     origin: CronScheduledToolCallerOrigin["kind"];
