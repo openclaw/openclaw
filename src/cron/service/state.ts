@@ -562,19 +562,6 @@ export function emit(state: CronServiceState, evt: CronEvent, context?: CronEven
   }
 }
 
-/** Inventory observers do not own the committed jobs. */
-export function publishCronInventoryChange(
-  state: CronServiceState,
-  previous?: CronJob,
-  next?: CronJob,
-): void {
-  try {
-    state.deps.onDefinitionChange?.(previous, next);
-  } catch {
-    // The inventory change has already committed.
-  }
-}
-
 /** Publish committed membership/configuration changes independently of runtime events. */
 export function emitCronDefinitionChanges(
   state: CronServiceState,
@@ -587,7 +574,15 @@ export function emitCronDefinitionChanges(
   if (!previousJobs || !state.deps.onDefinitionChange) {
     return;
   }
+  let historyChanged = false;
   const previousById = new Map(previousJobs.map((job) => [job.id, job]));
+  const publish = (previous: CronJob | undefined, next: CronJob | undefined) => {
+    try {
+      state.deps.onDefinitionChange?.(previous, next);
+    } catch {
+      /* Observers cannot undo committed jobs. */
+    }
+  };
   for (const next of nextJobs) {
     const previous = previousById.get(next.id);
     previousById.delete(next.id);
@@ -604,13 +599,18 @@ export function emitCronDefinitionChanges(
         throw nextRevision;
       }
       if (previousRevision === nextRevision) {
+        historyChanged ||= previous.state.oneShotEnded !== next.state.oneShotEnded;
         continue;
       }
     }
-    publishCronInventoryChange(state, previous, next);
+    publish(previous, next);
   }
   for (const previous of previousById.values()) {
-    publishCronInventoryChange(state, previous);
+    publish(previous, undefined);
+  }
+  // Recovery changes list membership without changing any definition. Refresh the inventory once.
+  if (historyChanged) {
+    publish(undefined, undefined);
   }
 }
 

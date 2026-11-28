@@ -6,10 +6,11 @@ import { parseAbsoluteTimeMs } from "../parse.js";
 import { normalizeCronRunDiagnosticsCore } from "../run-diagnostics-normalize.js";
 import { createCronExecutionId } from "../run-id.js";
 import type { CronStoredJob } from "../types.js";
+import { updateCronRuntimeRow } from "./row-codec.js";
 import { parseCronScheduledRunId } from "./run-request-id.js";
 import { getCronStoreKysely } from "./schema.js";
 
-/** Identify settled legacy occurrences for the scheduler’s startup recovery transaction. */
+/** Persist confirmed legacy occurrences inside the caller’s startup or job-edit transaction. */
 export function restoreLegacyTimedEnds(
   db: EngineConnection,
   storeKey: string,
@@ -36,7 +37,7 @@ export function restoreLegacyTimedEnds(
     }
   }
   if (!candidates.size || !tableExists(db, "cron_run_receipts") || !tableExists(db, "task_runs")) {
-    return [];
+    return false;
   }
   // Terminal receipt history is bounded per job. A later manual run does not replace a scheduled end.
   const receipts = executeSqliteQuerySync(
@@ -75,7 +76,7 @@ export function restoreLegacyTimedEnds(
     latest.set(runId, { job: candidate.job, skipped: receipt.status === "skipped" });
   }
   if (!latest.size) {
-    return [];
+    return false;
   }
   // The settled task records whether the scheduler armed a retry or a continuation.
   const records = executeSqliteQuerySync(
@@ -88,7 +89,7 @@ export function restoreLegacyTimedEnds(
       .where("run_id", "in", sqliteStringSet([...latest.keys()]))
       .where("ended_at", "is not", null),
   ).rows;
-  const recovered: CronStoredJob[] = [];
+  let recovered = false;
   for (const record of records) {
     const occurrence = record.run_id && latest.get(record.run_id);
     const detail = record.detail_json && safeParseJsonRecord(record.detail_json);
@@ -112,7 +113,8 @@ export function restoreLegacyTimedEnds(
       continue;
     }
     occurrence.job.state.oneShotEnded = true;
-    recovered.push(occurrence.job);
+    updateCronRuntimeRow(db, storeKey, occurrence.job);
+    recovered = true;
   }
   return recovered;
 }

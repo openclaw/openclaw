@@ -4,7 +4,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.js";
-import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
+import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
 import { receiptFromRow, type CronRunReceiptDatabase } from "./run-receipt-read.js";
 import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -25,10 +25,7 @@ export function recoverCronRunsInWorker(
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
       const jobs = loadedCronStoreFromRows(loadCronRows(db, input.storeKey)).store.jobs;
       // Persist confirmed ends through the runtime codec before the original history expires.
-      const recoveredEnds = restoreLegacyTimedEnds(db, input.storeKey, jobs);
-      for (const job of recoveredEnds) {
-        updateCronRuntimeRow(db, input.storeKey, job);
-      }
+      restoreLegacyTimedEnds(db, input.storeKey, jobs);
       // Recovery publishes whole jobs back to the Gateway, including their private authority.
       loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs });
       const liveReceiptIds = new Set(input.liveReceiptIds);
@@ -49,7 +46,6 @@ export function recoverCronRunsInWorker(
         }
       }
       const outcome: CronRunRecoveryOutcome = {
-        ...(recoveredEnds.length ? { recoveredLegacyEnds: true } : {}),
         jobs: [],
         removedJobIds: [],
         interruptedRuns: [],

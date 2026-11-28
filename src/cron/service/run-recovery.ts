@@ -4,7 +4,7 @@ import { getCronJobsStoreRevision } from "../store.js";
 import { listLiveCronRunReceiptIds } from "./run-queue.js";
 import { emitInterruptedCronRun } from "./run-recovery-events.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
-import { publishCronInventoryChange, type CronServiceState } from "./state.js";
+import type { CronServiceState } from "./state.js";
 import { noteLoadedCronStoreCommit, runPostPersistCronNotifications } from "./store.js";
 
 export async function recoverCronRuns(state: CronServiceState): Promise<Set<string>> {
@@ -22,10 +22,6 @@ export async function recoverCronRuns(state: CronServiceState): Promise<Set<stri
     },
   });
   applyCronRuntimeRowsToState(state, outcome.jobs, outcome.removedJobIds);
-  if (outcome.recoveredLegacyEnds) {
-    // A Control UI can have read the inventory before the scheduler finished starting.
-    publishCronInventoryChange(state);
-  }
   noteLoadedCronStoreCommit(state, observedRevision);
   for (const entry of outcome.logs) {
     state.deps.log[entry.level](entry.fields, entry.message);

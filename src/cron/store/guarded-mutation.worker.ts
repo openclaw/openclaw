@@ -226,9 +226,10 @@ export function mutateCronJobsInWorker(
             }
           }
           // Before startup recovery, an edit or a declaration upsert can replace the evidence for this job.
-          if (expectedCurrent && input.jobMutation.kind !== "remove") {
+          const recoveredEnd =
+            expectedCurrent !== undefined &&
+            input.jobMutation.kind !== "remove" &&
             restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
-          }
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
@@ -327,7 +328,7 @@ export function mutateCronJobsInWorker(
               ),
               ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
               names: inventory.names,
-              changed: changes.changedIds.size > 0,
+              changed: changes.changedIds.size > 0 || recoveredEnd,
               notifications: plan.notifications,
               logs: plan.logs,
             },
