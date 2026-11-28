@@ -1,5 +1,6 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { describe, expect, it } from "vitest";
+import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
@@ -266,8 +267,9 @@ describe("self-woken continuation projection", () => {
     ).toEqual([undefined, "exec", undefined]);
   });
 
-  it("keeps a settle wake's completion receipt in the answered block", () => {
+  it.each([false, true])("keeps a settle wake in the answered block (steer=%s)", (steer) => {
     const completion = { runId: "child", sessionKey: "agent:main:subagent:w", label: "W" };
+    const other = { runId: "other", sessionKey: "agent:main:subagent:other", label: "Other" };
     const messages = [
       row("ask", 1, "ask", { role: "user", content: "Review the change" }),
       row("answer", 2, "ask", { content: "Long final answer", stopReason: "stop" }),
@@ -282,10 +284,19 @@ describe("self-woken continuation projection", () => {
           continuation: { source: "subagent" },
         },
       }),
-      row("settled", 4, "settle", { content: "W finished; all good.", stopReason: "stop" }),
+      ...(steer
+        ? [
+            row("steered", 4, "settle", {
+              phase: "commentary",
+              content: [{ type: "subagent_completion" }],
+              subagentCompletions: [other],
+            }),
+          ]
+        : []),
+      row("settled", 5, "settle", { content: "All good.", stopReason: "stop" }),
     ];
     for (const showToolCalls of [true, false]) {
-      const sessionKey = `agent:main:dashboard:settle-receipt-${showToolCalls}`;
+      const sessionKey = `agent:main:dashboard:settle-receipt-${steer}-${showToolCalls}`;
       const items = buildChatItems(createProps({ sessionKey, messages, showToolCalls }));
       const chain = projectTranscriptChain(items, {
         sessionKey,
@@ -300,6 +311,16 @@ describe("self-woken continuation projection", () => {
           readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message),
         ),
       ).toContain("subagent");
+      if (showToolCalls) {
+        expect(
+          first!.parts
+            .flatMap(chatItemGroups)
+            .flatMap((group) =>
+              group.messages.map(({ message }) => messageSubagentCompletions(message)),
+            )
+            .filter((completions) => completions.length),
+        ).toEqual([steer ? [completion, other] : [completion]]);
+      }
     }
   });
 
