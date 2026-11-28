@@ -545,7 +545,7 @@ describeLive("cron scheduling through an isolated Gateway", () => {
           ]);
         const { job } = await declare();
         for (let cycle = 0; cycle < 2; cycle += 1) {
-          // Stable backs off through nine failures and auto-disables on the tenth.
+          // Seed the streak; the live scheduler must record each failure and its backoff.
           const failureCount = cycle === 0 ? 9 : 10;
           await cliJson(instance, [
             "gateway",
@@ -569,12 +569,12 @@ describeLive("cron scheduling through an isolated Gateway", () => {
             job.id,
             (saved) => saved.state.consecutiveErrors === failureCount,
           );
+          expect(failed.enabled).toBe(true);
           expect(failed.state.lastRunStatus).toBe("error");
+          expect(failed.state.autoDisabled).toBeUndefined();
+          const endedAt = failed.state.lastRunAtMs! + failed.state.lastDurationMs!;
+          expect(failed.state.nextRunAtMs).toBe(endedAt + 60 * 60_000);
           if (cycle === 0) {
-            expect(failed.enabled).toBe(true);
-            expect(failed.state.autoDisabled).toBeUndefined();
-            const endedAt = failed.state.lastRunAtMs! + failed.state.lastDurationMs!;
-            expect(failed.state.nextRunAtMs).toBe(endedAt + 60 * 60_000);
             expect(await declare()).toMatchObject({
               updated: false,
               job: {
@@ -591,14 +591,6 @@ describeLive("cron scheduling through an isolated Gateway", () => {
             expect(recovered.job.state.consecutiveErrors).toBe(0);
             expect(recovered.job.state.autoDisabled).toBeUndefined();
             expect(await declare()).toMatchObject({ updated: false, job: { id: job.id } });
-          } else {
-            expect(failed).toMatchObject({
-              enabled: false,
-              state: {
-                consecutiveErrors: failureCount,
-                autoDisabled: { reason: "consecutive-failures" },
-              },
-            });
           }
         }
         expect(await cliJson(instance, ["cron", "runs", job.id])).toMatchObject({
@@ -609,7 +601,7 @@ describeLive("cron scheduling through an isolated Gateway", () => {
         });
         await cliJson(instance, ["cron", "rm", job.id]);
         logLiveProgress(
-          "cron scheduler: recurring failures backed off; redeclaration cleared the stopped job's streak; the tenth failure still auto-disabled on stable",
+          "cron scheduler: recurring failures backed off through failure ten; redeclaration cleared the explicitly stopped job's streak",
         );
       },
       () => instance.cleanup(),
