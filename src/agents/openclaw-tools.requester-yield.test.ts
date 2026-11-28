@@ -624,6 +624,94 @@ describe("requester yield ownership", () => {
     },
   );
 
+  async function armEarlierPartitionWake(runId: string, paused: boolean) {
+    await mutateSubagentRuns([runId], (rows) => {
+      const next = structuredClone(rows.get(runId)!);
+      next.requesterSettleWake = {
+        status: "pending",
+        attemptCount: 0,
+        batchRunIds: [runId],
+        requesterYieldBatch: true,
+        rearmGeneration: 1,
+      };
+      if (paused) {
+        next.execution = { status: "terminal", endedAt: Date.now() };
+        next.pauseReason = "sessions_yield";
+      }
+      return { value: undefined, postimages: new Map([[runId, next]]) };
+    });
+  }
+
+  it.each([
+    { leaf: "armed", exec: false, silent: false, expected: "yielded" },
+    { leaf: "armed", exec: true, silent: false, expected: "yielded" },
+    { leaf: "armed", exec: false, silent: true, expected: "already_pending" },
+    { leaf: "paused", exec: false, silent: false, expected: "already_pending" },
+    { leaf: "unarmed", exec: false, silent: false, expected: "already_pending" },
+    { leaf: "foreign-store", exec: false, silent: false, expected: "nothing_pending" },
+    { leaf: "legacy-store", exec: false, silent: false, expected: "nothing_pending" },
+    { leaf: "none", exec: false, silent: false, expected: "nothing_pending" },
+  ] as const)(
+    "re-pauses a task turn only for a wake-armed earlier-partition child ($leaf, exec=$exec, silent=$silent)",
+    async ({ leaf, exec, silent, expected }) => {
+      const runner = await seedNativeChild({
+        runId: "run-runner",
+        childSessionKey: "agent:main:subagent:runner",
+        requesterStorePath: "store-main",
+        expectsCompletionMessage: !silent,
+      });
+      if (leaf !== "none") {
+        // An earlier partition's yield released this child but armed its settle wake.
+        await seedRequiredChild(runner.childSessionKey, {
+          runId: "run-leaf",
+          childSessionKey: "agent:main:subagent:leaf",
+          requesterTurnRunId: undefined,
+          requesterStorePath:
+            leaf === "foreign-store"
+              ? "store-other"
+              : leaf === "legacy-store"
+                ? undefined
+                : "store-main",
+        });
+        if (leaf !== "unarmed") {
+          await armEarlierPartitionWake("run-leaf", leaf === "paused");
+        }
+      }
+      if (exec) {
+        Object.assign(backgroundProcess(runner.childSessionKey), {
+          agentId: "main",
+          notifyOnExit: true,
+          notifyOnExitEmptySuccess: true,
+          notifySessionTarget: {} as NonNullable<ProcessSession["notifySessionTarget"]>,
+          exitWakeAfterYield: true as const,
+          processActivity: {
+            deadlineAtMs: Date.now() + 60_000,
+            resultSettled: false,
+            lastOutputAtMs: Date.now(),
+          },
+        });
+      }
+      const onYield = vi.fn();
+      const tool = createYieldToolForTurn({
+        requesterSessionKey: runner.childSessionKey,
+        requesterTurnRunId: runner.runId,
+        onYield,
+      });
+      await expectYield(tool, expected);
+      if (expected === "yielded") {
+        // The runner counts the armed wake as this turn's continuation source (#207095).
+        expect(onYield).toHaveBeenCalledWith(
+          "Turn yielded.",
+          undefined,
+          undefined,
+          exec ? { execWakeArmed: true } : { taskChildrenPending: true },
+        );
+      } else {
+        expect(onYield).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("preserves a runtime completion claim with an owned background exec", async () => {
     const sessionKey = "agent:main:subagent:watcher";
     backgroundProcess(sessionKey);

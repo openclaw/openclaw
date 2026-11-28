@@ -179,6 +179,7 @@ export function completeEmbeddedAttemptResult(
     yieldAcknowledgment: input.lifecycle.readYieldState().yieldAcknowledgment,
     yieldMessageWaitRegistered: input.lifecycle.readYieldState().yieldMessageWaitRegistered,
     yieldExecWakeArmed: input.lifecycle.readYieldState().yieldExecWakeArmed,
+    yieldTaskChildrenPending: input.lifecycle.readYieldState().yieldTaskChildrenPending,
     didDeliverSourceReplyViaMessageTool: hasDeliveredSourceReply(),
   };
   const terminal = projectAgentRunAttemptTerminal(state.terminal);

@@ -109,6 +109,7 @@ export function createRequesterYieldCallback(params: {
       return registryClaimed;
     }
     const completionClaimed = runtimeClaimed || registryClaimed;
+    let taskChildrenPending = false;
     if (requesterSessionKey && params.requesterTurnRunId) {
       const { claimSubagentYield } = await import("./subagents/registry/subagent-registry.js");
       const claim = await claimSubagentYield({
@@ -135,17 +136,23 @@ export function createRequesterYieldCallback(params: {
             "Background exec is still running or has an uncollected result in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
         };
       }
-      if (claim !== "nothing-pending") {
+      taskChildrenPending = claim === "task-children-pending";
+      if (claim !== "task-children-pending" && claim !== "nothing-pending") {
         return claim;
       }
     }
-    if (completionClaimed) {
+    if (completionClaimed || taskChildrenPending) {
       // Recheck at commit: a command that exited meanwhile already reported its exit.
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
         awaitExecsForYield(execs);
         // The armed exit wake is this turn's continuation; report it so the runner sees it.
         return { execWakeArmed: true };
+      }
+      if (taskChildrenPending) {
+        // Re-pause the adopted task turn: a later child partition's settle adopts
+        // it again, and only the final partition's turn announces the completion.
+        return { taskChildrenPending: true };
       }
       if (runtimeClaim === true || registryClaimed) {
         return true;

@@ -207,10 +207,13 @@ export type UnsettledRequesterChild = {
  * reached the requester yet, regardless of which requester turn spawned them.
  * Children still bound to `excludeRequesterTurnRunId` belong to that turn's own
  * claim and are omitted, as is the settle-wake cohort already reaching that turn.
+ * When `requesterStorePath` is omitted, the excluded turn's physical store scopes
+ * the roster; legacy turns without a recorded path retain the session-wide view.
  */
 export function listUnsettledRequesterChildrenInRuns(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
+  requesterStorePath?: string;
   excludeRequesterTurnRunId?: string;
   runs: Map<string, SubagentRunRecord>;
   now?: number;
@@ -220,13 +223,18 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     return [];
   }
   const excludedTurnRunId = params.excludeRequesterTurnRunId?.trim() || undefined;
-  // Select each child session's latest generation before judging eligibility,
-  // so a superseded generation cannot stand in for a killed or collected successor.
+  const requesterStorePath =
+    params.requesterStorePath ??
+    (excludedTurnRunId ? params.runs.get(excludedTurnRunId)?.requesterStorePath : undefined);
+  // Select each child session's latest generation within the requester's physical
+  // store before judging eligibility, so a superseded generation cannot stand in
+  // for a killed or collected successor and another store cannot mask this one.
   const latestByChildSessionKey = new Map<string, SubagentRunRecord>();
   for (const entry of params.runs.values()) {
     if (
       entry.requesterSessionKey === requesterSessionKey &&
-      (!params.requesterAgentId || resolveRecordedRequester(entry) === params.requesterAgentId)
+      (!params.requesterAgentId || resolveRecordedRequester(entry) === params.requesterAgentId) &&
+      (requesterStorePath === undefined || entry.requesterStorePath === requesterStorePath)
     ) {
       recordLatestSubagentRun(latestByChildSessionKey, entry.childSessionKey, entry);
     }

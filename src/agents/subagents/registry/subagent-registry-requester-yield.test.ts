@@ -869,7 +869,11 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
   const NOW = 10_000;
 
   const rosterRun = (runId: string, overrides: Partial<SubagentRunRecord> = {}) =>
-    runningRun(runId, { execution: { status: "running", startedAt: NOW - 1_000 }, ...overrides });
+    runningRun(runId, {
+      execution: { status: "running", startedAt: NOW - 1_000 },
+      requesterStorePath: "store-main",
+      ...overrides,
+    });
 
   function expectedChild(
     runId: string,
@@ -918,6 +922,12 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
       execution: { status: "terminal", startedAt: NOW - 2_000, endedAt: NOW - 1_500 },
     });
     const current = rosterRun("current", { generation: 2, childSessionKey: old.childSessionKey });
+    const foreignStoreCurrent = rosterRun("foreign-store-current", {
+      generation: 3,
+      childSessionKey: old.childSessionKey,
+      requesterStorePath: "store-other",
+      requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
+    });
     const superseded = rosterRun("superseded", { generation: 1 });
     const killed = rosterRun("killed", {
       generation: 2,
@@ -927,31 +937,37 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
     const runs = runMap(
       yielded,
       earlierTurn,
+      rosterRun("run-turn-2", { requesterTurnRunId: "run-turn-2" }),
       completing,
       paused,
       old,
       current,
+      foreignStoreCurrent,
       superseded,
       killed,
       ...excluded.map((overrides, index) => rosterRun(`excluded-${index}`, overrides)),
     );
 
-    expect(
-      listUnsettledRequesterChildrenInRuns({
-        requesterSessionKey: REQUESTER,
-        requesterAgentId: "main",
-        excludeRequesterTurnRunId: "run-turn-2",
-        runs,
-        now: NOW,
-      }),
-    ).toEqual([
+    const expected = [
       expectedChild("run-completing", NOW - 3_000, "completing"),
       expectedChild("run-paused", NOW - 2_000, "paused", true),
       expectedChild("run-yielded", NOW - 1_000, "running", true, { label: "Work session" }),
       expectedChild("run-earlier", NOW - 1_000),
       expectedChild("current", NOW - 1_000, "running", false, {
-        childSessionKey: "agent:main:subagent:old",
+        childSessionKey: old.childSessionKey,
       }),
-    ]);
+    ];
+    for (const requesterStorePath of [undefined, "store-main"]) {
+      expect(
+        listUnsettledRequesterChildrenInRuns({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+          requesterStorePath,
+          excludeRequesterTurnRunId: "run-turn-2",
+          runs,
+          now: NOW,
+        }),
+      ).toEqual(expected);
+    }
   });
 });
