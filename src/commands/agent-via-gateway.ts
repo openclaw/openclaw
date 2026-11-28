@@ -792,23 +792,17 @@ async function agentViaGatewayCommand(
   if (payloads.length === 0) {
     if (response?.status !== "ok") {
       runtime.log(response?.summary ? response.summary : "No reply from agent.");
+    } else {
+      const acknowledgment = normalizeOptionalString(response.result?.meta?.yieldAcknowledgment);
+      if (acknowledgment) {
+        runtime.log(acknowledgment);
+      }
     }
     return response;
   }
 
-  for (const payload of payloads) {
-    const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
-    const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
-    const parts = resolveSendableOutboundReplyParts({
-      text: payload.text,
-      mediaUrls: payload.mediaUrls,
-      mediaUrl: typeof payload.mediaUrl === "string" ? payload.mediaUrl : undefined,
-    });
-    const out = formatOutboundPayloadLog(parts).trimEnd();
-    if (out) {
-      runtime.log(out);
-    }
-  }
+  const { logAgentGatewayPayloads } = await import("./agent-gateway-output.js");
+  await logAgentGatewayPayloads(runtime, payloads);
 
   return response;
 }
