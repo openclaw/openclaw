@@ -6,6 +6,7 @@ import {
   validateCronStatusParams,
   validateCronUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -30,6 +31,7 @@ import {
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
+import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
 import {
@@ -54,10 +56,10 @@ import {
   canHumanManageCronJob,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
+import { captureCronUpdatedInferenceBinding } from "./cron-inference-account.js";
 import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
-  captureCronUpdatedInferenceBinding,
   normalizeCronUpdateRequest,
 } from "./cron-input-validation.js";
 import {
@@ -103,6 +105,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       preserveCronGetWireMessage: true,
     },
   ),
+  "cron.acknowledgeFailure": cronAcknowledgeFailureHandler,
   ...cronScratchHandlers,
   "cron.add": cronAddHandler,
   "cron.bind": cronBindHandler,
@@ -116,9 +119,6 @@ export const cronHandlers: GatewayRequestHandlers = {
     hasCurrentClientAuthority,
   }) => {
     sessionMutationCommitGuard?.();
-    if (hasCurrentClientAuthority?.() === false) {
-      throw new Error("Automation caller authority is no longer active");
-    }
     let candidate: unknown;
     let normalizedPatch: CronJobPatch | null;
     try {
@@ -164,6 +164,19 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
+    // Released clients encode account selection and key recovery as model-only agentTurn patches.
+    // Authorize the original request, but persist only the binding for a system event.
+    const accountOnly =
+      currentJob.payload.kind === "systemEvent" &&
+      patch.payload?.kind === "agentTurn" &&
+      typeof patch.payload.model === "string" &&
+      Object.keys(patch).length === 1 &&
+      Object.keys(patch.payload).length === 2 &&
+      Boolean(currentJob.inferenceBinding || splitTrailingAuthProfile(patch.payload.model).profile);
+    const definitionPatch = accountOnly ? {} : patch;
+    const expectedRevision =
+      p.expectedConfigRevision ??
+      (accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, currentJob, patch);
@@ -180,7 +193,11 @@ export const cronHandlers: GatewayRequestHandlers = {
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
     let inference: Awaited<ReturnType<typeof captureCronUpdatedInferenceBinding>>;
-    let operatorCapture: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
+    let operatorCapture:
+      | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
+          assertOperatorSourceCurrent?: () => void;
+        })
+      | undefined;
     // The native process is authorized by whoever approves it now; the payload keeps its requester.
     let processSource: OperatorRunRecoverySnapshot | undefined;
     let operatorSourceExecutionRevision: string | undefined;
@@ -231,7 +248,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         cfg,
         defaultAgentId: context.cron.getDefaultAgentId(),
         currentJob: jobToUpdate,
-        patch,
+        patch: definitionPatch,
       });
       targetAccess?.release();
       targetAccess = undefined;
@@ -286,6 +303,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         client?.internal?.openclawIdPrincipal ||
         sealed?.source.kind === "gateway" ||
         sealed?.source.snapshot.openclawIdPrincipal ||
+        sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
       if (
@@ -296,7 +314,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         (sourceBound &&
           (requiresStreamExec ||
             patch.enabled === true ||
-            sealed?.executionRevision !== nextSourceRevision))
+            sealed?.executionRevision !== nextSourceRevision ||
+            accountOnly))
       ) {
         operatorSourceExecutionRevision = nextSourceRevision;
         operatorCapture = await captureCronCreatorSession(
@@ -313,6 +332,14 @@ export const cronHandlers: GatewayRequestHandlers = {
           capture: operatorCapture,
           context,
         });
+      }
+      if (
+        accountOnly &&
+        (runtimeAuthority || nextJob.runtimeAuthority || nextJob.runtimeAuthorityRecoveryRequired)
+      ) {
+        throw new TypeError(
+          "This automation’s runtime owns its account; a host account cannot replace it.",
+        );
       }
       inference = runtimeAuthority
         ? undefined
@@ -348,7 +375,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(operatorCapture?.operatorSource
         ? { operatorSource: operatorCapture.operatorSource, operatorSourceExecutionRevision }
         : {}),
-      ...(touchesToolRuntime || narrowsTrustedJob
+      ...((touchesToolRuntime && !accountOnly) || narrowsTrustedJob
         ? {
             scheduledToolPolicy:
               callerScope?.manageAll && !capture
@@ -389,7 +416,6 @@ export const cronHandlers: GatewayRequestHandlers = {
           client,
           callerScope,
           sessionMutationCommitGuard,
-          hasCurrentClientAuthority,
           retainExecutionPolicy: true,
         });
         if (!updateOptions) {
@@ -433,7 +459,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           }
           return context.cron.updateWithPrecondition(
             jobId,
-            patch,
+            definitionPatch,
             async (lockedJob) => {
               if (
                 !cronJobMatchesCallerScope({
@@ -444,11 +470,11 @@ export const cronHandlers: GatewayRequestHandlers = {
               ) {
                 throw new Error(`unknown cron job id: ${jobId}`);
               }
-              if (p.expectedConfigRevision !== undefined) {
+              if (expectedRevision !== undefined) {
                 const actualConfigRevision = resolveCronJobConfigRevision(lockedJob);
-                if (actualConfigRevision !== p.expectedConfigRevision) {
+                if (actualConfigRevision !== expectedRevision) {
                   throw new CronJobConfigRevisionConflictError(
-                    p.expectedConfigRevision,
+                    expectedRevision,
                     actualConfigRevision,
                   );
                 }
@@ -556,7 +582,9 @@ export const cronHandlers: GatewayRequestHandlers = {
             commitGuard,
             () => {
               if (readCronCallerScope(client)?.currentJobId !== jobId) {
-                throw new TypeError("cron self-removal authority is no longer active");
+                throw new TypeError(
+                  "This cron run no longer owns the job; remove it from the Cron page.",
+                );
               }
             },
           );

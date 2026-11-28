@@ -30,6 +30,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import okio.ByteString
 import org.bouncycastle.asn1.ASN1Integer
@@ -152,7 +153,7 @@ class GatewaySessionCustomHeadersTest {
           val connect = AtomicReference<JsonObject>()
           val server = startCapturingGatewayServer(tls = served.first, onConnect = connect::set) {}
           val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-          val outcome = CompletableDeferred<Pair<GatewaySession.ErrorShape?, Boolean>>()
+          val outcome = CompletableDeferred<Pair<ErrorShape?, Boolean>>()
           val endpoint = GatewayEndpoint.manual("127.0.0.1", server.port, true)
           val grant = if (scenario == "missing") null else GatewayBasicProxyAuthorization(endpoint, GatewayProxyCredentials("alice", "secret"), isCurrent = { true })
           val session =
@@ -270,13 +271,13 @@ class GatewaySessionCustomHeadersTest {
     val iconRequests = ConcurrentLinkedQueue<RecordedRequest>()
     val failFirstRecoveryRequest = AtomicBoolean(true)
     val imageBytes = byteArrayOf(1, 2, 3, 4)
-    val tls = if (proxyAcceptsRead != null) sourceFaviconTls() else null
+    val tls = if (proxyAcceptsRead != null) gatewayTlsTestFixture() else null
     val proxyAuthorization = "Basic c3ludGhldGljOnByb3h5"
     val expectedAuthorization = if (proxyAcceptsRead == true) listOf(proxyAuthorization) else listOfNotNull(proxyAuthorization.takeIf { tls != null }) + listOf("Bearer issued-device-token", "Bearer shared-token")
     val trap = MockWebServer().apply { start() }
     val server =
       MockWebServer().apply {
-        tls?.let { useHttps(it.first, false) }
+        tls?.let { useHttps(it.socketFactory, false) }
         dispatcher =
           object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -360,7 +361,7 @@ class GatewaySessionCustomHeadersTest {
         token = "shared-token",
         bootstrapToken = "never-http-bootstrap",
         password = null,
-        tls = tls?.let { GatewayTlsParams(expectedFingerprint = it.second) },
+        tls = tls?.let { GatewayTlsParams(expectedFingerprint = it.fingerprint) },
         options =
           GatewayConnectOptions(
             role = "operator",
@@ -575,6 +576,8 @@ class GatewaySessionCustomHeadersTest {
       val artifactRequests = ConcurrentLinkedQueue<kotlinx.serialization.json.JsonObject>()
       val audioRequestCount = AtomicInteger()
       val mediaRequests = ConcurrentLinkedQueue<RecordedRequest>()
+      val stalledDownloadRequest = CompletableDeferred<Unit>()
+      val mediaClient = CompletableDeferred<OkHttpClient>()
       val invalidMediaPaths =
         mapOf(
           "invalid-absolute" to "https://attacker.invalid$imagePath",
@@ -597,10 +600,26 @@ class GatewaySessionCustomHeadersTest {
                 if (request.path?.startsWith("$contextPath$filePath") == true) {
                   mediaRequests.add(request)
                   return when (request.requestUrl?.queryParameter("test")) {
-                    "redirect" -> MockResponse().setResponseCode(302).setHeader("Location", redirectTrap.url("/must-not-load"))
-                    "oversized" -> MockResponse().setHeader("Content-Type", "application/pdf").setHeader("Content-Length", 100L * 1024L * 1024L + 1L)
-                    "missing-mime" -> MockResponse().setBody(Buffer().write(fileBytes))
-                    else -> MockResponse().setHeader("Content-Type", "application/pdf").setChunkedBody(Buffer().write(fileBytes), 8)
+                    "stalled" -> {
+                      stalledDownloadRequest.complete(Unit)
+                      MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                    }
+
+                    "redirect" -> {
+                      MockResponse().setResponseCode(302).setHeader("Location", redirectTrap.url("/must-not-load"))
+                    }
+
+                    "oversized" -> {
+                      MockResponse().setHeader("Content-Type", "application/pdf").setHeader("Content-Length", 100L * 1024L * 1024L + 1L)
+                    }
+
+                    "missing-mime" -> {
+                      MockResponse().setBody(Buffer().write(fileBytes))
+                    }
+
+                    else -> {
+                      MockResponse().setHeader("Content-Type", "application/pdf").setChunkedBody(Buffer().write(fileBytes), 8)
+                    }
                   }
                 }
                 if (request.path == "$contextPath$imagePath") {
@@ -669,6 +688,7 @@ class GatewaySessionCustomHeadersTest {
                             val path =
                               invalidFilePath ?: when (requestedArtifactId) {
                                 "file-redirect" -> "$filePath&test=redirect"
+                                "file-stalled" -> "$filePath&test=stalled"
                                 "file-oversized" -> "$filePath&test=oversized"
                                 "file-missing-mime" -> "$filePath&test=missing-mime"
                                 else -> filePath
@@ -713,6 +733,10 @@ class GatewaySessionCustomHeadersTest {
           onDisconnected = {},
           onEvent = { _, _ -> },
           customHeadersProvider = { error("Cleartext transport must not read custom headers") },
+          webSocketFactory = { client, request, listener ->
+            mediaClient.complete(client)
+            client.newWebSocket(request, listener)
+          },
         )
 
       try {
@@ -808,6 +832,33 @@ class GatewaySessionCustomHeadersTest {
             assertNull(session.loadMediaArtifact(stableId, "main", "main", id, GatewayMediaKind.File))
           }
           assertEquals(0, redirectTrap.requestCount)
+
+          val client = mediaClient.await()
+          val pendingDownload =
+            async { runCatching { session.loadMediaArtifact(stableId, "main", "main", "file-stalled", GatewayMediaKind.File) } }
+          try {
+            withTimeout(TEST_TIMEOUT_MS) { stalledDownloadRequest.await() }
+            val call =
+              client.dispatcher
+                .runningCalls()
+                .single { it.request().url.queryParameter("test") == "stalled" }
+            pendingDownload.cancel()
+            assertTrue(
+              "Canceling a media load must close its HTTP call without waiting for the network timeout",
+              call.isCanceled(),
+            )
+            withTimeout(TEST_TIMEOUT_MS) { pendingDownload.join() }
+          } finally {
+            pendingDownload.cancel()
+            // Release the real stalled request even when the cancellation regression fails.
+            client.dispatcher
+              .runningCalls()
+              .filter { it.request().url.queryParameter("test") == "stalled" }
+              .forEach { it.cancel() }
+          }
+          val afterCancellation =
+            session.loadMediaArtifact(stableId, "main", "main", fileArtifactId, GatewayMediaKind.File) as? GatewayLoadedMedia.Buffered
+          assertArrayEquals(fileBytes, afterCancellation?.bytes)
         }
         assertTrue(
           artifactRequests.all {
@@ -1171,7 +1222,7 @@ class GatewaySessionCustomHeadersTest {
   @Test
   fun ingressDenialPausesReconnectUntilExplicitRetry() =
     runBlocking {
-      val failure = CompletableDeferred<Pair<GatewaySession.ErrorShape, Boolean>>()
+      val failure = CompletableDeferred<Pair<ErrorShape, Boolean>>()
       val secondAuthorization = CompletableDeferred<Unit>()
       val socketCreated = CompletableDeferred<Unit>()
       val attempts = AtomicInteger()
@@ -1222,7 +1273,7 @@ class GatewaySessionCustomHeadersTest {
       for (mode in listOf("valid", "retire", "expired")) {
         val retire = mode == "retire"
         val valid = AtomicBoolean(true)
-        val failure = CompletableDeferred<Pair<GatewaySession.ErrorShape, Boolean>>()
+        val failure = CompletableDeferred<Pair<ErrorShape, Boolean>>()
         val server = MockWebServer()
         val firstRequest = CompletableDeferred<Unit>()
         val releaseResponse = CountDownLatch(if (retire) 1 else 0)
@@ -1331,7 +1382,7 @@ class GatewaySessionCustomHeadersTest {
       val peerClosed = CompletableDeferred<Unit>()
       val responseHeld = CompletableDeferred<Unit>()
       val rawFailure = CompletableDeferred<Throwable>()
-      val failure = CompletableDeferred<Pair<GatewaySession.ErrorShape, Boolean>>()
+      val failure = CompletableDeferred<Pair<ErrorShape, Boolean>>()
       val releaseResponse = CountDownLatch(1)
       val releaseFailure = CountDownLatch(1)
       val opened = AtomicInteger()
@@ -1443,7 +1494,7 @@ class GatewaySessionCustomHeadersTest {
   fun onlyAnExplicitUpgradeChallengePausesForExternalAuthorization() =
     runBlocking {
       for (protected in listOf(false, true)) {
-        val failure = CompletableDeferred<Pair<GatewaySession.ErrorShape, Boolean>>()
+        val failure = CompletableDeferred<Pair<ErrorShape, Boolean>>()
         val disconnected = CompletableDeferred<Unit>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val authorization =
@@ -1621,7 +1672,7 @@ class GatewaySessionCustomHeadersTest {
   private fun ingressSession(
     scope: CoroutineScope,
     authorization: GatewayIngressAuthorization?,
-    onFailure: (GatewaySession.ErrorShape, Boolean) -> Unit = { _, _ -> },
+    onFailure: (ErrorShape, Boolean) -> Unit = { _, _ -> },
     onConnected: (GatewayHelloSummary) -> Unit = {},
     socketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket,
   ) = GatewaySession(

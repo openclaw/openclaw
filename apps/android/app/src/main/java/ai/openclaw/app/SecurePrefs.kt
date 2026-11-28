@@ -15,7 +15,6 @@ import ai.openclaw.app.gateway.GatewayStoreMigration
 import ai.openclaw.app.gateway.StoredGatewayProxyCredentials
 import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.gateway.hasGatewayDeviceTokens
-import ai.openclaw.app.node.asStringOrNull
 import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.voice.VoiceWakePreferences
 import android.content.Context
