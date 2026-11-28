@@ -1,0 +1,121 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
+import {
+  CHAT_APP_NOTIFICATIONS_KEY,
+  ChatAppNotificationsState,
+  chatAppAccountKey,
+  firstAllowlistEntry,
+} from "./chat-app-notifications-state.ts";
+
+const status = (allowFrom: string[]) =>
+  ({
+    ts: 1,
+    channelOrder: ["telegram"],
+    channelLabels: { telegram: "Telegram" },
+    channels: {},
+    channelAccounts: { telegram: [{ accountId: "default", allowFrom }] },
+    channelDefaultAccountId: { telegram: "default" },
+  }) as unknown as ChannelsStatusResult;
+
+function harness(params: {
+  links: string[];
+  allowFrom: string[];
+  admin: boolean;
+  stored?: unknown;
+}) {
+  const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
+    switch (method) {
+      case "channels.status":
+        return status(params.allowFrom);
+      case "users.channelIdentity":
+        return {
+          status: "ready",
+          accounts: [{ accountId: "default", available: true, senderIds: params.links }],
+        };
+      case "users.prefs.get":
+        return {
+          status: "ok",
+          entries: params.stored ? { [CHAT_APP_NOTIFICATIONS_KEY]: params.stored } : {},
+        };
+      default:
+        return { status: "ok", body };
+    }
+  });
+  const state = new ChatAppNotificationsState(() => {});
+  state.sync({
+    phase: "connected",
+    client: { request } as unknown as GatewayBrowserClient,
+    selfUser: { id: "alice" },
+    hello: {
+      server: { connId: "c1" },
+      auth: {
+        role: "operator",
+        scopes: params.admin ? ["operator.admin"] : ["operator.read"],
+      },
+    },
+  } as unknown as ApplicationGatewaySnapshot);
+  return { state, request };
+}
+
+describe("chat app notification settings", () => {
+  it("keys accounts the way the Gateway reads them", () => {
+    expect(chatAppAccountKey({ channelId: "slack", accountId: "work", senderId: "U1" })).toBe(
+      '["slack","work","U1"]',
+    );
+  });
+
+  it("offers only a concrete allowlist entry", () => {
+    expect(firstAllowlistEntry(status(["*"]))).toBeNull();
+    expect(firstAllowlistEntry(status(["*", "telegram:42"]))).toEqual({
+      channelId: "telegram",
+      accountId: "default",
+      senderId: "42",
+      channelLabel: "Telegram",
+    });
+  });
+
+  it("prompts an unlinked admin once and links only on confirmation", async () => {
+    const { state, request } = harness({ links: [], allowFrom: ["42"], admin: true });
+    await vi.waitFor(() => expect(state.prompt?.senderId).toBe("42"));
+    expect(request).not.toHaveBeenCalledWith("users.linkChannelIdentity", expect.anything());
+
+    await state.linkPrompt();
+
+    expect(request).toHaveBeenCalledWith("users.linkChannelIdentity", {
+      profileId: "alice",
+      identity: { channelId: "telegram", accountId: "default", senderId: "42" },
+    });
+  });
+
+  it("never prompts after dismissal, for linked people, or for non-admins", async () => {
+    for (const params of [
+      { links: [], allowFrom: ["42"], admin: true, stored: { linkPromptDismissed: true } },
+      { links: ["42"], allowFrom: ["42"], admin: true },
+      { links: [], allowFrom: ["42"], admin: false },
+    ]) {
+      const { state, request } = harness(params);
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith("users.prefs.get", expect.anything()),
+      );
+      await vi.waitFor(() => expect(state.loading).toBe(false));
+      expect(state.prompt).toBeNull();
+    }
+  });
+
+  it("stores the dismissal and per-account switches in the preference record", async () => {
+    const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+
+    await state.update(state.accounts[0]!, { enabled: true });
+
+    expect(request).toHaveBeenLastCalledWith("users.prefs.set", {
+      entries: {
+        [CHAT_APP_NOTIFICATIONS_KEY]: {
+          accounts: { '["telegram","default","42"]': { enabled: true } },
+        },
+      },
+    });
+  });
+});

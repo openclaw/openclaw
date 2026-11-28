@@ -146,7 +146,9 @@ async function deliver(
   destination.deliver(intent);
   // Delivery runs detached; every dependency is a resolved mock, so a few turns settle it.
   for (let turn = 0; turn < 20; turn += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
   }
 }
 
