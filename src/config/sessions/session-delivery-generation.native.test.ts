@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { writeHostFile } from "../../agents/host-file-write.js";
 import * as databaseIdentity from "../../infra/sqlite-worker-identity.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -113,6 +114,39 @@ it.each([false, true])(
     expect(other.value.assertCurrent).not.toThrow();
   },
 );
+
+it("allows a background-result append but fences a reset at delivery admission and send", async () => {
+  const { scope } = await fixture();
+  const chat = chatRef({ ...scope, ...original });
+  const lease = await prepareChatDeliveryLease(chat);
+  onTestFinished(() => lease.release());
+  const mutation = {
+    scope: scope.storePath,
+    identities: [scope.sessionKey, original.sessionId],
+    policy: "allow-live" as const,
+  };
+  await runSessionMutation({
+    ...mutation,
+    kind: "background-result",
+    async run() {
+      const whileAppending = await prepareChatDeliveryLease(chat);
+      try {
+        expect(lease.assertCurrent).not.toThrow();
+        expect(whileAppending.assertCurrent).not.toThrow();
+      } finally {
+        whileAppending.release();
+      }
+    },
+  });
+  await runSessionMutation({
+    ...mutation,
+    kind: "reset",
+    async run() {
+      await expect(prepareChatDeliveryLease(chat)).rejects.toMatchObject(generationError());
+      expect(lease.assertCurrent).toThrow(generationError());
+    },
+  });
+});
 
 it("checks retained delivery and source authority without polling and refuses database retirement", async () => {
   const { database, scope, generation } = await fixture();
