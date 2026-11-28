@@ -3,9 +3,13 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
 import "../agents/model-fallback-runner.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
+import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
+import { resolveTranscriptsConfig } from "./config.js";
+import { TranscriptsSummaryChangedError } from "./store-errors.js";
+import type { TranscriptsStore } from "./store.js";
 import { summarizeTranscriptsWithModel } from "./summary-model.js";
-import { summarizeTranscripts } from "./summary.js";
 import "./summary-model.runtime.js";
+import { summarizeTranscripts } from "./summary.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const { runIsolatedCompletion, resolveSimpleCompletionSelectionForAgent } = vi.hoisted(() => ({
@@ -172,6 +176,47 @@ describe("model-backed transcript summaries", () => {
     } finally {
       cleanup.resolve();
       await pending;
+    }
+  });
+  it("stops utility fallbacks once a newer capture owner supersedes the summary", async () => {
+    const snapshot = { inputRevision: "in", nextSequence: 3, summaryRevision: "s", utterances };
+    const store = {
+      readSummarySnapshot: async () => snapshot,
+      writeSummary: async (...args: Parameters<TranscriptsStore["writeSummary"]>) => {
+        args[2]?.assertCurrent?.();
+        return undefined;
+      },
+      summaryScope: () => "superseded-meeting",
+    } as unknown as TranscriptsStore;
+    const utilityModel = {
+      primary: "openai/utility-test-model",
+      fallbacks: ["openai/utility-backup"],
+    };
+    const cfg = { agents: { defaults: { utilityModel } }, plugins: { enabled: false } };
+    const capture = {
+      config: resolveTranscriptsConfig({}),
+      cfg,
+      stateDir: "/tmp/oc-t",
+      store,
+      session,
+    };
+    let newer: { stop(): Promise<void> } | undefined;
+    // Isolated completion re-checks its caller after resolving the model.
+    runIsolatedCompletion.mockImplementation(async (request) => {
+      request.assertCurrent?.();
+      newer ??= await createTranscriptSummaryUpdates({ ...capture, logger: { warn() {} } });
+      request.assertCurrent?.();
+      return completion(JSON.stringify(notes), request.model);
+    });
+    try {
+      await expect(persistTranscriptSummary(capture)).rejects.toBeInstanceOf(
+        TranscriptsSummaryChangedError,
+      );
+      expect(runIsolatedCompletion.mock.calls.map(([call]) => call.model)).toEqual([
+        "utility-test-model",
+      ]);
+    } finally {
+      await newer?.stop();
     }
   });
   it("uses visible JSON notes while retaining deterministic transcript identity and participants", async () => {
