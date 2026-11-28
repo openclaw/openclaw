@@ -238,7 +238,6 @@ final class TalkModeManager {
 
     private let allowSimulatorCapture: Bool
     private let gatewaySpeechSynthesizerOverride: (any TalkGatewaySpeechSynthesizing)?
-    private let audioSessionActivationAction: (@MainActor () throws -> Void)?
     private let audioSessionDeactivationAction: (@MainActor () throws -> Void)?
     private var audioSessionIsActive = false
 
@@ -484,7 +483,6 @@ final class TalkModeManager {
     init(
         allowSimulatorCapture: Bool = false,
         gatewaySpeechSynthesizer: (any TalkGatewaySpeechSynthesizing)? = nil,
-        audioSessionActivationAction: (@MainActor () throws -> Void)? = nil,
         audioSessionDeactivationAction: (@MainActor () throws -> Void)? = nil,
         chimePlaybackOverride: (@MainActor (TalkChimeLifecycle.Cue) async -> Void)? = nil,
         recognitionFinalizationSleep: @escaping @Sendable () async throws -> Void = {
@@ -496,7 +494,6 @@ final class TalkModeManager {
         self.allowSimulatorCapture = allowSimulatorCapture
         self.chimePlaybackOverride = chimePlaybackOverride
         self.gatewaySpeechSynthesizerOverride = gatewaySpeechSynthesizer
-        self.audioSessionActivationAction = audioSessionActivationAction
         self.audioSessionDeactivationAction = audioSessionDeactivationAction
         self.recognitionFinalizationSleep = recognitionFinalizationSleep
         self.preferredInputDeviceID = UserDefaults.standard.string(
@@ -4325,11 +4322,7 @@ extension TalkModeManager {
         {
             return
         }
-        if let audioSessionActivationAction {
-            try audioSessionActivationAction()
-        } else {
-            try Self.configureAudioSession(preferredInputDeviceID: self.preferredInputDeviceID)
-        }
+        try Self.configureAudioSession(preferredInputDeviceID: self.preferredInputDeviceID)
         self.audioSessionIsActive = true
     }
 
