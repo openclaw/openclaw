@@ -1,0 +1,409 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { CHANNEL_NOTIFICATION_PREFERENCES_KEY } from "../infra/notification-channel-preferences.js";
+import { WEB_PUSH_USER_PREFERENCES_KEY } from "../infra/push-web-preferences.js";
+import { createChannelNotificationDestination } from "./channel-notification-destination.js";
+import type { ExecApprovalRecord } from "./exec-approval-manager.js";
+import type { NotificationIntent } from "./notification-intent.js";
+
+const mocks = vi.hoisted(() => ({
+  send: vi.fn(),
+  resolveDirectTarget: vi.fn(),
+  links: new Map<string, Array<{ channelId: string; accountId: string; senderId: string }>>(),
+  linkOwners: new Map<string, string | undefined>(),
+  preferences: new Map<string, Map<string, unknown>>(),
+  sessions: new Map<string, unknown>(),
+  approvalVisible: vi.fn(() => true),
+  nativeRoute: vi.fn(() => false),
+}));
+
+vi.mock("../channels/message/runtime.js", () => ({ sendDurableMessageBatchCore: mocks.send }));
+vi.mock("../channels/plugins/index.js", () => ({
+  getLoadedChannelPlugin: () => ({
+    messaging: { resolveDirectTarget: mocks.resolveDirectTarget },
+  }),
+}));
+vi.mock("../infra/approval-native-route-coordinator.js", () => ({
+  hasActiveNativeApprovalRoute: mocks.nativeRoute,
+}));
+vi.mock("../state/user-profile-list.js", () => ({
+  readUserProfileSnapshot: async () => ({
+    profiles: [...mocks.links.keys()].map((id) => ({ id })),
+  }),
+  prepareUserProfileCatalog: async () => ({
+    readCurrentIdentity: (profileId: string) =>
+      mocks.links.has(profileId)
+        ? { profileId, role: null, githubLogin: null, aliases: new Set([profileId]) }
+        : undefined,
+    release: () => {},
+  }),
+}));
+vi.mock("../state/user-preferences.js", () => ({
+  getUserPreferenceValues: async (profileIds: readonly string[], key: string) => ({
+    values: new Map(
+      profileIds.flatMap((id) => {
+        const value = mocks.preferences.get(key)?.get(id);
+        return value === undefined ? [] : [[id, value]];
+      }),
+    ),
+    isCurrent: () => true,
+  }),
+}));
+vi.mock("../state/user-channel-identity-operations.js", () => ({
+  listCanonicalUserChannelIdentities: async (profileId: string) =>
+    (mocks.links.get(profileId) ?? []).map((identity) => ({ profileId, identity })),
+  readCanonicalUserChannelIdentityProfileId: async (identity: {
+    channelId: string;
+    accountId: string;
+    senderId: string;
+  }) =>
+    mocks.linkOwners.get(
+      JSON.stringify([identity.channelId, identity.accountId, identity.senderId]),
+    ),
+}));
+vi.mock("./notification-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./notification-authority.js")>()),
+  withNotificationSessionFacts: async (
+    _params: unknown,
+    run: (facts: unknown) => Promise<unknown>,
+  ) =>
+    run({
+      read: () => mocks.sessions,
+      publication: (prepare?: () => Promise<void>) => prepare,
+    }),
+}));
+vi.mock("./server-methods/approval-record-lookup.js", () => ({
+  isApprovalRecordVisibleToClient: mocks.approvalVisible,
+}));
+
+const SLACK = { channelId: "slack", accountId: "work", senderId: "U1" };
+const TELEGRAM = { channelId: "telegram", accountId: "default", senderId: "42" };
+
+const cfg = {
+  gateway: {
+    publicOrigin: "https://claw.example",
+    roles: {
+      default: "member",
+      definitions: {
+        member: {
+          sessions: { others: "none" },
+          agents: "*",
+          scopes: ["operator.read", "operator.approvals"],
+        },
+      },
+    },
+  },
+} as unknown as OpenClawConfig;
+
+function link(profileId: string, ...identities: Array<typeof SLACK>) {
+  mocks.links.set(profileId, identities);
+  for (const identity of identities) {
+    mocks.linkOwners.set(
+      JSON.stringify([identity.channelId, identity.accountId, identity.senderId]),
+      profileId,
+    );
+  }
+}
+
+function enable(profileId: string, entries: Array<[typeof SLACK, Record<string, unknown>]>) {
+  const accounts = Object.fromEntries(
+    entries.map(([identity, entry]) => [
+      JSON.stringify([identity.channelId, identity.accountId, identity.senderId]),
+      entry,
+    ]),
+  );
+  const byProfile = mocks.preferences.get(CHANNEL_NOTIFICATION_PREFERENCES_KEY) ?? new Map();
+  byProfile.set(profileId, { accounts });
+  mocks.preferences.set(CHANNEL_NOTIFICATION_PREFERENCES_KEY, byProfile);
+}
+
+function finishedIntent(overrides: Partial<NotificationIntent> = {}): NotificationIntent {
+  return {
+    category: "agent-finished",
+    title: "OpenClaw agent finished",
+    body: "An agent completed its response.",
+    identifiedBody: "research: An agent completed its response.",
+    tag: "openclaw-agent-finished-run-1",
+    agentId: "research",
+    sessionKeys: ["agent:research:thread.1"],
+    requiredScopes: ["operator.read"],
+    urgency: "normal",
+    canReceive: () => true,
+    ...overrides,
+  };
+}
+
+const agentFinishedOn = { agentFinished: true };
+
+async function deliver(
+  intent: NotificationIntent,
+  options: { getRuntimeConfig?: () => OpenClawConfig; viewed?: boolean } = {},
+) {
+  const destination = createChannelNotificationDestination({
+    getRuntimeConfig: options.getRuntimeConfig ?? (() => cfg),
+    isViewedByProfile: () => options.viewed === true,
+  });
+  destination.deliver(intent);
+  // Delivery runs detached; every dependency is a resolved mock, so a few turns settle it.
+  for (let turn = 0; turn < 20; turn += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+describe("channel notification destination", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.links.clear();
+    mocks.linkOwners.clear();
+    mocks.preferences.clear();
+    mocks.sessions.clear();
+    mocks.nativeRoute.mockReturnValue(false);
+    mocks.approvalVisible.mockReturnValue(true);
+    mocks.send.mockResolvedValue({ status: "sent", results: [], receipt: {} });
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
+      kind: "direct",
+      to: `user:${senderId}`,
+    }));
+  });
+
+  it("sends private copy only to switched-on accounts, as a direct message", async () => {
+    link("alice", SLACK, TELEGRAM);
+    enable("alice", [
+      [SLACK, { enabled: true, categories: agentFinishedOn }],
+      [TELEGRAM, { categories: agentFinishedOn }],
+    ]);
+
+    await deliver(finishedIntent());
+
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send).toHaveBeenCalledWith({
+      cfg,
+      channel: "slack",
+      to: "user:U1",
+      accountId: "work",
+      payloads: [
+        {
+          text: "OpenClaw agent finished\nAn agent completed its response.\nhttps://claw.example/chat/research/thread%2E1",
+        },
+      ],
+    });
+  });
+
+  it("never sends without a direct-message target", async () => {
+    link("alice", SLACK, TELEGRAM);
+    enable("alice", [
+      [SLACK, { enabled: true, categories: agentFinishedOn }],
+      [TELEGRAM, { enabled: true, categories: agentFinishedOn }],
+    ]);
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) =>
+      senderId === "U1" ? { kind: "unreachable", reason: "bot-only user" } : undefined,
+    );
+
+    await deliver(finishedIntent());
+
+    expect(mocks.resolveDirectTarget).toHaveBeenCalledTimes(2);
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("skips the account the session's conversation came from", async () => {
+    link("alice", SLACK, TELEGRAM);
+    enable("alice", [
+      [SLACK, { enabled: true, categories: agentFinishedOn }],
+      [TELEGRAM, { enabled: true, categories: agentFinishedOn }],
+    ]);
+    mocks.sessions.set("agent:research:thread.1", {
+      target: {
+        entry: {
+          delivery: {
+            kind: "external",
+            context: { channel: "slack", accountId: "work", to: "channel:C1" },
+          },
+        },
+      },
+      membership: new Set(),
+    });
+
+    await deliver(finishedIntent());
+
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0]![0]).toMatchObject({ channel: "telegram", to: "user:42" });
+  });
+
+  it("skips a person who is viewing the session", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+
+    await deliver(finishedIntent(), { viewed: true });
+
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("stops when the link was removed after settings were read", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+    mocks.linkOwners.set(JSON.stringify(["slack", "work", "U1"]), undefined);
+
+    await deliver(finishedIntent());
+
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("stops when the person lost session access", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+
+    await deliver(finishedIntent({ canReceive: () => false }));
+
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without a named role that grants the scopes", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+    const unenforced = { gateway: { publicOrigin: "https://claw.example" } } as OpenClawConfig;
+
+    await deliver(finishedIntent(), { getRuntimeConfig: () => unenforced });
+    await deliver(finishedIntent({ requiredScopes: ["operator.admin"] }));
+
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("honours category switches and quiet hours", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true }]]);
+    await deliver(finishedIntent());
+
+    enable("alice", [
+      [
+        SLACK,
+        {
+          enabled: true,
+          categories: agentFinishedOn,
+          quietHours: { enabled: true, startMinute: 0, endMinute: 1439, timeZone: "UTC" },
+        },
+      ],
+    ]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-28T12:00:00Z"));
+    try {
+      await deliver(finishedIntent());
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("logs a refused send once without retrying", async () => {
+    link("alice", TELEGRAM);
+    enable("alice", [[TELEGRAM, { enabled: true, categories: agentFinishedOn }]]);
+    mocks.send.mockResolvedValue({ status: "failed", error: new Error("bot was never started") });
+
+    await deliver(finishedIntent());
+
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reaches only the targeted recipient", async () => {
+    link("alice", SLACK);
+    link("bob", TELEGRAM);
+    enable("alice", [[SLACK, { enabled: true, categories: { humanMentioned: true } }]]);
+    enable("bob", [[TELEGRAM, { enabled: true, categories: { humanMentioned: true } }]]);
+
+    await deliver(
+      finishedIntent({
+        category: "human-mentioned",
+        recipient: { profileId: "bob", prepare: async () => {}, isCurrent: () => true },
+      }),
+    );
+
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0]![0]).toMatchObject({ channel: "telegram" });
+  });
+
+  describe("approvals", () => {
+    const record = (overrides: Partial<ExecApprovalRecord> = {}) =>
+      ({
+        id: "approval-1",
+        request: { agentId: "research", sessionKey: "agent:research:thread.1" },
+        createdAtMs: Date.now(),
+        expiresAtMs: Date.now() + 60_000,
+        ...overrides,
+      }) as unknown as ExecApprovalRecord;
+
+    beforeEach(() => {
+      link("alice", SLACK);
+      enable("alice", [[SLACK, { enabled: true, categories: { approvalRequested: true } }]]);
+    });
+
+    it("sends a request alert with the approval link", async () => {
+      const destination = createChannelNotificationDestination({ getRuntimeConfig: () => cfg });
+
+      expect(await destination.handleApprovalRequested(record(), "exec")).toBe(true);
+      expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
+        "OpenClaw approval requested\nOpen OpenClaw to review this request.\nhttps://claw.example/approve/approval-1",
+      );
+    });
+
+    it("skips a DM that approval forwarding already targets", async () => {
+      const forwarding = {
+        ...cfg,
+        approvals: {
+          exec: { enabled: true, mode: "targets", targets: [{ channel: "slack", to: "user:U1" }] },
+        },
+      } as OpenClawConfig;
+      const destination = createChannelNotificationDestination({
+        getRuntimeConfig: () => forwarding,
+      });
+
+      expect(await destination.handleApprovalRequested(record(), "exec")).toBe(false);
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+
+    it("skips an account whose native approval handler delivers approvals", async () => {
+      mocks.nativeRoute.mockReturnValue(true);
+      const destination = createChannelNotificationDestination({ getRuntimeConfig: () => cfg });
+
+      expect(await destination.handleApprovalRequested(record(), "plugin")).toBe(false);
+      expect(mocks.nativeRoute).toHaveBeenCalledWith(undefined, {
+        approvalKind: "plugin",
+        channel: "slack",
+        accountId: "work",
+      });
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+
+    it("skips the chat the request came from and resolved requests", async () => {
+      const destination = createChannelNotificationDestination({ getRuntimeConfig: () => cfg });
+      const fromSlack = record({
+        request: {
+          agentId: "research",
+          turnSourceChannel: "slack",
+          turnSourceAccountId: "work",
+        },
+      } as Partial<ExecApprovalRecord>);
+
+      expect(await destination.handleApprovalRequested(fromSlack, "exec")).toBe(false);
+      expect(
+        await destination.handleApprovalRequested(record({ resolvedAtMs: Date.now() }), "exec"),
+      ).toBe(false);
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+  });
+
+  it("reads account defaults from the Web Push user preferences", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true }]]);
+    mocks.preferences.set(
+      WEB_PUSH_USER_PREFERENCES_KEY,
+      new Map([["alice", { categories: { agentFinished: true }, detailLevel: "identified" }]]),
+    );
+
+    await deliver(finishedIntent());
+
+    expect(mocks.send.mock.calls[0]![0].payloads[0].text).toContain(
+      "An agent completed its response.",
+    );
+    expect(mocks.send.mock.calls[0]![0].payloads[0].text).not.toContain("research:");
+  });
+});
