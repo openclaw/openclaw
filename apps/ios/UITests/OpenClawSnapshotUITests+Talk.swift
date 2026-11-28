@@ -78,6 +78,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(stop.isEnabled)
         XCTAssertEqual(talk.count, 1)
         XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
+        XCTAssertFalse(row.buttons["chat-camera-flip"].exists)
         self.attachScreenshot(named: "talk-live-running")
 
         talk.firstMatch.tap()
@@ -97,6 +98,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(row.exists)
         XCTAssertEqual(talk.count, 1)
         XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
+        XCTAssertFalse(row.buttons["chat-camera-flip"].exists)
         self.attachScreenshot(named: "talk-live-idle")
     }
 
