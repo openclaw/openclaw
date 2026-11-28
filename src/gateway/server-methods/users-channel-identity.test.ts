@@ -32,7 +32,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { resetChannelLinkCodesForTest, takeChannelLinkCode } from "../channel-link-codes.js";
+import { takeChannelLinkCode } from "../channel-link-codes.js";
 import { handleProviderOAuthCallback } from "../provider-browser-auth.js";
 import { createRequest, createResponse } from "../server-http.test-harness.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -111,7 +111,6 @@ async function terminal(flow: UsersChannelIdentityResult, client = alice) {
 }
 beforeEach(async () => {
   resetGatewayWorkAdmission();
-  resetChannelLinkCodesForTest();
   state = await createOpenClawTestState({ scenario: "minimal", applyEnv: true });
   config = {};
   setRuntimeConfigSnapshot(config);

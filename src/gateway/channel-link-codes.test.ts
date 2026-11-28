@@ -1,16 +1,12 @@
-import { afterEach, expect, it } from "vitest";
-import {
-  ChannelLinkCodeRateLimitError,
-  issueChannelLinkCode,
-  resetChannelLinkCodesForTest,
-  takeChannelLinkCode,
-} from "./channel-link-codes.js";
+import { randomUUID } from "node:crypto";
+import { expect, it } from "vitest";
+import { issueChannelLinkCode, takeChannelLinkCode } from "./channel-link-codes.js";
 
-afterEach(resetChannelLinkCodesForTest);
-
-const target = { profileId: "alice", channelId: "slack", accountId: "default" };
+// Codes are process state; each test uses its own profile.
+const person = () => ({ profileId: randomUUID(), channelId: "slack", accountId: "default" });
 
 it("redeems a code once, in any case and with or without its hyphen", () => {
+  const target = person();
   const { code, expiresAt } = issueChannelLinkCode(target, 1_000);
   expect(code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   expect(expiresAt).toBe(1_000 + 10 * 60_000);
@@ -21,6 +17,7 @@ it("redeems a code once, in any case and with or without its hyphen", () => {
 });
 
 it("spends an expired code and ignores messages that only contain one", () => {
+  const target = person();
   const { code, expiresAt } = issueChannelLinkCode(target, 0);
   expect(takeChannelLinkCode(`please link ${code}`, 1)).toBeUndefined();
   expect(takeChannelLinkCode(`link ${code}`, expiresAt)).toBeUndefined();
@@ -30,10 +27,11 @@ it("spends an expired code and ignores messages that only contain one", () => {
 });
 
 it("limits issuance per profile within a sliding window", () => {
+  const target = person();
   for (let issued = 0; issued < 5; issued += 1) {
     issueChannelLinkCode({ ...target, accountId: `account-${issued}` }, issued);
   }
-  expect(() => issueChannelLinkCode(target, 5)).toThrow(ChannelLinkCodeRateLimitError);
-  expect(() => issueChannelLinkCode({ ...target, profileId: "bob" }, 5)).not.toThrow();
+  expect(() => issueChannelLinkCode(target, 5)).toThrow(/Too many link codes/);
+  expect(() => issueChannelLinkCode(person(), 5)).not.toThrow();
   expect(() => issueChannelLinkCode(target, 15 * 60_000 + 1)).not.toThrow();
 });

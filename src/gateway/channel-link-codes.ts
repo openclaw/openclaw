@@ -21,13 +21,6 @@ type PendingCode = ChannelLinkCodeTarget & { expiresAt: number };
 const pending = new Map<string, PendingCode>();
 const issued = new Map<string, number[]>();
 
-export class ChannelLinkCodeRateLimitError extends Error {
-  constructor() {
-    super("Too many link codes requested. Wait a few minutes and try again.");
-    this.name = "ChannelLinkCodeRateLimitError";
-  }
-}
-
 function sameTarget(a: ChannelLinkCodeTarget, b: ChannelLinkCodeTarget) {
   return a.profileId === b.profileId && a.channelId === b.channelId && a.accountId === b.accountId;
 }
@@ -53,7 +46,7 @@ export function issueChannelLinkCode(
   const recent = (issued.get(target.profileId) ?? []).filter((at) => at > now - ISSUE_WINDOW_MS);
   if (recent.length >= ISSUE_LIMIT) {
     issued.set(target.profileId, recent);
-    throw new ChannelLinkCodeRateLimitError();
+    throw new Error("Too many link codes requested. Wait a few minutes and try again.");
   }
   issued.set(target.profileId, [...recent, now]);
   cancelChannelLinkCode(target);
@@ -81,9 +74,4 @@ export function takeChannelLinkCode(
   return entry && entry.expiresAt > now
     ? { profileId: entry.profileId, channelId: entry.channelId, accountId: entry.accountId }
     : undefined;
-}
-
-export function resetChannelLinkCodesForTest(): void {
-  pending.clear();
-  issued.clear();
 }

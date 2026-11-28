@@ -326,6 +326,7 @@ vi.mock("./fast-approve.runtime.js", () => ({
   tryFastApproveFromMessage: mocks.tryFastApproveFromMessage,
 }));
 
+// mock-isolation: Link-code redemption writes canonical identity state outside this dispatch fixture.
 vi.mock("./channel-link-code.runtime.js", () => ({
   tryRedeemChannelLinkCode: mocks.tryRedeemChannelLinkCode,
 }));

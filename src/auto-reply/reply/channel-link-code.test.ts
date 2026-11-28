@@ -1,10 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import {
-  issueChannelLinkCode,
-  resetChannelLinkCodesForTest,
-  takeChannelLinkCode,
-} from "../../gateway/channel-link-codes.js";
+import { issueChannelLinkCode, takeChannelLinkCode } from "../../gateway/channel-link-codes.js";
 import {
   changeCanonicalUserChannelIdentity,
   listCanonicalUserChannelIdentities,
@@ -23,10 +20,10 @@ let state: OpenClawTestState;
 let alice: string;
 let bob: string;
 beforeEach(async () => {
-  resetChannelLinkCodesForTest();
   state = await createOpenClawTestState({ scenario: "minimal", applyEnv: true });
-  alice = ensureProfileForEmail("alice@example.test").id;
-  bob = ensureProfileForEmail("bob@example.test").id;
+  // Codes are process state, so each test issues them for its own people.
+  alice = ensureProfileForEmail(`alice-${randomUUID()}@example.test`).id;
+  bob = ensureProfileForEmail(`bob-${randomUUID()}@example.test`).id;
 });
 afterEach(async () => {
   await state.cleanup();
