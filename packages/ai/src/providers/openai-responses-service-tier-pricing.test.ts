@@ -22,6 +22,8 @@ describe("applyResponsesServiceTierPricing", () => {
     ["flex halves cost", "flex", "gpt-5.5", 1.875],
     ["priority doubles cost for most models", "priority", "gpt-5.6-luna", 7.5],
     ["priority is 2.5x for gpt-5.5", "priority", "gpt-5.5", 9.375],
+    ["served Fast doubles cost", "fast", "gpt-5.6-luna", 7.5],
+    ["served Fast keeps the GPT-5.5 rate", "fast", "gpt-5.5", 9.375],
   ] as const)("%s", (_name, tier, modelId, expectedTotal) => {
     const value = usage();
     applyResponsesServiceTierPricing(value, tier, { id: modelId });
