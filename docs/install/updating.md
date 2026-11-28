@@ -248,8 +248,9 @@ The Gateway's `update.run` and `openclaw update` both use one path:
    After activation of a modern launcher trial, only the Gateway that is ready settles the run
    from the launcher trial and preparation lock. A published trial takes precedence
    over an expired lock for the same run. Only a Gateway that runs the target build
-   records success. It settles once at core readiness, before background plugin
-   work, and sends the result notice. Restored files alone do not prove that the
+   records success. The first core-ready announcement settles the run through the
+   same owner as startup completion, before background plugin work, and sends the
+   result notice. Restored files alone do not prove that the
    previous Gateway is serving. Startup does not infer a failed update from PID
    reuse or uptime.
 7. Every Gateway boot updates installed plugins in the background after core
