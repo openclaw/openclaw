@@ -3,6 +3,7 @@
 // retired request scope. The admitted run owns the authority, not that scope.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as channelPlugins from "../../channels/plugins/index.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -237,6 +238,12 @@ describe("CLI preparation for a scheduled account", () => {
           },
         },
       };
+      const roster = {
+        telegram: vi.fn((cfg: OpenClawConfig) =>
+          Object.keys(cfg.channels?.telegram?.accounts ?? {}),
+        ),
+        discord: vi.fn((cfg: OpenClawConfig) => Object.keys(cfg.channels?.discord?.accounts ?? {})),
+      };
       setActivePluginRegistry(
         createTestRegistry(
           (["telegram", "discord"] as const).map((id) => ({
@@ -244,7 +251,7 @@ describe("CLI preparation for a scheduled account", () => {
             plugin: createChannelTestPluginBase({
               id,
               config: {
-                listAccountIds: (cfg) => Object.keys(cfg.channels?.[id]?.accounts ?? {}),
+                listAccountIds: roster[id],
               },
             }),
             source: "test",
@@ -273,22 +280,38 @@ describe("CLI preparation for a scheduled account", () => {
         ownerAccountId: "scheduled",
         ownerOrigin: { kind: "local" },
       } as const;
-      const run = fixture.prepare({
-        config,
-        provider: "selectable-cli",
-        sessionKey,
-        messageChannel,
-        messageProvider,
-        toolsAllow: ["read"],
-        scheduledToolPolicy,
-      });
+      const prepare = () =>
+        fixture.prepare({
+          config,
+          provider: "selectable-cli",
+          sessionKey,
+          messageChannel,
+          messageProvider,
+          toolsAllow: ["read"],
+          scheduledToolPolicy,
+        });
       if (expectedProcessStatus !== undefined) {
-        await expect(run).rejects.toThrow(
-          `Scheduled account "scheduled" is unavailable on channel "${messageProvider ?? messageChannel}". Process registry: ${expectedProcessStatus}; scoped registry: no scope.`,
-        );
+        // Stable reports one denial message for both cases. Observe the real lookup
+        // to distinguish an unloaded explicit provider from a missing roster entry.
+        const lookup = vi.spyOn(channelPlugins, "getLoadedChannelPlugin");
+        try {
+          await expect(prepare()).rejects.toThrow(
+            'Scheduled account "scheduled" is unavailable. Re-add it to the channel configuration, or recreate this automation from the intended account.',
+          );
+          expect(lookup).toHaveBeenCalledWith(messageProvider ?? messageChannel);
+          if (expectedProcessStatus === "account not listed") {
+            expect(roster.telegram).toHaveReturnedWith(["default"]);
+          } else {
+            expect(roster.telegram).not.toHaveBeenCalled();
+          }
+          expect(roster.discord).not.toHaveBeenCalled();
+          expect(projectTools).not.toHaveBeenCalled();
+        } finally {
+          lookup.mockRestore();
+        }
         return;
       }
-      const context = await run;
+      const context = await prepare();
       expect(context.params.cliToolAvailability).toEqual({ native: [], openClaw: ["read"] });
       expect(projectTools).toHaveBeenCalledWith(
         expect.objectContaining({ context: expect.objectContaining({ toolsAllow: ["read"] }) }),
