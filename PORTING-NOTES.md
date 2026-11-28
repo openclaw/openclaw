@@ -5773,17 +5773,23 @@ other work throughout).
   key in the environment or provider config" in the same file.
 
 **Full-suite rerun** (Alex's #675 A4). The whole suite on `43a4c4348cd`'s tree on the M4 (8:42 AM to 6:06 PM EST,
-2026-11-26, 33,881 s, the same 756 shards) failed 65 files and 485 tests, against 93 and 542 in the classified run
-on `c68b512832b`. 62 files fail in both runs, and 31 classified files now pass. Three files fail only in the
+2026-11-26, 33,881 s, the same 756 shards) failed 66 files and 485 tests, against 94 and 542 in the classified run
+on `c68b512832b`. 63 files fail in both runs, and 31 classified files now pass. Three files fail only in the
 rerun, `extensions/knowledge/src/evidence-reconciliation.test.ts` (`RangeError: Maximum call stack size exceeded`
 inside `marked`), `src/cli/update-cli/update-command-admission-schema.test.ts` (fs-safe: `private Darwin creation
 requires native descriptor ACL inspection`) and `src/infra/openclaw-process-census.native.test.ts` (`Host process
 census is incomplete`), plus one new failing test in a file that already failed,
 `bash-tools.exec-group-cleanup.real > tracks every survivor of one command past the cap`. Each of the four passes
 alone on the deploy head `112d6ec4666` and on bare `v2026.11.10`, run side by side, twice: 16 of 16 runs. In the
-suite the exec-group test took 10.1 s against 4.8 s alone. No failure is carry-only. The rerun left an untracked
+suite the exec-group test took 10.1 s against 4.8 s alone. The rerun left an untracked
 `openclaw-agent.sqlite` (700 KB, written at 12:44 PM EST) in its worktree's root; which test writes it was not
 traced.
+
+Correction (2026-11-28): the parser behind these counts matched `FAIL` lines with a one-word project label only, so
+it missed `src/gateway/server-model-catalog.selfpoll-boundary.test.ts` (label `gateway-server
+(gateway-server-parallel)`) in both runs; the counts above now include it. This paragraph said no failure is
+carry-only, which was wrong for that file: it is the fork's (absent from `v2026.11.10`) and fails on every run. The
+11.11 section has the cause and the fix (`7ffd9d4e819`).
 
 **Deployed to rh-bot (6:21 PM EST, 2026-11-26).** Tags rechecked first: no tag newer than `v2026.11.10`, npm
 `latest` 2026.11.10. The bundle `dist-bundle-112d6ec46669.tar` (558 MB, sha256 `a8ced54b901a…`) is a plain
@@ -5829,3 +5835,64 @@ fork markers in the dist.
   Telegram accounts probed ok. In the first 18 minutes the log named one provider,
   `gpufarm/qwen38-27b-rtx5090-prod` (8 mentions), and no `[model-fetch]` lines; 1 ingress turn completed and none
   errored. RSS was 2.15 GB at 4 minutes and 1.49 GB at 18, event-loop p99 214 ms and then 22.8 ms.
+
+## 11.11: the carry moves to the v2026.11.11 tag (2026-11-28)
+
+Upstream v2026.11.11 (`a257c0f4d6bc`) descends from v2026.11.10: 134 commits ahead, none behind. Alex, room #696 A2:
+"Start 11.11 carry", merging forward with every carried patch plus #206376 and re-proving them, with no deploy
+without his approval.
+
+**The merge** (`f0102a93b30`, first parent the 11.10 carry `501a006d89f8`, second the tag) conflicted in four paths:
+
+- `bash-tools.exec-notify.ts`: the fork's #190472 completion requester and 11.11's #204785 `ownerContinuation` are
+  independent options to `captureSessionEventTarget`; both are kept.
+- `gateway-cli/run.ts`: 11.11 moved the health probe to `run-supervised-health.ts` and the fork had moved the lock
+  error to `run-supervised-lock.ts`; `run.ts` imports both, and the fork's `strictLiveProbe` marker moves with the
+  probe.
+- `session-event-target.ts`: 11.11's `SessionEventOptions` import beside the fork's `SessionEventRequester` and
+  `stableStringify` imports.
+- `prepared-compaction-plan.test.ts`: #204925 raised the active replay budget from 3577 to 5784. Less the carry's
+  21-token checkpoint line that is floor(6921 / 1.2) - 1 = 5766; the other variants stay 12399.
+
+**After the merge commit**, in order:
+
+- `57c37042165` and `2b2cf7eabc6`, upstream #206376 (Kit, `6617c258e4f` and `dc481af40af`, picked with `-x`), for
+  #206032: automatic idle and daily resets planned from rows without the background-result placement marker, so
+  every later turn threw `Invalid background result placement marker`. mac-mini's Kebabflix group hit it on
+  2026-11-28 (48 retries over 2 h 4 min, cleared by `sessions.reset`). #206376's regression fails 4 of 4 on the merge
+  commit and passes with the picks (5 files, 33 tests with its siblings).
+- `12364a2d3af`: regenerated `bundled-channel-config-metadata.generated.ts`, stale since the fork carried #151924
+  (Telegram `botLoopProtection`); the deployed 11.10 carry's copy was stale too.
+- `33124da2a58`: drops a redundant `String()` in #206376's new test, the one type-aware core lint diagnostic the
+  carry adds over the tag (272 against 271).
+- `d5d2ade92e7`: reverts the #200854 last-line exec wake (`7e206675895`, `c6a3b9ef7c0`; Alex, #699 A3).
+  `bash-tools.exec-output.ts` equals 11.11's again.
+- `7ffd9d4e819`: the fork's self-poll boundary test waited out startup only for a `gateway startup` message, but a
+  connected client now gets a retryable `UNAVAILABLE` "Chat metadata is starting; retry shortly." until chat
+  metadata first publishes. The TUI `/models` case failed on every run (3 of 3 on the 11.11 carry, 1 of 1 on the
+  11.10 carry) and passes 3 of 3 with the matcher accepting any retryable `UNAVAILABLE` request error.
+
+**Qualification** (M4 Pro, Node 26.12.1, short `TMPDIR`). `check:changed --base v2026.11.11` on `2b2cf7eabc6`: 37
+of 40 lanes ok, including typecheck all, import cycles, line caps and the assertion-safety, SQLite worker and
+mock-export ratchets. The three reds: the bundled metadata (fixed in `12364a2d3af`), the dead-export scan (the same
+16 production and 8 full-tree entries as the 11.10 carry; 0 on the bare tag) and lint (red on the bare tag too).
+After the revert: `tsgo:core` ok and the 41 exec-related files pass.
+
+The full suite on `2b2cf7eabc6` was stopped after 2 h 17 min (140 shard summaries) at Alex's #702: the run was capped
+at 3 projects of 2 workers and used about 3 of the 14 cores. In its place, the 582 test files the carry changes or
+that sit beside changed source (211 and 371; the carry differs from the tag in 680 files) ran on `d5d2ade92e7` at 4
+projects of 4 workers in 1,499 s: 7,738 tests passed and 4 failed, in 4 files.
+
+- `src/cron/trigger-script.test.ts` ("gives a trigger only the command's output when the command leaves a process
+  running") fails the same way on bare `v2026.11.11` (1 of 28) and failed in both 11.10 runs.
+- `src/gateway/server-model-catalog.selfpoll-boundary.test.ts`: fixed in `7ffd9d4e819`, above.
+- `src/cron/trigger-script.account-policy.test.ts` (`cron trigger evaluation timed out` after 43 s) and
+  `extensions/telegram/src/polling-session.startup.test.ts` (the foreign-offset case's wait expired before
+  `persistUpdateId` ran) failed only under that load. Each passes alone (4 of 4, 2 of 2), and their whole
+  projects rerun in the same file order pass apart from the inherited cron test: cron 97 of 98, database workers
+  301 of 301. Neither was reproduced, so their cause is not established.
+
+**2026.12.1-beta.1** (`180ba41af126`, cut from main on 2026-11-27): nothing to carry (Alex, #701). It does not fix
+#206032, the cron admission or registry-ancestry errors mac-mini logs, or the 11.6-era restart-resume custody error
+(upstream #194527 fixed that in 11.10). Its Telegram fixes (#201167, #200682, #202542, #200553, #199743) are already
+in 11.11.
