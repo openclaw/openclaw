@@ -89,27 +89,40 @@ export function reportSessionObserverDegradation(
   });
 }
 
+/** The session owner's role refuses observation now; the run stays off without a retry. */
+export class SessionObserverOwnerRefusal extends Error {
+  constructor(readonly reason: "agent-denied" | "role-policy") {
+    super(`session observer refused for the session owner (${reason})`);
+  }
+}
+
 export function createSessionObserverCompletion(params: {
   getConfig: SessionObserverDeps["getConfig"];
   prepareModel: typeof defaultPrepareModel;
   completeModel: typeof defaultCompleteModel;
   isCurrent: (state: SessionObserverState) => boolean;
+  /** The run's authoritative session read, the same one its digest commits through. */
   readEntry: (state: SessionObserverState) => Promise<SessionEntry | undefined>;
 }) {
+  // The persisted digest is shown to every viewer, so the session owner's role
+  // decides, once when this run's observation starts.
   const resolveOwnerAuthority = async (state: SessionObserverState) => {
-    const entry = await params.readEntry(state);
+    const entry = (await params.readEntry(state)) ?? {};
     const owner = createActivitySummaryAuthority({
       agentId: state.agentId,
-      getEntry: () => entry ?? {},
+      getEntry: () => entry,
       getConfig: params.getConfig,
-      assertCurrent: () => {
-        if (!params.isCurrent(state)) {
-          throw new Error("session observer state is no longer active");
-        }
-      },
+      // A one-time decision on a read snapshot; the digest's own currency check guards its use.
+      assertCurrent: () => undefined,
     });
     try {
-      return (await owner.prepare(entry)).operatorAuthority;
+      const prepared = await owner.prepare(entry);
+      // A deleted owner profile observed before this change; only role decisions stop it.
+      const reason = prepared.refused?.reason;
+      if (reason === "agent-denied" || reason === "role-policy") {
+        throw new SessionObserverOwnerRefusal(reason);
+      }
+      return prepared.operatorAuthority;
     } finally {
       owner.release();
     }
@@ -148,8 +161,15 @@ export function createSessionObserverCompletion(params: {
     const ownedWork = new AsyncWorkScope();
     try {
       const execute = async () => {
-        // Use the persisted digest owner, not the viewing operator. Capture once per run.
-        const operatorAuthority = await (state.ownerAuthority ??= resolveOwnerAuthority(state));
+        const operatorAuthority = await (state.ownerAuthority ??= resolveOwnerAuthority(
+          state,
+        ).catch((error: unknown) => {
+          // Only a refusal holds for the run; a lost race re-reads on the next digest.
+          if (!(error instanceof SessionObserverOwnerRefusal)) {
+            state.ownerAuthority = undefined;
+          }
+          throw error;
+        }));
         const prepared = await ensurePrepared(state);
         clearTimeout(timeout);
         let lastRejectedText = "";

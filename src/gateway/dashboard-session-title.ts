@@ -5,7 +5,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -289,11 +289,14 @@ async function generateDashboardSessionTitle(params: {
     cfg: params.cfg,
   });
   const { preferredProfile, primaryModelRef: regularModelRef } = primary;
-  const utilityModelRef = resolveUtilityModelRefForAgent({
+  // If this role refuses every utility model, use only the permitted regular route.
+  const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
     ...primary,
+    modelPolicy: params.operatorAuthority?.modelPolicy,
   });
+  const utilityModelRef = "modelRef" in utility ? utility.modelRef : undefined;
   const generateLabel = async (): Promise<string | null> => {
     try {
       const { generateConversationLabelWithFallback } =

@@ -74,7 +74,6 @@ export function isSameSessionObserverLifecycle(
 }
 
 export type SessionObserverState = SessionActivityNoteState & {
-  ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
   reader?: SessionObserverRead;
   /** Session selection at admission; streaming events never reload it to route model work. */
   sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
@@ -96,6 +95,8 @@ export type SessionObserverState = SessionActivityNoteState & {
   lastPublishedPreambleHeadline?: string;
   previousDigest?: SessionObserverDigest;
   preparedPromise?: Promise<PreparedModel>;
+  /** The session owner's authority, decided once when this run's observation starts. */
+  ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
   activeController?: AbortController;
   timer?: ReturnType<typeof setTimeout>;
   inFlight: boolean;
