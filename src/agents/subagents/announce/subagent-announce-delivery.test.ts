@@ -1469,11 +1469,30 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     expect(sendMessage).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["parent pre-start refusal", { providerStarted: false }, true],
+    ["incomplete parent result", { code: "incomplete_result" }, true],
+    ["failure after parent started", {}, false],
+  ] as const)("uses the child text fallback only for %s", async (_name, receipt, fallback) => {
+    const callGateway = createGatewayMock({}, () => {
+      throw new Error("agent turn failed", { cause: Object.assign(new Error("failure"), receipt) });
+    });
+    const sendMessage = createSendMessageMock();
+    const result = await deliverFixture("discord", {
+      callGateway,
+      sendMessage,
+      sourceTool: "subagent_announce",
+      internalEvents: identifiedCompletion(),
+    });
+    expect(result.delivered).toBe(fallback);
+    expect(sendMessage).toHaveBeenCalledTimes(fallback ? 1 : 0);
+  });
+
   it("does not text-fallback when source ownership changes during the Gateway attempt", async () => {
     let sourceEffectsAllowed = true;
     const callGateway = createGatewayMock({}, () => {
       sourceEffectsAllowed = false;
-      throw new Error("incomplete terminal response code=incomplete_result");
+      throw Object.assign(new Error("incomplete terminal response"), { code: "incomplete_result" });
     });
     const sendMessage = createSendMessageMock();
     const result = await deliverFixture("discord", {

@@ -46,7 +46,7 @@ import {
 } from "./subagent-announce-completion-delivery.js";
 import {
   hasAnnounceSendEvidence,
-  isIncompleteAnnounceAgentResultError,
+  failedBeforeVisibleReply,
   resolveSubagentAnnounceTimeoutMs,
   SourceOwnerChangedError,
   summarizeDeliveryError,
@@ -522,7 +522,7 @@ async function sendSubagentAnnounceDirectlyBound(
         params.expectsCompletionMessage &&
         (shouldDeliverAgentFinal || subagentDirectMessageCompletionRequiresMessageTool) &&
         isSubagentCompletion &&
-        isIncompleteAnnounceAgentResultError(err)
+        failedBeforeVisibleReply(err)
       ) {
         const textDelivery = await tryTextCompletionDirectDelivery();
         if (textDelivery) {
