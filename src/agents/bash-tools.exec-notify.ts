@@ -25,7 +25,6 @@ import {
   hasExitWake,
   renderExecExitLabel,
   renderExecOutputFile,
-  selectExecCompletionContent,
 } from "./bash-tools.exec-output.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -248,13 +247,8 @@ function prepareExecExitWake(
     return undefined;
   }
   // The retained tail (last 2,000 chars) lets the woken turn act; the output file has the rest.
-  // Output that fit keeps the full tail; a truncated tail prefers its last non-empty line so
-  // the wake names the outcome, not a mid-line fragment. A structured tail (e.g. a JSON blob)
-  // keeps the whole tail.
   const tail = session.tail;
-  const retained = tail.trim();
-  const output =
-    session.totalOutputChars > tail.length ? selectExecCompletionContent(retained) : retained;
+  const output = tail.trim();
   if (
     status === "completed" &&
     session.exitCode === 0 &&
@@ -267,16 +261,14 @@ function prepareExecExitWake(
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
   })`;
   const file = session.outputFile;
-  // A selected last line is not the whole retained tail, so the header must not claim it is.
-  const shown = output === retained ? `last ${tail.length}` : "last line";
   const summary = !output
     ? `${header} with no output.`
     : session.totalOutputChars <= tail.length
       ? `${header}:\n${output}`
       : file
-        ? `${header}, ${shown} of ${session.totalOutputChars} output chars:\n${output}\n${renderExecOutputFile(file)}`
+        ? `${header}, last ${tail.length} of ${session.totalOutputChars} output chars:\n${output}\n${renderExecOutputFile(file)}`
         : // Sandbox, node and durable commands keep no host output file.
-          `${header}, ${shown} of ${session.totalOutputChars} output chars (${
+          `${header}, last ${tail.length} of ${session.totalOutputChars} output chars (${
             session.totalOutputChars > session.aggregated.length
               ? `process log keeps the last ${session.aggregated.length}; earlier output was discarded`
               : "process log has the rest"
