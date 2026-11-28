@@ -403,6 +403,24 @@ it.each(["missing", "corrupt"])(
   },
 );
 
+it("rolls back pending chunk writes when the snapshot parent cannot be embedded", async () => {
+  await archive();
+  const database = fixture.database();
+  database.exec(
+    "CREATE TRIGGER refuse_parent BEFORE UPDATE OF storage ON session_transcript_cold_archives BEGIN SELECT RAISE(ABORT, 'refused parent'); END",
+  );
+  await expect(
+    embedSessionColdArchivesInSnapshot({ database, sourceStorePath: fixture.scope.storePath }),
+  ).rejects.toThrow("refused parent");
+  expect(
+    database
+      .prepare(
+        "SELECT count(*) AS n FROM session_transcript_cold_archive_chunks WHERE archive_blob IS NOT NULL",
+      )
+      .get()?.n,
+  ).toBe(0);
+});
+
 it("embeds every chunk for a self-contained backup and re-externalizes it", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
   const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
