@@ -181,7 +181,9 @@ export function planClawRouterEmbeddingCall(
       rejected ??= error;
     }
   }
-  throw rejected ?? new Error("ClawRouter has no eligible embedding offer for this model");
+  throw rejected instanceof Error
+    ? rejected
+    : new Error("ClawRouter has no eligible embedding offer for this model");
 }
 
 function prepareNativeEmbeddingRequests(

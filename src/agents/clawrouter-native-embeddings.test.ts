@@ -452,6 +452,12 @@ describe("actual ClawRouter native memory embeddings", () => {
       const { provider } = await create({ ...cfg, dimensions });
       await expect(provider!.embed("bad dimension")).rejects.toThrow("dimensions");
     }
+    offerOpenAI = true;
+    const { provider: mixed } = await create({ ...cfg, dimensions: 384 });
+    await expect(mixed!.embed("bad dimension")).rejects.toThrow(
+      "does not support the requested options",
+    );
+    offerOpenAI = false;
     const { provider: valid } = await create(cfg);
     await expect(
       valid!.embed({
