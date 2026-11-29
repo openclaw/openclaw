@@ -29,13 +29,19 @@ function readFacadeValueExports(subpath: string): Set<string> {
 }
 
 describe("shipped private runtime facade exports", () => {
-  it("keeps stable and beta Slack callback imports working after a core update", async () => {
+  it("keeps stable and beta Slack runtime imports working after a core update", async () => {
     const stable = await import("openclaw/plugin-sdk/agent-control-runtime");
     const beta = await import("openclaw/plugin-sdk/interactive-runtime");
     for (const sdk of [stable, beta]) {
       expect(sdk.agentControlText(sdk.stampAgentControlValue("pick"))).toBe("callback_data: pick");
     }
     expect(packagedPrivatePluginSdkRuntimeEntrypoints).toContain("agent-control-runtime");
+    for (const commands of [
+      await import("openclaw/plugin-sdk/command-surface"),
+      await import("openclaw/plugin-sdk/native-command-registry"),
+    ]) {
+      expect(commands.loadCommandArgMenuModelCatalog).toBeTypeOf("function");
+    }
   });
 
   it("keeps every recorded surface exported from its packaged subpath", () => {
