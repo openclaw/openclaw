@@ -30,6 +30,8 @@ import { createChatRunState } from "../server-chat-state.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { advancePlacementFixtureToActive } from "../worker-environments/placement-test-fixtures.js";
 import { bindWorkerTurnOwner } from "../worker-environments/placement-turn-claim-events.js";
+import { createWorkerExecApprovalOwner } from "../worker-environments/worker-exec-approval.js";
+import * as workerRunOwner from "../worker-environments/worker-turn-run-owner.js";
 import { waitForApprovalRequested } from "./approval-request.test-support.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -117,6 +119,11 @@ function createApproval(test: TestContext, validate = () => true) {
   });
 }
 
+async function withApproval(test: TestContext, run: (fixture: ApprovalFixture) => Promise<void>) {
+  const fixture = await createApproval(test);
+  await fixture.run(() => run(fixture));
+}
+
 function requestApproval(fixture: ApprovalFixture, opts: GatewayRequestHandlerOptions) {
   const handler = expectDefined(
     createExecApprovalHandlers(fixture.manager)["exec.approval.request"],
@@ -134,8 +141,153 @@ async function pendingRecord(fixture: ApprovalFixture) {
 }
 
 describe("exec approval signed agent runtime", () => {
+  it("uses the existing human approval owner for an exact worker command", async (testContext) => {
+    await withApproval(testContext, async (fixture) => {
+      const handlers = createExecApprovalHandlers(fixture.manager);
+      const opts = requestOptions(identity(false));
+      const worker = createWorkerExecApprovalOwner({
+        exec: { host: "gateway", mode: "ask", security: "allowlist", ask: "always" },
+        config: {},
+        agentId: "main",
+        signal: testContext.signal,
+        transcript: () => ({ entries: [], omittedEntries: 0, truncated: false }),
+      });
+      const authority: Parameters<typeof worker>[1] = {
+        assertCurrent() {},
+        environmentId: "worker-fixture",
+        call: async <T>(
+          method: "exec.approval.request" | "exec.approval.waitDecision",
+          params: Record<string, unknown>,
+        ): Promise<T> => {
+          const result = createDeferredCore<T>();
+          const respond: GatewayRequestHandlerOptions["respond"] = (ok, payload, error) => {
+            if (ok) {
+              result.resolve(payload as T);
+            } else {
+              result.reject(new Error(error?.message ?? "Approval failed"));
+            }
+          };
+          const handler = expectDefined(handlers[method], "existing exec approval handler");
+          void fixture.track(
+            Promise.resolve(
+              handler({ ...opts, params, req: { ...opts.req, method, params }, respond }),
+            ).catch(result.reject),
+          );
+          return result.promise;
+        },
+      };
+      const request = {
+        operation: "request",
+        id: "worker-human",
+        toolCallId: "exec-human",
+        binding: {
+          command: "echo human-approved",
+          execCommand: "/bin/echo human-approved",
+          cwd: "/workspace",
+          environment: "e".repeat(64),
+          pty: false,
+        },
+      } as const;
+      const registration = await worker(request, authority);
+      const record = await pendingRecord(fixture);
+      expect(record.request).toMatchObject({
+        command: "/bin/echo human-approved",
+        cwd: "/workspace",
+        allowedDecisions: ["allow-once", "deny"],
+      });
+      await expect(
+        worker(
+          { ...request, operation: "wait", binding: { ...request.binding, command: "echo other" } },
+          authority,
+        ),
+      ).rejects.toThrow("does not match this turn and command");
+      const waiting = worker(
+        {
+          operation: "wait",
+          id: request.id,
+          toolCallId: request.toolCallId,
+          binding: request.binding,
+        },
+        authority,
+      );
+      await fixture.manager.resolve(request.id, "allow-once", "operator");
+      await expect(waiting).resolves.toMatchObject({
+        operation: "wait",
+        binding: registration.binding,
+        decision: "allow-once",
+      });
+    });
+  });
+  it("binds the accepted expiry to the worker captured before registration yields", async (testContext) => {
+    const fixture = await createApproval(testContext);
+    const { manager } = fixture;
+    const runtimeIdentity = identity(false);
+    const turnClaim = {
+      sessionId: "worker-session",
+      claimId: "worker-claim",
+      runId: "run-1",
+      placementGeneration: 1,
+      owner: { kind: "worker" as const, environmentId: "worker-env", ownerEpoch: 1 },
+    };
+    runtimeIdentity.delegatedAuthority = {
+      ...runtimeIdentity.delegatedAuthority,
+      kind: "worker",
+      turnClaim,
+    };
+    const close = vi.fn();
+    const beginApprovalWait = vi.fn<workerRunOwner.WorkerTurnLiveEventOwner["beginApprovalWait"]>(
+      () => ({ close, updateDeadline: vi.fn() }),
+    );
+    const successorWait = vi.fn();
+    const capture = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner").mockReturnValue({
+      beginApprovalWait,
+      record: vi.fn(),
+      isCancelled: () => false,
+      isCancelledFinishing: () => false,
+    });
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const register = manager.register.bind(manager);
+    const registration = vi
+      .spyOn(manager, "register")
+      .mockImplementation(async (record, timeoutMs) => {
+        entered.resolve();
+        await release.promise;
+        return await register(record, timeoutMs);
+      });
+    try {
+      await fixture.run(async () => {
+        const opts = requestOptions(runtimeIdentity);
+        const requested = requestApproval(fixture, opts);
+        await entered.promise;
+        expect(beginApprovalWait).not.toHaveBeenCalled();
+        capture.mockReturnValue({
+          beginApprovalWait: successorWait,
+          record: vi.fn(),
+          isCancelled: () => false,
+          isCancelledFinishing: () => false,
+        });
+        release.resolve();
+        const { pending } = await requested;
+        const record = manager.listLocalPendingRecords()[0]!;
+        expect(successorWait).not.toHaveBeenCalled();
+        const isPending = beginApprovalWait.mock.calls[0]![1];
+        expect(isPending()).toBe(true);
+        expect(manager.isPending({ ...record })).toBe(false);
+        await manager.resolve(record.id, "allow-once", "operator");
+        await pending;
+        expect(isPending()).toBe(false);
+        expect(close).toHaveBeenCalledOnce();
+      });
+    } finally {
+      release.resolve();
+      registration.mockRestore();
+      capture.mockRestore();
+    }
+  });
+
   it.for([false, true])(
-    "checks live worker claims without host SQL in a registered approval (revoked: %s)",
+    "validates worker claims at admission without host SQL (closed after admission: %s)",
     async (revoked, testContext) => {
       const source = {
         sessionId: "worker-approval-session",
@@ -156,16 +308,7 @@ describe("exec approval signed agent runtime", () => {
           sql.restore();
         }
       };
-      const fixture = await createPreparedTestApprovalManager(testContext, {
-        validateAgentRuntimeDelegatedAuthority: (authority) =>
-          check({
-            kind: "agentRuntime",
-            agentId: source.agentId,
-            sessionKey: source.sessionKey,
-            operationalRunInstance: authority.operationalRunInstance,
-            delegatedAuthority: authority,
-          }),
-      });
+      const fixture = await createPreparedTestApprovalManager(testContext);
       await fixture.run(async () => {
         const database = openOpenClawStateDatabase(fixture.databaseOptions);
         const placements = createWorkerSessionPlacementStore({ database });
@@ -232,10 +375,8 @@ describe("exec approval signed agent runtime", () => {
           await fixture.manager.resolve(record.id, "allow-once");
           await pending;
           const snapshot = await fixture.manager.getSnapshot(record.id);
-          expect([snapshot?.status, snapshot?.decision]).toEqual(
-            revoked ? ["cancelled", undefined] : ["allowed", "allow-once"],
-          );
-          expect(guardCalls.length).toBeGreaterThan(1);
+          expect([snapshot?.status, snapshot?.decision]).toEqual(["allowed", "allow-once"]);
+          expect(guardCalls).toHaveLength(1);
           for (const calls of guardCalls) {
             expect(calls).toEqual([0, 0, 0, 0, 0, 0]);
           }
@@ -339,15 +480,14 @@ describe("exec approval signed agent runtime", () => {
 
       expect(await manager.listPendingRecords()).toHaveLength(0);
       expect(vi.mocked(opts.respond).mock.calls[0]?.[2]).toMatchObject({
-        message: expect.stringContaining("no longer active"),
+        message: expect.stringContaining("The approval run ended"),
       });
     });
   });
 
   it("records an omitted node session before approved replay", async (testContext) => {
-    const fixture = await createApproval(testContext);
-    const { manager } = fixture;
-    await fixture.run(async () => {
+    await withApproval(testContext, async (fixture) => {
+      const { manager } = fixture;
       const runtimeIdentity = identity(false);
       const options = requestOptions(runtimeIdentity);
       const command = ["/usr/bin/echo", "ok"];
@@ -408,9 +548,7 @@ describe("exec approval signed agent runtime", () => {
   });
 
   it("sanitizes display-only cwd and resolvedPath in the stored request", async (testContext) => {
-    const fixture = await createApproval(testContext);
-    const { manager } = fixture;
-    await fixture.run(async () => {
+    await withApproval(testContext, async (fixture) => {
       const opts = requestOptions(identity(false));
       // Reviewer paths escape invisible characters; policy values remain closed enums.
       Object.assign(opts.params, {
@@ -427,24 +565,8 @@ describe("exec approval signed agent runtime", () => {
         security: null,
         ask: null,
       });
-      await manager.resolve(record.id, "deny");
+      await fixture.manager.resolve(record.id, "deny");
       await pending;
-    });
-  });
-
-  it("cancels an exec approval when authority closes after the handshake", async (testContext) => {
-    let active = true;
-    const fixture = await createApproval(testContext, () => active);
-    const { manager } = fixture;
-    await fixture.run(async () => {
-      const opts = requestOptions(identity(false), () => active);
-      const { pending } = await requestApproval(fixture, opts);
-      const record = await pendingRecord(fixture);
-      active = false;
-
-      await expect(manager.awaitDecision(record.id)).resolves.toBeNull();
-      await pending;
-      expect(await manager.getSnapshot(record.id)).toMatchObject({ status: "cancelled" });
     });
   });
 
@@ -454,9 +576,8 @@ describe("exec approval signed agent runtime", () => {
   ] as const)(
     "uses signed runtime provenance with collection %s",
     async ([_label, enabled], testContext) => {
-      const fixture = await createApproval(testContext);
-      const { manager, databaseOptions } = fixture;
-      await fixture.run(async () => {
+      await withApproval(testContext, async (fixture) => {
+        const { manager, databaseOptions } = fixture;
         const opts = requestOptions(identity(enabled));
 
         const { pending } = await requestApproval(fixture, opts);

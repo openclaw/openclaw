@@ -499,7 +499,9 @@ private fun ChatPage(
         }
       } else {
         visibleMessages.forEach { message ->
-          item(key = message.id ?: "${message.role}:${message.timestamp}:${message.text.hashCode()}") {
+          // Repeated unidentified messages are valid; let the list assign positional keys.
+          // Namespace transcript identities separately from the list's own anchors.
+          item(key = (message.entryId ?: message.id)?.let { "chat-message:$it" }) {
             MessageBubble(
               role = message.chatRole,
               text = message.text,
@@ -1563,7 +1565,7 @@ private fun selectedAgentName(snapshot: WearConversationSnapshot): String {
 }
 
 @Composable
-private fun selectedModelName(snapshot: WearConversationSnapshot): String = snapshot.models.firstOrNull(WearModelSummary::selected)?.name ?: snapshot.selectedModelRef ?: stringResource(R.string.model)
+private fun selectedModelName(snapshot: WearConversationSnapshot): String = snapshot.models.firstOrNull { it.ref == snapshot.selectedModelRef }?.name ?: snapshot.selectedModelRef ?: stringResource(R.string.model)
 
 internal enum class WearContextPicker {
   Agent,
@@ -1712,7 +1714,7 @@ private fun ContextPickerOverlay(
               title = model.name,
               detail = model.ref,
               status = null,
-              selected = model.selected,
+              selected = model.ref == snapshot.selectedModelRef,
               enabled = !actionBusy,
               onClick = { onSelectModel(model.ref) },
             )

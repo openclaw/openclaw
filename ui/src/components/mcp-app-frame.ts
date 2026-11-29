@@ -1,6 +1,7 @@
 import { type AppBridge, McpUiHostContextSchema } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { t } from "../i18n/index.ts";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { collectMcpAppStyleVariables } from "./mcp-app-theme.ts";
 
 registerMcpAppEnglish();
@@ -53,26 +54,43 @@ export function loadMcpAppSandbox(
   iframe: HTMLIFrameElement,
   url: string,
   addCleanup: AddCleanup,
+  sandboxShellHtml?: string,
 ): Promise<void> {
+  const sandboxOrigin = new URL(url).origin;
   const ready = new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       cleanup();
       reject(new Error(t("mcpApp.errors.sandboxTimedOut")));
     }, 15_000);
     const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframe.contentWindow || event.origin !== sandboxOrigin) {
+        return;
+      }
       if (
-        event.source === iframe.contentWindow &&
-        event.data?.method === "ui/notifications/sandbox-proxy-ready"
+        event.data?.method === "ui/notifications/sandbox-bootstrap-ready" &&
+        event.data?.params?.version === 1 &&
+        sandboxShellHtml !== undefined
       ) {
+        iframe.contentWindow?.postMessage(
+          {
+            jsonrpc: "2.0",
+            method: "ui/notifications/sandbox-bootstrap-shell",
+            params: { html: sandboxShellHtml },
+          },
+          sandboxOrigin,
+        );
+        return;
+      }
+      if (event.data?.method === "ui/notifications/sandbox-proxy-ready") {
         cleanup();
         resolve();
       }
     };
+    const stop = listen(window, "message", onMessage);
     const cleanup = addCleanup(() => {
       window.clearTimeout(timeout);
-      window.removeEventListener("message", onMessage);
+      stop();
     });
-    window.addEventListener("message", onMessage);
   });
   iframe.src = url;
   return ready;

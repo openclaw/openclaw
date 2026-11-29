@@ -1,9 +1,9 @@
 import type {
   WorkerInferenceCancelParams,
   WorkerInferenceErrorReason,
-  WorkerInferenceStartParams,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
+import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -19,12 +19,6 @@ export type AcceptedWorkerInferenceSessionDrain = WorkerInferenceSessionDrain & 
   start(assertCurrent?: () => void): void;
 };
 
-type WorkerInferenceSessionDrainReservation = {
-  assertReserved(): void;
-  accept(): AcceptedWorkerInferenceSessionDrain;
-  release(): void;
-};
-
 export class WorkerInferenceSessionDrainBusyError extends Error {
   constructor(sessionId: string) {
     super(`Worker inference drain already owns session ${sessionId}`);
@@ -33,6 +27,9 @@ export class WorkerInferenceSessionDrainBusyError extends Error {
 
 export type WorkerInferenceCancellation = {
   readonly runIds: readonly string[];
+  /** Physical execution for precisely these captured registrations, not cancellation ACKs. */
+  readonly settled: Promise<void>;
+  readonly executing: boolean;
   cancel(control?: {
     assertCurrent?: () => void;
     onCancelled?: (runId: string) => void;
@@ -83,7 +80,7 @@ export function safeRevalidate(
 
 export function matchesIdentity(
   identity: WorkerConnectionIdentity,
-  request: WorkerInferenceStartParams | WorkerInferenceCancelParams,
+  request: WorkerInferenceCancelParams,
 ): WorkerInferenceErrorReason | null {
   const claim = identity.turnClaim;
   if (
@@ -106,7 +103,7 @@ export class WorkerInferenceAuthorityError extends Error {
     readonly reason: WorkerInferenceErrorReason,
     cause?: unknown,
   ) {
-    super(`Worker inference authority changed: ${reason}`, { cause });
+    super(`Worker inference stopped: ${reason}`, { cause });
   }
 }
 
@@ -144,12 +141,7 @@ export async function joinInferenceOperations(
       ...retainedFailures,
     ]),
   ];
-  if (errors.length === 1) {
-    throw errors[0];
-  }
-  if (errors.length > 1) {
-    throw new AggregateError(errors, aggregateMessage);
-  }
+  throwCollectedErrors(errors, aggregateMessage);
 }
 
 export function createWorkerInferenceSessionControls(params: {
@@ -179,7 +171,7 @@ export function createWorkerInferenceSessionControls(params: {
           continue;
         }
         settling.push(settleAbort(entry, reason));
-        control?.onCancelled?.(entry.request.runId);
+        control?.onCancelled?.(entry.storeInput.runId);
       }
     } catch (error) {
       failure = { error };
@@ -200,11 +192,17 @@ export function createWorkerInferenceSessionControls(params: {
   ): WorkerInferenceCancellation => {
     const captured = captureCancellationEntries(
       (entry) =>
-        entry.request.sessionId === sessionId &&
-        (runId === undefined || entry.request.runId === runId),
+        entry.storeInput.sessionId === sessionId &&
+        (runId === undefined || entry.storeInput.runId === runId),
     );
+    const executionSettled = joinInferenceOperations(
+      captured.flatMap((entry) => (entry.execution ? [entry.execution] : [])),
+    );
+    void executionSettled.catch(() => {});
     return {
-      runIds: [...new Set(captured.map((entry) => entry.request.runId))].toSorted(),
+      runIds: [...new Set(captured.map((entry) => entry.storeInput.runId))].toSorted(),
+      settled: executionSettled,
+      executing: captured.some((entry) => entry.execution !== undefined && !entry.settled),
       cancel(control) {
         const cancelled = new Set<string>();
         const settled = cancelCaptured(captured, "cancelled", {
@@ -223,90 +221,69 @@ export function createWorkerInferenceSessionControls(params: {
   const hasSession = (sessionId: string, runId?: string): boolean =>
     [...active.values()].some(
       (entry) =>
-        entry.request.sessionId === sessionId &&
-        (runId === undefined || entry.request.runId === runId),
+        entry.storeInput.sessionId === sessionId &&
+        (runId === undefined || entry.storeInput.runId === runId),
     );
   const hasSessionOperation = (sessionId: string): boolean =>
     [...operations.values()].some((owner) => owner.sessionId === sessionId);
 
-  const reserveSessionDrain = (sessionId: string): WorkerInferenceSessionDrainReservation => {
-    let reserved = true;
-    let accepted: ReturnType<WorkerInferenceSessionDrainReservation["accept"]> | undefined;
-    const assertReserved = () => {
-      if (!reserved) {
-        throw new Error("Worker inference drain reservation is no longer pending");
-      }
-      if (drainingSessions.has(sessionId)) {
-        throw new WorkerInferenceSessionDrainBusyError(sessionId);
+  const reserveSessionDrain = (sessionId: string): AcceptedWorkerInferenceSessionDrain => {
+    if (drainingSessions.has(sessionId)) {
+      throw new WorkerInferenceSessionDrainBusyError(sessionId);
+    }
+    const captured = captureCancellationEntries(
+      (entry) => entry.storeInput.sessionId === sessionId,
+    );
+    const sessionOperations = [...operations].filter(([, owner]) => owner.sessionId === sessionId);
+    const capturedOperations = sessionOperations.map(([operation]) => operation);
+    const capturedStoreKeys = new Set([
+      ...captured.map((entry) => entry.storeKey),
+      ...sessionOperations.map(([, owner]) => owner.storeKey),
+    ]);
+    let started = false;
+    let settled = false;
+    let releaseRequested = false;
+    const release = () => {
+      releaseRequested = true;
+      if (settled && drainingSessions.get(sessionId) === drained) {
+        drainingSessions.delete(sessionId);
       }
     };
+    const startedSignal = createDeferredCore();
+    let cancelling: Promise<void> | undefined;
+    const drained = startedSignal.promise.then(() =>
+      joinInferenceOperations(
+        [...capturedOperations, cancelling!],
+        [...capturedStoreKeys].flatMap((storeKey) =>
+          Array.from(unknownSettlements.get(storeKey) ?? []),
+        ),
+      ),
+    );
+    drainingSessions.set(sessionId, drained);
+    const settle = () => {
+      settled = true;
+      if (releaseRequested) {
+        release();
+      }
+    };
+    void drained.then(settle, settle);
     return {
-      assertReserved,
-      accept() {
-        assertReserved();
-        reserved = false;
-        const captured = captureCancellationEntries(
-          (entry) => entry.request.sessionId === sessionId,
-        );
-        const sessionOperations = [...operations].filter(
-          ([, owner]) => owner.sessionId === sessionId,
-        );
-        const capturedOperations = sessionOperations.map(([operation]) => operation);
-        const capturedStoreKeys = new Set([
-          ...captured.map((entry) => entry.storeKey),
-          ...sessionOperations.map(([, owner]) => owner.storeKey),
-        ]);
-        let started = false;
-        let settled = false;
-        let releaseRequested = false;
-        const release = () => {
-          releaseRequested = true;
-          if (settled && drainingSessions.get(sessionId) === drained) {
-            drainingSessions.delete(sessionId);
-          }
-        };
-        const startedSignal = createDeferredCore();
-        let cancelling: Promise<void> | undefined;
-        const drained = startedSignal.promise.then(() =>
-          joinInferenceOperations(
-            [...capturedOperations, cancelling!],
-            [...capturedStoreKeys].flatMap((storeKey) =>
-              Array.from(unknownSettlements.get(storeKey) ?? []),
-            ),
-          ),
-        );
-        drainingSessions.set(sessionId, drained);
-        const settle = () => {
-          settled = true;
-          if (releaseRequested) {
-            release();
-          }
-        };
-        void drained.then(settle, settle);
-        accepted = {
-          drained,
-          hasWork: () => hasSession(sessionId) || hasSessionOperation(sessionId),
-          start(assertCurrent) {
-            if (!started) {
-              started = true;
-              cancelling = cancelCaptured(captured, "cancelled", { assertCurrent });
-              startedSignal.resolve();
-            }
-          },
-          release,
-        };
-        return accepted;
+      drained,
+      hasWork: () => hasSession(sessionId) || hasSessionOperation(sessionId),
+      start(assertCurrent) {
+        if (!started) {
+          started = true;
+          cancelling = cancelCaptured(captured, "cancelled", { assertCurrent });
+          startedSignal.resolve();
+        }
       },
-      release() {
-        reserved = false;
-        accepted?.release();
-      },
+      release,
     };
   };
   const resolveSessionTargetForRunId = (runId: string): BoundAgentRunSessionTarget | undefined => {
     let target: BoundAgentRunSessionTarget | undefined;
     for (const entry of active.values()) {
-      if (entry.request.runId !== runId) {
+      if (entry.storeInput.runId !== runId) {
         continue;
       }
       const source = entry.sessionTarget;
@@ -333,7 +310,7 @@ export function createWorkerInferenceSessionControls(params: {
     stoppingPromise = stopped.promise;
     const acceptedDrains = new Map(drainingSessions);
     const cancelling = cancelWhere(
-      (entry) => !acceptedDrains.has(entry.request.sessionId),
+      (entry) => !acceptedDrains.has(entry.storeInput.sessionId),
       "provider-error",
     );
     void joinInferenceOperations(

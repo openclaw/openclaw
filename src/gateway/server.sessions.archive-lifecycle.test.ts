@@ -1,14 +1,24 @@
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
+import * as processControl from "../agents/bash-process-control.js";
+import { getSession, listRunningSessions } from "../agents/bash-process-registry.js";
+import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
-  beginSessionWorkAdmission,
-  isSessionLifecycleMutationActive,
-  runExclusiveSessionLifecycleMutation,
-} from "../sessions/session-lifecycle-admission.js";
+  beginSessionEffect,
+  isSessionMutationActive,
+  runSessionMutation,
+  SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+} from "../sessions/session-controller.lifecycle.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { isPidAlive } from "../shared/pid-alive.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   disposeSessionReadContexts,
   initializeSessionReadContext,
@@ -33,6 +43,7 @@ import { embeddedRunMock, writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   expectNoSessionQueueCleanup,
+  getSessionsHandlers,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -40,6 +51,8 @@ import { registerWorkerInferenceSessionControl } from "./worker-environments/inf
 import { createWorkerInferenceDrainService } from "./worker-environments/inference-control.test-helpers.js";
 import type { WorkerPlacementDispatchService } from "./worker-environments/placement-dispatch.js";
 import type { WorkerSessionPlacementRecord } from "./worker-environments/placement-record.js";
+
+vi.mock("../agents/bash-process-control.js", { spy: true });
 
 const {
   createConfiguredGlobalAgentSessionStore,
@@ -76,7 +89,7 @@ async function createArchiveSession(
     runId,
     read: () => loadSessionEntry({ storePath, sessionKey }),
     admit: (signal: AbortSignal, onInterrupt?: () => void) =>
-      beginSessionWorkAdmission({
+      beginSessionEffect({
         signal,
         scope: storePath,
         identities: [sessionKey, sessionId],
@@ -97,7 +110,7 @@ async function activeArchive(
 ) {
   const session = await createArchiveSession(name, entry);
   const persistence = createDeferredCore();
-  const active = activeRunContext({ ...session, persistence, ...options });
+  const active = await activeRunContext({ ...session, persistence, ...options });
   cleanup.dispose(active.unsubscribe);
   cleanup.releaseOnAbort(() => persistence.resolve());
   return { ...session, persistence, active };
@@ -129,7 +142,7 @@ function placementFixture(
 
 async function captureArchiveAuthority(
   session: Awaited<ReturnType<typeof createArchiveSession>>,
-  active: ReturnType<typeof activeRunContext>,
+  active: Awaited<ReturnType<typeof activeRunContext>>,
   current: Parameters<typeof placementReader>[0],
   reclaim: WorkerPlacementDispatchService["reclaim"],
 ) {
@@ -256,35 +269,29 @@ afterEach(async () => {
   // Vitest cancellation rejects its wrapper before the retained handler body finishes.
   await archiveFixture.cleanup();
   await disposeSessionReadContexts();
-  closeOpenClawStateDatabaseForTest();
 });
 
 archiveTest(
   "sessions.patch cancels active work and commits only after admission and terminal persistence drain",
   async (cleanup) => {
-    const { signal, track, releaseOnAbort } = cleanup;
-    const { storePath, sessionKey, sessionId, active, persistence, admit } = await activeArchive(
+    const { signal, track } = cleanup;
+    const { storePath, sessionKey, sessionId, active, persistence } = await activeArchive(
       "archive-active",
       cleanup,
       { ownerConnId: "different-connection" },
     );
-    const interrupted = createDeferredCore();
-    const admission = await admit(signal, () => interrupted.resolve());
-    releaseOnAbort(() => admission.release());
-
     const archive = track(
       archiveSession(sessionKey, sessionId, {
         context: active.context,
         client: { connId: "archive-writer", connect: { scopes: ["operator.write"] } } as never,
       }),
     );
-    await racePromiseWithAbortSignal(interrupted.promise, signal);
-    expect(active.controller.signal.aborted).toBe(true);
+    await waitForArchivePhase(active.aborted, archive, signal);
     expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toBeUndefined();
 
     let replacementAdmitted = false;
     const replacement = track(
-      beginSessionWorkAdmission({
+      beginSessionEffect({
         signal,
         scope: storePath,
         identities: [sessionKey, sessionId],
@@ -306,8 +313,6 @@ archiveTest(
     await Promise.resolve();
     expect(replacementAdmitted).toBe(false);
 
-    admission.release();
-    await Promise.resolve();
     expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toBeUndefined();
     persistence.resolve();
 
@@ -316,6 +321,99 @@ archiveTest(
     expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toEqual(expect.any(Number));
     expect(await replacement).toBeInstanceOf(Error);
   },
+);
+
+test.for(["disconnect", "Stop", "profile change", "invalidation", "grant revocation"] as const)(
+  "receipt Archive settles only its admitted drain after %s",
+  (change, { signal }) =>
+    withArchiveCleanup(signal, async (cleanup) => {
+      const session = await activeArchive("receipt-drain", cleanup);
+      const { active, persistence, storePath, sessionKey, sessionId } = session;
+      const queuedKey = "agent:main:receipt-queued";
+      await upsertSessionEntryCore(
+        { storePath, sessionKey: queuedKey },
+        { sessionId: "queued", updatedAt: 1 },
+      );
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      cleanup.releaseOnAbort(() => release.resolve());
+      const predecessor = cleanup.track(
+        runSessionMutation({
+          scope: storePath,
+          identities: [queuedKey, "queued"],
+          run: () => {
+            entered.resolve();
+            return release.promise;
+          },
+        }),
+      );
+      await waitForArchivePhase(entered.promise, predecessor, signal);
+
+      const client = identifiedClient("receipt-owner");
+      const connection = new AbortController();
+      const stop = new AbortController();
+      let grantCurrent = true;
+      client.connect.caps = ["personal-session-pins"];
+      client.connectionSignal = connection.signal;
+      const starts: string[] = [];
+      const context = await archiveLifecycleRequestContext({
+        ...active.context,
+        workerEnvironmentService: createWorkerInferenceDrainService((id) => {
+          starts.push(id);
+          return { drained: Promise.resolve(), hasWork: () => false, release() {} };
+        }),
+      });
+      context.isConnectionActive = (id, expected) =>
+        id === client.connId && expected === client && !connection.signal.aborted;
+      const respond = vi.fn();
+      const params = {
+        patch: { archived: true, requestArchiveUndo: true },
+        targets: [archiveTarget(sessionKey, sessionId), archiveTarget(queuedKey, "queued")],
+      };
+      const method = "sessions.patchMany";
+      const handlers = await getSessionsHandlers();
+      const archive = cleanup.track(
+        Promise.resolve(
+          handlers[method]!({
+            req: { type: "req", id: "receipt-drain", method, params },
+            params,
+            respond,
+            client,
+            context,
+            signal: stop.signal,
+            hasCurrentClientAuthority: () => grantCurrent,
+            isWebchatConnect: () => false,
+          }),
+        ).catch((error: unknown) => error),
+      );
+      await waitForArchivePhase(active.terminalStarted, archive, signal);
+      expect(active.controller.signal.aborted).toBe(true);
+      expect(session.read()?.archivedAt).toBeUndefined();
+      if (change === "disconnect") {
+        connection.abort();
+      } else if (change === "grant revocation") {
+        grantCurrent = false;
+      } else if (change === "Stop") {
+        stop.abort();
+      } else if (change === "profile change") {
+        client.authenticatedUserProfile!.profileId = "other";
+      } else if (change === "invalidation") {
+        client.invalidated = true;
+      }
+      release.resolve();
+      persistence.resolve();
+      expect(await archive).toMatchObject(
+        change === "Stop" ? { name: "AbortError" } : { error: { code: "FORBIDDEN" } },
+      );
+      expect(starts).toEqual([sessionId]);
+      expect(respond).not.toHaveBeenCalled();
+      const queued = loadSessionEntry({ storePath, sessionKey: queuedKey });
+      expect(queued?.sessionId).toBe("queued");
+      expect(queued?.archivedAt).toBeUndefined();
+      expect(session.read()?.archivedAt).toEqual(
+        change === "Stop" ? undefined : expect.any(Number),
+      );
+    }),
 );
 
 archiveTest(
@@ -348,7 +446,7 @@ archiveTest(
 
     let sharingSettled = false;
     const sharing = track(
-      runExclusiveSessionLifecycleMutation("archive", {
+      runSessionMutation({
         scope: sharingTarget.storePath,
         identities: [
           sharingTarget.canonicalKey,
@@ -367,9 +465,7 @@ archiveTest(
       }),
     );
     await waitForArchivePhase(sharingCommitted.promise, sharing, signal);
-    expect(isSessionLifecycleMutationActive(sharingTarget.storePath, [sessionKey, sessionId])).toBe(
-      true,
-    );
+    expect(isSessionMutationActive(sharingTarget.storePath, [sessionKey, sessionId])).toBe(true);
     expect(sharingSettled).toBe(false);
     expect(loadSessionEntry({ storePath, sessionKey })?.visibility).toBe("draft");
     archiver.authenticatedUserProfile!.profileId = "archive-viewer";
@@ -408,11 +504,9 @@ test.for(["creator", "changed identity"] as const)(
       const { track, releaseOnAbort } = cleanup;
       const session = await activeArchive("archive-before-sharing", cleanup, {}, sharedEntry);
       const { storePath, sessionKey, active, persistence } = session;
-      const admission = await session.admit(signal);
       const reclaimGate = createDeferredCore();
       const reclaimEntered = createDeferredCore();
       releaseOnAbort(() => {
-        admission.release();
         reclaimGate.resolve();
       });
       const { current, reclaim } = placementFixture(session, async () => {
@@ -424,7 +518,6 @@ test.for(["creator", "changed identity"] as const)(
 
       const archive = track(authority.archive());
       await waitForArchivePhase(active.aborted, archive, signal);
-      expect(active.controller.signal.aborted).toBe(true);
 
       const sharing = track(authority.share());
       expect(await sharing).toMatchObject({ ok: true });
@@ -434,7 +527,6 @@ test.for(["creator", "changed identity"] as const)(
         archiver.authenticatedUserProfile!.profileId = "archive-viewer";
       }
 
-      admission.release();
       persistence.resolve();
       if (archiveRole === "changed identity") {
         expect(await archive).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
@@ -443,7 +535,6 @@ test.for(["creator", "changed identity"] as const)(
         return;
       }
       await waitForArchivePhase(reclaimEntered.promise, archive, signal);
-      expect(reclaim).toHaveBeenCalledOnce();
       expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toBeUndefined();
       reclaimGate.resolve();
       expect(await archive).toMatchObject({ ok: true });
@@ -461,10 +552,10 @@ archiveTest(
     const allowNestedReclaim = createDeferredCore();
     const contenderRelease = createDeferredCore();
     const contenderStarted = createDeferredCore();
-    const { current, reclaim, context } = placementFixture(session, async () => {
+    const { current, context } = placementFixture(session, async () => {
       reclaimEntered.resolve();
       await allowNestedReclaim.promise;
-      await runExclusiveSessionLifecycleMutation("archive", {
+      await runSessionMutation({
         scope: storePath,
         identities: [aliasKey, sessionKey, sessionId],
         run: async () => {},
@@ -477,7 +568,7 @@ archiveTest(
     const archive = track(archiveSession(aliasKey, sessionId, { context }));
     await racePromiseWithAbortSignal(reclaimEntered.promise, signal);
     const contender = track(
-      runExclusiveSessionLifecycleMutation("archive", {
+      runSessionMutation({
         scope: storePath,
         identities: [aliasKey],
         run: async () => {
@@ -493,13 +584,61 @@ archiveTest(
     contenderRelease.resolve();
     const [result] = await Promise.all([archive, contender]);
     expect(result.ok).toBe(true);
-    expect(reclaim).toHaveBeenCalledOnce();
     expect(current().state).toBe("reclaimed");
     expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toEqual(expect.any(Number));
   },
 );
 
-test.each(["active work", "unavailable drain"] as const)(
+test("sessions.patch returns its drain timeout while cleanup still fences admission", async () => {
+  const { storePath, sessionKey, sessionId, runId } =
+    await createArchiveSession("archive-owned-timeout");
+  const persistence = createDeferredCore();
+  const active = await activeRunContext({ runId, sessionId, sessionKey, persistence });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let responded = false;
+  let successorEntered = false;
+  let successor: Promise<void> | undefined;
+  const cleanup = new AsyncWorkScope();
+  const archive = archiveSession(sessionKey, sessionId, {
+    context: {
+      ...active.context,
+      trackExecution: <T>(run: () => T | Promise<T>) => cleanup.track(run),
+    },
+  }).then((result) => {
+    responded = true;
+    return result;
+  });
+  try {
+    await active.aborted;
+    await vi.advanceTimersByTimeAsync(SESSION_CONTROLLER_DRAIN_TIMEOUT_MS + 1);
+    expect(responded).toBe(true);
+    const result = await archive;
+    expectArchiveUnavailable(result, storePath, sessionKey);
+    successor = withSessionTurn({ storePath, sessionKey, sessionId }, async () => {
+      successorEntered = true;
+    });
+    await Promise.resolve();
+    expect(successorEntered).toBe(false);
+    expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toBeUndefined();
+    persistence.resolve();
+    await archive;
+    await cleanup.drain();
+    await successor;
+    successor = undefined;
+    expect(successorEntered).toBe(true);
+  } finally {
+    persistence.resolve();
+    await archive;
+    await cleanup.drain();
+    if (successor) {
+      await successor.catch(() => undefined);
+    }
+    active.unsubscribe();
+    vi.useRealTimers();
+  }
+});
+
+test.each(["active work", "unavailable drain", "runtime drain rejection"] as const)(
   "sessions.patch fails closed on %s",
   async (failure) => {
     const retained = { abortedLastRun: true, lifecycleRunId: "retained-worker-run" };
@@ -515,14 +654,23 @@ test.each(["active work", "unavailable drain"] as const)(
             hasWork: () => true,
             release,
           }))
-        : {};
+        : failure === "runtime drain rejection"
+          ? createWorkerInferenceDrainService(() => {
+              throw new Error("runtime drain refused");
+            })
+          : {};
     if (failure === "unavailable drain") {
       registerWorkerInferenceSessionControl(workerEnvironmentService, {
         hasSession: () => true,
         reserveSessionDrain: () => {
           throw new Error("Worker inference drain is unavailable");
         },
-        captureSessionCancellation: () => ({ runIds: [], cancel: async () => [] }),
+        captureSessionCancellation: () => ({
+          runIds: [],
+          settled: Promise.resolve(),
+          executing: false,
+          cancel: async () => [],
+        }),
         resolveSessionTargetForRunId: () => undefined,
       });
     }
@@ -598,9 +746,7 @@ test.for([
 ] as const)("sessions.patchMany %s", ([, releaseFails], { signal }) =>
   withArchiveCleanup(signal, async ({ track, releaseOnAbort }) => {
     const batch = await createArchiveBatch();
-    const {
-      ids: [firstSessionId, secondSessionId],
-    } = batch;
+    const [firstSessionId] = batch.ids;
     const firstDrained = createDeferredCore();
     const firstStarted = createDeferredCore();
     const secondStarted = createDeferredCore();
@@ -630,11 +776,6 @@ test.for([
       archive,
       signal,
     );
-    expect(beginInferenceSessionDrain).toHaveBeenCalledTimes(2);
-    expect(beginInferenceSessionDrain.mock.calls.map(([sessionId]) => sessionId)).toEqual([
-      firstSessionId,
-      secondSessionId,
-    ]);
     expect(firstRelease).not.toHaveBeenCalled();
     expect(secondRelease).not.toHaveBeenCalled();
     firstDrained.resolve();
@@ -658,10 +799,14 @@ test("sessions.patchMany isolates a failed archive drain and continues later tar
     keys: [stuckKey, idleKey],
     ids: [stuckSessionId],
   } = batch;
-  embeddedRunMock.activeIds.add(stuckSessionId);
-  embeddedRunMock.waitResults.set(stuckSessionId, false);
+  const workerEnvironmentService = createWorkerInferenceDrainService((sessionId) => {
+    if (sessionId === stuckSessionId) {
+      throw new Error("runtime drain refused");
+    }
+    return { drained: Promise.resolve(), hasWork: () => false, release: () => {} };
+  });
 
-  const result = await batch.archive();
+  const result = await batch.archive({ workerEnvironmentService });
 
   expect(result.ok).toBe(true);
   expect(result.payload?.outcomes).toEqual([
@@ -706,4 +851,76 @@ archiveTest(
     expect(current().state).toBe("active");
     expect(dispatch).not.toHaveBeenCalled();
   },
+);
+
+test.each([true, false])(
+  "archive stops the chat's service and leftover process (stop confirmed=%s)",
+  async (confirmed) => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const { storePath, sessionKey, sessionId } = await createArchiveSession(
+      `archive-processes-${confirmed}`,
+    );
+    const sleeper = `${JSON.stringify(process.execPath)} -e 'setTimeout(() => {}, 60000)'`;
+    const pids = await withEnvAsync(
+      {
+        OPENCLAW_SERVICE_MARKER: "archive-test",
+        OPENCLAW_EXEC_SHELL_SNAPSHOT: "0",
+        SHELL: "/bin/sh",
+      },
+      async () => {
+        const exec = createExecTool({
+          host: "gateway",
+          mode: "full",
+          ask: "off",
+          allowBackground: true,
+          notifyOnExit: false,
+          scopeKey: sessionKey,
+          cwd: mkdtempSync(path.join(os.tmpdir(), "archive-exec-")),
+        });
+        const service = await exec.execute("service", {
+          command: `echo PID=$$; exec ${sleeper}`,
+          background: true,
+        });
+        const { sessionId: id } = service.details as { sessionId: string };
+        await vi.waitFor(() => expect(getSession(id)?.aggregated).toMatch(/PID=\d+/));
+        const left = await exec.execute("left", {
+          command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+        });
+        return [
+          getSession(id)!.aggregated,
+          (left.details as { aggregated: string }).aggregated,
+        ].map((text) => Number(/PID=(\d+)/.exec(text)![1]));
+      },
+    );
+    try {
+      expect(pids.every(isPidAlive)).toBe(true);
+      if (!confirmed) {
+        vi.mocked(processControl.stopSessionExecProcesses).mockRejectedValueOnce(
+          new Error("Command cleanup could not be confirmed"),
+        );
+      }
+      const archived = await archiveSession(sessionKey, sessionId);
+      if (confirmed) {
+        expect(archived.ok).toBe(true);
+        expectArchived(storePath, sessionKey);
+        expect(pids.filter(isPidAlive)).toEqual([]);
+        expect(listRunningSessions().filter((session) => session.scopeKey === sessionKey)).toEqual(
+          [],
+        );
+      } else {
+        expectArchiveUnavailable(archived, storePath, sessionKey);
+      }
+    } finally {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already stopped.
+        }
+      }
+    }
+  },
+  60_000,
 );

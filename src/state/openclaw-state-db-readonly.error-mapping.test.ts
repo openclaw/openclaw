@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import type { OwnedWorkerTask } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import * as sqliteRuntime from "../infra/bun-sqlite-library.js";
 import { createOwnedWorkerTaskPoolMock } from "../infra/worker-task-pool.mock.test-support.js";
-import type { RetainedWorkerTask } from "../infra/worker-task-pool.types.js";
 import { PluginBlobStoreError } from "../plugin-state/plugin-blob-store.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -13,7 +11,6 @@ import {
 } from "./openclaw-state-db-cache.js";
 import { expectCalls, makeReadSource } from "./openclaw-state-db-fixtures.test-support.js";
 import { executeExistingOpenClawStateRead as readExisting } from "./openclaw-state-db-readonly.js";
-import { observeAsyncFixture } from "./openclaw-state-db-readonly.test-support.js";
 import { withExistingOpenClawStateSchema as withExistingSchema } from "./openclaw-state-db-schema-policy.js";
 import type {
   OpenClawStateReadReceipt,
@@ -34,9 +31,9 @@ vi.mock("../infra/worker-task-pool.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/worker-task-pool.js")>()),
   createOwnedWorkerTaskPool: () =>
     createOwnedWorkerTaskPoolMock<OpenClawStateReadRequest, OpenClawStateReadReply>({
-      startTask: (): RetainedWorkerTask<OpenClawStateReadReply> => ({
-        ...observeAsyncFixture(mock.run),
-        release: (options) => observeAsyncFixture(() => mock.close(options)),
+      runTask: () => ({
+        result: mock.run(),
+        close: mock.close,
       }),
       close: mock.closePool,
       closeResources: mock.closeResources,
@@ -76,21 +73,6 @@ function mapper() {
     mapError: vi.fn((_error: unknown, _phase: OpenClawStateReadReceipt["phase"]) => mapped),
   };
 }
-
-it("rotates mapped readers when explicit SQLite close cannot release native resources", async () => {
-  vi.spyOn(sqliteRuntime, "getSqliteRuntimeCapabilities").mockReturnValue({
-    explicitSqliteCloseReleasesNativeResources: false,
-    decided: true,
-    reason: "test policy",
-  });
-  const options = source();
-  await readExisting(options, { type: "backup.runs" });
-  await closePath(options.path);
-  expect(mock.rotate).toHaveBeenCalledOnce();
-  expectCalls(0, mock.closeResources, mock.closePool);
-  await closeState();
-  expect(mock.closePool).toHaveBeenCalledOnce();
-});
 
 it.each(["retired", "different-source", "schema"] as const)(
   "maps %s authority failure once before dispatching a read",

@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   failSqliteWorkerSlot,
+  receiveSqliteWorkerReply,
   settleSqliteWorkerJob,
   withSqliteWorkerCleanupFailure,
 } from "./sqlite-worker-broker-reply.js";
 import type { Job } from "./sqlite-worker-broker.types.js";
-import { SqliteWorkerError } from "./sqlite-worker-contract.js";
+import { hasSqliteWorkerOutcomeUnknown, SqliteWorkerError } from "./sqlite-worker-contract.js";
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
 import { SqliteWorkerSlotCustody } from "./sqlite-worker-request-custody.js";
 
@@ -30,28 +31,32 @@ vi.mock("node:sqlite", () => ({ DatabaseSync: effects.forbidden }));
 vi.mock("node:child_process", () =>
   effects.forbid("spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"),
 );
-// mock-isolation: Fail if pure reply settlement reaches unrelated native retention or transfer effects.
+// mock-isolation: Settlement must not enter native retention or transfer owners.
 vi.mock("../state/openclaw-state-worker-error.js", () =>
   effects.forbid("retainOpenClawStateWorkerErrorPayload"),
 );
-// mock-isolation: Fail if pure reply settlement reaches unrelated native retention or transfer effects.
+// mock-isolation: Pure settlement must not retain native admission.
 vi.mock("./sqlite-transaction.js", () => effects.forbid("retainSqliteWriteAdmissionService"));
-// mock-isolation: Fail if pure reply settlement reaches unrelated native retention or transfer effects.
+// mock-isolation: Pure settlement must not create transfer owners.
 vi.mock("./sqlite-worker-transfer.js", () =>
   effects.forbid("createSqliteWorkerTransferOwner", "createSqliteWorkerTransferReceiver"),
 );
 
 function jobWithCleanup(admissionFailures: readonly unknown[] = [], dispatched = true) {
-  const record = (event: string) => {
-    effects.events.push(event);
-  };
+  const record = (event: string) => void effects.events.push(event);
   const slotCustody = new SqliteWorkerSlotCustody();
   const custody = slotCustody.createRequest();
   custody.activate();
   if (dispatched) {
     custody.accept();
   }
-  const track = (event: string) => vi.fn((_value: unknown) => record(event));
+  const completion = createDeferredCore<unknown>();
+  void completion.promise.catch(() => {});
+  const track = (event: string, settle: (value: unknown) => void) =>
+    vi.fn((value: unknown) => {
+      record(event);
+      settle(value);
+    });
   const admission = {
     get port() {
       return effects.forbidden();
@@ -72,13 +77,14 @@ function jobWithCleanup(admissionFailures: readonly unknown[] = [], dispatched =
     observation: { started() {}, completed() {} },
     request: { type: "execute", id: 1, actor: 1, input: new Uint8Array() },
     bytes: 0,
+    result: completion.promise,
     operationAdmission: {
       admission,
       releaseService: () => record("release-service"),
     },
     settleNative: vi.fn((_settlement: SqliteWorkerOperationSettlement) => record("settle-native")),
-    resolve: track("resolve"),
-    reject: track("reject"),
+    resolve: track("resolve", completion.resolve),
+    reject: track("reject", completion.reject),
     detach: () => record("detach"),
   } satisfies Job;
   const slot: Parameters<typeof failSqliteWorkerSlot>[0] = {
@@ -121,8 +127,8 @@ function expectCalls(
 
 function expectEvents(outcome: "resolve" | "reject", warning = false) {
   expect(effects.events).toEqual([
-    "settle-native",
     "finish-admission",
+    "settle-native",
     "release-service",
     ...(warning ? ["warning"] : []),
     "detach",
@@ -170,6 +176,23 @@ afterEach(() => {
 });
 
 describe("SQLite worker settlement cleanup lineage", { concurrent: false }, () => {
+  it("does not canonicalize an ordinary backend error with a public outcome code", () => {
+    const { job } = jobWithCleanup();
+    const finish = vi.fn();
+    receiveSqliteWorkerReply(
+      { current: job, actors: new Set(), worker: { postMessage: effects.forbidden } },
+      {
+        id: job.request.id,
+        ok: false,
+        error: { name: "Error", message: "Backend refused", code: "outcome-unknown" },
+      },
+      { fail: effects.forbidden, finish, dispatch: vi.fn() },
+    );
+    const failure: unknown = finish.mock.calls[0]?.[1];
+    expect(failure).toMatchObject({ name: "Error", code: "outcome-unknown" });
+    expect(hasSqliteWorkerOutcomeUnknown(failure)).toBe(false);
+  });
+
   it.each([true, false])("keeps a lost outcome unknown after retirement: %s", async (retired) => {
     const current = jobWithCleanup();
     const error = new Error("Worker result was lost");
@@ -201,15 +224,17 @@ describe("SQLite worker settlement cleanup lineage", { concurrent: false }, () =
       current.fail(nativeCleanup, outcome === "value" ? { value } : { error: original });
       const queuedError = slot.failed;
       expect(queuedError).toMatchObject({ code: "unavailable", message: nativeCleanup.message });
-      expectCalls(current);
+      expect(effects.events).toEqual([]);
       expect(queued.reject).not.toHaveBeenCalled();
       await current.retire(retired, retirementFailure);
-      expectCalls(current, {
-        settleNative: [
-          retired ? { kind: "completed" } : { kind: "unknown", error: retirementFailure },
-        ],
-        ...(outcome === "value" ? { resolve: [value] } : { reject: [original] }),
-      });
+      expect(current.settleNative).toHaveBeenCalledExactlyOnceWith(
+        retired ? { kind: "completed" } : { kind: "unknown", error: retirementFailure },
+      );
+      if (outcome === "value") {
+        await expect(current.result).resolves.toBe(value);
+      } else {
+        await expect(current.result).rejects.toBe(original);
+      }
       expect(queued.resolve).not.toHaveBeenCalled();
       expect(queued.reject).toHaveBeenCalledExactlyOnceWith(
         retired ? queuedError : expect.objectContaining({ cause: queuedError }),
@@ -222,7 +247,7 @@ describe("SQLite worker settlement cleanup lineage", { concurrent: false }, () =
     },
   );
 
-  it("finishes settlement when an ordinary Error proxy refuses metadata descriptors", () => {
+  it("finishes settlement when an ordinary Error proxy refuses metadata descriptors", async () => {
     const original = new Proxy(new Error("Ordinary proxied failure"), {
       getOwnPropertyDescriptor() {
         throw new Error("Error metadata descriptor access refused");
@@ -230,13 +255,17 @@ describe("SQLite worker settlement cleanup lineage", { concurrent: false }, () =
     });
     const current = jobWithCleanup(cleanup);
 
-    settleSqliteWorkerJob(current.job, original);
+    const finishing = settleSqliteWorkerJob(current.job, original);
 
-    const outer = assertCleanupLineage(current.reject.mock.calls[0]?.[0], original);
-    expectCalls(current, { reject: [outer], settleNative: [{ kind: "completed" }] });
-    expect("code" in outer).toBe(false);
-    expectEvents("reject");
-    expect(effects.warnings.length).toBe(0);
+    try {
+      const outer = assertCleanupLineage(current.reject.mock.calls[0]?.[0], original);
+      expect(current.settleNative).toHaveBeenCalledExactlyOnceWith({ kind: "completed" });
+      expect("code" in outer).toBe(false);
+      expectEvents("reject");
+      expect(effects.warnings.length).toBe(0);
+    } finally {
+      await finishing;
+    }
   });
 
   it("retains a first-module cleanup aggregate through second-module settlement", async () => {
@@ -251,25 +280,33 @@ describe("SQLite worker settlement cleanup lineage", { concurrent: false }, () =
     expect(original).not.toBeInstanceOf(DuplicateWorkerError);
     const { job, resolve, reject } = jobWithCleanup(cleanup);
 
-    duplicate.settleSqliteWorkerJob(job, failure);
+    const finishing = duplicate.settleSqliteWorkerJob(job, failure);
 
-    expect(reject).toHaveBeenCalledOnce();
-    expect(resolve).not.toHaveBeenCalled();
-    const outer = assertCleanupLineage(reject.mock.calls[0]?.[0], failure);
-    expect(Object.getOwnPropertyDescriptor(outer, "code")?.value).toBe("outcome-unknown");
-    expect(aggregate(failure, [original, earlierCleanup]).cause).toBe(original);
+    try {
+      expect(reject).toHaveBeenCalledOnce();
+      expect(resolve).not.toHaveBeenCalled();
+      const outer = assertCleanupLineage(reject.mock.calls[0]?.[0], failure);
+      expect(Object.getOwnPropertyDescriptor(outer, "code")?.value).toBe("outcome-unknown");
+      expect(aggregate(failure, [original, earlierCleanup]).cause).toBe(original);
+    } finally {
+      await finishing;
+    }
   });
 
-  it("keeps a completed write successful while diagnosing admission cleanup failures", () => {
+  it("keeps a completed write successful while diagnosing admission cleanup failures", async () => {
     const current = jobWithCleanup(cleanup);
     const committed = { revision: 42, rowsWritten: 1 };
 
-    settleSqliteWorkerJob(current.job, undefined, committed);
+    const finishing = settleSqliteWorkerJob(current.job, undefined, committed);
 
-    expectCalls(current, { resolve: [committed], settleNative: [{ kind: "completed" }] });
-    expect(current.resolve.mock.calls[0]?.[0]).toBe(committed);
-    expect(effects.warnings).toHaveLength(1);
-    aggregate(effects.warnings[0], cleanup);
-    expectEvents("resolve", true);
+    try {
+      expectCalls(current, { resolve: [committed], settleNative: [{ kind: "completed" }] });
+      expect(current.resolve.mock.calls[0]?.[0]).toBe(committed);
+      expect(effects.warnings).toHaveLength(1);
+      aggregate(effects.warnings[0], cleanup);
+      expectEvents("resolve", true);
+    } finally {
+      await finishing;
+    }
   });
 });

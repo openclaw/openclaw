@@ -31,9 +31,7 @@ export type { AssistantMessage, AssistantUsageSnapshot } from "./event-bridge-tr
 
 export interface OnAssistantDeltaPayload {
   delta: string;
-  sessionId?: string;
   text: string;
-  usage?: AssistantUsageSnapshot;
 }
 
 export interface SessionLike {
@@ -48,6 +46,9 @@ export interface SessionLike {
     (eventType: string, handler: (event: SessionEvent) => void): () => void;
   };
   rpc?: {
+    remote?: {
+      disable: () => Promise<void>;
+    };
     history?: {
       cancelBackgroundCompaction?: () => Promise<unknown>;
     };
@@ -82,12 +83,10 @@ interface EventBridgeOptions {
 }
 
 interface EventBridgeSnapshot {
-  readonly assistantTexts: readonly string[];
   readonly completedCount: number;
-  readonly lastAssistantEvent: Extract<SessionEvent, { type: "assistant.message" }> | undefined;
   readonly startedCount: number;
   readonly streamError: Error | undefined;
-  readonly toolMetas: ReadonlyArray<AgentHarnessAttemptResult["toolMetas"][number]>;
+  readonly toolMetas: AgentHarnessAttemptResult["toolMetas"];
   readonly usage: AssistantUsageSnapshot | undefined;
 }
 
@@ -115,7 +114,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   let activeCompactionCount = 0;
   let observedCompaction = false;
   let deltaQueue = Promise.resolve();
-  let deltaChain = Promise.resolve();
   let agentEventChain = Promise.resolve();
   let compactionChain = Promise.resolve();
   let compactionIdle: ReturnType<typeof createDeferred<void>> | undefined;
@@ -199,24 +197,13 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     }
     const payload: OnAssistantDeltaPayload = {
       delta,
-      sessionId: options.getSdkSessionId(),
       text,
-      usage,
     };
     deltaQueue = deltaQueue
-      .then(
-        () => onAssistantDelta(payload),
-        () => onAssistantDelta(payload),
-      )
+      .then(() => onAssistantDelta(payload))
       .catch((error: unknown) => {
         firstDeltaError ??= error;
       });
-    deltaChain = deltaQueue.then(() => {
-      if (firstDeltaError !== undefined) {
-        throw toErrorObject(firstDeltaError, "Non-Error thrown");
-      }
-    });
-    void deltaChain.catch(() => undefined);
   });
 
   listenRoot("assistant.reasoning_delta", (event) => {
@@ -498,8 +485,11 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       compactionIdle?.resolve();
       compactionIdle = undefined;
     },
-    awaitDeltaChain() {
-      return deltaChain;
+    async awaitDeltaChain() {
+      await deltaQueue;
+      if (firstDeltaError !== undefined) {
+        throw toErrorObject(firstDeltaError, "Non-Error thrown");
+      }
     },
     awaitAgentEventChain() {
       return agentEventChain;
@@ -519,9 +509,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     },
     snapshot(): EventBridgeSnapshot {
       return {
-        assistantTexts: finalizeAssistantTexts(messagesById, lastAssistantEvent),
         completedCount,
-        lastAssistantEvent,
         startedCount,
         streamError,
         toolMetas: [...toolMetas],

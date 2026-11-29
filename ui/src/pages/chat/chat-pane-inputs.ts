@@ -1,42 +1,5 @@
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 
-type PaneProperty =
-  | "mcpAppLaunch"
-  | "paneId"
-  | "paneLabel"
-  | "presentationId"
-  | "chatMessagesBySession"
-  | "sessionSnapshotStore"
-  | "sessionKey"
-  | "routeLoadingSkeleton"
-  | "agentId"
-  | "inputRegion"
-  | "compact"
-  | "onBackToSubagents"
-  | "workContext"
-  | "visuallyPresented"
-  | "presented"
-  | "active"
-  | "draft"
-  | "focusComposer"
-  | "dashboardExpanded"
-  | "routeFace"
-  | "onFaceChange"
-  | "onFocusPane"
-  | "onPaneSessionChange"
-  | "onSessionDeleted"
-  | "narrow"
-  | "mergedChrome"
-  | "navDrawerOpen"
-  | "gatewayStatus"
-  | "onboarding"
-  | "onOpenSplitView"
-  | "onSplitDown"
-  | "onSplitRight"
-  | "onClosePane"
-  | "boardProvider";
-export type ChatPaneProps = Pick<ChatPaneRuntime, PaneProperty>;
-
 /** The native host registration and retained view share one input contract. */
 export const chatPaneProperties = {
   mcpAppLaunch: { default: undefined },
@@ -46,7 +9,9 @@ export const chatPaneProperties = {
   chatMessagesBySession: { default: undefined },
   sessionSnapshotStore: { default: undefined },
   sessionKey: { default: "" },
+  catalogProfileRelation: { default: undefined },
   routeLoadingSkeleton: { default: false },
+  routeResolutionPending: { default: false },
   agentId: { default: undefined },
   inputRegion: { default: "page" as const },
   compact: { default: false },
@@ -57,6 +22,7 @@ export const chatPaneProperties = {
   active: { default: false },
   draft: { default: undefined },
   focusComposer: { default: false },
+  ownsRouteComposer: { default: false },
   dashboardExpanded: { default: false },
   routeFace: { default: undefined },
   onFaceChange: { default: undefined },
@@ -73,7 +39,9 @@ export const chatPaneProperties = {
   onSplitRight: { default: undefined },
   onClosePane: { default: undefined },
   boardProvider: { default: undefined },
-} satisfies { [Key in keyof ChatPaneProps]-?: { default: ChatPaneProps[Key] } };
+} satisfies { [Key in keyof ChatPaneRuntime]?: { default: ChatPaneRuntime[Key] } };
+
+export type ChatPaneProps = Pick<ChatPaneRuntime, keyof typeof chatPaneProperties>;
 
 // SAFETY: This checked literal owns every enumerable input key.
 export const chatPanePropertyKeys = Object.keys(chatPaneProperties) as (keyof ChatPaneProps)[];

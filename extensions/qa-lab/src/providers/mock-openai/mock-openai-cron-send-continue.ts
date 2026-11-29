@@ -1,12 +1,13 @@
 import type { ResponsesInputItem, StreamEvent } from "./mock-openai-contracts.js";
 import { hasToolDefinition } from "./mock-openai-directives.js";
 import { buildAssistantEvents } from "./mock-openai-events.js";
+import { countCurrentToolOutputs } from "./mock-openai-input.js";
 
 const QA_CRON_SEND_CONTINUE_PROMPT_RE = /Cron send-then-continue QA check/i;
 const QA_CRON_SEND_CONTINUE_TARGET_RE = /Delivery target: (\S+)/;
-export const QA_CRON_SEND_CONTINUE_SENT_MARKER = "QA-CRON-SEND-CONTINUE-SENT";
-export const QA_CRON_SEND_CONTINUE_DONE_MARKER = "QA-CRON-SEND-CONTINUE-DONE";
-export const QA_CRON_SEND_CONTINUE_FILE = "cron-send-continue-marker.txt";
+const QA_CRON_SEND_CONTINUE_SENT_MARKER = "QA-CRON-SEND-CONTINUE-SENT";
+const QA_CRON_SEND_CONTINUE_DONE_MARKER = "QA-CRON-SEND-CONTINUE-DONE";
+const QA_CRON_SEND_CONTINUE_FILE = "cron-send-continue-marker.txt";
 
 /**
  * Scripts a cron job that delivers to its own target and then has more work: send with
@@ -23,7 +24,7 @@ export function planCronSendContinueTurn(params: {
     return null;
   }
   const target = QA_CRON_SEND_CONTINUE_TARGET_RE.exec(params.prompt)?.[1];
-  const completed = params.input.filter((item) => item.type === "function_call_output").length;
+  const completed = countCurrentToolOutputs(params.input);
   if (completed === 0 && target) {
     return params.buildToolCall("message", {
       action: "send",

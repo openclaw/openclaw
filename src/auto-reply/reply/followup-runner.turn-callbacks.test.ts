@@ -4,31 +4,32 @@ import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import type { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import type { admitFollowupTurn } from "./followup-turn-admission.js";
 import {
-  createFollowupTurnTestTypingController,
   createFollowupTurnTestTurn,
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
 import {
-  clearFollowupQueueForTest,
   createQueueSettings,
   createQueueTestRun,
+  rejectQueuePreparation,
 } from "./queue.test-helpers.js";
 import { scheduleFollowupDrain } from "./queue/drain.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
-import { getExistingFollowupQueue } from "./queue/state.js";
+import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
 import { FollowupRunDeferredError, type FollowupRun } from "./queue/types.js";
+import type { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
 import { expectCallCounts, expectCalls } from "./reply-contract.test-support.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 
-const admissionState = vi.hoisted(() => ({ beforeAdmission: vi.fn<() => Promise<void>>() }));
+const admissionState = vi.hoisted(() => ({
+  beforeAdmission: vi.fn<(queued: FollowupRun) => Promise<void>>(),
+}));
 
 // mock-isolation: Keep database admission outside this queue-to-execution ownership proof.
-vi.mock("./followup-turn-admission.js", () => ({
-  admitFollowupTurn: async ({ queued }: Parameters<typeof admitFollowupTurn>[0]) => {
-    await admissionState.beforeAdmission();
+vi.mock("./reply-agent-turn-preparation.js", () => ({
+  prepareReplyAgentTurn: async ({ queued }: Parameters<typeof prepareReplyAgentTurn>[0]) => {
+    await admissionState.beforeAdmission(queued);
     return {
       kind: "admitted",
       turn: createFollowupTurnTestTurn({ runId: `execution-${queued.prompt}`, queued }),
@@ -54,20 +55,39 @@ vi.mock("./followup-delivery.js", () => ({
 
 type Observers = Required<NonNullable<FollowupRun["runObservers"]>>;
 
+// mock-isolation: Preparation returns synthetic operations; real lifecycle custody
+// is covered by followup-runner.queue-custody.test.ts.
+vi.mock("./reply-turn-admission-lifecycle.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./reply-turn-admission-lifecycle.js")>()),
+  runWithReplyOperationLifecycleAdmission: async (
+    _operation: unknown,
+    run: () => Promise<unknown>,
+  ) => await run(),
+}));
+
 const { createFollowupRunner } = await import("./followup-runner.js");
 const state = getFollowupTurnTestState();
 const key = "followup-turn-callback-ownership";
 
 function createObservers() {
+  const prepareAssistantTranscriptMessageSpy = vi.fn();
+  const prepareAssistantTranscriptMessage: Observers["prepareAssistantTranscriptMessage"] = (
+    message,
+    sourceText,
+  ) => {
+    prepareAssistantTranscriptMessageSpy(message, sourceText);
+    return message;
+  };
   return {
-    onDeliberateSilentTerminalReply: vi.fn(),
-    onPreparedAgentRunStart: vi.fn<Observers["onPreparedAgentRunStart"]>(),
-    onAgentRunTerminalOutcome: vi.fn<Observers["onAgentRunTerminalOutcome"]>(),
-    onModelSelected: vi.fn<Observers["onModelSelected"]>(),
-    prepareAssistantTranscriptMessage: vi.fn<Observers["prepareAssistantTranscriptMessage"]>(
-      (message) => message,
-    ),
-    resolveReplyDelivery: vi.fn<Observers["resolveReplyDelivery"]>(async () => "delivered"),
+    prepareAssistantTranscriptMessageSpy,
+    callbacks: {
+      onDeliberateSilentTerminalReply: vi.fn(),
+      onPreparedAgentRunStart: vi.fn<Observers["onPreparedAgentRunStart"]>(),
+      onAgentRunTerminalOutcome: vi.fn<Observers["onAgentRunTerminalOutcome"]>(),
+      onModelSelected: vi.fn<Observers["onModelSelected"]>(),
+      prepareAssistantTranscriptMessage,
+      resolveReplyDelivery: vi.fn<Observers["resolveReplyDelivery"]>(async () => "delivered"),
+    },
   };
 }
 
@@ -78,7 +98,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearFollowupQueueForTest(key);
+  clearFollowupQueue(key);
   vi.useRealTimers();
 });
 
@@ -97,10 +117,10 @@ it.for(["before drain", "enqueue during drain", "deferred restart"] as const)(
     });
     let attempts = 0;
     if (scenario === "deferred restart") {
-      admissionState.beforeAdmission.mockImplementationOnce(async () => {
+      admissionState.beforeAdmission.mockImplementationOnce(async (queued) => {
         firstStarted.resolve();
         await releaseFirst.promise;
-        throw new FollowupRunDeferredError("reply lane busy");
+        rejectQueuePreparation(queued, new FollowupRunDeferredError("reply lane busy"));
       });
     }
     state.execute.mockImplementation(async ({ opts, followupRun }: AgentTurnParams) => {
@@ -133,6 +153,7 @@ it.for(["before drain", "enqueue during drain", "deferred restart"] as const)(
     });
     const createEventExecution = () => ({
       deliver: false as const,
+      onFailed: vi.fn<NonNullable<SessionEventExecution["onFailed"]>>(),
       onStarted: vi.fn<SessionEventExecution["onStarted"]>(),
       onTerminal: vi.fn<SessionEventExecution["onTerminal"]>(),
     });
@@ -143,11 +164,10 @@ it.for(["before drain", "enqueue during drain", "deferred restart"] as const)(
       const opts = createObservers();
       decoys.push(opts);
       return createFollowupRunner({
-        typing: createFollowupTurnTestTypingController(),
         typingMode: "never",
         defaultModel: "gpt-test",
         opts: {
-          ...opts,
+          ...opts.callbacks,
           userTurnTranscriptRecorder: originalRecorder,
           internalEventExecution: decoyEvent,
           sourceReplyDeliveryMode: "message_tool_only",
@@ -160,7 +180,7 @@ it.for(["before drain", "enqueue during drain", "deferred restart"] as const)(
     const enqueue = (item: "B" | "C", index: number) => {
       const run = createQueueTestRun({ prompt: item, messageId: item });
       run.run.sessionKey = key;
-      run.runObservers = observers[index];
+      run.runObservers = observers[index]?.callbacks;
       if (index === 0) {
         run.run.internalEventExecution = ownedEvent;
         run.run.sourceReplyDeliveryMode = "automatic";
@@ -185,27 +205,30 @@ it.for(["before drain", "enqueue during drain", "deferred restart"] as const)(
         scheduleFollowupDrain(key, activeRunner);
       }
       releaseFirst.resolve();
+      await vi.advanceTimersByTimeAsync(250);
       await withinTest(Promise.all(finished.map(({ promise }) => promise)), signal);
       await vi.runAllTimersAsync();
 
       expect(getExistingFollowupQueue(key)).toBeUndefined();
       expect(executed).toEqual(["B", "C"]);
       for (const [index, item] of ["B", "C"].entries()) {
-        const own = observers[index]!;
+        const own = observers[index]!.callbacks;
         expect(own.onDeliberateSilentTerminalReply).toHaveBeenCalledOnce();
         expectCalls(
           [own.onPreparedAgentRunStart, [[{ runId: `execution-${item}`, transcriptStart: null }]]],
           [own.onModelSelected, [[{ provider: "test", model: item, thinkLevel: undefined }]]],
           [own.onAgentRunTerminalOutcome, [["completed"]]],
-          [own.prepareAssistantTranscriptMessage, [[message, item]]],
+          [observers[index]!.prepareAssistantTranscriptMessageSpy, [[message, item]]],
           [own.resolveReplyDelivery, [[1], [2]]],
         );
       }
+      expectCallCounts(0, ownedEvent.onFailed, decoyEvent.onFailed);
       expect(ownedEvent.onStarted).toHaveBeenCalledExactlyOnceWith("execution-B");
       expect(ownedEvent.onTerminal).toHaveBeenCalledExactlyOnceWith("execution-B", "completed");
       expectCallCounts(0, decoyEvent.onStarted, decoyEvent.onTerminal);
       for (const decoy of decoys) {
-        expectCallCounts(0, ...Object.values(decoy));
+        const { prepareAssistantTranscriptMessage: _prepare, ...spies } = decoy.callbacks;
+        expectCallCounts(0, decoy.prepareAssistantTranscriptMessageSpy, ...Object.values(spies));
       }
     } finally {
       releaseFirst.resolve();

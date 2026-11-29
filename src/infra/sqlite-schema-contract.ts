@@ -4,7 +4,11 @@ import {
   readGeneratedSqliteFingerprint,
 } from "../state/postgres-schema.generated/sqlite-catalogs.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
-import { runSqliteSchemaReadSnapshotSync } from "./sqlite-pinned-read-snapshot.js";
+import { isCompatibleAdditiveColumnDefinition } from "./sqlite-additive-column.js";
+import {
+  getSqlitePinnedReadSnapshot,
+  runSqliteSchemaReadSnapshotSync,
+} from "./sqlite-pinned-read-snapshot.js";
 import type {
   SqliteColumnCatalog,
   SqliteForeignKeyCatalog,
@@ -84,17 +88,11 @@ export function collectSqliteSchemaIssues(
   compatibility: SqliteSchemaCompatibility = {},
   readTable?: SqliteTableContractReader,
 ): SqliteSchemaIssue[] {
-  return runSqliteSchemaReadSnapshotSync(database, () =>
-    collectSqliteSchemaIssuesInSnapshot(database, schemaSql, compatibility, readTable),
-  );
-}
-
-function collectSqliteSchemaIssuesInSnapshot(
-  database: DatabaseSync,
-  schemaSql: SqliteSchemaSource,
-  compatibility: SqliteSchemaCompatibility,
-  readTable: SqliteTableContractReader | undefined,
-): SqliteSchemaIssue[] {
+  if (!getSqlitePinnedReadSnapshot(database)) {
+    return runSqliteSchemaReadSnapshotSync(database, () =>
+      collectSqliteSchemaIssues(database, schemaSql, compatibility, readTable),
+    );
+  }
   const descriptor =
     typeof schemaSql === "string" ? readGeneratedSqliteFingerprint(schemaSql) : undefined;
   const expectedViewNames =
@@ -140,7 +138,6 @@ function collectSqliteSchemaIssuesInSnapshot(
         actualTable.definition,
         expectedTable.definition,
         compatibility,
-        !allowedMissingTables.has(tableName),
       ),
     );
     for (const issue of compareTablePragmaFacts(
@@ -629,7 +626,6 @@ function compareTableDefinitions(
   actual: SqliteTableDefinition | null,
   expected: SqliteTableDefinition | null,
   compatibility: SqliteSchemaCompatibility,
-  allowCompatibleAdditiveColumns: boolean,
 ): SqliteSchemaIssue[] {
   const issues: SqliteSchemaIssue[] = [];
   const add = (code: SqliteSchemaIssueCode, objectName: string) => {
@@ -644,14 +640,17 @@ function compareTableDefinitions(
   const allowedMissingColumns = new Set(compatibility.allowedMissingColumns ?? []);
   for (const [columnName, definition] of actual.columns) {
     if (!expected.columns.has(columnName)) {
+      const objectName = `${tableName}.${columnName}`;
+      const allowedDefinitions = compatibility.allowedColumnDefinitions?.[objectName] ?? [];
+      if (allowedDefinitions.some((allowed) => normalizeSqlWhitespace(allowed) === definition)) {
+        continue;
+      }
       if (
-        allowCompatibleAdditiveColumns &&
         compatibility.allowCompatibleAdditiveColumns &&
         isCompatibleAdditiveColumnDefinition(definition)
       ) {
         continue;
       }
-      const objectName = `${tableName}.${columnName}`;
       add("unexpected-column", objectName);
     }
   }
@@ -676,18 +675,6 @@ function compareTableDefinitions(
     add("table-constraint-drift", tableName);
   }
   return issues;
-}
-
-const SQLITE_STRICT_DATATYPES = new Set(["ANY", "BLOB", "INT", "INTEGER", "REAL", "TEXT"]);
-
-function isCompatibleAdditiveColumnDefinition(definition: string): boolean {
-  const name = readSqlToken(definition, 0);
-  const type = name ? readSqlToken(definition, name.end) : null;
-  return Boolean(
-    type?.keyword &&
-    SQLITE_STRICT_DATATYPES.has(type.keyword) &&
-    definition.slice(type.end).trim().length === 0,
-  );
 }
 
 function collectSqliteIndexContract(

@@ -22,13 +22,11 @@ import {
   modelCatalogCache,
   modelCatalogEventInvalidation,
   modelCatalogKey,
-  modelCatalogObservers,
   modelCatalogParams,
   publishModelCatalogResult,
   type ModelCatalogReadScope,
   type ModelCatalogInvalidation,
   type ModelCatalogClient,
-  type ModelCatalogCacheUpdate,
   type ModelCatalogRequest,
 } from "./model-catalog-cache.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
@@ -72,19 +70,7 @@ export function readAgentModelCatalog(
   return readModelCatalog(client, agentId ? { agentId } : null);
 }
 
-export function subscribeModelCatalogCache(
-  client: ModelCatalogClient,
-  listener: (update: ModelCatalogCacheUpdate) => void,
-): () => void {
-  const listeners = modelCatalogObservers.get(client) ?? new Set();
-  modelCatalogObservers.set(client, listeners);
-  listeners.add(listener);
-  return () => {
-    if (listeners.delete(listener) && listeners.size === 0) {
-      modelCatalogObservers.delete(client);
-    }
-  };
-}
+export { subscribeModelCatalogCache } from "./model-catalog-cache.ts";
 
 export function resolveModelCatalogState(
   result: Pick<ModelCatalogResult, "models" | "refreshFailed" | "modelSelectionPolicy"> &
@@ -158,22 +144,7 @@ export function peekModelCatalog(
   return entry?.result;
 }
 
-export function settleModelCatalogRequests(
-  client: ModelCatalogClient,
-  scope: ModelsListParams,
-): Promise<void> | undefined {
-  const key = modelCatalogKey(modelCatalogParams(scope));
-  const cache = modelCatalogCache.get(client);
-  const pending = [
-    ...(cache?.requests.get(key)?.values() ?? []),
-    ...Array.from(cache?.retiredRequests ?? []).filter(
-      (request) => modelCatalogKey(request.scope) === key,
-    ),
-  ].map((request) => request.transportSettled);
-  return pending.length ? Promise.allSettled(pending).then(() => {}) : undefined;
-}
-
-/** Cache exact Gateway projections; concurrent readers share one request per budget. */
+/** Cache exact Gateway projections; concurrent readers share deadline and refresh intent. */
 export async function loadModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams & Pick<GatewayProtocolRequestOptions, "signal" | "timeoutMs">,
@@ -211,32 +182,35 @@ export async function loadModelCatalog(
   }
   const cache = getModelCatalogCache(client);
   const key = modelCatalogKey(params);
-  const existing = cache.requests.get(key)?.get(timeoutMs);
-  if (existing && !existing.controller.signal.aborted && (!params.refresh || existing.refresh)) {
-    return await subscribeToSharedRequest(existing, {}, signal);
+  for (const existing of cache.requests.get(key) ?? []) {
+    if (
+      !existing.retired &&
+      !existing.controller.signal.aborted &&
+      existing.timeoutMs === timeoutMs &&
+      (existing.scope.refresh === true) === (params.refresh === true)
+    ) {
+      return await subscribeToSharedRequest(existing, {}, signal);
+    }
   }
   if (params.refresh) {
     invalidateModelCatalogCache(client);
   }
-  // Invalidation may retire this key's budgets, so admit the new request afterwards.
-  const budgets =
-    cache.requests.get(key) ??
-    new Map<GatewayProtocolRequestOptions["timeoutMs"], ModelCatalogRequest>();
-  cache.requests.set(key, budgets);
+  const requests = cache.requests.get(key) ?? new Set<ModelCatalogRequest>();
+  cache.requests.set(key, requests);
   const controller = new AbortController();
   const completion = createDeferredCore<ModelCatalogResult>();
-  const settled = createDeferredCore();
   const pending: ModelCatalogRequest = {
     scope: params,
-    refresh: params.refresh === true,
+    timeoutMs,
+    retired: false,
+    statusChanged: false,
     controller,
     promise: completion.promise,
-    transportSettled: settled.promise,
     resolve: completion.resolve,
     reject: completion.reject,
     subscribers: new Set(),
   };
-  budgets.set(timeoutMs, pending);
+  requests.add(pending);
   const subscription = subscribeToSharedRequest(pending, {}, signal);
   const read = beginModelCatalogRead(client, params, controller.signal);
   const request = async () => {
@@ -257,23 +231,45 @@ export async function loadModelCatalog(
       }
     }
   };
+  const followCurrentDisplay = () => {
+    if (
+      !pending.retired ||
+      params.refresh ||
+      !pending.subscribers.size ||
+      controller.signal.aborted
+    ) {
+      return false;
+    }
+    // Direct readers can outlive their catalog generation. Explicit discovery returns its
+    // own attempt's outcome, and a retired subscriber never starts another read.
+    void loadModelCatalog(client, { ...params, timeoutMs, signal: controller.signal }).then(
+      pending.resolve,
+      pending.reject,
+    );
+    return true;
+  };
   void request()
-    .then((result) => {
-      // Its original readers still settle, but the reply may predate the change.
-      if (!pending.retired) {
-        publishModelCatalogResult(read, params, result);
-      }
-      pending.resolve(result);
-    }, pending.reject)
+    .then(
+      (result) => {
+        if (followCurrentDisplay()) {
+          return;
+        }
+        if (!pending.retired) {
+          publishModelCatalogResult(read, params, result, !params.refresh && pending.statusChanged);
+        }
+        pending.resolve(result);
+      },
+      (error: unknown) => {
+        if (!followCurrentDisplay()) {
+          pending.reject(error);
+        }
+      },
+    )
     .catch(pending.reject)
     .finally(() => {
-      settled.resolve();
-      cache.retiredRequests.delete(pending);
-      if (budgets.get(timeoutMs) === pending) {
-        budgets.delete(timeoutMs);
-        if (budgets.size === 0 && cache.requests.get(key) === budgets) {
-          cache.requests.delete(key);
-        }
+      requests.delete(pending);
+      if (requests.size === 0 && cache.requests.get(key) === requests) {
+        cache.requests.delete(key);
       }
     });
   return await subscription;

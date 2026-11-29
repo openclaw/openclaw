@@ -10,11 +10,13 @@ import {
 } from "openclaw/plugin-sdk/command-auth-native";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { SignalIngressLifecycle } from "../signal-ingress.js";
+import type { SignalSender } from "../identity.js";
+import type { SignalIngressLifecycle } from "./event-handler.types.js";
 
 export type SignalInboundEntry = {
   /** Admission and buffered dispatch share this receipt-time snapshot. */
   cfg: OpenClawConfig;
+  sender: SignalSender;
   senderName: string;
   senderDisplay: string;
   senderRecipient: string;
@@ -32,14 +34,14 @@ export type SignalInboundEntry = {
   media?: ChannelInboundMediaInput[];
   commandAuthorized: boolean;
   canDetectMention?: boolean;
-  requireMention?: boolean;
   wasMentioned?: boolean;
   replyToBody?: string;
   replyToSender?: string;
   replyToIsQuote?: boolean;
+  historyImageQuotes?: Array<{ messageId: string; sender: SignalSender }>;
   turnAdoptionLifecycle?: SignalIngressLifecycle;
   channelIngress?: readonly ResolvedChannelMessageIngress[];
-  resolveChannelIngress?: (
+  resolveChannelIngress: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
 };
@@ -85,7 +87,7 @@ function resolveSignalInboundConversationKey(
   return conversationId ? `signal:${accountId}:${conversationId}` : null;
 }
 
-function isSignalActiveRunControlText(text: string): boolean {
+export function isSignalActiveRunControlText(text: string): boolean {
   if (isAbortRequestText(text)) {
     return true;
   }

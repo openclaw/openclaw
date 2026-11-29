@@ -1,5 +1,7 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import type { TranscriptSenderIdentity } from "../../chat/sender-identity.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import type { RuntimePluginToolGrant } from "../../plugins/runtime/tool-grant.js";
@@ -15,6 +17,9 @@ export type GatewayAgentRunTaskOwner = "plugin_subagent" | "native_subagent";
 export type TrustedAgentToolCaller = Readonly<{
   agentId: string;
   sessionKey: string;
+  requesterOrigin?: RequesterOrigin;
+  /** Parent audit binding captured with this caller; never grants execution authority. */
+  executionIdentityToken?: ExecutionIdentityAdmissionToken;
   /** Exact admitted requester lifetime; identity alone does not establish live authority. */
   assertCurrent?: () => void;
 }>;
@@ -38,10 +43,13 @@ export type GatewayClient = Pick<
   | "browserOrigin"
   | "presenceKey"
   | "presenceSnapshot"
+  | "includeSessionMessageBodies"
   | "clientIp"
   | "pairedClientId"
   | "authenticatedUserId"
   | "authenticatedFactoryGitHubAccountId"
+  | "authenticatedGitHubAccountId"
+  | "authenticatedRepositoryCredentialSource"
   | "authenticatedUserIsTailscaleProvider"
   | "authenticatedGitHubIdentitySync"
   | "preparedSessionProfile"
@@ -66,6 +74,8 @@ export type GatewayClient = Pick<
     operatorRunAuthority?: AdmittedRunOperatorAuthority;
     /** Overrides persisted sender attribution without changing the authorizing client identity. */
     senderAttribution?: { id: string; name?: string; identity?: TranscriptSenderIdentity };
+    /** Display-only credit for a suggestion this client approved; never sender or authority. */
+    suggestedBy?: { id: string; name?: string };
     /** Trusted session creation provenance; never accepted from Gateway wire params. */
     sessionCreation?: TrustedSessionCreation;
     /** Trusted built-in agent tool caller; never accepted from Gateway wire params. */
@@ -74,7 +84,6 @@ export type GatewayClient = Pick<
     approvalRuntime?: boolean;
     /** Host-bound owner for one plugin approval request, without reviewer authority. */
     pluginApprovalRequestOwnerId?: string;
-    cronRunContinuation?: boolean;
     pluginRuntimeOwnerId?: string;
     /** Host-attested session provenance for a trusted official plugin node invocation. */
     nodeInvokeApprovalSessionKey?: string;

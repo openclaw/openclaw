@@ -1,6 +1,7 @@
 // Covers plugin config contract validation and ownership boundaries.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
+import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 
 const mocks = vi.hoisted(() => {
   const loadManifestRegistry = vi.fn();
@@ -10,7 +11,6 @@ const mocks = vi.hoisted(() => {
     loadBundledManifestRegistry: vi.fn(),
     loadPluginManifestRegistryForInstalledIndex: loadManifestRegistry,
     loadPluginManifestRegistryForPluginRegistry: loadManifestRegistry,
-    loadPluginRegistrySnapshot: vi.fn(() => ({ plugins: [] })),
   };
 });
 
@@ -30,9 +30,9 @@ vi.mock("./manifest-registry-installed.js", () => ({
   loadPluginManifestRegistryForInstalledIndex: mocks.loadPluginManifestRegistryForInstalledIndex,
 }));
 
+// mock-isolation: Resolve fixture manifest contracts without loading the runtime plugin registry.
 vi.mock("./plugin-registry.js", () => ({
   loadPluginManifestRegistryForPluginRegistry: mocks.loadPluginManifestRegistryForPluginRegistry,
-  loadPluginRegistrySnapshot: mocks.loadPluginRegistrySnapshot,
 }));
 
 import {
@@ -51,19 +51,14 @@ function createRegistry(
     diagnostics: [],
     plugins: id
       ? [
-          {
+          createPluginManifestRecordFixture({
             id,
             origin,
             configContracts,
+            source: `/tmp/${id}/openclaw.plugin.json`,
             rootDir: `/tmp/${id}`,
             manifestPath: `/tmp/${id}/openclaw.plugin.json`,
-            source: `/tmp/${id}/openclaw.plugin.json`,
-            channels: [],
-            providers: [],
-            cliBackends: [],
-            skills: [],
-            hooks: [],
-          },
+          }),
         ]
       : [],
   };
@@ -92,7 +87,6 @@ describe("resolvePluginConfigContractsById", () => {
     mocks.findBundledPluginMetadataById.mockReset();
     mocks.loadBundledManifestRegistry.mockReset().mockReturnValue(createRegistry());
     mocks.loadPluginManifestRegistryForInstalledIndex.mockReset().mockReturnValue(createRegistry());
-    mocks.loadPluginRegistrySnapshot.mockReset().mockReturnValue({ plugins: [] });
   });
 
   it("uses a supplied manifest registry as the authoritative contract source", () => {
@@ -102,7 +96,6 @@ describe("resolvePluginConfigContractsById", () => {
       {
         pluginIds: ["prepared-plugin"],
         manifestRegistry,
-        fallbackToBundledMetadata: true,
         fallbackToBundledMetadataForResolvedBundled: true,
         fallbackBundledPluginIds: ["prepared-plugin"],
       },
@@ -138,7 +131,6 @@ describe("resolvePluginConfigContractsById", () => {
       {
         pluginIds: ["prepared-plugin"],
         manifestRegistry: createRegistry("prepared-plugin", "bundled"),
-        fallbackToBundledMetadata: true,
         fallbackToBundledMetadataForResolvedBundled: true,
         fallbackBundledPluginIds: ["prepared-plugin"],
       },
@@ -204,16 +196,6 @@ describe("resolvePluginConfigContractsById", () => {
         secretInputs: { paths: [{ path: "tts.providers.*.apiKey", expected: "string" }] },
       },
     );
-  });
-
-  it("can skip bundled metadata fallback for registry-scoped callers", () => {
-    expect(
-      resolvePluginConfigContractsById({
-        pluginIds: ["missing"],
-        fallbackToBundledMetadata: false,
-      }),
-    ).toEqual(new Map());
-    expect(mocks.loadBundledManifestRegistry).not.toHaveBeenCalled();
   });
 });
 

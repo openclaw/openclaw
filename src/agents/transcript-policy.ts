@@ -3,7 +3,11 @@
  * history sanitization, tool IDs, thinking blocks, and turn validation align.
  */
 import { isDirectAnthropicModel } from "@openclaw/ai/internal/anthropic";
-import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { requiresReasoningContentReplay } from "@openclaw/ai/internal/openai-completions-compat";
+import {
+  isOpenAIResponsesApi,
+  supportsNativeOpenAIResponsesEndpoint,
+} from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { supportsClaudeInHistorySystemMessages } from "@openclaw/llm-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -25,7 +29,9 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: false,
   repairToolUseResultPairing: true,
   preserveSignatures: false,
-  appendOnlyRuntimeContext: false,
+  // Earlier runtime-context carriers stay in history on every route, so each request extends
+  // the previous one byte for byte. An owning provider plugin may opt out explicitly.
+  appendOnlyRuntimeContext: true,
   inHistorySystemUpdates: false,
   sanitizeThoughtSignatures: undefined,
   dropThinkingBlocks: false,
@@ -35,14 +41,6 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   validateAnthropicTurns: false,
   allowSyntheticToolResults: false,
 };
-
-function isOpenAiResponsesCompatibleApi(modelApi?: string | null): boolean {
-  return (
-    modelApi === "openai-responses" ||
-    modelApi === "openai-chatgpt-responses" ||
-    modelApi === "azure-openai-responses"
-  );
-}
 
 function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
   const compat = model?.compat as { supportsReasoningEffort?: boolean } | undefined;
@@ -74,7 +72,7 @@ function buildUnownedProviderTransportReplayFallback(params: {
     };
   }
   const isStrictOpenAiCompatible = params.modelApi === "openai-completions";
-  const isOpenAiResponses = isOpenAiResponsesCompatibleApi(params.modelApi);
+  const isOpenAiResponses = isOpenAIResponsesApi(params.modelApi);
   const requiresOpenAiCompatibleToolIdSanitization = isStrictOpenAiCompatible || isOpenAiResponses;
 
   if (!isGoogle && !requiresOpenAiCompatibleToolIdSanitization) {
@@ -102,60 +100,6 @@ function buildUnownedProviderTransportReplayFallback(params: {
     validateAnthropicTurns: isStrictOpenAiCompatible || isClaudeOpenAiResponses ? true : undefined,
     allowSyntheticToolResults: isGoogle || isOpenAiResponses ? true : undefined,
   };
-}
-
-const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
-  "deepseek-v4-flash",
-  "deepseek-v4-pro",
-  "kimi-for-coding",
-  "kimi-k2.5",
-  "kimi-k2.6",
-  "kimi-k2.7-code",
-  "kimi-k2.7-code-highspeed",
-  "kimi-k3",
-  "kimi-k2-thinking",
-  "kimi-k2-thinking-turbo",
-  "mimo-v2-pro",
-  "mimo-v2-omni",
-  "mimo-v2.5",
-  "mimo-v2.5-pro",
-  "mimo-v2.6-flash",
-  "mimo-v2.6-pro",
-  "mimo-v2.6-pro-ultraspeed",
-]);
-
-function requiresReasoningContentReplay(modelId: string | null | undefined): boolean {
-  const normalized = normalizeLowercaseStringOrEmpty(modelId);
-  if (!normalized) {
-    return false;
-  }
-  const parts = normalized.split("/").filter(Boolean);
-  const finalPart = parts[parts.length - 1] ?? normalized;
-  const candidates = [finalPart];
-  const colonParts = finalPart.split(":").filter(Boolean);
-  if (colonParts.length > 1) {
-    candidates.push(colonParts[0] ?? "", colonParts[colonParts.length - 1] ?? "");
-  }
-  return candidates.some((candidate) => REASONING_CONTENT_REPLAY_MODEL_IDS.has(candidate));
-}
-
-function mergeTranscriptPolicy(
-  policy: ProviderReplayPolicy | undefined,
-  modelApi: string | null | undefined,
-): TranscriptPolicy {
-  const merged = {
-    ...DEFAULT_TRANSCRIPT_POLICY,
-    // Exact-entry caches need earlier temporal carriers to remain in the request prefix.
-    appendOnlyRuntimeContext: modelApi === "openai-completions" || modelApi === "ollama",
-  };
-  for (const [key, value] of Object.entries(policy ?? {})) {
-    if (value != null) {
-      Object.assign(merged, {
-        [key === "applyAssistantFirstOrderingFix" ? "applyGoogleTurnOrdering" : key]: value,
-      });
-    }
-  }
-  return merged;
 }
 
 /** Resolve the effective replay policy from the prepared provider and model context. */
@@ -207,15 +151,28 @@ export function resolveTranscriptPolicy(params: {
 
   // Provider hooks replace the fallback and can override the shared retention default.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
-  const policy = mergeTranscriptPolicy(
-    buildReplayPolicy
-      ? (buildReplayPolicy(context) ?? undefined)
-      : buildUnownedProviderTransportReplayFallback(context),
-    params.modelApi,
-  );
+  const replayPolicy = buildReplayPolicy
+    ? (buildReplayPolicy(context) ?? undefined)
+    : buildUnownedProviderTransportReplayFallback(context);
+  const policy = { ...DEFAULT_TRANSCRIPT_POLICY };
+  for (const [key, value] of Object.entries(replayPolicy ?? {})) {
+    if (value != null) {
+      Object.assign(policy, {
+        [key === "applyAssistantFirstOrderingFix" ? "applyGoogleTurnOrdering" : key]: value,
+      });
+    }
+  }
   if (policy.inHistorySystemUpdates) {
     policy.inHistorySystemUpdates = context.inHistorySystemUpdates;
     policy.appendOnlyRuntimeContext ||= context.inHistorySystemUpdates;
   }
   return policy;
+}
+
+/** The Anthropic transport sends turn-scoped system updates with `clear_at: "next_user_message"`. */
+export function clearsTurnScopedSystemUpdates(
+  policy: Pick<TranscriptPolicy, "inHistorySystemUpdates">,
+  modelApi: string | undefined,
+): boolean {
+  return policy.inHistorySystemUpdates === true && modelApi === "anthropic-messages";
 }
