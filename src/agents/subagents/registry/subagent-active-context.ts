@@ -9,6 +9,7 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { buildSubagentRunReadIndexFromRuns } from "./subagent-registry-queries.js";
@@ -60,7 +61,7 @@ function formatPendingResult(entry: SubagentRunRecord): string {
     "-",
     `run_json=${quotePromptData(entry.runId)};`,
     `session_json=${quotePromptData(entry.childSessionKey)};`,
-    `outcome=${entry.execution.outcome?.status ?? "unknown"};`,
+    `outcome=${subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)};`,
     `delivery=${entry.delivery?.status ?? "pending"};`,
     `requester_continuation=${entry.requesterSettleWake ? "pending" : "none"};`,
     `task_json=${quotePromptData(truncateUtf16Safe(entry.task, 96))};`,
@@ -212,9 +213,10 @@ export async function buildActiveSubagentRuntimeContext(params: {
         ]);
       }
       if (recentForPrompt.length > 0) {
+        const unconfirmed = recentForPrompt.some((entry) => entry.execution.state === "unknown");
         sections.push([
-          "## Recently Completed Subagents",
-          `Children that ended in the last ${recentMinutes}m, newest first:`,
+          unconfirmed ? "## Recent Subagents" : "## Recently Completed Subagents",
+          `Last ${recentMinutes}m, newest first:`,
           ...recentForPrompt.map(formatEntry),
         ]);
       }

@@ -8,7 +8,10 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as announceOutput from "../announce/subagent-announce-output.js";
-import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_COMPLETE,
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+} from "./subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -58,7 +61,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("fails a running child restored from an earlier Gateway so its requester wakes", () =>
+it("wakes the requester with an interruption when the child has no saved final answer", () =>
   withOpenClawTestState({ label: "child-restart-no-final" }, async () => {
     setRuntimeConfigSnapshot({});
     using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
@@ -82,7 +85,7 @@ it("fails a running child restored from an earlier Gateway so its requester wake
         restartResult: "unconfirmed",
         outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
         terminalReply: { disposition: "empty" },
-        reason: SUBAGENT_ENDED_REASON_ERROR,
+        reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
         sendFarewell: true,
         accountId: "primary",
         triggerCleanup: true,
@@ -109,6 +112,8 @@ it("settles with one interruption after a second unreadable transcript read", ()
     expect(complete).toHaveBeenCalledTimes(1);
     expect(complete.mock.calls[0]?.[0]).toMatchObject({
       runId: entry.runId,
+      restartResult: "unconfirmed",
+      reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
       outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
       terminalReply: { disposition: "empty" },
     });
@@ -165,6 +170,7 @@ it("recovers only the stopped run's saved answer, even after a later turn", () =
           ? {
               endedAt: finalAt,
               restartResult: "confirmed",
+              reason: SUBAGENT_ENDED_REASON_COMPLETE,
               outcome: { status: "ok" },
               terminalReply: { disposition: "visible", text: "saved child answer" },
             }

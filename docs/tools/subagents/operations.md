@@ -146,14 +146,21 @@ requester transcript are not replayed.
 A crash or `SIGKILL` cannot write a shutdown marker. Startup can still resume an
 eligible root requester from its persisted run identity in the immediately preceding
 Gateway lifetime. Children do not resume independently. If the worker marked a
-saved answer as final for that run before the crash, its waiting parent receives
-the answer even if the registry still showed the child running. If reading the
-child's transcript fails, the Gateway retries the read once. Without a confirmed
-answer, the requester gets an interruption notice, not partial output. The retry
-does not rerun the child or send a second completion. Recovery does not delete
-the visible transcript it checked. An explicit `cleanup: "delete"` still applies
-to the child session. An ordinary steer still cleans up the previous run's
-recorded transcript target when the replacement no longer uses it.
+saved answer as final for that run before the crash, the Gateway marks the run
+complete and delivers the answer to its waiting parent. If reading the child's
+transcript fails, the Gateway retries the read once.
+
+Without a confirmed answer, the Gateway closes its local run and wakes the parent
+with an interruption notice. The parent's status line shows
+`status=interrupted; execution=unknown`. For a collector, `agents_wait` returns
+`interrupted`. The parent chat identifies the affected child even when the tool
+output is truncated.
+
+The retry does not rerun the child, send a second completion, or deliver partial
+output. Recovery preserves the visible transcript it checked. An explicit
+`cleanup: "delete"` still applies to the child session. An ordinary steer still
+cleans up the previous run's recorded transcript target when the replacement no
+longer uses it.
 The terminal notice waits for fresh requester authority after startup; it cannot
 use the previous Gateway's retired custody. Inspect their saved work
 before sending a fresh instruction to the same retained child session. A stopped

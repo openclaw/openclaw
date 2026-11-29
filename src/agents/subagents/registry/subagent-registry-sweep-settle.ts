@@ -10,6 +10,7 @@ import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
 } from "./subagent-lifecycle-events.js";
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
@@ -198,7 +199,7 @@ export async function settleRestartInterruptedSubagentRun(params: {
         ? { status: "ok" }
         : { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
       terminalReply: saved ? sanitizeAgentRunTerminalReply(saved.text) : { disposition: "empty" },
-      reason: saved ? SUBAGENT_ENDED_REASON_COMPLETE : SUBAGENT_ENDED_REASON_ERROR,
+      reason: saved ? SUBAGENT_ENDED_REASON_COMPLETE : SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,

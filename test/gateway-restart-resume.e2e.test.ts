@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { SessionManager } from "../src/agents/sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../src/agents/test-helpers/agent-message-fixtures.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry-replace.js";
 import { readSessionEntrySummariesInWorker } from "../src/config/sessions/session-entry-read-runtime.js";
 import type { GatewayClient } from "../src/gateway/client.js";
@@ -52,6 +54,7 @@ const fresh = (cycle: number) => `FRESH_AFTER_RESTART_${cycle}`;
 const CRASH_QUEUED = "QUEUED_BEFORE_SIGKILL_MUST_REMAIN_INERT";
 const AFTER_CRASH = "FRESH_AFTER_CRASH_WORKS";
 const WARMUP = "COMPACTION_HISTORY_TO_SUMMARIZE";
+const SAVED_CHILD_ANSWER = "Stored answer from the interrupted child";
 
 function expectCleanHistory(messages: unknown[]) {
   expect(
@@ -94,6 +97,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
   const calls: Array<{
     cycle: number;
     name: Case | "child";
+    childStatuses: string[];
     current: string;
     resumeInput: boolean;
     completionInput: boolean;
@@ -178,10 +182,15 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
           const completionInput =
             name === "parent" &&
             current.includes(`restart_child_${cycle}`) &&
-            current.includes("status: error: Gateway stopped");
+            (current.includes("status: error: Gateway stopped") ||
+              // Pending-result context can mention the same answer without delivering it.
+              (current.includes("Child completion results:") &&
+                current.includes("status: ok") &&
+                current.includes(SAVED_CHILD_ANSWER)));
           calls.push({
             cycle,
             name,
+            childStatuses: input.match(/run=[\w-]+; status=[\w-]+; execution=[\w-]+;/g) ?? [],
             current,
             resumeInput: hasNewResumeInput(body),
             completionInput,
@@ -366,10 +375,14 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
   };
 }
 
-it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
-  "settles a timer child and tells its yielded parent after %s",
+it.skipIf(process.platform === "win32").for([
+  { killSignal: "SIGKILL", saved: false },
+  { killSignal: "SIGTERM", saved: false },
+  { killSignal: "SIGKILL", saved: true },
+] as const)(
+  "settles a timer child and tells its yielded parent after $killSignal (saved answer: $saved)",
   { timeout: 180_000 },
-  async (killSignal, { signal, onTestFailed }) => {
+  async ({ killSignal, saved }, { signal, onTestFailed }) => {
     const provider = await providerFixture(signal, true);
     const instance = await createOpenClawTestInstance({
       name: "gateway-child-crash",
@@ -389,9 +402,14 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         const row = db
           .prepare("SELECT run_id, payload_json FROM subagent_runs WHERE requester_session_key = ?")
           .get(sessionKey);
-        assert(row && typeof row.payload_json === "string", "Spawn must persist the child");
+        assert(
+          row && typeof row.run_id === "string" && typeof row.payload_json === "string",
+          "Spawn must persist the child",
+        );
         const payload = asRecord(JSON.parse(row.payload_json));
-        return { runId: row.run_id, ...asRecord(payload.parentCompletion ?? payload) };
+        const record = asRecord(payload.parentCompletion ?? payload);
+        assert(typeof record.childSessionKey === "string");
+        return { ...record, runId: row.run_id, childSessionKey: record.childSessionKey };
       } finally {
         db.close();
       }
@@ -435,6 +453,31 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
           runId: original.runId,
           execution: { status: killSignal === "SIGKILL" ? "running" : "terminal" },
         });
+        if (saved) {
+          // Recreate the crash window after the transcript worker committed the final answer
+          // but before the separate registry worker settled the child. No live writer remains.
+          const childEntry = readRestartSession(
+            instance.state.agentDir(),
+            original.childSessionKey,
+          );
+          assert(typeof childEntry?.sessionId === "string");
+          const transcript = await SessionManager.openAsync({
+            agentId: "main",
+            storePath: resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
+            sessionKey: original.childSessionKey,
+            sessionId: childEntry.sessionId,
+            env: instance.env,
+          });
+          await transcript.appendMessageAsync({
+            ...makeAgentAssistantMessage({
+              content: [{ type: "text", text: SAVED_CHILD_ANSWER }],
+              timestamp: Date.now(),
+              stopReason: "stop",
+            }),
+            __openclaw: { runId: original.runId, runTerminal: true },
+          });
+          await closeOpenClawAgentDatabasesAsync();
+        }
         provider.restart();
         await instance.startGateway();
         expect(instance.child?.pid).not.toBe(pid);
@@ -447,11 +490,11 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
             }>("chat.history", { sessionKey });
             expect(storedChild()).toMatchObject({
               runId: original.runId,
-              execution: { status: "terminal", outcome: { status: "error" } },
+              execution: { status: "terminal", outcome: { status: saved ? "ok" : "error" } },
               delivery: { status: "delivered" },
             });
             expect(JSON.stringify(history.messages)).toContain(
-              killSignal === "SIGKILL" ? "HANDLED_NEW_INPUT" : "RESUMED_0_parent",
+              killSignal === "SIGKILL" && !saved ? "HANDLED_NEW_INPUT" : "RESUMED_0_parent",
             );
             expect(history.sessionInfo.hasActiveRun).toBe(false);
           },
@@ -460,13 +503,20 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         const notices = provider.calls.filter(
           (call) =>
             call.name === "parent" &&
-            call.current.includes(
-              killSignal === "SIGKILL"
-                ? "Its run did not survive the restart"
-                : "status: error: Gateway stopped",
-            ),
+            (saved
+              ? call.completionInput
+              : call.current.includes(
+                  killSignal === "SIGKILL"
+                    ? "Its run did not survive the restart"
+                    : "status: error: Gateway stopped",
+                )),
         );
         expect(notices).toHaveLength(1);
+        if (killSignal === "SIGKILL" && !saved) {
+          expect(notices[0]?.childStatuses).toContain(
+            `run=${original.runId}; status=interrupted; execution=unknown;`,
+          );
+        }
         expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(1);
       },
       () => client?.stopAndWait(),

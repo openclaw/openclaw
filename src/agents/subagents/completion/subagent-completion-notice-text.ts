@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { truncateUtf16WithEllipsis } from "../../../shared/text-truncate.js";
 import { hasPrivateRequesterInput } from "../registry/subagent-delivery-state.js";
+import { SUBAGENT_ENDED_REASON_GATEWAY_RESTART } from "../registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { resolveSubagentCompletionResultText } from "./subagent-completion-result.js";
 
@@ -17,17 +18,22 @@ export function buildSubagentCompletionFailureNotice(
 ): string {
   const sorted = batch.toSorted((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0));
   const only = sorted.length === 1 ? sorted[0] : undefined;
+  const interrupted = sorted.some(
+    (child) => child.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+  );
   const endedAt = only?.execution.endedAt;
   const heading =
     kind === "delayed"
       ? "Automatic delivery of a child result timed out. The result is still saved and may still arrive automatically."
-      : only
-        ? `${truncateUtf16WithEllipsis(only.label?.trim() || "A child agent", 200)} finished${
-            typeof endedAt === "number"
-              ? ` on ${new Date(endedAt).toISOString().slice(0, 16).replace("T", " ")} UTC`
-              : ""
-          }, but its result couldn't be added to this conversation automatically. Details are below.`
-        : `${sorted.length} child agents finished, but their results couldn't be added to this conversation automatically. Details are below.`;
+      : interrupted
+        ? "The Gateway lost contact with one or more child workers. Their outcomes are unconfirmed. Details are below."
+        : only
+          ? `${truncateUtf16WithEllipsis(only.label?.trim() || "A child agent", 200)} finished${
+              typeof endedAt === "number"
+                ? ` on ${new Date(endedAt).toISOString().slice(0, 16).replace("T", " ")} UTC`
+                : ""
+            }, but its result couldn't be added to this conversation automatically. Details are below.`
+          : `${sorted.length} child agents finished, but their results couldn't be added to this conversation automatically. Details are below.`;
   const overflow = (count: number) =>
     `[${count} additional child results omitted; list the requester's children with the available session tools and read their history.]`;
   // Reserve framing, recovery guidance and the overflow count before allocating result heads.

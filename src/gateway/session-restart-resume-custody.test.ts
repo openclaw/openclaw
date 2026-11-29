@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { readSubagentRunFinalAnswerEvidence } from "../agents/subagents/announce/subagent-announce-output.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -88,6 +89,7 @@ async function deliverOwedNoticeAfterRestart(params: {
       : {
           createdAt: Math.floor(performance.timeOrigin) - 10_000,
           startedAt: Math.floor(performance.timeOrigin) - 9_000,
+          runTimeoutSeconds: state === "interrupted" ? 1 : undefined,
         }),
   });
   subagentRuns.set(child.runId, child);
@@ -124,7 +126,9 @@ async function deliverOwedNoticeAfterRestart(params: {
             scopes: client?.connect.scopes,
           };
           if (state === "saved-final") {
-            received.push(notice.outcome?.status ?? "missing outcome");
+            received.push(
+              `${notice.outcome?.status}:${notice.terminalReply?.disposition === "visible" ? notice.terminalReply.text : ""}`,
+            );
           } else if (notice.outcome?.status !== "error") {
             throw new Error("Missing interrupted outcome");
           } else {
@@ -157,9 +161,9 @@ async function deliverOwedNoticeAfterRestart(params: {
     await settle();
     expect(await settle()).toBe(false);
     if (state === "saved-final") {
-      expect(received).toEqual(["ok"]);
-      expect(subagentRuns.get(child.runId)?.completion?.terminalReply).toEqual({
-        disposition: "visible",
+      expect(received).toEqual(["ok:Recovered saved child answer"]);
+      expect(await readSubagentRunFinalAnswerEvidence(child)).toEqual({
+        completedAt: finalAt,
         text: "Recovered saved child answer",
       });
     } else {
