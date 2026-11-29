@@ -1,6 +1,6 @@
 import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import type { SessionOwnerOption } from "../../lib/session-owner.ts";
+import type { SessionOwnerFilterChoice, SessionOwnerOption } from "../../lib/session-owner.ts";
 import { Icon } from "./icon.tsx";
 import { MenuHeading } from "./menu-heading.tsx";
 import type { MenuEntry, MenuItem } from "./menu.tsx";
@@ -13,6 +13,7 @@ export function SidebarMenuRadioItem(params: {
   checked: boolean;
   label: string;
   owner?: SessionOwnerOption;
+  qualified?: boolean;
 }): MenuItem {
   return {
     id: params.value,
@@ -23,42 +24,42 @@ export function SidebarMenuRadioItem(params: {
     content: (
       <span class="row session-menu__label">
         {params.owner ? renderSessionOwnerChip(params.owner, "row", "owned") : undefined}
-        <span class="session-menu__text">{params.label}</span>
+        <span
+          class={["session-menu__text", { "sidebar-owner-choice--qualified": params.qualified }]}
+        >
+          {params.label}
+        </span>
       </span>
     ),
   };
 }
 
 export function SidebarOwnerOptions(params: {
-  owners: readonly SessionOwnerOption[];
+  owners: readonly SessionOwnerFilterChoice[];
   ownerFilterId: string | null;
-  selfOwnerId: string | null;
 }): MenuItem[] {
-  return params.owners.map((owner) =>
+  return params.owners.map(({ owner, label, qualified }) =>
     SidebarMenuRadioItem({
       value: `owner:${owner.id}`,
       checked: params.ownerFilterId === owner.id,
-      label:
-        owner.id === params.selfOwnerId
-          ? t("sessionsView.ownerYou", { name: owner.label ?? owner.id })
-          : (owner.label ?? owner.id),
+      label,
+      qualified,
       owner,
     }),
   );
 }
 
 export function SidebarOwnerFilter(params: {
-  owners: readonly SessionOwnerOption[];
+  owners: readonly SessionOwnerFilterChoice[];
   ownerFilterId: string | null;
   involvingMe: boolean;
-  selfOwnerId: string | null;
   compact: boolean;
 }): MenuEntry[] {
   if (!params.owners.length && params.ownerFilterId === null && !params.involvingMe) {
     return [];
   }
-  const selectedOwner = params.owners.find((owner) => owner.id === params.ownerFilterId);
-  const selectedName = selectedOwner?.label ?? selectedOwner?.id;
+  const selectedOwner = params.owners.find(({ owner }) => owner.id === params.ownerFilterId);
+  const selectedName = selectedOwner?.label;
   const label = selectedName
     ? t("sessionsView.specificOwnerSelected", { name: selectedName })
     : t("sessionsView.specificOwnerAvailable", { count: String(params.owners.length) });
@@ -101,7 +102,7 @@ export function SidebarOwnerFilter(params: {
                 >
                   {selectedOwner ? (
                     <>
-                      {renderSessionOwnerAvatar(selectedOwner)}
+                      {renderSessionOwnerAvatar(selectedOwner.owner)}
                       <span class="sidebar-session-owner-selection__name">{selectedName}</span>
                     </>
                   ) : (

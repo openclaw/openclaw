@@ -7,6 +7,7 @@ import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import { sessionOwnerFilterChoices } from "../lib/session-owner.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import { showToast } from "../lib/toast.ts";
@@ -230,10 +231,13 @@ export function renderSidebarCatalogViewMenuForMenus(
 ): JSX.Element {
   const menuRef = menus.menuRef("catalogView");
   const ownerFilter = createMemo(() => ({
-    owners: host.sessionOwnershipVisibility.filters ? host.sessionOwnerOptions : [],
+    owners: sessionOwnerFilterChoices(
+      host.sessionOwnershipVisibility.filters ? host.sessionOwnerOptions : [],
+      host.sessionDataContext?.gateway.snapshot.selfUser?.id,
+      (name) => t("sessionsView.ownerYou", { name }),
+    ),
     ownerFilterId: host.sessionOwnerFilterActive ? host.sessionOwnerFilterId : null,
     involvingMe: host.sessionInvolvingMeFilterActive,
-    selfOwnerId: host.sessionDataContext?.gateway.snapshot.selfUser?.id ?? null,
     compact: isMobileNavLayout(),
   }));
   const setOwnerFilter = (ownerId: string | null, involvingMe = false) => {

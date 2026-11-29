@@ -138,7 +138,7 @@ This is account-selection convenience inside one trust domain, not isolation fro
 The sidebar's session filter menu gains an **Owners** section when ownership is visible:
 
 - **All owners** shows everything (the default).
-- A specific person or agent shows the sessions they currently own.
+- A specific person or agent shows the sessions they currently own. When two owners have the same name, the sidebar shows their IDs beside the name so you can choose the right one.
 - **Involving me** shows sessions you own, have prompted, or have been explicitly mentioned in. A sent mention adds the session immediately, including when you are offline; Inbox dismissal and expiry do not remove it. This filter is evaluated by the Gateway against the full participant history. It matches only your authenticated profile identity. Channel-native sender ids are display-only and never match, so a numeric channel id cannot collide with your profile.
 
 Use **Hide from Involving me** in the session menu to hide a session only from your own filtered list. Ordinary activity does not bring it back, but a new explicit mention does. The session remains discoverable under **All owners**, where **Show in Involving me** restores it. These choices follow your signed-in profile across browsers and Gateway restarts; they do not archive the session or change anyone else’s list.

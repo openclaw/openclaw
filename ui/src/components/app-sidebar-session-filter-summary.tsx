@@ -3,6 +3,7 @@ import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
+import { sessionOwnerFilterChoices } from "../lib/session-owner.ts";
 import { SidebarPanelFilter, SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
 import { SidebarNewSessionAction, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
@@ -23,23 +24,23 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
     (props.host.sessionDataContext
       ? gatewayPresentationScope(props.host.sessionDataContext.gateway).displayUser?.id
       : undefined);
-  const label = () =>
-    props.host.sessionInvolvingMeFilterActive
-      ? t("sessionsView.involvingMe")
-      : ownerId() && ownerId() === selfId()
-        ? t("chat.sidebar.mySessions")
-        : ownerId()
-          ? (owners().find((entry) => entry.id === ownerId())?.label ?? ownerId()!)
-          : t("sessionsView.allOwners");
   const options = () => [
     { value: "all", label: t("sessionsView.allOwners") },
     { value: "involving-me", label: t("sessionsView.involvingMe") },
-    ...owners().map((entry) => ({
-      value: `owner:${entry.id}`,
-      label: entry.id === selfId() ? t("chat.sidebar.mySessions") : (entry.label ?? entry.id),
-    })),
+    ...sessionOwnerFilterChoices(owners(), selfId(), () => t("chat.sidebar.mySessions")).map(
+      ({ owner, label, qualified }) => ({
+        value: `owner:${owner.id}`,
+        label,
+        labelStyle: qualified ? "white-space: normal; mask-image: none" : undefined,
+      }),
+    ),
     ...(ownerId() && !owners().some((entry) => entry.id === ownerId())
-      ? [{ value: `owner:${ownerId()}`, label: label() }]
+      ? [
+          {
+            value: `owner:${ownerId()}`,
+            label: ownerId() === selfId() ? t("chat.sidebar.mySessions") : ownerId()!,
+          },
+        ]
       : []),
   ];
   const picker = createMemo(

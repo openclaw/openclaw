@@ -1271,6 +1271,12 @@
   min-width: 0;
 }
 
+/* An exact ID must remain visible even when two long owner names collide. */
+.session-menu__text.sidebar-owner-choice--qualified {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .sidebar-session-choice-submenu {
   color: var(--text);
 }

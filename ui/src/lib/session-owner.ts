@@ -6,6 +6,31 @@ import { takeGraphemes } from "./graphemes.ts";
 export type SessionCreatedActor = ProtocolSessionCreatedActor;
 export type SessionOwnerOption = NonNullable<SessionsListResult["owners"]>[number];
 
+export type SessionOwnerFilterChoice = {
+  owner: SessionOwnerOption;
+  label: string;
+  qualified: boolean;
+};
+
+/** Compare the labels actually shown, including each picker's own self label. */
+export function sessionOwnerFilterChoices(
+  owners: readonly SessionOwnerOption[],
+  selfId: string | null | undefined,
+  selfLabel: (name: string) => string,
+) {
+  const counts = new Map<string, number>();
+  const choices = owners.map((owner) => {
+    const name = owner.label?.trim() || owner.id;
+    const label = owner.id === selfId ? selfLabel(name) : name;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+    return { owner, label };
+  });
+  return choices.map(({ owner, label }): SessionOwnerFilterChoice => {
+    const qualified = counts.get(label)! > 1 && label !== owner.id;
+    return { owner, qualified, label: qualified ? `${label} (${owner.id})` : label };
+  });
+}
+
 export function sessionSelfOwner(
   self: AuthenticatedUser | null | undefined,
 ): SessionOwnerOption | null {
