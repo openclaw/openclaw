@@ -1,5 +1,6 @@
 // SQLite query-plan tests pin hot OpenClaw state indexes used by perf proof.
 import type { SQLInputValue, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -249,7 +250,8 @@ describe("sqlite hot query plans", () => {
         ]);
       }
       expect(reads).toHaveLength(1);
-      const countPlan = explainQueryPlan(db, reads[0].sql, reads[0].params);
+      const read = expectDefined(reads[0], "failed delivery count statement");
+      const countPlan = explainQueryPlan(db, read.sql, read.params);
       expect(countPlan).toContain(
         "SEARCH delivery_queue_entries USING INDEX idx_delivery_queue_failed (status=?)",
       );
