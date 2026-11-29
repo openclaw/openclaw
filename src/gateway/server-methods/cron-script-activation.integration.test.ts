@@ -151,7 +151,7 @@ it("runs a script copy only with the cloner’s authority across another operato
       expect(copy).toMatchObject({
         payload,
         enabled: false,
-        activationPending: true,
+        payloadSource: { kind: "scriptCopy", runAsProfileId: clonerId },
         ownerProfileId: clonerId,
       });
       const saved = await cron.readJob(id);
@@ -239,7 +239,7 @@ it("runs a script copy only with the cloner’s authority across another operato
       await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
       const refused = (await cron.readJob(id))?.state;
       expect(refused?.lastRunStatus).toBe("error");
-      expect(refused?.lastError).toMatch(/operator authority.*refused/i);
+      expect(refused?.lastError).toContain("Choose Clone from the menu");
       expect(effect).toHaveBeenCalledTimes(2);
       // Management can transfer as usual, but its new owner cannot reauthorize the cloner's code.
       const newOwner = manager.authenticatedUserProfile.profileId;
@@ -247,10 +247,10 @@ it("runs a script copy only with the cloner’s authority across another operato
         rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner, enabled: true } }),
       ).resolves.toMatchObject({ ownerProfileId: newOwner, enabled: false });
       expect((await cron.readJob(id))?.operatorSource).toBeUndefined();
-      await expect(toggle(true)).rejects.toThrow(/person who cloned/);
+      await expect(toggle(true)).rejects.toThrow(/person who made it/);
       await expect(
         rpc(manager, "cron.update", { id, patch: { enabled: true, payload } }),
-      ).rejects.toThrow(/person who cloned/);
+      ).rejects.toThrow(/person who made it/);
       expect(await cron.readJob(original.id)).toEqual(originalRow);
     } finally {
       profiles.release();

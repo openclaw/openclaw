@@ -1,19 +1,16 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type { ChannelPickerOption } from "../../components/solid/channel-picker.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
-import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsRow,
+  SettingsSection,
+  SettingsValue,
+} from "../../components/solid/settings-ui.tsx";
 import type { CronFormState } from "../../lib/cron/types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import {
-  CronSelect,
-  CronInput,
-  ToggleRow,
-  FieldRow,
-  errorIdForField,
-  inputIdForField,
-} from "./view-fields.tsx";
+import { CronSelect, CronInput, ToggleRow, FieldRow, errorIdForField } from "./view-fields.tsx";
 import { DurationRow } from "./view-schedule.tsx";
 import type { CronProps, CronPanelMode } from "./view-types.ts";
 function buildChannelOptions(data: CronProps): ChannelPickerOption[] {
@@ -208,21 +205,23 @@ export function Advanced(
             label={t("cron.form.description")}
             placeholder={t("cron.form.descriptionPlaceholder")}
           />
-          <CronSelect
-            {...props}
-            field="ownerProfileId"
-            label={t("cron.form.humanOwner")}
-            help={t("cron.form.humanOwnerHelp")}
-            disabled={!props.editingJob || !props.canManage}
-            options={
-              props.ownerOptions ?? [
-                {
-                  value: props.form.ownerProfileId,
-                  label: props.form.ownerProfileId || t("cron.form.ownerUnassigned"),
-                },
-              ]
-            }
-          />
+          <Show when={props.editingJob || props.form.payloadKind !== "script"}>
+            <CronSelect
+              {...props}
+              field="ownerProfileId"
+              label={t("cron.form.humanOwner")}
+              help={t("cron.form.humanOwnerHelp")}
+              disabled={!props.editingJob || !props.canManage}
+              options={
+                props.ownerOptions ?? [
+                  {
+                    value: props.form.ownerProfileId,
+                    label: props.form.ownerProfileId || t("cron.form.ownerUnassigned"),
+                  },
+                ]
+              }
+            />
+          </Show>
           {props.mode === "create" && props.form.payloadKind !== "script" ? (
             <ToggleRow
               {...props}
@@ -242,19 +241,13 @@ export function Advanced(
         </SettingsSection>
         <SettingsSection title={t("cron.form.advancedTask")}>
           {props.form.payloadLocked ? (
-            <FieldRow
-              label={t("cron.form.action")}
-              controlId={inputIdForField("payloadKind")}
+            <SettingsRow
+              title={t("cron.form.action")}
               control={
-                <input
-                  id={inputIdForField("payloadKind")}
-                  class="settings-input"
-                  value={
-                    props.form.payloadKind === "script"
-                      ? t("cron.form.script")
-                      : t("cron.form.command")
-                  }
-                  readonly
+                <SettingsValue
+                  value={t(
+                    props.form.payloadKind === "script" ? "cron.form.script" : "cron.form.command",
+                  )}
                 />
               }
             />
@@ -390,10 +383,10 @@ export function Advanced(
 }
 function TriggerRows(props: CronProps) {
   const scriptPayload = () => props.form.payloadKind === "script";
+  const visible = () => (scriptPayload() ? props.form.triggerEnabled : props.status !== null);
   return (
     <>
-      {!scriptPayload() && props.status === null ? undefined : props.status?.triggersEnabled !==
-          true || scriptPayload() ? (
+      {!visible() ? undefined : props.status?.triggersEnabled !== true || scriptPayload() ? (
         <SettingsRow
           title={t("cron.form.conditionTrigger")}
           description={

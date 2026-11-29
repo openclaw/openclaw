@@ -513,23 +513,25 @@ export const CronJobSchema = closedObject({
   streamExecutionHost: Type.Optional(
     Type.Union([Type.Literal("gateway"), Type.Literal("sandbox")]),
   ),
-  /**
-   * Report-only stored payload kind. Present when `payload` is a compatibility placeholder, such
-   * as the reserved agentTurn sentinel of a requester-scheduled plugin command.
-   */
+  /** Report-only details for payloads with a private storage envelope. */
   payloadSource: Type.Optional(
-    closedObject({
-      kind: Type.Literal("pluginCommand"),
-      pluginId: NonEmptyString,
-      command: NonEmptyString,
-    }),
+    Type.Union([
+      closedObject({
+        kind: Type.Literal("pluginCommand"),
+        pluginId: NonEmptyString,
+        command: NonEmptyString,
+      }),
+      closedObject({
+        kind: Type.Literal("scriptCopy"),
+        runAsProfileId: Type.Optional(NonEmptyString),
+      }),
+    ]),
   ),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   name: NonEmptyString,
   description: Type.Optional(Type.String()),
   enabled: Type.Boolean(),
-  activationPending: Type.Optional(Type.Literal(true)),
   deleteAfterRun: Type.Optional(Type.Boolean()),
   createdAtMs: CronDateTimestampMsSchema,
   updatedAtMs: CronDateTimestampMsSchema,

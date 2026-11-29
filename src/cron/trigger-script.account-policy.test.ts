@@ -369,7 +369,7 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
         { ...copy, snapshot: undefined },
         { ...copy, clonerId: ensureProfileForEmail("other-cloner@example.test").id },
       ]) {
-        await expect(invoke(undefined, saved)).rejects.toThrow(/person who cloned/);
+        await expect(invoke(undefined, saved)).rejects.toThrow(/person who made it/);
       }
       expect(handleAction).toHaveBeenCalledTimes(3);
 

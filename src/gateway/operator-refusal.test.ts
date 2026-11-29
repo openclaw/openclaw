@@ -32,7 +32,9 @@ const SENTENCES = {
   "github-not-linked":
     "I did not start this request. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   "automation-script-source-required":
-    "I did not start this request. This script copy needs the authenticated access of the person who cloned it. Sign in to Automations and make your own copy.",
+    "I did not start this request. This copy needs the permissions of the person who made it. Choose Clone from the menu to run a new copy with your permissions.",
+  "automation-script-sign-in-ended":
+    "I did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
   "automation-script-source-unsupported":
     "I did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
   "automation-account-unrecorded":

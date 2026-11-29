@@ -455,11 +455,7 @@ it("copies the saved script and its limits without inheriting its authority", as
     owner: { agentId: "main", sessionKey: "agent:main:main", accountId: "source" },
   });
   const { state, submit } = cloneJob(source);
-  expect(state.cronForm).toMatchObject({
-    enabled: false,
-    payloadLocked: true,
-    payloadText: payload.script,
-  });
+  expect(state.cronForm).toMatchObject({ payloadLocked: true, payloadText: payload.script });
   const create = await submit();
   expect(create).toMatchObject({ enabled: false, activationPending: true });
   expect(create.payload).toEqual(payload);

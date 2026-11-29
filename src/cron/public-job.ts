@@ -5,7 +5,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
     requiresOperatorSource,
     pluginCommand: _pluginCommand,
-    operatorSource: _operatorSource,
+    operatorSource,
     inferenceBinding: _inferenceBinding,
     systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
@@ -38,7 +38,6 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.lastFailureNotificationId;
   return {
     ...publicJob,
-    ...(requiresOperatorSource && !job.enabled ? { activationPending: true as const } : {}),
     state,
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }
@@ -52,6 +51,13 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
             command: job.pluginCommand.command,
           },
         }
-      : {}),
+      : requiresOperatorSource
+        ? {
+            payloadSource: {
+              kind: "scriptCopy" as const,
+              runAsProfileId: operatorSource?.source.snapshot.profileId,
+            },
+          }
+        : {}),
   };
 }
