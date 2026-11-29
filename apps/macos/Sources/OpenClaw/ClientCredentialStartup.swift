@@ -38,6 +38,9 @@ enum ClientCredentialStartup {
             if !result.timedOut, let mismatch = NewerStateSchemaError(diagnostic: detail) {
                 throw mismatch
             }
+            if !result.timedOut, let invalidConfig = InvalidStartupConfigError(diagnostic: detail) {
+                throw invalidConfig
+            }
             throw OpenClawNativeStateError("Could not prepare local client credentials. " + detail.suffix(4000))
         }
     }

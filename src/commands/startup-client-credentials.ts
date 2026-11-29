@@ -1,3 +1,4 @@
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -176,7 +177,12 @@ export async function prepareStartupClientCredentials(
       pluginValidation: "core-only",
     }).readConfigFileSnapshot();
     if (!snapshot.valid) {
-      throw new Error(`Cannot prepare client credentials with invalid config at ${snapshot.path}.`);
+      const { formatConfigIssueSummary } = await import("../config/issue-format.js");
+      const issues = formatConfigIssueSummary([...snapshot.issues, ...snapshot.legacyIssues]);
+      // The native app reads this from stderr, so it must not be hidden as an unexpected failure.
+      throwExpectedCliError(
+        `Cannot prepare client credentials with invalid config at ${snapshot.path}.${issues ? ` ${issues}` : ""}`,
+      );
     }
     config = snapshot.config;
   }

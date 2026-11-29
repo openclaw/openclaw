@@ -393,27 +393,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.pendingDashboardOpen = false
                 DeviceCredentialAccess.close()
                 guard !Task.isCancelled else { return }
-                self.credentialLogger
-                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure(schemaMismatch: error as? NewerStateSchemaError)
+                if error is InvalidStartupConfigError {
+                    // Configuration problems can name user-defined keys.
+                    self.credentialLogger
+                        .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
+                } else {
+                    self.credentialLogger
+                        .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
+                }
+                self.showCredentialStartupFailure(error)
             }
         }
     }
 
-    private func showCredentialStartupFailure(schemaMismatch: NewerStateSchemaError?) {
-        let title = schemaMismatch == nil
+    private func showCredentialStartupFailure(_ error: any Error) {
+        let schemaMismatch = error as? NewerStateSchemaError
+        let invalidConfig = error as? InvalidStartupConfigError
+        // Both branches stay literal so the localization inventory can collect every title.
+        let updateTitle = schemaMismatch == nil
             ? "OpenClaw client credentials need recovery"
             : "OpenClaw app update required"
-        let message = schemaMismatch?.localizedDescription ??
+        let configTitle = invalidConfig == nil
+            ? "OpenClaw client credentials need recovery"
+            : "OpenClaw configuration could not be read"
+        let title = invalidConfig == nil ? updateTitle : configTitle
+        let message = schemaMismatch?.localizedDescription ?? invalidConfig?.localizedDescription ??
             ("Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
                 "If you restored a backup, restore its matching client credentials too.")
-        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
+        if invalidConfig != nil {
+            self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .private)")
+        } else {
+            self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
+        }
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = title
             alert.informativeText = message
-            if schemaMismatch != nil, let releases = URL(string: "https://github.com/openclaw/openclaw/releases") {
+            if schemaMismatch != nil || invalidConfig != nil,
+               let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            {
                 // This path cannot depend on Sparkle or Gateway credentials having started.
                 alert.addButton(withTitle: "Open Downloads")
                 alert.addButton(withTitle: "Quit")
