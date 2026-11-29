@@ -14,8 +14,11 @@ afterEach(async () => {
   }
 });
 
-/** Adapter tests use real board persistence with an empty session roster. */
-export async function startEmptySessionsBoardService(store: WorkboardStore) {
+/** Adapter tests use real board persistence with an empty roster by default. */
+export async function startEmptySessionsBoardService(
+  store: WorkboardStore,
+  gateway: Partial<Parameters<typeof createWorkboardSessionsBoardService>[0]["gateway"]> = {},
+) {
   const service = createWorkboardSessionsBoardService({
     store,
     gateway: {
@@ -23,6 +26,7 @@ export async function startEmptySessionsBoardService(store: WorkboardStore) {
       withSessionFacts: async (_selection, run) =>
         run({ scope: "empty", revision: "empty", sessions: [] }),
       subscribeSessionChanges: () => () => {},
+      ...gateway,
     },
   });
   services.push(service);

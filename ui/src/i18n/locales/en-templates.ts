@@ -15,7 +15,6 @@ const enTemplates = {
     invalidArchive: "Choose a nonempty Template .tgz archive up to 1 MiB.",
     reviewingArchive: "Reviewing template…",
     importingArchive: "Importing…",
-    installedAgent: "Installed agent: {agentId}",
     incompleteImport: "Installation did not complete. Inspect the agent before retrying.",
     exploreDescription: "Ready-made Claws that get the job done",
     title: "Templates",
@@ -50,7 +49,7 @@ const enTemplates = {
     addAnyway: "Add anyway",
     addFailed: "Couldn’t add the agent. Try again.",
     openChatFailed: "The agent was added. Couldn’t open its session. Try again.",
-    openChat: "Open chat",
+    retryOpenChat: "Retry opening chat",
     installed: "Installed",
     back: "Back to templates",
     close: "Close",
@@ -70,6 +69,7 @@ const enTemplates = {
       boot: "A startup checklist run when the boot-md hook is enabled.",
       bootstrap: "One-time first-run setup instructions, removed after setup is complete.",
       memory: "Curated long-term facts and decisions for private sessions.",
+      dailyMemory: "Daily memory notes, available for the agent to look up when needed.",
       tools:
         "Retired tool notes. Local tool conventions now belong in the Tools section of AGENTS.md.",
       heartbeat:
