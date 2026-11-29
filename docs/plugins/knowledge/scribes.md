@@ -48,9 +48,10 @@ which can be started again.
   and lessons from sessions belonging to the agent running the scribe.
   This applies even when session tools normally allow cross-agent reads.
   Ongoing runs check for newly finished
-  sessions daily at 4:00 AM in your time zone. Sessions already
-  learned from are skipped. Defaults are active sessions from the last 30
-  days.
+  sessions daily at 4:00 AM in your time zone. Sessions already learned from
+  are skipped. If a listed session disappears before its history can be read,
+  the scribe skips it without advancing its checkpoint and continues with the
+  remaining sessions. Defaults are active sessions from the last 30 days.
 - **Learn from Granola** turns each Granola meeting into a meeting page, updates
   the people, companies, and projects it discusses, and saves its decisions and
   commitments, through the [Granola plugin](#the-granola-plugin). Ongoing runs
