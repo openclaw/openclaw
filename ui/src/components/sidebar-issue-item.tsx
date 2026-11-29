@@ -3,7 +3,6 @@ import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/in
 import type { NavigationRouteId } from "../app-navigation.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import type { ScopeUpgradeState } from "../app/device-scope-upgrade-availability.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
 import { hasNativeUpdateBridge } from "../app/native-link-routing.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
@@ -16,7 +15,6 @@ import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { SidebarApprovalRow } from "./exec-approval-card-solid.tsx";
-import { ScopeUpgradeActions, scopeUpgradeText } from "./scope-upgrade-actions.tsx";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import {
@@ -34,7 +32,7 @@ registerEnglishCatalog(registerSidebarAttentionEnglish);
 type SidebarIssueItemHandlers = {
   basePath: string;
   onDismiss?: () => void;
-  onNavigate: (routeId: NavigationRouteId) => void;
+  onNavigate: (routeId: NavigationRouteId, options?: { search: string }) => void;
   onOpen: (item: SidebarAttentionItem) => void;
 };
 
@@ -70,6 +68,7 @@ export function renderSidebarMentionItem(params: {
       {(id) => (
         <article
           class="sidebar-mention-row"
+          inert={params.dismissing}
           data-attention-kind="mention"
           data-mention-id={id}
           aria-label={label()}
@@ -227,65 +226,6 @@ export function renderSidebarUpdateSurface(params: {
   );
 }
 
-export function renderSidebarScopeUpgradeItem(params: {
-  state: Exclude<ScopeUpgradeState, { phase: "hidden" }>;
-  onCancel: () => void;
-  onDismiss?: () => void;
-  onRequest: () => void;
-  onRetry: () => void;
-}) {
-  const text = () => scopeUpgradeText(params.state);
-  const summary = () =>
-    t(
-      params.state.phase === "guidance" && params.state.reason === "role"
-        ? "connection.scopeUpgrade.roleState"
-        : "connection.scopeUpgrade.inboxState",
-    );
-  return (
-    <details
-      class={[
-        "sidebar-issues-panel__details",
-        `sidebar-issues-panel__details--${params.state.phase === "error" || params.state.phase === "rejected" ? "error" : "warning"}`,
-      ]}
-      data-attention-kind="scopeUpgrade"
-    >
-      <summary
-        ref={sidebarAttentionFocusRef("row")}
-        class="sidebar-issues-panel__summary"
-        data-issue-row-focus
-      >
-        <span class="sidebar-issues-panel__icon" aria-hidden="true">
-          <Icon name="shieldQuestion" />
-        </span>
-        <span class="sidebar-issues-panel__content">
-          <SidebarRowHeading title={t("connection.scopeUpgrade.status")} />
-          <span class="sidebar-issues-panel__state" title={summary()}>
-            {summary()}
-          </span>
-        </span>
-        <SidebarDismissButton
-          itemLabel={t("connection.scopeUpgrade.status")}
-          onDismiss={params.onDismiss}
-        />
-      </summary>
-      <div class="sidebar-issues-panel__body" role="status" aria-live="polite">
-        <div>{text()}</div>
-        <Show when={params.state.phase !== "guidance"}>
-          <div class="sidebar-issues-panel__actions">
-            <ScopeUpgradeActions
-              state={params.state}
-              inbox
-              onRequest={() => params.onRequest()}
-              onRetry={() => params.onRetry()}
-              onCancel={() => params.onCancel()}
-            />
-          </div>
-        </Show>
-      </div>
-    </details>
-  );
-}
-
 function SidebarItemMeta(props: { item: SidebarAttentionItem }) {
   return (
     <Show
@@ -337,9 +277,11 @@ export function SidebarIssueItem(props: {
     const action = props.item.action;
     return action.kind === "askCustodian"
       ? action.alert.facts.filter((fact) => fact !== props.item.label)
-      : action.kind === "openClawIdRecovery"
-        ? [props.item.detail]
-        : [];
+      : action.kind === "openClawIdBrowserApproval"
+        ? props.item.detail.split("\n")
+        : action.kind === "openClawIdRecovery"
+          ? [props.item.detail]
+          : [];
   });
   return (
     <Show
@@ -391,7 +333,8 @@ export function SidebarIssueItem(props: {
                 ]}
                 onClick={() => props.handlers.onOpen(props.item)}
               >
-                {props.item.action.kind === "openClawIdRecovery"
+                {props.item.action.kind === "openClawIdRecovery" ||
+                props.item.action.kind === "openClawIdBrowserApproval"
                   ? props.item.action.label
                   : askBrandLabel()}
               </button>
@@ -412,10 +355,13 @@ export function SidebarIssueItem(props: {
             <a
               ref={sidebarAttentionFocusRef("row")}
               class="sidebar-issues-panel__navigation-link"
-              href={pathForRoute(action().routeId, props.handlers.basePath)}
+              href={`${pathForRoute(action().routeId, props.handlers.basePath)}${action().search ?? ""}`}
               data-issue-row-focus
               onClick={(event) =>
-                handleNavigationClick(event, () => props.handlers.onNavigate(action().routeId))
+                handleNavigationClick(event, () => {
+                  const search = action().search;
+                  props.handlers.onNavigate(action().routeId, search ? { search } : undefined);
+                })
               }
             >
               <SidebarIssueContent item={props.item} />
