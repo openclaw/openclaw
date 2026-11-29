@@ -229,11 +229,11 @@ export function createSkillLibrary(
     });
   }
   function canCreate() {
-    const state = observation.read();
-    return !state.loading && Boolean(state.list?.profileId) && canWrite();
+    return Boolean(observation.read().list?.profileId) && canWrite();
   }
   function canEdit() {
-    return canWrite() && (observation.read().draft?.entry?.canEdit ?? true);
+    const entry = observation.read().draft?.entry;
+    return entry ? entry.canEdit && canWrite() : canCreate();
   }
 
   async function load(snapshot = gateway.snapshot) {
@@ -384,6 +384,7 @@ export function createSkillLibrary(
       });
     },
     canCreate,
+    canImport: () => !observation.read().loading && canCreate(),
     canEdit,
     entries: () => presentation().entries,
     entry: () => presentation().entry(),

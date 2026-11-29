@@ -17,7 +17,9 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
   const draft = () => current().draft!;
   const entry = () => props.library.entry();
   const busy = () => props.library.saving() || current().busy;
-  const disabled = () => busy() || !props.library.canEdit() || current().loading;
+  const disabled = () =>
+    busy() || !props.library.canEdit() || (current().loading && Boolean(draft().entry));
+  const writeDisabled = () => disabled() || current().loading;
   const support = () => draft().files.find((file) => file.path === draft().selectedFile);
   const deleteSelectedFile = async () => {
     const active = draft();
@@ -77,7 +79,7 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
   return (
     <LibraryDialog
       library={props.library}
-      editor={{ title: entry()?.slug ?? t("skillLibrary.create"), disabled: disabled() }}
+      editor={{ title: entry()?.slug ?? t("skillLibrary.create"), disabled: writeDisabled() }}
       footer={
         <Show when={props.library.canEdit()}>
           <openclaw-modal-actions class="oc-dialog__footer">
@@ -95,7 +97,7 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
               type="submit"
               class="btn primary"
               disabled={
-                disabled() ||
+                writeDisabled() ||
                 Boolean(draft().importedFiles && !props.library.uploadsEnabled()) ||
                 !props.library.isDirty() ||
                 !draft().content.trim()

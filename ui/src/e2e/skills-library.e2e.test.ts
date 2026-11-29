@@ -109,6 +109,60 @@ async function expectSkillNameValidation(page: Page) {
 }
 
 suite.define(() => {
+  it.each([
+    ["success", 1280],
+    ["failure", 390],
+  ] as const)(
+    "keeps a new draft editable during a library refresh (%s)",
+    async (outcome, width) => {
+      await suite.withPage(
+        { viewport: { width, height: 900 }, locale: "en-US" },
+        async ({ page }) => {
+          const gateway = await libraryGateway(page);
+          await openSkillSettings(page);
+          await page.getByRole("button", { name: /release-notes Draft concise/u }).waitFor();
+          const method = "skills.library.list";
+          const before = (await gateway.getRequests(method)).length;
+          await gateway.deferNext(method);
+          const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+          await refresh.click();
+          await expectRequestCount(gateway, method, before + 1);
+          expect(await refresh.isDisabled()).toBe(true);
+          await refresh.click({ force: true });
+
+          const field = page.getByLabel("Skill name", { exact: true });
+          const editor = page.getByLabel("SKILL.md", { exact: true });
+          const save = page.getByRole("button", { name: "Save skill", exact: true });
+          await openLibraryAction(page, "Create skill");
+          const name = "handoff-checklist";
+          const content = "# Shift handoff\n\nList open incidents, owners, and next steps.";
+          await field.fill(name);
+          await editor.fill(content);
+          expect(await save.isDisabled()).toBe(true);
+          await editor.press("Control+Enter");
+          expect(await gateway.getRequests("skills.library.save")).toHaveLength(0);
+          expect(await gateway.getRequests(method)).toHaveLength(before + 1);
+          if (outcome === "success") {
+            await gateway.resolveDeferred(method, list);
+          } else {
+            await gateway.rejectDeferred(method, {
+              code: "UNAVAILABLE",
+              message: "Library refresh unavailable",
+            });
+            await page
+              .getByRole("alert")
+              .filter({ hasText: "Library refresh unavailable" })
+              .waitFor();
+          }
+          await expect.poll(() => save.isEnabled()).toBe(true);
+          expect(await field.inputValue()).toBe(name);
+          expect(await editor.inputValue()).toBe(content);
+          expect(await gateway.getRequests("skills.library.save")).toHaveLength(0);
+        },
+      );
+    },
+  );
+
   it("keeps a long supporting-file path and its editor inside the phone dialog", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const path =

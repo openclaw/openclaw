@@ -43,14 +43,23 @@ export function SkillLibraryPageMenu(
   },
 ) {
   const id = createUniqueId();
-  const locked = () =>
-    props.library.saving() || props.library.state.busy || !props.library.canCreate();
+  const busy = () => props.library.saving() || props.library.state.busy;
   const items = (): MenuEntry[] => [
     { id: "search", label: t("skillDiscovery.search") },
     { id: "workshop", label: t("pluginsPage.workshopTab") },
-    { id: "create", label: t("skillLibrary.create"), disabled: locked() },
+    {
+      id: "create",
+      label: t("skillLibrary.create"),
+      disabled: busy() || !props.library.canCreate(),
+    },
     ...(props.library.uploadsEnabled()
-      ? [{ id: "import", label: t("skillLibrary.import"), disabled: locked() }]
+      ? [
+          {
+            id: "import",
+            label: t("skillLibrary.import"),
+            disabled: busy() || !props.library.canImport(),
+          },
+        ]
       : []),
   ];
   return (
@@ -138,7 +147,7 @@ export function SkillLibraryToolbar(props: {
           <button
             type="button"
             class="btn"
-            disabled={busy() || !props.library.canCreate()}
+            disabled={busy() || !props.library.canImport()}
             onClick={() => openLibraryImport(props.library)}
           >
             {t("skillLibrary.import")}

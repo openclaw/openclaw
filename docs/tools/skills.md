@@ -153,7 +153,8 @@ On a shared Gateway, identified operators can keep a personal skill library
 without receiving permission to change everybody's workspace skills or Gateway
 configuration. Open **Plugins → Skills** to create a skill, import a `SKILL.md`
 or ZIP bundle, or add a skill from ClawHub. The editor keeps supporting scripts,
-references, and assets with the instructions.
+references, and assets with the instructions. Once your library has loaded,
+you can start a new draft while it refreshes. Saving waits for the refresh to finish.
 
 The ordinary single-admin setup stays unchanged: workspace authoring still
 uses `<workspace>/skills`, and existing file-backed skills are not moved into
