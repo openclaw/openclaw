@@ -148,8 +148,9 @@ next exec, and the sandbox behaves close to the Docker backend.
 Tradeoff: upload + download cost on every exec turn.
 
 External editors and other Gateway processes do not participate in that lock.
-Avoid changing the local workspace while a mirrored command is running, because
-its download can replace those external edits.
+After a command, OpenClaw compares the download with what it uploaded. Host-only edits, additions, and deletions survive; sandbox-only changes sync back. If both sides change the same path differently, OpenClaw keeps the host version and reports the conflict. If the sandbox version still exists, the error names a separate local recovery copy. Compare it with your workspace and remove it when you are finished.
+
+This is not a cross-process lock. Avoid writing to a path while its download is being applied.
 
 ### remote
 
