@@ -70,20 +70,18 @@ const SessionsHistoryToolSchema = Type.Object({
       minimum: 1,
       maximum: 64_000,
       description:
-        "Per-text-field character limit (default 4000). The 80 KiB response cap still applies; inspect truncation flags and continue with nextOffset.",
+        "Visible text: 1..64000 chars/field (default 4000); tool/reasoning limits unchanged.",
     }),
   ),
   offset: Type.With(ChatHistoryParamsSchema.properties.offset, {
-    description:
-      "Plain-pagination offset. Ignored when messageId is set; limit still bounds anchored history.",
+    description: "Tail-page offset; ignored with messageId.",
   }),
   pendingBefore: ChatHistoryParamsSchema.properties.pendingBefore,
   messageId: Type.With(ChatHistoryParamsSchema.properties.messageId, {
-    description: "Return history around this message id. Ignores offset; limit bounds the window.",
+    description: "Anchor message ID.",
   }),
   sessionId: Type.With(ChatHistoryParamsSchema.properties.sessionId, {
-    description:
-      "Transcript session id that owns messageId. Requires messageId; omit for the latest tail.",
+    description: "Transcript owning messageId; requires it.",
   }),
   includeTools: Type.Optional(Type.Boolean()),
   conversationOnly: Type.Optional(Type.Boolean()),
