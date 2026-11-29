@@ -84,7 +84,6 @@ struct ChatInfoAutomations: View {
     @State private var automations: ChatInfoRead<[ChatInfoAutomation]> = .loading
     @State private var attempt = 0
     @State private var detail: ChatInfoAutomation?
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private func discovery(_ state: ChatInfoDiscoveryRow.State) -> some View {
         ChatInfoDiscoveryRow(
@@ -120,51 +119,23 @@ struct ChatInfoAutomations: View {
             let automations = await self.visit.loadAutomations(in: self.app)
             if !Task.isCancelled { self.automations = self.automations.replaced(by: automations) }
         }
-        .sheet(item: self.$detail) { job in
-            if SettingsHubScreen.usesDashboard(
-                isOperatorConnected: self.app.isOperatorGatewayConnected,
-                hasOperatorAdminScope: self.app.hasOperatorAdminScope,
-                isDemoMode: self.app.isAppleReviewDemoModeEnabled,
-                isScreenshotMode: ProcessInfo.processInfo.arguments
-                    .contains("--openclaw-screenshot-mode")),
-                self.visit.catalogGatewayID == self.app.chatTranscriptCacheGatewayID
+        .sheet(item: self.$detail, onDismiss: { self.attempt += 1 }, content: { job in
+            let fixture = self.app.isLocalChatFixtureEnabled
+            if let gatewayID = fixture ? ScreenshotFixtureMode.gatewayID : self.visit.catalogGatewayID,
+               fixture || gatewayID == self.app.chatTranscriptCacheGatewayID
             {
-                DashboardPageScreen(
-                    path: DashboardRouteMap.cronJobsPagePath,
-                    title: job.displayName ?? job.name,
-                    queryItems: job.detailQuery,
-                    onClose: { self.detail = nil })
+                NavigationStack {
+                    AutomationsScreen(gatewayID: gatewayID, initialJobID: job.id)
+                        .id(self.app.operatorAuthorityGeneration)
+                }
             } else {
                 Text("Couldn’t open this automation").font(OpenClawType.body)
                     .foregroundStyle(OpenClawBrand.textSecondary).presentationDetents([.medium])
             }
-        }
+        })
     }
 
     private func row(_ job: ChatInfoAutomation) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: RootTabs.SidebarDestination.cron.systemImage).font(OpenClawType.body)
-                .foregroundStyle(OpenClawBrand.textSecondary).frame(width: 22).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: job.displayName ?? job.name).font(OpenClawType.body)
-                if let timing = job.timing(ChatInfoAutomationSchedule()) {
-                    Text(verbatim: timing).font(OpenClawType.footnote).foregroundStyle(OpenClawBrand.textSecondary)
-                }
-                if self.typeSize.isAccessibilitySize { self.status(job) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if !self.typeSize.isAccessibilitySize { self.status(job).padding(.trailing, 6) }
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                .foregroundStyle(OpenClawBrand.textTertiary).accessibilityHidden(true)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
-    }
-
-    @ViewBuilder private func status(_ job: ChatInfoAutomation) -> some View {
-        if let status = job.status {
-            Text(verbatim: status).font(OpenClawType.footnote)
-                .foregroundStyle(job.lastRunStatus == "error" ? OpenClawBrand.warn : OpenClawBrand.textSecondary)
-        }
+        AutomationRow(job: job).padding(.horizontal, 16).padding(.vertical, 12)
     }
 }

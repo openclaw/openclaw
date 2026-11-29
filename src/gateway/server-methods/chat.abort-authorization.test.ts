@@ -22,6 +22,7 @@ import {
 vi.mock("../session-utils.js", async () => ({
   ...(await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js")),
   loadGatewaySessionEntryReadOnlyInWorker: async () => ({
+    cfg: {},
     entry: { sessionId: "main-session" },
     storePath: "/synthetic/chat-abort/session-controller.sqlite",
   }),

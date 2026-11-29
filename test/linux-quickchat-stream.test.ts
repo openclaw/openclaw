@@ -144,6 +144,7 @@ function createQuickChatHarness(
   const ready = Promise.withResolvers<boolean>();
   let nativeReady = !options.initialize;
   let nativeVisible = true;
+  let defaultAgent = { id: "work", name: "Work", isDefault: true };
   const refreshes: Pending<unknown>[] = [];
   let deferRefresh = false;
   const widgetSyncs: Array<Pending<void> & { args: Record<string, unknown> }> = [];
@@ -238,7 +239,7 @@ function createQuickChatHarness(
             return Promise.resolve([]);
           }
           if (method === "quickchat_identity") {
-            return Promise.resolve({ id: "work", name: "Work", isDefault: true });
+            return Promise.resolve(defaultAgent);
           }
           return Promise.resolve(true);
         },
@@ -331,6 +332,8 @@ this.harness = {
   pendingCount() { return pendingChatEvents.length; },
   activeRunId() { return activeReply?.runId ?? null; },
   replyText() { return elements.replyText.textContent; },
+  replyAgentName() { return elements.replyAgentName.textContent; },
+  composerAgentName() { return elements.agentChip.title; },
   replyError() { return elements.replyError.textContent; },
   replyState() { return elements.replyState.textContent; },
   readOnly() { return elements.input.readOnly; },
@@ -352,6 +355,7 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
       pendingAt(sends, index, "send").resolve({
         gatewayGeneration: 1,
         status: "started",
+        agentName: "Work",
         ...value,
       });
     },
@@ -361,6 +365,9 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
     event: (runId: string, state: string, details: Record<string, unknown> = {}) =>
       browserContext.harness.handleChatEvent(chatEvent(runId, state, details)),
     sendCount: () => sends.length,
+    setDefaultAgent: (id: string, name: string) => {
+      defaultAgent = { id, name, isDefault: true };
+    },
     calls,
     callsFor: (method: string) => calls.filter((call) => call.method === method),
     visibilityCalls: () =>
@@ -625,10 +632,16 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   const first = harness.send(false);
   harness.rejectSend("ACK connection closed");
   await first;
+  const failedRecovery = harness.send(false);
+  harness.rejectSend("The message completed, but its reply could not be recovered.");
+  await failedRecovery;
   assert.equal(harness.draft(), "recover my reply");
   harness.emitGatewayState({ state: "down" });
   await harness.drain();
+  harness.setDefaultAgent("writer", "Writer");
   harness.setGatewayUp();
+  await harness.drain();
+  assert.equal(harness.composerAgentName(), "Writer");
   const retry = harness.send(false);
   harness.resolveSend({
     ...chatTarget("retained-key"),
@@ -639,14 +652,20 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   });
   await retry;
   await harness.advanceTime(450);
-  expectState(harness, { replyText: "The saved answer.", thinking: false, readOnly: false });
+  expectState(harness, {
+    replyText: "The saved answer.",
+    replyAgentName: "Work",
+    composerAgentName: "Writer",
+    thinking: false,
+    readOnly: false,
+  });
   harness.event("other-run", "final", {
     message: { role: "assistant", content: "unrelated" },
   });
   assert.equal(harness.replyText(), "The saved answer.");
   harness.setMessage("next turn");
   const next = harness.send(false);
-  assert.equal(harness.sendCount(), 3);
+  assert.equal(harness.sendCount(), 4);
   harness.resolveSend(chatTarget("next-key"));
   await next;
   await harness.advanceTime(450);
@@ -654,7 +673,7 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   harness.setMessage("A prepared follow-up");
   assert.equal(harness.sendDisabled(), true);
   await harness.send(false);
-  assert.equal(harness.sendCount(), 3, "ordinary started ACK still waits for its final");
+  assert.equal(harness.sendCount(), 4, "ordinary started ACK still waits for its final");
   harness.event("other-run", "final");
   assert.equal(harness.sendDisabled(), true);
   harness.event("next-key", "final");
@@ -687,6 +706,40 @@ test("a reconnected reply accepts only its own complete final, once", async () =
     draft: "Follow-up",
   });
 });
+
+for (const outcome of ["rejected", "accepted"] as const) {
+  test(`a reconnected reply finishes during a follow-up send (${outcome})`, async () => {
+    const harness = readyHarness("First question");
+    await acknowledge(harness, "first");
+    harness.event("first", "delta", { message: { content: "Partial" } });
+    harness.emitGatewayState({ state: "down" });
+    harness.setGatewayUp();
+    await harness.advanceTime(450);
+    harness.setMessage("Follow-up");
+    const sending = harness.send(false);
+    if (outcome === "accepted") {
+      harness.prepareSend(chatTarget("next"));
+      harness.event("next", "final", { message: { content: "Second answer" } });
+    }
+    harness.event("first", "final", { message: { content: "Complete first answer" } });
+    expectState(harness, { replyText: "Complete first answer", replyState: "", replyError: "" });
+
+    if (outcome === "rejected") {
+      harness.rejectSend("Follow-up failed");
+      await sending;
+      expectState(harness, {
+        replyText: "Complete first answer",
+        draft: "Follow-up",
+        error: "Follow-up failed",
+        sendDisabled: false,
+      });
+    } else {
+      harness.resolveSend(chatTarget("next"));
+      await sending;
+      expectState(harness, { replyText: "Second answer", replyState: "", draft: "" });
+    }
+  });
+}
 
 test("a buffered matching final wins over terminal history recovery", async () => {
   const harness = readyHarness("answer");

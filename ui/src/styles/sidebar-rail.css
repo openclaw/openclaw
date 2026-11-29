@@ -1,7 +1,7 @@
 .shell--navigation-rail,
 .sidebar--rail {
   --rail-radius: calc(18px * var(--openclaw-corner-radius-scale));
-  --rail-hairline: color-mix(in srgb, var(--text) 4.5%, transparent);
+  --rail-hairline: var(--shell-divider-color);
 }
 
 .sidebar.sidebar--rail {

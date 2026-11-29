@@ -483,9 +483,6 @@ export async function handleChatAbortRequestWithLifecycle(
           // The settle producer can still own the registry operation needed for
           // descendant cleanup. Cancel its captured source before entering that owner.
           await applyParentStop();
-          if (requester.participationOnly) {
-            return { stopped: 0, failed: 0 };
-          }
           descendants = await abortControlledSubagents({
             cfg: abortCfg,
             sessionKey: activeIdentity.sessionKey,
@@ -497,6 +494,7 @@ export async function handleChatAbortRequestWithLifecycle(
                 ? selectedEntry.lifecycleRevision
                 : undefined,
             assertCurrent: assertReserved,
+            stopSource: "client-run",
           });
           return {
             stopped: descendants?.killed ?? 0,
@@ -552,6 +550,7 @@ export async function handleChatAbortRequestWithLifecycle(
           await stopWithoutCapturedRun("rpc", cancelWorker);
           return true;
         },
+        stopSource: "client-run",
       });
       const error = descendantAbortError(descendants, "Parent run");
       if (error) {
@@ -594,7 +593,6 @@ export async function handleChatAbortRequestWithLifecycle(
     cfg: abortCfg,
     runId,
     active,
-    participationOnly: requester.participationOnly,
     userInitiated: params.userInitiated,
     lifecycleRevision:
       selectedSession.ok && selectedSession.value.entry?.sessionId === sessionId
@@ -606,6 +604,7 @@ export async function handleChatAbortRequestWithLifecycle(
     // Control UI and native chat clients Stop ordinary local runs with an exact runId; that
     // accepted Stop is announced exactly like a session Stop.
     stoppedSession: { agentId: agentId ?? abortAgentId, sessionKey },
+    notifyStoppedSubagents: true,
     onAborted: () => lifecycle.onExactRunAborted?.(runId),
     onAbortPrepared: () => {
       const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
