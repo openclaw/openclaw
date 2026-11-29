@@ -203,6 +203,15 @@ export function queuePluginNativeAdmissionPublication(
   data: PluginSourceAdmissionPublication,
   publish: (publication: PluginSourceAdmissionPublication) => Promise<boolean>,
 ): void {
+  if (state.captureStorage.stateDir !== state.publicationStateDir) {
+    // Captures taken under a redirected state dir (a run's ephemeral state) die with
+    // that run. Publishing their receipts into this state dir's shared installed
+    // index would leave durable rows pointing at the deleted capture tree, and later
+    // loads fail with "Cannot capture plugin source" once a partial folder lingers.
+    // In-run consumers read the live receipt overlay instead, and the next admission
+    // readmits the capture from scratch.
+    return;
+  }
   const roots = [...state.roots].filter((root) => data.receipt.nativeNamespaces[root.directory]);
   const publication = {
     data,
