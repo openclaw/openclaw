@@ -57614,6 +57614,28 @@
       ]
     },
     {
+      "version": "2026.11.11",
+      "buildId": "2026.11.11-release-a257c0f4d6bc-2026-11-27T23-52-22.566Z",
+      "commit": "a257c0f4d6bcc313d116427963d884add5aad17f",
+      "integrity": "sha512-WtdcNM9j4J65Uv/+0qoy44ydBLno1M2BN5S93kOZ1YYHGBJG9VsHT2TPmx1K1HnzjBbfMfEzL5RjTlRXN3TqTA==",
+      "schemaVersions": {
+        "state": 40,
+        "agent": 42
+      },
+      "chunks": []
+    },
+    {
+      "version": "2026.10.34",
+      "buildId": "2026.10.34-release-c50d7cc6ef66-2026-11-25T04-22-30.505Z",
+      "commit": "c50d7cc6ef660ce9b59a4ad2cbb01a86715c35ec",
+      "integrity": "sha512-az4HjZ7KhL8qeZBBgGgiZfBRhtL9/rsJKWN6eXDuQZE3yhPMXo2FEwDm3r2qq+jUtOPSb1m8HmUJ+0lww2+viQ==",
+      "schemaVersions": {
+        "state": 22,
+        "agent": 27
+      },
+      "chunks": []
+    },
+    {
       "version": "2026.12.1-beta.2",
       "buildId": "2026.12.1-beta.2-release-02fd4bcc3143-2026-11-28T11-00-15.449Z",
       "commit": "02fd4bcc314300dd7ce0810ba0f196c2488841f3",
@@ -60193,6 +60215,17 @@
           ]
         }
       ]
+    },
+    {
+      "version": "2026.11.12",
+      "buildId": "2026.11.12-release-d8f98b6c6bcc-2026-11-28T19-31-46.036Z",
+      "commit": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "integrity": "sha512-YI/DYLQ3t59tMQoWcePggR0X56QUu7odOQf1wj4uNUURjPqdMuUktnxr+E/JKD3zM9NVlgOZwXNubyzGqv+3Hg==",
+      "schemaVersions": {
+        "state": 40,
+        "agent": 42
+      },
+      "chunks": []
     }
   ]
 }
