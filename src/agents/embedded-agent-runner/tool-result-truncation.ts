@@ -22,6 +22,7 @@ import {
   type ToolResultPromptProjectionState,
 } from "./session-prompt-state.js";
 import { dropThinkingBlocks } from "./thinking.js";
+import { boundFramedToolResultText } from "./tool-result-frame-bound.js";
 import {
   getToolResultProjectionBaseKey,
   getToolResultProjectionKeys,
@@ -47,7 +48,6 @@ export {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveLiveToolResultMaxChars,
 } from "../tool-result-limits.js";
-import { boundFramedToolResultText } from "./tool-result-frame-bound.js";
 
 const PROMPT_TOOL_RESULT_AGGREGATE_CAP_MULTIPLIER = 4;
 const AGGREGATE_TOOL_RESULT_CONTEXT_SHARE = 0.5;

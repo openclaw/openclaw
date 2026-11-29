@@ -435,7 +435,7 @@ export async function runDoctorRepairSequence(params: {
     }
   } else if (
     packageSwapInProgress &&
-    (await hasRepairsAwaitingPluginConvergence({
+    hasRepairsAwaitingPluginConvergence({
       candidate: state.candidate,
       blocked:
         failedPluginIds.length > 0 ||
@@ -445,7 +445,7 @@ export async function runDoctorRepairSequence(params: {
       repairStalePluginConfig,
       env,
       pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
-    }))
+    })
   ) {
     // A recorded deferral makes the updater run a second Doctor after plugin convergence.
     recordUpdateModelRetirement("deferred", env);
@@ -492,7 +492,7 @@ export async function runDoctorRepairSequence(params: {
  * Doctor would start from this candidate with the same plugin inventory. If those repairs would
  * then change and warn nothing, there is nothing to wait for. Any other result keeps the wait.
  */
-async function hasRepairsAwaitingPluginConvergence(params: {
+function hasRepairsAwaitingPluginConvergence(params: {
   candidate: OpenClawConfig;
   blocked: boolean;
   installRepair: Pick<
@@ -506,7 +506,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
   };
   env: NodeJS.ProcessEnv;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
-}): Promise<boolean> {
+}): boolean {
   const { installRepair } = params;
   if (
     params.blocked ||
@@ -529,7 +529,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
   let candidate = structuredClone(params.candidate);
   for (const step of steps) {
     const result: { config: OpenClawConfig; changes: string[]; warnings?: string[] } =
-      await step(candidate);
+      step(candidate);
     if (result.changes.length > 0 || (result.warnings?.length ?? 0) > 0) {
       return true;
     }

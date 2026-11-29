@@ -816,7 +816,7 @@ export function buildAgentSystemPrompt(params: {
       sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       requireExplicitMessageTarget: params.requireExplicitMessageTarget,
       silentReplyPromptMode,
-      hasSpawnGuidance: !!params.workerPlacement || delegationSection.includes("## Delegation"),
+      hasSpawnGuidance: params.workerPlacement || delegationSection.includes("## Delegation"),
       inTurnCollectionGuidance,
     }),
     // Capability-gated reply guidance stays below the cache boundary so channel changes
