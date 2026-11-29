@@ -19,6 +19,7 @@ type McpToolCatalogDisposition = "include" | "denied" | "exclude";
 export type McpToolCatalogMetadata = {
   validatorForCall(toolName: string): McpToolResultValidator | undefined;
   inputSchemaForCall(toolName: string): Tool["inputSchema"] | undefined;
+  rejectInputSchema(toolName: string): void;
 };
 
 function createResultValidator(
@@ -69,7 +70,7 @@ export function normalizeMcpToolCatalog(
   const deniedTools: Tool[] = [];
   const excludedTools: Tool[] = [];
   const outputSchemas = new Map<string, NonNullable<Tool["outputSchema"]>>();
-  const inputSchemas = new Map<string, Tool["inputSchema"]>();
+  const inputSchemas = new Map<string, Tool["inputSchema"] | null>();
   // Compiled on first call: most listed tools are never called, and every
   // session runtime normalizes its own catalog (#199327).
   const resultValidators = new Map<string, McpToolResultValidator>();
@@ -150,7 +151,21 @@ export function normalizeMcpToolCatalog(
   return {
     tools: included,
     excludedTools,
-    metadata: { validatorForCall, inputSchemaForCall: (name) => inputSchemas.get(name) },
+    metadata: {
+      validatorForCall,
+      inputSchemaForCall(name) {
+        const schema = inputSchemas.get(name);
+        if (schema === null) {
+          throw new Error(`MCP tool "${name}" is waiting for its updated input schema`);
+        }
+        return schema;
+      },
+      rejectInputSchema(name) {
+        if (inputSchemas.has(name)) {
+          inputSchemas.set(name, null);
+        }
+      },
+    },
     deniedTools,
   };
 }

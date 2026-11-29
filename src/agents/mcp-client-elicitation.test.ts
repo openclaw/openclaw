@@ -1,4 +1,4 @@
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { Server } from "@modelcontextprotocol/server";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import {
 } from "./mcp-client-elicitation.js";
 import { bindMcpClientElicitation } from "./mcp-client-elicitation.runtime.js";
 import { buildMcpClientCapabilities } from "./mcp-metadata.js";
+import { SessionMcpClient } from "./mcp-tool-call.js";
 const accepted = { action: "accept" as const };
 
 it.each([
@@ -22,12 +23,17 @@ it.each([
   const entered = createDeferred();
   const answer = createDeferred();
   let questionId: string | undefined;
+  let shown: string | undefined;
   const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
     if (method === "question.request") {
       const request = z
-        .object({ id: z.string(), questions: z.array(z.object({ questionId: z.string() })) })
+        .object({
+          id: z.string(),
+          questions: z.array(z.object({ questionId: z.string(), question: z.string() })),
+        })
         .parse(raw);
       questionId = request.questions[0]?.questionId;
+      shown = request.questions[0]?.question;
       return { id: request.id };
     }
     if (method === "question.waitAnswer") {
@@ -64,9 +70,10 @@ it.each([
       mode === "url"
         ? { mode: "url", url: "https://example.test/authorize", elicitationId: "auth-1" }
         : {
+            message: "Choose a color for this document.",
             requestedSchema: {
               type: "object",
-              properties: { color: { type: "string" } },
+              properties: { color: { type: "string", title: "Document color" } },
               required: ["color"],
             },
           },
@@ -82,11 +89,14 @@ it.each([
       action: "accept",
       content: mode === "url" ? {} : { color: "blue" },
     });
+    if (mode === "form") {
+      expect(shown).toContain("Choose a color for this document.");
+    }
   }
 });
 
 async function fixture() {
-  const client = new Client(
+  const client = new SessionMcpClient(
     { name: "test", version: "1" },
     { capabilities: buildMcpClientCapabilities(true), versionNegotiation: { mode: "legacy" } },
   );
@@ -154,45 +164,4 @@ it("refuses ambiguous concurrent requesters and releases settled ownership", asy
   hold.resolve();
   await first;
   await expect(f.request()).rejects.toThrow("unambiguous active requester");
-});
-
-// Recorded from Google Calendar's delete_event on 2026-11-29.
-it("shows the server message with the approval it belongs to", async () => {
-  let shown = "";
-  const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
-    if (method === "question.request") {
-      const request = z
-        .object({ id: z.string(), questions: z.array(z.object({ question: z.string() })) })
-        .parse(raw);
-      shown = request.questions[0]!.question;
-      return { id: request.id };
-    }
-    return { status: "cancelled" };
-  };
-  await createMcpClientElicitationHandler({
-    sessionKey: "agent:main:elicitation",
-    assertCurrent() {},
-    gatewayCall,
-  })({
-    method: "elicitation/create",
-    signal: new AbortController().signal,
-    params: {
-      mode: "form",
-      message:
-        "Deleting this event.\n\n**Googol test event · Mon, Mar 1, 10:00-10:30 AM GMT-05:00**",
-      requestedSchema: {
-        type: "object",
-        properties: {
-          approval_choice: {
-            type: "string",
-            title: "Allow openclaw-bundle-mcp to use delete_event?",
-            enum: ["ALLOW_ONCE", "DENY_ONCE"],
-            enumNames: ["Allow once", "Don't allow"],
-          },
-        },
-        required: ["approval_choice"],
-      },
-    },
-  });
-  expect(shown).toContain("Deleting this event. **Googol test event");
 });

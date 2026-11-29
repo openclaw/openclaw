@@ -199,7 +199,9 @@ function createServerMcpRuntime(
     session: BundleMcpSession,
     request: () => Promise<T>,
     options?: McpRequestOptions,
+    toolName?: string,
   ): Promise<T> => {
+    const dispatchedMetadata = session.toolMetadata;
     const requestSignal = getSessionMcpRequestSignal();
     const tracksFailureBackoff = options?.failureBackoff !== "ignore";
     const nowMs = monotonicNow();
@@ -247,14 +249,18 @@ function createServerMcpRuntime(
         throw error;
       }
       if (
+        toolName !== undefined &&
         !nativeContext &&
         session.client.getProtocolEra() === "modern" &&
         isMcpToolParameterHeaderMismatch(error)
       ) {
         // The server rejected this call before dispatch. The next caller waits for a
         // fresh tool definition; this caller receives the original rejection.
-        invalidateCatalog();
-        awaitSessionRecovery = true;
+        if (dispatchedMetadata && dispatchedMetadata === session.toolMetadata) {
+          dispatchedMetadata.rejectInputSchema(toolName);
+          invalidateCatalog();
+          awaitSessionRecovery = true;
+        }
         clearServerFailures();
         throw error;
       }
@@ -288,11 +294,13 @@ function createServerMcpRuntime(
     session: BundleMcpSession,
     request: (signal: AbortSignal, holdForHumanInput: () => () => void) => Promise<T>,
     options?: McpRequestOptions,
+    toolName?: string,
   ) =>
     runGuardedServerRequest(
       session,
       () => requests.run(session, withSessionMcpCallerAuthority(request)),
       options,
+      toolName,
     );
   const collectServerItems = (session: BundleMcpSession, kind: "prompts" | "resources") =>
     listMcpServerItems(kind, {
@@ -785,37 +793,43 @@ function createServerMcpRuntime(
     async callTool(requestedServer, toolName, input, options) {
       const session = await getActiveSession(requestedServer);
       const validateResult = session.toolMetadata?.validatorForCall(toolName);
-      const result = await runGuardedMcpRequest(session, (signal, holdForHumanInput) => {
-        options?.assertCurrent?.();
-        const call = () =>
-          withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
-            session.client.callTool(
-              {
-                name: toolName,
-                arguments: isRecord(input) ? input : {},
-                ...(options?._meta ? { _meta: options._meta } : {}),
-              },
-              {
-                // The catalog owns the input schema used to mirror MCP parameter headers.
-                toolDefinition: {
+      const inputSchema = session.toolMetadata?.inputSchemaForCall(toolName);
+      const result = await runGuardedMcpRequest(
+        session,
+        (signal, holdForHumanInput) => {
+          options?.assertCurrent?.();
+          const call = () =>
+            withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
+              session.client.callTool(
+                {
                   name: toolName,
-                  inputSchema: session.toolMetadata?.inputSchemaForCall(toolName) ?? {
-                    type: "object",
-                  },
+                  arguments: isRecord(input) ? input : {},
+                  ...(options?._meta ? { _meta: options._meta } : {}),
                 },
-                // The local deadline owns active work; the SDK bounds the total
-                // call, including one shared allowance for pending human input.
-                timeout:
-                  session.requestTimeoutMs +
-                  (mcpAppsEnabled && session.withElicitation ? MCP_ELICITATION_TIMEOUT_MS : 0),
-                signal,
-              },
-            ),
-          );
-        return session.withElicitation
-          ? session.withElicitation(signal, call, holdForHumanInput)
-          : call();
-      });
+                {
+                  // The catalog owns the input schema used to mirror MCP parameter headers.
+                  toolDefinition: {
+                    name: toolName,
+                    inputSchema: inputSchema ?? {
+                      type: "object",
+                    },
+                  },
+                  // The local deadline owns active work; the SDK bounds the total
+                  // call, including one shared allowance for pending human input.
+                  timeout:
+                    session.requestTimeoutMs +
+                    (mcpAppsEnabled && session.withElicitation ? MCP_ELICITATION_TIMEOUT_MS : 0),
+                  signal,
+                },
+              ),
+            );
+          return session.withElicitation
+            ? session.withElicitation(signal, call, holdForHumanInput)
+            : call();
+        },
+        undefined,
+        toolName,
+      );
       validateResult?.(result);
       return toLegacyMcpCallToolResult(result);
     },

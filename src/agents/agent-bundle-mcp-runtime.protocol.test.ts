@@ -73,6 +73,8 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
   });
   let discoveryCapabilities: ClientCapabilities | undefined;
   let parameterHeader = "Id";
+  let rejectListing = false;
+  let renamedCalls = 0;
   let hanging = false;
   let cancelled = false;
   const handler = createMcpHandler(
@@ -98,6 +100,7 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
           return { content: [{ type: "text", text: id }] };
         },
       );
+      server.registerTool("ping", {}, async () => ({ content: [] }));
       server.registerTool("hang", {}, (context) => {
         hanging = true;
         context.mcpReq.signal.addEventListener("abort", () => (cancelled = true));
@@ -115,6 +118,21 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
           params: { _meta: Record<string, ClientCapabilities> };
         };
         discoveryCapabilities = message.params._meta[CLIENT_CAPABILITIES_META_KEY];
+      }
+      if (rejectListing && request.headers.get("mcp-method") === "tools/list") {
+        const { id } = (await request.json()) as { id: number };
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: "Listing unavailable" },
+        });
+      }
+      if (
+        [request.headers.get("mcp-param-id"), request.headers.get("mcp-param-newid")].includes(
+          "new-header",
+        )
+      ) {
+        renamedCalls++;
       }
       const toolId = request.headers.get("mcp-param-id");
       if (toolId === "unsolicited" || toolId === "late-input" || toolId === "deferred") {
@@ -222,6 +240,13 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
   parameterHeader = "NewId";
   const change = () => runtime.callTool("fixture", "change", { id: "new-header" });
   await expect(change()).rejects.toMatchObject({ code: -32020 });
+  rejectListing = true;
+  await expect(change()).rejects.toThrow("waiting for its updated input schema");
+  await expect(runtime.callTool("fixture", "ping", {})).resolves.toMatchObject({ content: [] });
+  expect(renamedCalls).toBe(1);
+  rejectListing = false;
+  handler.notify.toolsChanged();
+  await expect.poll(() => runtime.peekCatalog()).toBeNull();
   await expect(change()).resolves.toMatchObject({
     content: [{ type: "text", text: "new-header" }],
   });
