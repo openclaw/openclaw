@@ -6,7 +6,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
-import { openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
+import { getDeviceSettingsRow, openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   gatewaySnapshot,
@@ -61,6 +61,44 @@ async function startSave(container: ParentNode) {
 
 describe("DevicesPage policy saves", () => {
   setupDevicesPageFixtures();
+
+  it("keeps the saved Gateway default separate from a Full host rule and unsaved config", async () => {
+    const host = { security: "full", ask: "off", askFallback: "deny", autoAllowSkills: false };
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "exec.approvals.get"
+          ? {
+              path: "/synthetic/approvals",
+              exists: true,
+              hash: "saved",
+              file: { version: 1 },
+              resolvedDefaults: host,
+            }
+          : responseFor(method),
+      ),
+    );
+    const fixture = gatewayFixture(gatewaySnapshot(client, true, [], ["operator.admin"]));
+    const page = mountPage(fixture);
+    page.config.configSnapshot = { valid: true, config: { tools: { exec: { security: "deny" } } } };
+    page.config.configForm = { tools: { exec: { mode: "full" } } };
+    page.publishConfig();
+    const defaults = () =>
+      getDeviceSettingsRow(page.container, "Gateway command defaults").querySelector(
+        ".settings-row__control",
+      )?.textContent;
+    await waitForSolid(() => expect(defaults()).toBe("Deny"));
+    openDeviceDisclosures(page.container);
+    expect(
+      page.container.querySelector<HTMLSelectElement>('select[aria-label="Security"]')?.value,
+    ).toBe("full");
+    page.config.configRecoveryError = "The saved config could not be verified.";
+    page.publishConfig();
+    await waitForSolid(() => expect(defaults()).toBe("Unknown"));
+    page.config.configRecoveryError = null;
+    page.config.configSnapshot = { valid: false, config: {} };
+    page.publishConfig();
+    await waitForSolid(() => expect(defaults()).toBe("Unknown"));
+  });
 
   it("refreshes known configuration without holding inventory on the fresh read", async () => {
     const refresh = createDeferred<unknown>();
