@@ -10,6 +10,10 @@ import {
 } from "./device-identity-store.js";
 import { formatErrorMessage } from "./errors.js";
 import { pathMayExistSync } from "./path-existence.js";
+import {
+  isLegacyClientCredentialImportRecorded,
+  readRecordedLegacyClientCredentialImports,
+} from "./state-migrations.device-identity-receipt.js";
 import type {
   LegacyDeviceIdentityDetection,
   LegacyDeviceIdentitySource,
@@ -19,12 +23,19 @@ import type { MigrationMessages } from "./state-migrations.types.js";
 const DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 const NATIVE_CLAIM_SUFFIX = ".native-importing";
 
-/** Detect retired paths for an authorized importer; only Doctor may rotate invalid SQLite state. */
+/**
+ * Detect retired paths for an authorized importer; only Doctor may rotate invalid SQLite state.
+ * Retained JSON whose import the receipt records is consumed, not pending, while its canonical
+ * row reads valid and no claim file remains.
+ */
 export function detectLegacyDeviceIdentity(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   doctorOnlyStateMigrations?: boolean;
 }): LegacyDeviceIdentityDetection {
+  const env = { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir };
+  const doctorAuthorized = params.doctorOnlyStateMigrations === true;
+  let recorded: ReturnType<typeof readRecordedLegacyClientCredentialImports> | undefined;
   const sources = (
     [
       ["primary", "device.json"],
@@ -35,33 +46,39 @@ export function detectLegacyDeviceIdentity(params: {
     const sourcePath = path.join(params.stateDir, "identity", filename);
     const claimPath = `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`;
     const nativeClaimPath = `${sourcePath}${NATIVE_CLAIM_SUFFIX}`;
-    const doctorAuthorized = params.doctorOnlyStateMigrations === true;
+    const retainedOnly =
+      pathMayExistSync(sourcePath) &&
+      !pathMayExistSync(claimPath) &&
+      !pathMayExistSync(nativeClaimPath);
+    recorded ??= retainedOnly ? readRecordedLegacyClientCredentialImports(env) : undefined;
+    const claimed =
+      recorded !== undefined &&
+      retainedOnly &&
+      isLegacyClientCredentialImportRecorded(recorded, `identity:${identityKey}`);
+    let canonicalReadable = false;
     let hasInvalidCanonical = false;
-    if (doctorAuthorized) {
+    if (doctorAuthorized || claimed) {
       try {
         // Planning must preserve WAL/SHM files as well as SQLite rows.
         withArtifactPreservingStateReads(() =>
-          readStoredDeviceIdentityReadOnly({
-            env: { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir },
-            identityKey,
-          }),
+          readStoredDeviceIdentityReadOnly({ env, identityKey }),
         );
+        canonicalReadable = true;
       } catch (error) {
-        hasInvalidCanonical = error instanceof DeviceIdentityStorageError;
+        hasInvalidCanonical = doctorAuthorized && error instanceof DeviceIdentityStorageError;
       }
     }
-    return {
+    const source = {
       identityKey,
       sourcePath,
       claimPath,
       nativeClaimPath,
-      hasLegacy:
-        doctorAuthorized &&
-        (pathMayExistSync(claimPath) ||
-          pathMayExistSync(nativeClaimPath) ||
-          pathMayExistSync(sourcePath)),
+      consumed: claimed && canonicalReadable,
+      hasLegacy: false,
       hasInvalidCanonical,
     };
+    source.hasLegacy = doctorAuthorized && hasLegacyDeviceIdentityPath(source);
+    return source;
   });
   return {
     sources,
@@ -70,11 +87,12 @@ export function detectLegacyDeviceIdentity(params: {
   };
 }
 
+/** Pending import work at this source: a claim file, or retained JSON not yet consumed. */
 export function hasLegacyDeviceIdentityPath(detected: LegacyDeviceIdentitySource): boolean {
   return (
     pathMayExistSync(detected.claimPath) ||
     pathMayExistSync(detected.nativeClaimPath) ||
-    pathMayExistSync(detected.sourcePath)
+    (!detected.consumed && pathMayExistSync(detected.sourcePath))
   );
 }
 

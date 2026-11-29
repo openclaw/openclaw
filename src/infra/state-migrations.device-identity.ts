@@ -26,6 +26,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
+import { isLegacyClientCredentialImportRecorded } from "./state-migrations.device-identity-receipt.js";
 import {
   hasLegacyDeviceIdentityPath,
   detectLegacyDeviceIdentity,
@@ -41,6 +42,8 @@ import type { MigrationMessages } from "./state-migrations.types.js";
 
 export { detectLegacyDeviceIdentity };
 const MAX_BYTES = 128 * 1024;
+const CONSUMED_NOTICE =
+  "Retained legacy identity JSON is already consumed; local credentials remain authoritative.";
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 function readCanonicalIdentity(db: DatabaseSync, identityKey: string) {
@@ -122,7 +125,10 @@ export async function prepareLegacyDeviceIdentity(params: {
     }
     source.hasLegacy =
       !canonical &&
-      !params.legacyImports[`identity:${source.identityKey}`] &&
+      !isLegacyClientCredentialImportRecorded(
+        params.legacyImports,
+        `identity:${source.identityKey}`,
+      ) &&
       hasLegacyDeviceIdentityPath(source);
     if (source.hasLegacy) {
       await readLegacyIdentitySource(params.stateDir, source);
@@ -160,11 +166,13 @@ async function migrateLegacyDeviceIdentitySource(params: {
 }): Promise<MigrationMessages> {
   const identityKey = params.detected.identityKey;
   const claimKey = `identity:${identityKey}` as const;
-  if (
-    (!params.detected.hasLegacy && !params.detected.hasInvalidCanonical) ||
-    params.doctorOnlyStateMigrations !== true
-  ) {
+  if (params.doctorOnlyStateMigrations !== true) {
     return { changes: [], warnings: [] };
+  }
+  if (!params.detected.hasLegacy && !params.detected.hasInvalidCanonical) {
+    return params.detected.consumed
+      ? { changes: [], warnings: [], notices: [CONSUMED_NOTICE] }
+      : { changes: [], warnings: [] };
   }
   return await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
@@ -191,7 +199,7 @@ async function migrateLegacyDeviceIdentitySource(params: {
           await runClientCredentialTransactionAsync(owner, () =>
             assertClientCredentialStoreReady(owner.database, env, false),
           );
-          if (stored.receipt.legacyImports[claimKey]) {
+          if (isLegacyClientCredentialImportRecorded(stored.receipt.legacyImports, claimKey)) {
             if (params.detected.hasInvalidCanonical) {
               owner.close();
               return repairInvalidCanonicalIdentity(env, identityKey);
@@ -199,9 +207,7 @@ async function migrateLegacyDeviceIdentitySource(params: {
             return {
               changes: [],
               warnings: [],
-              notices: [
-                "Retained legacy identity JSON is already consumed; local credentials remain authoritative.",
-              ],
+              notices: [CONSUMED_NOTICE],
             };
           }
         } else if (readClientCredentialFileIdentity(resolveOpenClawStateSqlitePath(env))) {

@@ -24,6 +24,7 @@ import { deriveDeviceIdFromPublicKey } from "./device-identity.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
+import { hasLegacyDeviceIdentityPath } from "./state-migrations.device-identity-repair.js";
 import {
   detectLegacyDeviceIdentity,
   migrateLegacyDeviceIdentity,
@@ -475,6 +476,23 @@ describe("legacy device identity Doctor migration", () => {
     expect(fs.existsSync(sourcePath)).toBe(true);
     expect(identityRow()).toBeUndefined();
     expect(receipt()).toBeUndefined();
+  });
+  it("treats retained JSON whose import is recorded as settled, not pending", async () => {
+    const sourcePath = await writeLegacy();
+    const bytes = await fsp.readFile(sourcePath);
+    expect((await migrate()).warnings).toEqual([]);
+    expect(receipt()?.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+    expect(detect().hasLegacy).toBe(false);
+    expect(detect(false).sources.some(hasLegacyDeviceIdentityPath)).toBe(false);
+    expect(await migrate()).toEqual({
+      changes: [],
+      warnings: [],
+      notices: [
+        "Retained legacy identity JSON is already consumed; local credentials remain authoritative.",
+      ],
+    });
+    await expect(fsp.readFile(sourcePath)).resolves.toEqual(bytes);
   });
   it("requires exclusive state ownership", async () => {
     const sourcePath = await writeLegacy();
