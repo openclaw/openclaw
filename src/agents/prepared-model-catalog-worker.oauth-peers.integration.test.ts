@@ -117,6 +117,7 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
       configSchema: { type: "object", additionalProperties: false },
     },
     "discovery.cjs": `module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, label: "OAuth fixture",
+  hookAliases: ["fixture-hook-alias"],
   auth: [{ id: "oauth", kind: "oauth", label: "OAuth", run: async () => ({ profiles: [] }) }],
   catalog: { async run(ctx) {
     const { discoveryApiKey } = ctx.resolveProviderAuth(${JSON.stringify(PROVIDER_ID)});
@@ -179,6 +180,11 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
   };
   await discover(makeTask("replace"), profileId, Date.now() + 120_000);
   const task = makeTask("merge");
+  await discover(
+    { ...task, request: { ...task.request, providerIds: ["fixture-hook-alias"] } },
+    profileId,
+    Date.now() + 120_000,
+  );
   await discover(task, keyId, Date.now() + 120_000, "api-key-model");
   await discover(task, profileId, original.expires, "original-oauth-model");
   expect

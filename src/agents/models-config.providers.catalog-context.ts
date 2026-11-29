@@ -29,6 +29,7 @@ import {
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { buildOAuthRefreshFailureLoginCommand } from "./auth-profiles/oauth-refresh-failure.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import type { ProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import type {
   ProviderAuthResolver,
   ProviderConfig,
@@ -82,6 +83,7 @@ function catalogPreparesOAuth(provider: ProviderPlugin, providerIds?: readonly s
 export async function listCatalogOAuthRuntimeOwners(params: {
   providers: readonly ProviderPlugin[];
   providerIds: readonly string[];
+  discoveryScope: ProviderDiscoveryScope;
   registered: ReadonlySet<string>;
   config: OpenClawConfig;
   manifests: PluginMetadataSnapshot["byPluginId"];
@@ -95,13 +97,16 @@ export async function listCatalogOAuthRuntimeOwners(params: {
       return [];
     }
     const plugin = params.manifests.get(provider.pluginId);
-    const eligibleRefs = params.providerIds.filter((ref) =>
-      isProviderCatalogSourceAllowed({
-        provider: ref,
-        config: params.config,
-        plugin,
-        sourceBaseUrl: resolveConfiguredProviderCatalogBaseUrl(params.config, ref),
-      }),
+    const ownerRefs = params.discoveryScope.get(provider.pluginId);
+    const eligibleRefs = params.providerIds.filter(
+      (ref) =>
+        ownerRefs?.includes(normalizeProviderId(ref)) &&
+        isProviderCatalogSourceAllowed({
+          provider: ref,
+          config: params.config,
+          plugin,
+          sourceBaseUrl: resolveConfiguredProviderCatalogBaseUrl(params.config, ref),
+        }),
     );
     return catalogPreparesOAuth(provider, eligibleRefs) &&
       selectExpiringCatalogOAuthProfile(params.authStore, params.resolveProviderAuth, provider.id)

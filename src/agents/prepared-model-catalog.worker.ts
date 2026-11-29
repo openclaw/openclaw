@@ -378,11 +378,12 @@ async function runCatalogRequest(
         );
     const runtimePluginIds =
       discoveryPlan?.kind === "runtime" ? [...(discoveryPlan.pluginIds ?? discoveryPluginIds)] : [];
-    if (mayNeedOAuthOwner) {
+    if (mayNeedOAuthOwner && discoveryScope) {
       const oauthOwners = await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
         listCatalogOAuthRuntimeOwners({
           providers: discoveryPlan?.providers ?? retainedProviders ?? [],
           providerIds: exactAgentFacts.providerIds,
+          discoveryScope,
           registered: registeredPluginIds,
           config: value.sourceConfigForSecrets,
           manifests: pluginMetadataSnapshot.byPluginId,
