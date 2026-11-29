@@ -6,24 +6,48 @@ import {
 import { gatewayServiceCommandMatchesRoot } from "../../daemon/service-layout.js";
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
+import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
+import { holdServiceRestartForShippedUpdater } from "./update-command-restart-hold.js";
 
 const SYSTEM_SERVICE_UPDATE_DOCS =
   "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account";
 
 const INSPECTION_TIMEOUT_MS = 10_000;
 
-/** Shipped drivers must not check another account's state from their candidate process. */
+/**
+ * Shipped drivers must not check another account's state from their candidate process. Their
+ * update can still finish when the restart hold applies: root replaces only the package and the
+ * unit migrates its own state when it starts after the updater exits.
+ */
 export async function inspectSystemServiceAccountForAdmission(params: {
   env: NodeJS.ProcessEnv;
   root: string;
-}): Promise<{ message: string; nextAction: string } | undefined> {
+  context: UpdateAdmissionContext;
+  nodeEngine: string | undefined;
+}): Promise<
+  | { status: "held"; message: string }
+  | { status: "refuse"; message: string; nextAction: string }
+  | undefined
+> {
   const mismatch = await findSystemServiceAccountMismatch(params);
   if (!mismatch) {
     return undefined;
   }
+  const hold = await holdServiceRestartForShippedUpdater({
+    unit: mismatch,
+    root: params.root,
+    runId: params.context.run.id,
+    supervisorPid: params.context.supervisor.pid,
+    noRestart: params.context.request.noRestart,
+    nodeEngine: params.nodeEngine,
+  });
+  if (hold.held) {
+    return { status: "held", message: hold.message };
+  }
   return {
-    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state.`,
+    status: "refuse",
+    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state, and ${hold.reason}.`,
     nextAction: `This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`,
   };
 }

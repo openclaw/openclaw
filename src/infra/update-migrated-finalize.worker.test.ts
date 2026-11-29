@@ -76,6 +76,8 @@ const fixture = vi.hoisted(() => ({
   terminal: vi.fn(),
   writeFile: vi.fn(),
   stopService: vi.fn(),
+  held: vi.fn<(runId: string | undefined) => Promise<boolean>>(),
+  writeDoctorResult: vi.fn(),
   createCapture:
     vi.fn<typeof import("./update-doctor-result.js").createUpdateDoctorDatabaseWriteCapture>(),
   recordStep: vi.fn(),
@@ -156,7 +158,11 @@ vi.mock("./update-doctor-result.js", () => ({
   createUpdateDoctorDatabaseWriteCapture: fixture.createCapture,
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV: "OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH",
   recordUpdateDoctorConfigWriteRefusal: vi.fn(),
-  writeUpdatePostInstallDoctorResult: vi.fn(),
+  writeUpdatePostInstallDoctorResult: fixture.writeDoctorResult,
+}));
+// The hold's systemd answer has its own admission tests; here it only selects the branch.
+vi.mock("../cli/update-cli/update-command-restart-hold.js", () => ({
+  isServiceRestartHeld: fixture.held,
 }));
 vi.mock("./update-requester-authority.js", () => ({
   createManagedUpdateRequesterAuthority: vi.fn(),
@@ -225,6 +231,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   fixture.stopService.mockReset().mockResolvedValue({ stopped: false });
+  fixture.held.mockReset().mockResolvedValue(false);
   stdout.length = 0;
   stderr.length = 0;
   loggingState.forceConsoleToStderr = false;
@@ -318,6 +325,22 @@ it("installs the one-shot database role before delegated Doctor maintenance", as
   });
   await runDoctorWorker(doctor, {});
   expect(doctor).toHaveBeenCalledOnce();
+  expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
+});
+
+it("leaves a held system service's state to its own boot instead of running root's Doctor", async () => {
+  fixture.held.mockResolvedValue(true);
+  const doctor = vi.fn();
+  await runDoctorWorker(doctor, {});
+
+  expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
+  expect(doctor).not.toHaveBeenCalled();
+  expect(fixture.stopService).not.toHaveBeenCalled();
+  expect(fixture.createCapture).not.toHaveBeenCalled();
+  expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
+    resultPath: "/synthetic/doctor.json",
+    result: { status: "ok" },
+  });
   expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
 });
 

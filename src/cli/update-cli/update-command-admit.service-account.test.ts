@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,10 +20,11 @@ import {
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
+import { updateCommand } from "./update-command.js";
 
-// Unit selection and the bus read have their own owner tests; these tests feed
-// their observed results to admission and check the verdict a driver receives.
-const systemd = vi.hoisted(() => ({
+// Unit selection, the bus read, NSS, runuser and procfs have their own owner tests; these
+// fakes answer as those natives would, and the admission entry point is real.
+const native = vi.hoisted(() => ({
   findScope:
     vi.fn<
       (
@@ -31,29 +33,92 @@ const systemd = vi.hoisted(() => ({
       ) => Promise<SystemdServiceReadTarget | null>
     >(),
   readCommand: vi.fn<(env: NodeJS.ProcessEnv) => Promise<unknown>>(),
+  readAsRoot: vi.fn<() => Promise<unknown>>(),
+  runuser: "/usr/sbin/runuser" as string | undefined,
+  getent: { code: 0, stdout: "openclaw:x:997:997::/var/lib/openclaw:/usr/sbin/nologin\n" },
+  probe: { code: 0, stdout: "v24.20.0\n" },
+  schedule: { code: 0, stderr: "" },
+  restart: "no",
+  holdActive: true,
+  calls: [] as string[][],
 }));
 vi.mock("../../daemon/systemd-scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd-scope.js")>()),
-  findInstalledSystemdGatewayScope: systemd.findScope,
+  findInstalledSystemdGatewayScope: native.findScope,
 }));
 vi.mock("../../daemon/systemd-service-files.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd-service-files.js")>()),
-  readSystemdServiceExecStart: systemd.readCommand,
+  readSystemdServiceExecStart: native.readCommand,
+  readSystemdServiceExecStartAsRoot: native.readAsRoot,
+}));
+vi.mock("../../daemon/systemd-service-account-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-service-account-command.js")>()),
+  findRootOwnedRunuser: async () => native.runuser,
+}));
+vi.mock("../../daemon/exec-file.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../daemon/exec-file.js")>();
+  return {
+    ...actual,
+    execFileUtf8: async (command: string, args: string[], ...rest: unknown[]) => {
+      if (command !== "/usr/bin/getent" && command !== "systemd-run") {
+        return await actual.execFileUtf8(command, args, ...(rest as []));
+      }
+      native.calls.push([command, ...args]);
+      const answer = command === "systemd-run" ? native.schedule : native.getent;
+      return { stdout: "", stderr: "", termination: "exit", ...answer };
+    },
+  };
+});
+vi.mock("../../daemon/systemd-exec.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-exec.js")>()),
+  execSystemctl: async (args: string[]) => {
+    native.calls.push(["systemctl", ...args]);
+    const dropIn = `/run/systemd/system/${args[1]}.d/zz-openclaw-update-hold.conf`;
+    const stdout =
+      args[0] === "show"
+        ? `Restart=${native.restart}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`
+        : "";
+    const code = args[0] === "is-active" && !native.holdActive ? 3 : 0;
+    return { stdout, stderr: "", code, termination: "exit" };
+  },
+}));
+vi.mock("../../process/exec.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../process/exec.js")>();
+  return {
+    ...actual,
+    runCommandWithTimeout: async (
+      ...args: Parameters<typeof actual.runCommandWithTimeout>
+    ): ReturnType<typeof actual.runCommandWithTimeout> => {
+      if (args[0][0] !== native.runuser) {
+        return await actual.runCommandWithTimeout(...args);
+      }
+      native.calls.push([...args[0]]);
+      return { stderr: "", signal: null, killed: false, termination: "exit", ...native.probe };
+    },
+  };
+});
+vi.mock("../../shared/pid-alive.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../shared/pid-alive.js")>()),
+  readLinuxProcessStat: (pid: number) =>
+    pid === process.ppid ? { parentPid: 1, startedAt: 4242 } : null,
 }));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+const hasProcfs = fs.existsSync("/proc/self/stat");
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const previousExitCode = process.exitCode;
 let home: string;
 let root: string;
 let stateDir: string;
 let contextPath: string;
+let context: UpdateAdmissionContext;
 let stdout: string;
 const unit: SystemdServiceReadTarget = {
   scope: "system",
   unitName: "openclaw-gateway.service",
   unitPath: "/etc/systemd/system/openclaw-gateway.service",
 };
+const serviceState = "/var/lib/openclaw/.openclaw";
 
 const account = (username: string, uid: number) => ({
   username,
@@ -75,6 +140,10 @@ function mismatch(overrides: Partial<SystemdServiceAccountMismatch> = {}) {
   });
 }
 
+function writeContext(overrides: Partial<UpdateAdmissionContext> = {}) {
+  fs.writeFileSync(contextPath, JSON.stringify({ ...context, ...overrides }), { mode: 0o600 });
+}
+
 async function admit(): Promise<UpdateAdmissionVerdict> {
   await updateAdmitCommand(contextPath);
   const verdict = parseUpdateAdmissionVerdict(JSON.parse(stdout));
@@ -82,9 +151,19 @@ async function admit(): Promise<UpdateAdmissionVerdict> {
   return verdict!;
 }
 
+const commands = () => native.calls.map((call) => call[0]);
+const scheduled = () => native.calls.find((call) => call[0] === "systemd-run");
+
 beforeEach(() => {
   process.exitCode = undefined;
   stdout = "";
+  native.calls = [];
+  native.runuser = "/usr/sbin/runuser";
+  native.getent = { code: 0, stdout: "openclaw:x:997:997::/var/lib/openclaw:/usr/sbin/nologin\n" };
+  native.probe = { code: 0, stdout: "v24.20.0\n" };
+  native.schedule = { code: 0, stderr: "" };
+  native.restart = "no";
+  native.holdActive = true;
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     stdout += String(chunk);
     return true;
@@ -92,20 +171,23 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   Object.defineProperty(process, "platform", { ...platform, value: "linux" });
   vi.spyOn(os, "userInfo").mockReturnValue(account("root", 0));
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
   home = dirs.make("service-account-admission-");
   root = path.join(home, "prefix", "lib", "node_modules", "openclaw");
   stateDir = path.join(home, "root-state");
   fs.mkdirSync(path.join(root, "dist"), { recursive: true });
   fs.writeFileSync(path.join(root, "dist", "index.js"), "");
+  fs.writeFileSync(path.join(root, "dist", "build-info.json"), '{"version":"2026.11.10"}');
   fs.mkdirSync(stateDir);
   writeFixtureJsonSync(path.join(root, "package.json"), {
     name: "openclaw",
     version: "2026.11.10",
+    engines: { node: ">=24.0.0" },
   });
-  // Invalid on purpose: admission must refuse on the service account before reading this state.
+  // Invalid on purpose: admission must decide on the service account before reading this state.
   fs.writeFileSync(path.join(stateDir, "openclaw.json"), "{ not json");
   contextPath = path.join(home, "context.json");
-  const context: UpdateAdmissionContext = {
+  context = {
     protocol: 1,
     installation: {
       root,
@@ -116,10 +198,11 @@ beforeEach(() => {
     },
     target: { spec: "openclaw@latest", version: null, source: "registry", channel: "stable" },
     request: { yes: true, noRestart: false, acceptCapabilities: false, json: false },
-    run: { id: "service-account-admission-fixture" },
-    supervisor: { version: "2026.11.10", host: "fixture", pid: process.pid },
+    run: { id: "0126eb8a-9cc4-4919-9fbf-ec1b41aad6a2" },
+    // Shipped drivers launch admission themselves and report their own PID.
+    supervisor: { version: "2026.11.10", host: "fixture", pid: process.ppid },
   };
-  fs.writeFileSync(contextPath, JSON.stringify(context), { mode: 0o600 });
+  writeContext();
   for (const key of Object.keys(process.env)) {
     if (isUpdateAdmissionAuthorityEnvKey(key)) {
       vi.stubEnv(key, undefined);
@@ -135,8 +218,12 @@ beforeEach(() => {
   })) {
     vi.stubEnv(key, value);
   }
-  systemd.findScope.mockReset().mockResolvedValue(unit);
-  systemd.readCommand.mockReset().mockRejectedValue(mismatch());
+  native.findScope.mockReset().mockResolvedValue(unit);
+  native.readCommand.mockReset().mockRejectedValue(mismatch());
+  native.readAsRoot.mockReset().mockResolvedValue({
+    programArguments: ["/usr/bin/node", path.join(root, "dist", "index.js"), "gateway"],
+    environment: { HOME: "/var/lib/openclaw", OPENCLAW_STATE_DIR: serviceState },
+  });
 });
 
 afterEach(() => {
@@ -147,58 +234,192 @@ afterEach(() => {
 });
 
 describe("candidate admission for a system unit run by another account", () => {
+  it("holds the unit's restart until the installed updater exits, without reading state", async () => {
+    const before = snapshotUpdateFixtureFiles(home);
+    const verdict = await admit();
+
+    expect(process.exitCode).toBe(0);
+    expect(verdict.verdict).toBe("admit");
+    expect(verdict.facts.checks).toEqual([
+      expect.objectContaining({ name: "managed-service-account", status: "warn" }),
+    ]);
+    const message = verdict.warnings[0]?.message ?? "";
+    expect(message).toContain("then restarts it on the installed package");
+    expect(message).toContain("This command does not verify that restart.");
+    expect(message).toContain(
+      "systemctl status openclaw-gateway.service; journalctl -u openclaw-gateway.service",
+    );
+    // The account runs only its runtime's version, then root schedules one waiter.
+    expect(native.calls[1]).toEqual([
+      "/usr/sbin/runuser",
+      "-u",
+      "openclaw",
+      "--",
+      "/usr/bin/node",
+      "--version",
+    ]);
+    expect(commands()).toEqual([
+      "/usr/bin/getent",
+      "/usr/sbin/runuser",
+      "systemd-run",
+      "systemctl",
+    ]);
+    const run = scheduled()!;
+    expect(run).toContain(
+      "--unit=openclaw-update-hold-0126eb8a-9cc4-4919-9fbf-ec1b41aad6a2.service",
+    );
+    expect(run.slice(-6)).toEqual([
+      "openclaw-gateway.service",
+      String(process.ppid),
+      "4242",
+      "/run/systemd/system/openclaw-gateway.service.d/zz-openclaw-update-hold.conf",
+      path.join(root, "dist", "build-info.json"),
+      expect.stringMatching(/^[0-9a-f]{64}$/u),
+    ]);
+    // systemd expands these in transient command lines; the waiter source must not use them.
+    expect(run.some((argument) => /[$%]/u.test(argument))).toBe(false);
+    expect(snapshotUpdateFixtureFiles(home)).toEqual(before);
+  });
+
+  it("says --no-restart cannot keep the old Gateway serving and starts the unit after exit", async () => {
+    writeContext({ request: { ...context.request, noRestart: true } });
+    const verdict = await admit();
+
+    expect(verdict.verdict).toBe("admit");
+    expect(verdict.warnings[0]?.message).toContain(
+      "then starts it: no installed updater can keep the old Gateway serving",
+    );
+  });
+
+  it("identifies a custom unit skipped by discovery for its account", async () => {
+    native.findScope.mockImplementation(async (_env, options) => {
+      options?.onAccountMismatch?.(mismatch({ unitName: "company-gateway.service" }).mismatch);
+      return null;
+    });
+    const verdict = await admit();
+
+    expect(verdict.verdict).toBe("admit");
+    expect(verdict.warnings[0]?.message).toContain("journalctl -u company-gateway.service");
+    expect(scheduled()).toContain("company-gateway.service");
+  });
+
   it.each([
-    ["root", 0],
-    ["admin", 1000],
-  ] as const)("keeps shipped candidate state checks refused for %s", async (username, uid) => {
-    vi.spyOn(os, "userInfo").mockReturnValue(account(username, uid));
+    {
+      name: "the update does not run as root",
+      setup: () => {
+        vi.spyOn(process, "geteuid").mockReturnValue(1000);
+        vi.spyOn(os, "userInfo").mockReturnValue(account("admin", 1000));
+      },
+      reason: "needs root",
+    },
+    {
+      name: "another process reports itself as the updater",
+      setup: () => writeContext({ supervisor: { ...context.supervisor, pid: process.pid } }),
+      reason: "process, run or paths could not be identified",
+    },
+    {
+      name: "the unit or its EnvironmentFile= cannot be read",
+      setup: () => native.readAsRoot.mockRejectedValue(new Error("Permission denied")),
+      reason: "EnvironmentFile= could not be read",
+    },
+    {
+      name: "User= does not resolve",
+      setup: () => (native.getent = { code: 2, stdout: "" }),
+      reason: "does not resolve to an account",
+    },
+    {
+      name: "OPENCLAW_STATE_DIR selects the service's state",
+      setup: () => vi.stubEnv("OPENCLAW_STATE_DIR", path.join(serviceState, "nested")),
+      reason: "OPENCLAW_STATE_DIR selects the service's state",
+    },
+    {
+      name: "OPENCLAW_CONFIG_PATH is inside the account's home",
+      setup: () => vi.stubEnv("OPENCLAW_CONFIG_PATH", "/var/lib/openclaw/.openclaw-prod/x.json"),
+      reason: "OPENCLAW_CONFIG_PATH selects the service's state",
+    },
+    {
+      name: "no root-owned runuser exists",
+      setup: () => (native.runuser = undefined),
+      reason: "no root-owned runuser",
+    },
+    {
+      name: "the runtime probe fails",
+      setup: () => (native.probe = { code: 1, stdout: "" }),
+      reason: "cannot run this package as openclaw",
+    },
+    {
+      name: "the service runtime is too old for the candidate",
+      setup: () => (native.probe = { code: 0, stdout: "v22.12.0\n" }),
+      reason: "runtime v22.12.0 cannot run this package",
+    },
+  ])("refuses with the procedure and schedules nothing when $name", async ({ setup, reason }) => {
+    setup();
     const before = snapshotUpdateFixtureFiles(home);
     const verdict = await admit();
 
     expect(process.exitCode).toBe(3);
     expect(verdict.verdict).toBe("refuse");
     expect(verdict.reasons[0]?.code).toBe("service-account-mismatch");
-    expect(verdict.reasons[0]?.message).toContain(`this update runs as ${username}`);
+    expect(verdict.reasons[0]?.message).toContain(reason);
+    expect(verdict.reasons[0]?.nextAction).toContain(
+      "#linux-system-service-run-by-another-account",
+    );
+    expect(commands()).not.toContain("systemd-run");
     expect(snapshotUpdateFixtureFiles(home)).toEqual(before);
   });
 
-  it("identifies a custom unit skipped by discovery for its account", async () => {
-    systemd.findScope.mockImplementation(async (_env, options) => {
-      options?.onAccountMismatch?.(mismatch({ unitName: "company-gateway.service" }).mismatch);
-      return null;
-    });
+  it.each([
+    {
+      name: "the waiter cannot be scheduled",
+      setup: () => (native.schedule = { code: 1, stderr: "Failed to start transient service" }),
+      reason: "could not be scheduled (Failed to start transient service)",
+      cleanup: [],
+    },
+    {
+      name: "another drop-in keeps Restart=always",
+      setup: () => (native.restart = "always"),
+      reason: "did not take effect (effective Restart=always)",
+      cleanup: [["stop"], ["daemon-reload"]],
+    },
+  ])("refuses and leaves no hold when $name", async ({ setup, reason, cleanup }) => {
+    setup();
     const verdict = await admit();
-    expect(verdict.reasons[0]?.message).toContain("company-gateway.service");
+
     expect(verdict.verdict).toBe("refuse");
+    expect(verdict.reasons[0]?.message).toContain(reason);
+    const after = native.calls
+      .filter((call) => call[0] === "systemctl" && call[1] !== "show")
+      .map((call) => [call[1]]);
+    expect(after).toEqual(cleanup);
   });
 
   it.each([
     {
       name: "the unit runs another installation",
       setup: () =>
-        systemd.readCommand.mockRejectedValue(mismatch({ programArguments: otherInstall })),
+        native.readCommand.mockRejectedValue(mismatch({ programArguments: otherInstall })),
     },
     {
       name: "the unit runs as this account",
-      setup: () => systemd.readCommand.mockResolvedValue({ programArguments: [] }),
+      setup: () => native.readCommand.mockResolvedValue({ programArguments: [] }),
     },
     {
       name: "a skipped custom unit runs another installation",
       setup: () =>
-        systemd.findScope.mockImplementation(async (_env, options) => {
+        native.findScope.mockImplementation(async (_env, options) => {
           options?.onAccountMismatch?.(mismatch({ programArguments: otherInstall }).mismatch);
           return null;
         }),
     },
     {
       name: "the unit could not be inspected",
-      setup: () => systemd.readCommand.mockRejectedValue(new Error("bus unavailable")),
+      setup: () => native.readCommand.mockRejectedValue(new Error("bus unavailable")),
     },
     {
       name: "a user unit is selected",
-      setup: () => systemd.findScope.mockResolvedValue({ ...unit, scope: "user" }),
+      setup: () => native.findScope.mockResolvedValue({ ...unit, scope: "user" }),
     },
-    { name: "no unit is installed", setup: () => systemd.findScope.mockResolvedValue(null) },
+    { name: "no unit is installed", setup: () => native.findScope.mockResolvedValue(null) },
     {
       name: "the host is not Linux",
       setup: () => Object.defineProperty(process, "platform", { ...platform, value: "darwin" }),
@@ -211,5 +432,120 @@ describe("candidate admission for a system unit run by another account", () => {
     const checks = verdict.facts.checks.map((check) => check.name);
     expect(checks).toContain("config");
     expect(checks).not.toContain("managed-service-account");
+    expect(commands()).not.toContain("systemd-run");
+  });
+});
+
+describe("post-core child of a held run", () => {
+  it("reports skipped plugin convergence without opening root's state", async () => {
+    const resultPath = path.join(home, "post-core", "result.json");
+    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", "1");
+    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", context.run.id);
+    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_RESULT_PATH", resultPath);
+    const before = snapshotUpdateFixtureFiles(stateDir);
+    await updateCommand({ yes: true });
+
+    expect(JSON.parse(fs.readFileSync(resultPath, "utf8"))).toMatchObject({
+      status: "skipped",
+      changed: false,
+    });
+    expect(native.calls).toEqual([
+      ["systemctl", "is-active", "--quiet", `openclaw-update-hold-${context.run.id}.service`],
+    ]);
+    expect(snapshotUpdateFixtureFiles(stateDir)).toEqual(before);
+  });
+});
+
+// The waiter runs as root in its transient unit; run it as scheduled against a stand-in
+// systemctl and a live process standing in for the installed updater.
+describe.runIf(hasProcfs)("restart hold waiter", () => {
+  async function runWaiter(params: { changed: boolean; active: boolean; start?: string }) {
+    await admit();
+    const run = scheduled()!;
+    const script = run[run.indexOf("-e") + 1]!;
+    const dir = dirs.make("restart-hold-waiter-");
+    const bin = path.join(dir, "bin");
+    const log = path.join(dir, "systemctl.log");
+    const dropIn = path.join(dir, "run", "openclaw-gateway.service.d", "hold.conf");
+    const buildInfo = path.join(dir, "build-info.json");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, "systemctl"),
+      `#!/bin/sh\necho "$*" >> ${log}\n[ "$1" = is-active ] && exit ${params.active ? 0 : 3}\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(buildInfo, '{"version":"2026.11.10"}');
+    const build = run.at(-1)!;
+    if (params.changed) {
+      fs.writeFileSync(buildInfo, '{"version":"2026.12.2"}');
+    }
+    const updater = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    const start =
+      params.start ??
+      fs.readFileSync(`/proc/${updater.pid}/stat`, "utf8").split(") ").pop()!.split(" ")[19]!;
+    const waiter = spawn(
+      process.execPath,
+      [
+        "-e",
+        script,
+        "openclaw-gateway.service",
+        String(updater.pid),
+        start,
+        dropIn,
+        buildInfo,
+        build,
+      ],
+      { env: { PATH: `${bin}:/usr/bin:/bin` } },
+    );
+    const exited = new Promise<number | null>((resolve) => waiter.on("exit", resolve));
+    let heldWhileRunning = "";
+    if (params.start === undefined) {
+      await vi.waitFor(() => expect(fs.existsSync(log)).toBe(true));
+      heldWhileRunning = fs.readFileSync(dropIn, "utf8");
+    }
+    updater.kill("SIGKILL");
+    const code = await exited;
+    return {
+      code,
+      heldWhileRunning,
+      dropInLeft: fs.existsSync(dropIn),
+      systemctl: fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [],
+    };
+  }
+
+  it.each([
+    { name: "the package changed", changed: true, active: true },
+    { name: "the unit is down", changed: false, active: false },
+  ])("holds while the updater lives, then releases and restarts when $name", async (params) => {
+    const result = await runWaiter(params);
+
+    expect(result.heldWhileRunning).toBe("[Service]\nRestart=no\n");
+    expect(result.dropInLeft).toBe(false);
+    expect(result.systemctl).toEqual([
+      "daemon-reload",
+      "daemon-reload",
+      "is-active --quiet openclaw-gateway.service",
+      "restart openclaw-gateway.service",
+      "is-active openclaw-gateway.service",
+    ]);
+  });
+
+  it("releases without a restart when the updater left the package and serving unit as they were", async () => {
+    const result = await runWaiter({ changed: false, active: true });
+
+    expect(result.dropInLeft).toBe(false);
+    expect(result.systemctl).toEqual([
+      "daemon-reload",
+      "daemon-reload",
+      "is-active --quiet openclaw-gateway.service",
+    ]);
+  });
+
+  it("holds nothing for a recycled updater PID", async () => {
+    const result = await runWaiter({ changed: true, active: true, start: "1" });
+
+    expect(result.code).toBe(1);
+    expect(result.dropInLeft).toBe(false);
+    expect(result.systemctl).toEqual([]);
   });
 });
