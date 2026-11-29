@@ -4,6 +4,7 @@ const CORE_PHASES = [
   "doctor.startup",
   "doctor.maintenance-admission",
   "doctor.archive-preparation",
+  "doctor.pending-before-stop",
   "doctor.maintenance.begin",
   "doctor.state-preflight",
   "doctor.database-preflight",

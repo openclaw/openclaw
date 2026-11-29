@@ -130,8 +130,9 @@ export async function runDoctorPostCheckMaintenance(params: {
  * Doctor warms transcript archives; an updater already owns the stop.
  *
  * Before Doctor's own `--fix` stop (not an updater's, which has stopped the Gateway already)
- * it then decides every step's and contribution's pending answer and returns the handoff that
- * gives those decisions to the stop. The stop still runs every step.
+ * it then decides the pending answers of the steps up to the config flow and returns the
+ * handoff that gives those decisions to the stop. The stop still runs every step and decides
+ * the rest itself.
  */
 export async function runDoctorBeforeStop(params: {
   runtime: RuntimeEnv;

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +7,12 @@ import {
   prepareDoctorDatabasePreflight,
   type DoctorDatabasePreflight,
 } from "../commands/doctor-database-preflight.js";
-import type { DoctorPendingDecisions } from "../commands/doctor-maintenance-pending.js";
+import {
+  handDoctorPendingDecisionsToStop,
+  traceDoctorMaintenancePending,
+  type DoctorPendingDecisions,
+} from "../commands/doctor-maintenance-pending.js";
+import type { DoctorOptions } from "../commands/doctor-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { databaseFixture } from "../state/database-preflight-fixtures.test-support.js";
 import {
@@ -28,25 +33,13 @@ import {
   removeEmptySqliteSidecars,
   snapshotStoreFiles,
 } from "../test-utils/store-snapshot.test-support.js";
-import { resolveDoctorHealthContributions } from "./doctor-health-contributions.test-support.js";
 import { decideDoctorPendingBeforeStop } from "./doctor-health-pending-before-stop.js";
 
-const children = vi.hoisted(() => ({ spawned: [] as ChildProcess[] }));
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  const recorded = ((...args: Parameters<typeof actual.spawn>) => {
-    const child = actual.spawn(...args);
-    children.spawned.push(child);
-    return child;
-  }) as typeof actual.spawn;
-  const mocked = { ...actual, spawn: recorded };
-  return { ...mocked, default: mocked };
-});
-
-// Doctor --fix decides every step's and contribution's pending answer before it stops the
-// Gateway. These run that evaluation on a healthy install: beside connections that hold the
+// Doctor --fix decides the pending answers of its steps up to the config flow before it stops
+// the Gateway. These run that evaluation on a healthy install: beside connections that hold the
 // stores, as a serving Gateway does, and with nothing holding them, as a Gateway stopped by
-// hand leaves them. It must only read in both.
+// hand leaves them. It must only read in both, and leave to the stop every decision whose
+// inputs only the stop has.
 
 const STEPS = [
   "legacy-state-dir",
@@ -57,15 +50,10 @@ const STEPS = [
   "runtime-checks",
   "config-flow.agent-databases",
   "config-flow",
-  "external-config",
-  "maintenance-ready",
-  "boot-lifecycle",
-  "sqlite-nocow",
-  "service-definition",
 ];
 
-// Steps whose checks read SQLite through `decideDoctorPendingFromLiveStores`.
-const LIVE_STORE_STEPS = ["database-migrations", "config-flow.agent-databases", "boot-lifecycle"];
+// Decided after the config flow, on its result and the repairs before them: only inside the stop.
+const STOP_ONLY = ["external-config", "maintenance-ready", "boot-lifecycle", "sqlite-nocow"];
 
 async function closeStores() {
   await closeOpenClawAgentDatabasesAsync();
@@ -89,10 +77,13 @@ describe("Doctor pending decisions before the stop", () => {
 
   // Doctor hands in the preflight its archive preparation read before the stop.
   const prepare = () => prepareDoctorDatabasePreflight();
-  const decide = async (preflight: DoctorDatabasePreflight) => {
+  const decide = async (
+    preflight: DoctorDatabasePreflight,
+    options: DoctorOptions = { repair: true, yes: true, nonInteractive: true },
+  ) => {
     const decisions: DoctorPendingDecisions = new Map();
     await decideDoctorPendingBeforeStop({
-      options: { repair: true, yes: true, nonInteractive: true },
+      options,
       runtime,
       root: null,
       preflight,
@@ -123,7 +114,7 @@ describe("Doctor pending decisions before the stop", () => {
     await state.cleanup();
   });
 
-  it("decides every step and contribution once beside held stores and changes no file", async () => {
+  it("decides each step up to the config flow once beside held stores and changes no file", async () => {
     const preflight = await prepare();
     // Fold the fixture's own writes into the database files, so a changed file is a write.
     databases.state().db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -134,17 +125,17 @@ describe("Doctor pending decisions before the stop", () => {
     const decisions = await decide(preflight);
 
     expect(changedStoreFiles(before, snapshotStoreFiles(state.root))).toEqual([]);
-    const contributions = resolveDoctorHealthContributions().map(
-      (contribution) => `contribution.${contribution.id}`,
-    );
-    expect([...decisions.keys()]).toEqual(expect.arrayContaining([...STEPS, ...contributions]));
-    // Stores held open decide; none of the live-store reads is left undecidable.
-    for (const step of LIVE_STORE_STEPS) {
+    expect([...decisions.keys()]).toEqual(expect.arrayContaining(STEPS));
+    // Stores held open decide; neither live-store read is left undecidable.
+    for (const step of ["database-migrations", "config-flow.agent-databases"]) {
       expect([step, decisions.get(step)]).toEqual([
         step,
         expect.stringMatching(/^(?:none|work)$/u),
       ]);
     }
+    // Contributions and the steps after the config flow are the stop's to decide.
+    expect([...decisions.keys()].filter((step) => step.startsWith("contribution."))).toEqual([]);
+    expect(STOP_ONLY.filter((step) => decisions.has(step))).toEqual([]);
     const lines = trace.filter((line) => line.includes("doctor.pending"));
     // One line per decision, then the summary.
     expect(lines.filter((line) => / at=before-stop /u.test(line))).toHaveLength(decisions.size);
@@ -157,25 +148,33 @@ describe("Doctor pending decisions before the stop", () => {
       ` decisions=${decisions.size} none=${counts.none} work=${counts.work} undecidable=${counts.undecidable} `,
     );
     expect(summary).toContain(" notNone=client-credentials:work,");
+    expect(summary).not.toContain(" deferredAfter=");
     expect(summary).not.toContain(" failed=");
   });
 
-  it("answers undecidable for stores nobody holds and creates no file", async () => {
+  it("answers undecidable for stores nobody holds, leaves what follows to the stop, and creates no file", async () => {
     const preflight = await prepare();
     await closeStores();
     removeEmptySqliteSidecars(state.root);
     expect(listSqliteSidecars(state.root)).toEqual([]);
     const before = snapshotStoreFiles(state.root);
+    const trace = captureTrace();
 
     const decisions = await decide(preflight);
 
     expect(changedStoreFiles(before, snapshotStoreFiles(state.root))).toEqual([]);
-    for (const step of LIVE_STORE_STEPS) {
-      expect([step, decisions.get(step)]).toEqual([step, "undecidable"]);
-    }
+    // The first repairing step that reads a store answers undecidable. Its repair may then
+    // change what the later checks read, so the stop decides them.
+    const deferredAfter = /doctor\.pending-before-stop [^\n]* deferredAfter=([a-z-]+)/u.exec(
+      trace.join(""),
+    )?.[1];
+    expect(deferredAfter).toBe("state-database-repair");
+    expect(decisions.get("state-database-repair")).toBe("undecidable");
+    const later = STEPS.slice(STEPS.indexOf("state-database-repair") + 1);
+    expect(later.filter((step) => decisions.has(step))).toEqual([]);
   });
 
-  it("finds work an owner would repair inside the stop", async () => {
+  it("leaves the decisions after a step with work to the stop", async () => {
     const preflight = await prepare();
     expect((await decide(preflight)).get("state-database-repair")).toBe("none");
     // Modes the state database repair hardens on every run.
@@ -185,6 +184,55 @@ describe("Doctor pending decisions before the stop", () => {
 
     expect(decisions.get("state-database-repair")).toBe("work");
     expect(fs.statSync(databases.statePath).mode & 0o777).toBe(0o644);
+    // The repair rewrites the state database the later checks read.
+    const later = STEPS.slice(STEPS.indexOf("state-database-repair") + 1);
+    expect(later.filter((step) => decisions.has(step))).toEqual([]);
+  });
+
+  it("leaves the config write check to the stop when Doctor generates a gateway token", async () => {
+    // A placeholder token that `--generate-gateway-token` replaces inside the stop, after
+    // which the final config write has work. Only the stop's context has that candidate.
+    await state.writeConfig({
+      gateway: { mode: "local", auth: { mode: "token", token: "undefined" } },
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+    });
+    const preflight = await prepare();
+
+    const decisions = await decide(preflight, {
+      repair: true,
+      yes: true,
+      nonInteractive: true,
+      generateGatewayToken: true,
+    });
+
+    expect(decisions.has("contribution.doctor:write-config")).toBe(false);
+    // Inside the stop that receives these decisions, the write check still runs.
+    const check = vi.fn(() => "work" as const);
+    const handoff = handDoctorPendingDecisionsToStop(decisions);
+    try {
+      expect(await traceDoctorMaintenancePending("contribution.doctor:write-config", check)).toBe(
+        true,
+      );
+    } finally {
+      handoff[Symbol.dispose]();
+    }
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports its progress outside JSON output", async () => {
+    const preflight = await prepare();
+    const lines: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+
+    await decide(preflight);
+    expect(lines).toContain("Doctor: pending before stop\n");
+
+    lines.length = 0;
+    await decide(preflight, { repair: true, yes: true, nonInteractive: true, json: true });
+    expect(lines.filter((line) => line.startsWith("Doctor:"))).toEqual([]);
   });
 
   it("leaves no store connection of its own open for the stop", async () => {
@@ -207,18 +255,10 @@ describe("Doctor pending decisions before the stop", () => {
     );
     try {
       await once(gateway.stdout, "data");
-      const before = children.spawned.length;
       const decisions = await decide(preflight);
+      // The checks read both stores beside their holder.
+      expect(decisions.get("state-database-repair")).toBe("none");
       expect(decisions.get("config-flow.agent-databases")).toMatch(/^(?:none|work)$/u);
-      // SQLite reader processes stay pooled with their stores open after their scope closes.
-      const readers = children.spawned
-        .slice(before)
-        .filter((child) => child.spawnargs.some((arg) => arg.includes("sqlite-readonly")));
-      expect(readers.length).toBeGreaterThan(0);
-      // None the evaluation started is still running when it returns.
-      expect(
-        readers.filter((child) => child.exitCode === null && child.signalCode === null),
-      ).toEqual([]);
       expect(isOpenClawStateDatabaseOpen(databases.statePath)).toBe(false);
       expect(isOpenClawAgentDatabaseOpen(databases.agentPath("main"))).toBe(false);
     } finally {

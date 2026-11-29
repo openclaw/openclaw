@@ -265,10 +265,23 @@ it("decides every step's pending check without creating or changing a file", asy
     try {
       await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
       expect(mocks.outro).toHaveBeenCalledWith("Doctor complete.");
-      // Each step decides once, before the stop; inside it the stop reuses that decision.
+      // Each step decides once: before the stop or inside it, never both. Only steps up to
+      // the config flow decide before it; the stop decides the rest on its repaired state.
       const decided = pending.decisions.filter((decision) => decision.checked > 0);
-      expect(decided.filter((decision) => !decision.beforeStop)).toEqual([]);
       expect(decided.filter((decision) => decision.checked !== 1)).toEqual([]);
+      const steps = decided.map(({ step }) => step);
+      expect(steps.filter((step, index) => steps.indexOf(step) !== index)).toEqual([]);
+      const beforeStop = decided.filter((decision) => decision.beforeStop).map(({ step }) => step);
+      expect(beforeStop).toEqual(expect.arrayContaining(["state-database-repair"]));
+      expect(
+        beforeStop.filter(
+          (step) =>
+            step.startsWith("contribution.") ||
+            ["external-config", "maintenance-ready", "boot-lifecycle", "sqlite-nocow"].includes(
+              step,
+            ),
+        ),
+      ).toEqual([]);
       expect(decided.map(({ step }) => step)).toEqual(
         expect.arrayContaining([
           "state-database-repair",
