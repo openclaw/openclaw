@@ -59,11 +59,7 @@ export function SessionPicker(props: {
           aria-controls={`new-session-${props.kind}-popover`}
           aria-expanded={props.params.place.browser.popoverOpen(props.kind) ? "true" : "false"}
           aria-busy={props.value === undefined ? "true" : undefined}
-          disabled={
-            props.params.submitting ||
-            props.params.pendingPlacement ||
-            (props.kind === "where" && props.params.place.suggestedCloudProfile.pending)
-          }
+          disabled={props.params.submitting || props.params.pendingPlacement}
           onClick={() => popover.overlay.request(!popover.overlay.open)}
         >
           <span class="new-session-page__target-icon" aria-hidden="true">

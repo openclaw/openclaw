@@ -107,7 +107,7 @@ it("presents held adoption, retains its error, and selects only the accepted ret
   row.click();
   await waitForSolid(() => expect(result.suggestion().disabled).toBe(true));
   expect(result.suggestion()).toBe(row);
-  expect(result.trigger().disabled).toBe(true);
+  expect(result.trigger().disabled).toBe(false);
   expect(result.place.cloudProfileId).toBe("");
   expect(result.request.mock.calls.some(([method]) => method === "sessions.dispatch")).toBe(false);
   result.adoption.reject(new Error("Cloud login expired"));
@@ -155,7 +155,7 @@ it.each([
     const result = await renderedFixture();
     result.flow.setMessage("Prepare this repository");
     result.suggestion().click();
-    await waitForSolid(() => expect(result.trigger().disabled).toBe(true));
+    await waitForSolid(() => expect(result.suggestion().disabled).toBe(true));
     expect(result.flow.submitBlock()?.gate).toBe("cloud");
     expect(result.request.mock.calls.some(([method]) => method === "sessions.dispatch")).toBe(
       false,
@@ -167,7 +167,7 @@ it.each([
       result.gateway.synchronize(result.context.gateway);
       result.place.invalidateGatewayDiscovery(true);
     }
-    await waitForSolid(() => expect(result.trigger().disabled).toBe(false));
+    await waitForSolid(() => expect(result.place.suggestedCloudProfile.pending).toBe(false));
     expect(result.place.cloudProfileId).toBe("");
     if (accepted) {
       result.adoption.resolve({ profile });

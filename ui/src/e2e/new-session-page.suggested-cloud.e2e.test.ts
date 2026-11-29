@@ -60,6 +60,19 @@ suite.define(() => {
         await page.locator("#new-session-where-trigger").getAttribute("data-cloud-profile"),
       ).toBeNull();
       expect(await gateway.getRequests("sessions.dispatch")).toEqual([]);
+      // Selecting Cloud closes the picker. Reopening it must allow browsing, not another placement.
+      await picker.waitFor({ state: "hidden" });
+      await page.locator("#new-session-where-trigger").click();
+      const search = picker.getByRole("searchbox");
+      expect(await cloud.isDisabled()).toBe(true);
+      await search.fill("computer");
+      const local = picker.locator('[data-value="gateway"]');
+      await local.waitFor();
+      expect(await cloud.count()).toBe(0);
+      expect(await local.isDisabled()).toBe(true);
+      await search.press("ArrowDown");
+      await search.press("Enter");
+      expect(await gateway.getRequests("environments.adoptSuggestedProfile")).toHaveLength(1);
       await gateway.setMethodResponse("environments.list", {
         environments: [],
         profiles: [profile],
@@ -68,6 +81,11 @@ suite.define(() => {
       await expect
         .poll(() => page.locator("#new-session-where-trigger").getAttribute("data-cloud-profile"))
         .toBe("cloud");
+      expect(await search.inputValue()).toBe("computer");
+      await local.click();
+      expect(
+        await page.locator("#new-session-where-trigger").getAttribute("data-cloud-profile"),
+      ).toBeNull();
     });
   });
 });

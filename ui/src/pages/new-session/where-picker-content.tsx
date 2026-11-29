@@ -219,7 +219,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
           label={t("newSession.environmentSearchPlaceholder")}
           query={props.params.place.browser.environmentQuery}
           autofocus="popover"
-          disabled={busy()}
+          disabled={props.params.submitting || props.params.pendingPlacement}
           inputRef={(node) => navigation?.inputRef(node)}
           onInputKeyDown={(event) => navigation?.keydown(event)}
           onQueryChange={(query) => {
