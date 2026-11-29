@@ -95,7 +95,7 @@ async function loadOcPathFile(
   mode: OutputMode,
   params: { requireUtf8?: boolean } = {},
 ): Promise<OcAst | null> {
-  const kind = inferKind(fileName);
+  const kind = inferKind(fileName) ?? inferKind(absPath);
   // A blocking open can hang on a FIFO before stat can reject it. O_NONBLOCK
   // preserves regular-file and symlink reads while making that check reachable.
   const handle = await fs.open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
