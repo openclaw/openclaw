@@ -36,6 +36,7 @@ export type DevicesProps = Omit<
   canAdmin: boolean;
   roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
+  savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;
   configFormMode: "form" | "raw";

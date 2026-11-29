@@ -15,6 +15,7 @@ import { RelativeTime } from "./view-card-time.tsx";
 import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { SessionStatusBadge, type SessionStatusPresentation } from "./view-session-status.tsx";
+import { hasSessionsScopeFilters } from "./view-sessions-scope.tsx";
 
 const PULL_REQUEST_STATE_PRIORITY = { open: 0, draft: 1, merged: 2, closed: 3 };
 
@@ -57,6 +58,7 @@ export type SessionsBoardProps = {
   pageError?: string;
   overlayOpen: boolean;
   onNewBoard: () => void;
+  onEditBoard: () => void;
   onBoardChange: (boardId: string) => void;
 };
 
@@ -87,35 +89,55 @@ export function SessionsBoard(props: SessionsBoardProps) {
       });
     }
     const agents = listSelectableAgents(host.agents.rows);
+    const pending = controller.pendingMove;
+    const move = snapshot?.columns.some((column) => column.id === pending?.columnId)
+      ? pending
+      : undefined;
     const sessions = (snapshot?.sessions ?? [])
       .filter((session) => !host.agents.scopeId || session.agentId === host.agents.scopeId)
-      .map((session) => ({
-        key: session.key,
-        agentId: session.agentId,
-        columnId: session.columnId,
-        reason: session.reason,
-        headline: session.observerDigest?.headline,
-        lastActivityAt: session.lastActivityAt,
-        title: session.label || session.derivedTitle || session.key,
-        agentName: agentDisplayName(
-          agents.find((agent) => agent.id === session.agentId),
-          session.agentId,
-        ),
-        sourceLabel: t(`workboard.sessionsBoard.source.${session.source}`),
-        status: {
-          state: session.run === "active" ? "running" : session.run,
-          label: t(`workboard.sessionsBoard.run.${session.run}`),
-          detail: "",
-          visible: true,
-          tone: session.run === "active" ? "live" : session.run === "failed" ? "blocked" : "idle",
-        } satisfies SessionStatusPresentation,
-        pullRequests: session.pullRequests.toSorted(
-          (left, right) =>
-            PULL_REQUEST_STATE_PRIORITY[left.state] - PULL_REQUEST_STATE_PRIORITY[right.state],
-        ),
-      }));
+      .map((session) => {
+        const moving = move?.key === session.key && move.sessionId === session.sessionId;
+        return {
+          moving,
+          key: session.key,
+          agentId: session.agentId,
+          columnId: moving ? move.columnId : session.columnId,
+          reason: session.reason,
+          headline: session.observerDigest?.headline,
+          lastActivityAt: session.lastActivityAt,
+          title: session.label || session.derivedTitle || session.key,
+          agentName: agentDisplayName(
+            agents.find((agent) => agent.id === session.agentId),
+            session.agentId,
+          ),
+          sourceLabel: t(`workboard.sessionsBoard.source.${session.source}`),
+          status: {
+            state: session.run === "active" ? "running" : session.run,
+            label: t(`workboard.sessionsBoard.run.${session.run}`),
+            detail: "",
+            visible: true,
+            tone: session.run === "active" ? "live" : session.run === "failed" ? "blocked" : "idle",
+          } satisfies SessionStatusPresentation,
+          pullRequests: session.pullRequests.toSorted(
+            (left, right) =>
+              PULL_REQUEST_STATE_PRIORITY[left.state] - PULL_REQUEST_STATE_PRIORITY[right.state],
+          ),
+        };
+      });
+    const scope = snapshot?.board.sessions?.scope ?? props.board.sessions?.scope;
+    const filtered = hasSessionsScopeFilters(scope);
+    const scopedEmpty =
+      filtered &&
+      controller.sessionsLoaded &&
+      controller.peopleFilter === "everyone" &&
+      (snapshot?.total ?? snapshot?.sessions.length ?? 0) === 0;
     return {
       canWrite: host.connection.canWrite,
+      scopedEmpty: scopedEmpty
+        ? scope?.includeSessionKeys?.length === 0
+          ? ("picked" as const)
+          : ("filtered" as const)
+        : undefined,
       boardOptions: [
         { value: "__all__", label: t("workboard.allBoards") },
         ...props.boards.map((board) => ({ value: board.id, label: workboardBoardName(board) })),
@@ -299,9 +321,14 @@ export function SessionsBoard(props: SessionsBoardProps) {
                             },
                           ]}
                           data-session-key={session().key}
-                          title={[session().title, session().sourceLabel, session().reason]
-                            .filter(Boolean)
-                            .join("\n")}
+                          aria-busy={session().moving ? "true" : undefined}
+                          title={
+                            session().moving
+                              ? session().title
+                              : [session().title, session().sourceLabel, session().reason]
+                                  .filter(Boolean)
+                                  .join("\n")
+                          }
                           draggable={state().writable ? "true" : "false"}
                           onClick={() =>
                             props.host.sessions.open({
@@ -369,12 +396,43 @@ export function SessionsBoard(props: SessionsBoardProps) {
                             class="workboard-session-tile__time"
                             title={formatDateTimeMs(session().lastActivityAt)}
                           >
-                            <RelativeTime timestamp={session().lastActivityAt} now={Date.now()} />
+                            {session().moving ? (
+                              t("workboard.sessionsBoard.moving")
+                            ) : (
+                              <RelativeTime timestamp={session().lastActivityAt} now={Date.now()} />
+                            )}
                           </span>
                         </div>
                       )}
                     </For>
-                    {!state().sessionsLoaded || column().sessions.length ? null : (
+                    {state().scopedEmpty && column().id === state().columns[0]?.id ? (
+                      <div class="workboard-sessions__scope-empty" role="status">
+                        <span>
+                          {t(
+                            state().scopedEmpty === "picked"
+                              ? "workboard.sessionsBoard.scope.emptyPicked"
+                              : "workboard.sessionsBoard.scope.emptyFiltered",
+                          )}
+                        </span>
+                        {state().canWrite ? (
+                          <button
+                            class="btn"
+                            type="button"
+                            disabled={!state().writable}
+                            onClick={() => props.onEditBoard()}
+                          >
+                            {t(
+                              state().scopedEmpty === "picked"
+                                ? "workboard.sessionsBoard.scope.pickSessions"
+                                : "workboard.sessionsBoard.scope.edit",
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {!state().sessionsLoaded ||
+                    state().scopedEmpty ||
+                    column().sessions.length ? null : (
                       <span class="workboard-sessions__empty">
                         {t("workboard.sessionsBoard.empty")}
                       </span>

@@ -26,6 +26,14 @@ import { listen } from "../../lib/listener.ts";
 import type { WorkboardBoardMetadata, WorkboardBoardSummary } from "../../lib/workboard/types.ts";
 import { ColumnEditor } from "./view-board-column-editor.tsx";
 import { liveInputValue } from "./view-input-value.ts";
+import {
+  SessionsScopeEditor,
+  hasSessionsScopeFilters,
+  editedScopeFields,
+  sessionsScopeForSave,
+  type SessionsBoardScope,
+  type SessionsScopeChoice,
+} from "./view-sessions-scope.tsx";
 
 export type BoardDraft = {
   id: string;
@@ -35,6 +43,10 @@ export type BoardDraft = {
   kind: "cards" | "sessions";
   create?: boolean;
   sessions?: WorkboardSessionsBoardSpec;
+  /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
+  scope?: SessionsBoardScope;
+  /** Opens the board's filters, which otherwise start collapsed under Advanced. */
+  openScope?: boolean;
 };
 const originals = new WeakMap<
   BoardDraft,
@@ -49,11 +61,11 @@ const SCOPE_OPTIONS = [
 ] as const;
 type ScopeOption = (typeof SCOPE_OPTIONS)[number][0];
 
-function scopeIncludes(spec: WorkboardSessionsBoardSpec | undefined, option: ScopeOption): boolean {
+function scopeIncludes(scope: SessionsBoardScope | undefined, option: ScopeOption): boolean {
   // Subagents stay on a board unless its scope opts out; the other sessions opt in.
   return option === "includeSubagents"
-    ? spec?.scope?.includeSubagents !== false
-    : spec?.scope?.[option] === true;
+    ? scope?.includeSubagents !== false
+    : scope?.[option] === true;
 }
 
 function sessionColumnsKey(spec: WorkboardSessionsBoardSpec): string {
@@ -63,15 +75,24 @@ function sessionColumnsKey(spec: WorkboardSessionsBoardSpec): string {
   );
 }
 
-export function createBoardDraft(board: WorkboardBoardSummary): BoardDraft {
+export function createBoardDraft(board: WorkboardBoardSummary, openScope = false): BoardDraft {
   const fields = { name: board.name ?? board.id, icon: board.icon ?? "", color: board.color ?? "" };
   const draft: BoardDraft = {
     id: board.id,
     ...fields,
     kind: board.kind ?? "cards",
-    ...(board.sessions ? { sessions: structuredClone(board.sessions) } : {}),
+    ...(board.sessions
+      ? {
+          sessions: structuredClone(board.sessions),
+          scope: structuredClone(board.sessions.scope ?? {}),
+          ...(openScope ? { openScope } : {}),
+        }
+      : {}),
   };
-  originals.set(draft, { ...fields, sessions: structuredClone(draft.sessions) });
+  originals.set(draft, {
+    ...fields,
+    sessions: structuredClone(draft.sessions),
+  });
   return draft;
 }
 
@@ -83,6 +104,7 @@ export function createNewBoardDraft(): BoardDraft {
     color: "",
     kind: "cards",
     create: true,
+    scope: {},
   };
   originals.set(draft, { name: "", icon: "", color: "" });
   return draft;
@@ -94,6 +116,8 @@ export function BoardModal(props: {
   pageError?: string | null;
   toastOwner: object;
   client: GatewayBrowserClient | null;
+  /** Session choices for a Sessions board's picked-session filter. */
+  sessions: readonly SessionsScopeChoice[];
   readonly canWrite: boolean;
   onSaved: (board: WorkboardBoardMetadata) => void;
   onCancel: () => void;
@@ -175,9 +199,16 @@ export function BoardModal(props: {
       const sessions = initialDraft.sessions
         ? normalizeWorkboardSessionsBoardSpec(initialDraft.sessions)
         : undefined;
-      const input: Record<string, string | string[]> = { id: initialDraft.id };
+      const input: Record<string, unknown> = { id: initialDraft.id };
+      const scope =
+        initialDraft.kind === "sessions" && initialDraft.scope
+          ? sessionsScopeForSave(initialDraft.scope)
+          : undefined;
       if (initialDraft.create && initialDraft.kind === "sessions") {
         input.kind = "sessions";
+        if (hasSessionsScopeFilters(scope)) {
+          input.scope = scope;
+        }
       }
       const clearAppearance: string[] = [];
       const original = originals.get(initialDraft);
@@ -188,11 +219,21 @@ export function BoardModal(props: {
         sessions && (!opening || sessionColumnsKey(sessions) !== sessionColumnsKey(opening))
           ? sessions.columns
           : undefined;
-      const changedOptions = sessions
-        ? SCOPE_OPTIONS.filter(
-            ([option]) => scopeIncludes(sessions, option) !== scopeIncludes(opening, option),
-          )
-        : [];
+      const scopeChanges =
+        !initialDraft.create && scope
+          ? {
+              ...editedScopeFields(opening?.scope, scope),
+              ...Object.fromEntries(
+                SCOPE_OPTIONS.map(([option]) => option)
+                  .filter(
+                    (option) =>
+                      scopeIncludes(scope, option) !== scopeIncludes(opening?.scope, option),
+                  )
+                  .map((option) => [option, scopeIncludes(scope, option)]),
+              ),
+            }
+          : {};
+      const hasScopeChanges = Object.keys(scopeChanges).length > 0;
       for (const field of ["name", "icon", "color"] as const) {
         const value = initialDraft[field].trim();
         if (value !== original?.[field]) {
@@ -213,18 +254,15 @@ export function BoardModal(props: {
       if (!isCurrent()) {
         return;
       }
-      if (columns || changedOptions.length) {
+      if (columns || hasScopeChanges) {
         if (!props.canWrite) {
           throw new Error(t("workboard.sessionsBoard.writeUnavailable"));
         }
-        const scopeChanges = Object.fromEntries(
-          changedOptions.map(([option]) => [option, scopeIncludes(sessions, option)]),
-        );
         await client.request("workboard.sessionsBoard.update", {
           boardId: initialDraft.id,
           patch: {
             ...(columns ? { columns } : {}),
-            ...(changedOptions.length ? { scopeChanges } : {}),
+            ...(hasScopeChanges ? { scopeChanges } : {}),
           },
         });
       }
@@ -475,33 +513,40 @@ export function BoardModal(props: {
                 </p>
               </section>
             )}
-            <Show when={draft().sessions}>
-              {(spec) => (
-                <fieldset
-                  class="workboard-sessions-editor workboard-sessions-scope"
-                  disabled={saving() || !props.canWrite}
-                >
-                  <legend>{t("workboard.sessionsBoard.scope.legend")}</legend>
-                  <For each={SCOPE_OPTIONS} keyed={([option]) => option}>
-                    {(entry) => (
-                      <label class="workboard-sessions-scope__option">
-                        <input
-                          type="checkbox"
-                          checked={scopeIncludes(draft().sessions, entry()[0])}
-                          onChange={(event) => {
-                            const scope = { ...spec().scope };
-                            scope[entry()[0]] = event.currentTarget.checked;
-                            spec().scope = scope;
-                            props.onChange();
-                          }}
-                        />
-                        {t(`workboard.sessionsBoard.scope.${entry()[1]}`)}
-                      </label>
-                    )}
-                  </For>
-                </fieldset>
-              )}
-            </Show>
+            {draft().sessions && draft().scope ? (
+              <fieldset
+                class="workboard-sessions-editor workboard-sessions-scope__options"
+                disabled={saving() || !props.canWrite}
+              >
+                <legend>{t("workboard.sessionsBoard.scope.legend")}</legend>
+                <For each={SCOPE_OPTIONS} keyed={([option]) => option}>
+                  {(entry) => (
+                    <label class="workboard-sessions-scope__option">
+                      <input
+                        type="checkbox"
+                        checked={scopeIncludes(draft().scope, entry()[0])}
+                        onChange={(event) => {
+                          draft().scope![entry()[0]] = event.currentTarget.checked;
+                          props.onChange();
+                        }}
+                      />
+                      {t(`workboard.sessionsBoard.scope.${entry()[1]}`)}
+                    </label>
+                  )}
+                </For>
+              </fieldset>
+            ) : undefined}
+            {draft().kind === "sessions" && draft().scope ? (
+              <SessionsScopeEditor
+                scope={draft().scope!}
+                revision={props.revision}
+                open={draft().openScope}
+                disabled={saving() || !props.canWrite}
+                client={props.client}
+                sessions={props.sessions}
+                onChange={props.onChange}
+              />
+            ) : undefined}
           </div>
           <div class="oc-dialog__body workboard-board-draft__body" hidden={!detail()}>
             <section
