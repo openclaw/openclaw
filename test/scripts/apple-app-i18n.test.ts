@@ -23,6 +23,7 @@ const probe = vi.hoisted(() => ({
   source: "",
   catalogs: new Map<string, string>(),
   captureWrites: false,
+  missing: new Set<string>(),
   paths: [
     "apps/macos/Sources/OpenClaw/OnboardingAISetupView.swift",
     "apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift",
@@ -38,6 +39,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     // Synthetic calls are opt-in and limited to production-source reads; all other I/O stays real.
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       const file = typeof args[0] === "string" ? args[0].replaceAll("\\", "/") : "";
+      if (probe.missing.has(path.resolve(file))) {
+        throw Object.assign(new Error("Missing test locale artifact"), { code: "ENOENT" });
+      }
       const source = probe.catalogs.get(path.resolve(file)) ?? (await actual.readFile(...args));
       return probe.source &&
         typeof source === "string" &&
@@ -88,6 +92,24 @@ it("verification and compile-macos reject raw macOS interpolation and retain sha
     }
   } finally {
     probe.source = "";
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("verifies source with a missing translation artifact without relaxing strict paths", async () => {
+  const missing = path.resolve("apps/.i18n/native/fr.json");
+  const root = await mkdtemp(path.join(os.tmpdir(), "openclaw-apple-source-only-"));
+  const output = path.join(root, "output");
+  try {
+    probe.missing.add(missing);
+    await expect(apple.verifyAppleAppI18n()).resolves.toBeUndefined();
+    await expect(apple.checkAppleAppI18n()).rejects.toThrow("Apple/native locale parity drift");
+    await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
+      "Apple/native locale parity drift",
+    );
+    await expect(readdir(output)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    probe.missing.delete(missing);
     await rm(root, { recursive: true, force: true });
   }
 });
