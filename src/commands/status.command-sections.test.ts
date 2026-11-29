@@ -202,6 +202,18 @@ it("shows blocked ingress even when the channel connection is healthy", async ()
   });
 });
 
+it("shows retained failures as history without a delivery warning", async () => {
+  const rows = await healthRows({
+    deliveryQueues: { failed: [{ queueName: "session", count: 1, retainedCount: 1 }] },
+  });
+  expect(rows).toContainEqual({
+    Item: "Delivery history",
+    Status: "INFO",
+    Detail: "past failures (not queued for retry) — session: 1",
+  });
+  expect(rows).not.toContainEqual(expect.objectContaining({ Item: "Delivery queue" }));
+});
+
 it("adds degraded event-loop health to status rows", async () => {
   expect(
     await healthRows({

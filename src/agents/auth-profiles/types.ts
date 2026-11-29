@@ -119,6 +119,8 @@ export type ProfileUsageStats = {
   cooldownReason?: AuthProfileFailureReason;
   cooldownClassification?: AuthProfileCooldownClassification;
   cooldownModel?: string;
+  /** Provider-reported deadline and its original scope, independent of local backoff. */
+  rateLimitReset?: { at: number; model?: string };
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
   /** Counts only locally timed failures; provider timing alone bounds rate limits. */
