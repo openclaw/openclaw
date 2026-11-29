@@ -10,9 +10,9 @@ import { setupGatewaySessionsTestHarness } from "./test/server-sessions.test-hel
 
 const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
 
-test.each(["by-id", "count"] as const)(
+test.for(["by-id", "count"] as const)(
   "delivers selected-session %s updates after worker overload",
-  async (read) => {
+  async (read, { signal }) => {
     const { storePath } = await createSessionStoreDir();
     const target = {
       agentId: "main",
@@ -40,8 +40,9 @@ test.each(["by-id", "count"] as const)(
     void cleanup;
     const subscribeRes = await rpcReq(ws, "sessions.messages.subscribe", { key: "main" });
     expect(subscribeRes).toMatchObject({ ok: true, payload: { key: target.sessionKey } });
+    // Overload recovery shares the test deadline; a separate probe timeout rejects slow delivery.
     const waitForEvent = (event: string) =>
-      waitForSessionEvent(ws, event, { sessionKey: target.sessionKey });
+      waitForSessionEvent(ws, event, { sessionKey: target.sessionKey }, signal);
     const update = {
       target,
       message: {
