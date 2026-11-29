@@ -1145,6 +1145,24 @@ img.chat-avatar {
   );
 }
 
+/* Pad leading tool rows that do not already align through the activity margin
+   or the completion row's minimum block size. */
+.chat-group.assistant:not(.chat-group--reply):has(> :is(.chat-avatar, .chat-avatar-slot))
+  > .chat-group-messages {
+  > .chat-activity-group:first-child,
+  > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-activity-group:where(
+      .is-open,
+      .chat-activity-group--inline,
+      .chat-activity-group--bubble
+    ):not(:where(.chat-activity-group--step)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child {
+    padding-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
+  }
+}
+
 /* A peer quote and its avatar belong to this message, including in multi-message groups. */
 .chat-message--reply {
   position: relative;
