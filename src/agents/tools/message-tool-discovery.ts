@@ -230,8 +230,12 @@ function projectCurrentChannelContext(
 } {
   const currentChannelProvider = options?.currentChannelProvider;
   const currentChannelId = options?.currentChannelId;
+  // An explicit WebChat self-target must not inherit an external session route.
   const sessionDelivery =
-    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL ? inferred : null;
+    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL &&
+    (currentChannelId === undefined || currentChannelId !== options?.agentSessionKey)
+      ? inferred
+      : null;
 
   if (!sessionDelivery?.to) {
     return {

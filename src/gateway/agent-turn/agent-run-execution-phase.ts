@@ -36,7 +36,7 @@ import { retainGatewayRootWorkAdmissionContinuation } from "../../process/gatewa
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
-import { isOperatorUiClient } from "../../utils/message-channel.js";
+import { INTERNAL_MESSAGE_CHANNEL, isOperatorUiClient } from "../../utils/message-channel.js";
 import { runWithChatAbortExecution } from "../chat-abort-lifecycle-internal.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
@@ -394,7 +394,12 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
           groupId: params.groupId,
           groupChannel: params.groupChannel,
           groupSpace: params.groupSpace,
-          currentChannelId: restartRecoveryChannelContext?.currentChannelId,
+          currentChannelId:
+            restartRecoveryChannelContext?.currentChannelId ??
+            (params.delivery.originMessageChannel === INTERNAL_MESSAGE_CHANNEL &&
+            params.request.to?.trim() === params.resolvedSessionKey
+              ? params.resolvedSessionKey
+              : undefined),
           currentThreadTs:
             restartRecoveryChannelContext?.currentThreadTs ??
             (prepared.resolvedThreadId != null ? String(prepared.resolvedThreadId) : undefined),

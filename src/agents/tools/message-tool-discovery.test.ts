@@ -66,6 +66,14 @@ describe("session-derived message destinations", () => {
     });
   });
 
+  it("does not derive an external peer for WebChat addressed to its own session", async () => {
+    const webchat = { ...options, currentChannelId: options.agentSessionKey };
+    expect(await resolveEffectiveCurrentChannelContextForRequest(webchat, request)).toMatchObject({
+      currentChannelProvider: "webchat",
+      currentChannelId: options.agentSessionKey,
+    });
+  });
+
   it.each<{
     name: string;
     delivery?: { channel: string; to: string; accountId?: string };
