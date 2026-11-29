@@ -242,7 +242,7 @@ async function runGatewayLoopWithSupervisedLockRecovery(params: {
       ) {
         if (supervisor === "systemd") {
           throw new SupervisedGatewayLockError(
-            "gateway already running under systemd; existing gateway is healthy, exiting with code 78 to prevent a systemd Restart=always loop",
+            "gateway already running under systemd; existing gateway is healthy, leaving it in control and exiting with code 78",
             err,
             EXIT_CONFIG_ERROR,
           );

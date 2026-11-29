@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as immutableInstall from "../infra/update-immutable-install.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -28,7 +29,9 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import type * as GatewayMethodList from "./server-methods-list.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
+import { prepareGatewayPluginBootstrap as prepareGatewayBootstrap } from "./server-startup-plugins.js";
 
 const applyPluginAutoEnable = vi.hoisted(() =>
   vi.fn((params: { config?: OpenClawConfig }) => ({
@@ -97,6 +100,7 @@ const loadPluginLookUpTable = vi.hoisted(() =>
   })),
 );
 const resolveOpenClawPackageRootSync = vi.hoisted(() => vi.fn((_params: unknown) => "/package"));
+const listGatewayMethods = vi.hoisted(() => vi.fn(() => ["ping"]));
 const runChannelPluginStartupMaintenance = vi.hoisted(() =>
   vi.fn(async (_params: unknown) => undefined),
 );
@@ -170,8 +174,9 @@ vi.mock("../plugins/runtime.js", async (importOriginal) => ({
   setActivePluginRegistry,
 }));
 
-vi.mock("./server-methods-list.js", () => ({
-  listGatewayMethods: () => ["ping"],
+vi.mock("./server-methods-list.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof GatewayMethodList>()),
+  listGatewayMethods,
 }));
 
 vi.mock("./server-plugin-bootstrap.js", () => ({
@@ -354,10 +359,60 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     listAmbientOnlyConfiguredChannelIds.mockClear().mockReturnValue([]);
     loadPluginLookUpTable.mockReset();
     resolveOpenClawPackageRootSync.mockClear().mockReturnValue("/package");
+    listGatewayMethods.mockReset().mockReturnValue(["ping"]);
     runChannelPluginStartupMaintenance.mockClear();
     runGatewaySessionStartupMaintenance.mockClear();
     listLegacyPairingStoreFiles.mockReset().mockResolvedValue([]);
   });
+  it.each(["macos-app", "desktop-app", "container-image", undefined] as const)(
+    "advertises self-update only when the startup installation is OpenClaw-owned (%s)",
+    async (owner) => {
+      await withOpenClawTestState({ label: "startup-host-update-methods" }, async () => {
+        const root = path.join(process.env.OPENCLAW_STATE_DIR!, "installation");
+        fs.mkdirSync(root, { recursive: true });
+        if (owner) {
+          fs.writeFileSync(
+            path.join(root, "openclaw-install-owner.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              owner,
+              displayName: "Example host",
+              updateHint: "Update through the example host.",
+            }),
+          );
+        }
+        resolveOpenClawPackageRootSync.mockReturnValue(root);
+        listGatewayMethods.mockReturnValueOnce(["ping", "update.status", "update.run"]);
+
+        const result = await prepareBootstrapWithRuntimeConfig({ plugins: { enabled: false } });
+
+        expect(result.baseGatewayMethods).toEqual(
+          owner ? ["ping", "update.status"] : ["ping", "update.status", "update.run"],
+        );
+      });
+    },
+  );
+
+  it("keeps optional immutable ownership failures out of Gateway boot", async () => {
+    const inspection = vi
+      .spyOn(immutableInstall, "inspectImmutableInstall")
+      .mockRejectedValueOnce(new Error("Immutable Node executable identity changed"));
+    onTestFinished(() => inspection.mockRestore());
+    listGatewayMethods.mockReturnValueOnce(["ping", "update.run"]);
+    const log = createLog();
+
+    const result = await prepareGatewayBootstrap({
+      cfgAtStart: { plugins: { enabled: false } },
+      minimalTestGateway: true,
+      log,
+    });
+
+    expect(result.baseGatewayMethods).toEqual(["ping", "update.run"]);
+    expect(log.warn).toHaveBeenCalledWith(
+      "Gateway update ownership inspection failed: Immutable Node executable identity changed",
+    );
+  });
+
   it("derives startup activation from source config instead of runtime plugin defaults", async () => {
     const sourceConfig = {
       channels: {
