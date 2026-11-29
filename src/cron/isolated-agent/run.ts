@@ -136,7 +136,9 @@ async function runCronIsolatedAgentTurnInTrace(
     preparation = await prepareCronRunContext({
       input: { ...params, abortSignal },
       isFastTestEnv,
-      onLifecycleInterrupt: () => lifecycleAbortController.abort(createAgentRunRestartAbortError()),
+      // The session controller names the cause (operator Stop, restart, supersede).
+      onLifecycleInterrupt: (reason) =>
+        lifecycleAbortController.abort(reason ?? createAgentRunRestartAbortError()),
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
