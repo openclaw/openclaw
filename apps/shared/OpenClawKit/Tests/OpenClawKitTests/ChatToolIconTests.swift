@@ -53,7 +53,8 @@ struct ChatToolIconTests {
             ("memory_search", "magnifyingglass"),
             ("browser", "globe"),
             ("message", "envelope"),
-            ("cron", "calendar.badge.clock"),
+            ("cron", "clock"),
+            ("automations", "clock"),
             ("search_issues", "puzzlepiece.extension"),
             ("custom_browser", "puzzlepiece.extension"),
         ]

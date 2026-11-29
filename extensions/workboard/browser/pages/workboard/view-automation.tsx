@@ -106,7 +106,7 @@ function BoardAutomationHeadingContent(props: {
             }
           >
             <span class="workboard-heading__automation-icon" aria-hidden="true">
-              {icons.calendarClock}
+              {icons.clock}
             </span>
             <span class="workboard-heading__automation-label">
               {t(
@@ -129,7 +129,7 @@ function BoardAutomationHeadingContent(props: {
               })}
             >
               <span class="workboard-heading__automation-icon" aria-hidden="true">
-                {icons.calendarClock}
+                {icons.clock}
               </span>
               <span class="workboard-heading__automation-label">
                 {loaded().displayName ?? loaded().name}
@@ -214,7 +214,7 @@ function BoardAutomationContent(props: {
       <span class="workboard-board-draft__automation-label">{t("workboard.boardAutomation")}</span>
       <div class="workboard-board-draft__automation-row">
         <span class="workboard-board-draft__automation-icon" aria-hidden="true">
-          {icons.calendarClock}
+          {icons.clock}
         </span>
         <div class="workboard-board-draft__automation-copy">
           <Show

@@ -308,7 +308,7 @@ export async function loadCommandPaletteCatalogItems(params: {
     ...(automations?.jobs ?? []).map((job) => ({
       id: `automation-${job.id}`,
       label: job.displayName ?? job.name,
-      icon: "calendarClock" as const,
+      icon: "automations" as const,
       category: "automations" as const,
       action: "nav:cron",
       searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
