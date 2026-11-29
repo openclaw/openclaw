@@ -279,6 +279,7 @@ it.each(["same-ID replacement", "cold hydration"] as const)(
 
 it.each([
   "active",
+  "unattached",
   "queued",
   "queued without child store",
   "completion",
@@ -292,6 +293,7 @@ it.each([
     const siblingId = `${runId}-untouched`;
     const missingStore = kind === "queued without child store";
     const queued = kind === "queued" || missingStore;
+    const registryOnly = kind === "unattached";
     const missingPath = resolveOpenClawAgentSqlitePath({ agentId: "missing" });
     const key = (id: string) =>
       `agent:${missingStore && id === runId ? "missing" : "main"}:subagent:${id}`;
@@ -393,7 +395,9 @@ it.each([
       expect(existsSync(missingPath)).toBe(false);
     }
     const handles: Awaited<ReturnType<typeof admitNativeRun>>[] = [];
-    for (const id of [runId, siblingId].filter((candidate) => !queued || candidate !== runId)) {
+    for (const id of [runId, siblingId].filter(
+      (candidate) => !(queued || registryOnly) || candidate !== runId,
+    )) {
       handles.push(await admitNativeRun(id, key(id)));
     }
     const tool = await subagentsTool(config, requester);
@@ -446,6 +450,16 @@ it.each([
       }
       const result = await cancellation;
       expect(result.details).toMatchObject({ found: true, killed: !earlierSuccess, runId });
+      if (registryOnly) {
+        expect(result.details).toMatchObject({
+          cascadeKilled: 0,
+          targetState: { state: "terminal", task: { status: "cancelled" } },
+          reason: "no_controller_record",
+          warning: expect.stringContaining("may still be running"),
+        });
+      } else {
+        expect(result.details).not.toHaveProperty("warning");
+      }
       if (earlierSuccess) {
         expect(result.details).toMatchObject({ targetState: { task: { status: "succeeded" } } });
       }
@@ -490,9 +504,7 @@ it.each([
         });
       }
       expect(handles.find(({ id }) => id === siblingId)?.abort).not.toHaveBeenCalled();
-      if (!queued) {
-        expect(handles.find(({ id }) => id === runId)?.abort).toHaveBeenCalledOnce();
-      } else {
+      if (queued) {
         unexpectedHold = holdQueuedSwarmRun(runId);
         expect(unexpectedHold).toBeUndefined();
         if (!missingStore) {
@@ -501,6 +513,9 @@ it.each([
             outputTokens: 7,
           });
         }
+      }
+      if (!queued && !registryOnly) {
+        expect(handles.find(({ id }) => id === runId)?.abort).toHaveBeenCalledOnce();
       }
       if (earlierSuccess) {
         expect(target).toMatchObject({

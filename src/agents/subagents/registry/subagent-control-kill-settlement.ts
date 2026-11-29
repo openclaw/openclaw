@@ -1,6 +1,7 @@
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { logVerbose } from "../../../globals.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { PluginRuntimeCloseCompletedError } from "../../../plugins/runtime-close-error.js";
@@ -15,6 +16,8 @@ import {
 import type { RpcSourceRef } from "../../../sessions/session-controller.rpc-sources.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { matchesSubagentKillIntent } from "./subagent-control-kill-intent.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import {
@@ -311,4 +314,26 @@ export async function settleSubagentKillSources(params: {
         },
       }
     : {};
+}
+
+// Run after native cleanup and outcome ownership checks, before releasing the registry witness.
+export function retireAcknowledgedSubagentKillReceipt(
+  entry: SubagentRunRecord,
+  requesterAgentId: string | undefined,
+): void {
+  const caller = getGatewayToolCallerIdentity();
+  const instance = caller?.operationalRunInstance;
+  if (
+    caller &&
+    instance &&
+    instance.runId === entry.requesterTurnRunId &&
+    caller.sessionKey === entry.requesterSessionKey &&
+    caller.agentId === requesterAgentId &&
+    getActiveAgentRunDelegatedAuthority(instance)?.operationalRunInstance === instance
+  ) {
+    retireAcceptedSessionSpawnCompletionForRun(instance, {
+      runId: entry.taskRunId ?? entry.runId,
+      childSessionKey: entry.childSessionKey,
+    });
+  }
 }
