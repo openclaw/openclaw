@@ -546,6 +546,25 @@ describe("resolveModelRuntimePolicy", () => {
     });
   });
 
+  it("does not inherit a direct Claude CLI pin on a routed model", () => {
+    const modelId = "anthropic/claude-test";
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          models: {
+            [modelId]: { agentRuntime: { id: "claude-cli" } },
+            [`clawrouter/${modelId}`]: {},
+          },
+        },
+      },
+    };
+    expect(resolveModelRuntimePolicy({ config, provider: "clawrouter", modelId })).toEqual({});
+    expect(resolveModelRuntimePolicy({ config, provider: "anthropic", modelId })).toMatchObject({
+      policy: { id: "claude-cli" },
+      matchedProvider: "anthropic",
+    });
+  });
+
   it("prefers provider-qualified agent entries over bare entries for inferred providers", () => {
     const config = {
       agents: {
