@@ -34,13 +34,23 @@ suite.define(() => {
       });
       const label = page.locator(".settings-sidebar__footer .sidebar-footer-build__text");
       await label.waitFor();
-      const before = await label.boundingBox();
+      const textEdges = () =>
+        label.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const { left, right } = range.getBoundingClientRect();
+          return [left, right];
+        });
+      const before = await textEdges();
       font.release();
       const loaded = await page.evaluate(
         async () => (await document.fonts.load('11px "JetBrains Mono"')).length,
       );
       expect(loaded).toBeGreaterThan(0);
-      expect(await label.boundingBox()).toEqual(before);
+      expect(await textEdges()).toEqual(before);
+      expect(await label.innerText()).not.toContain("\n");
+      const family = await label.evaluate((element) => getComputedStyle(element).fontFamily);
+      expect(family).toMatch(/^"?JetBrains Mono/u);
     }));
 
   it.each([400, 820, 1280])(
