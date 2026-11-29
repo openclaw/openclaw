@@ -300,11 +300,23 @@ describe("Search settings", () => {
       expect(page.element.querySelector('select[aria-label="Search provider"]')).not.toBeNull();
       page.expectText("Configured");
       if (outcome === "success") {
-        catalog.resolve({ models: [{ id: "local", name: "Local model", provider: "example" }] });
+        catalog.resolve({
+          models: [
+            { id: "local", name: "Another model", provider: "another" },
+            { id: "local", name: "Local model", provider: "example" },
+          ],
+        });
       } else {
         catalog.reject(new Error("Model catalog unavailable"));
       }
       await page.settle();
+      await waitForSolid(() =>
+        expect(
+          page.element.querySelector(".model-picker .picker-select__trigger")?.textContent,
+        ).toContain(
+          outcome === "success" ? "Agent default · Local model" : "Agent default · example/local",
+        ),
+      );
       expect(page.calls("webSearch.status")).toHaveLength(1);
       expect(page.element.querySelector(".settings-loading-skeleton")).toBeNull();
       page.expectText("Configured");
