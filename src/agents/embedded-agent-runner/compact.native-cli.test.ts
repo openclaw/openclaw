@@ -152,7 +152,7 @@ it("leaves a backend's unexplained compaction skip without a cause", async () =>
     compactParams: compactParams(),
   });
   expect(result).toMatchObject({ ok: true, compacted: false });
-  expect(result.reason).toBeUndefined();
+  expect(result?.reason).toBeUndefined();
 });
 
 it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
