@@ -674,6 +674,7 @@ it.each(["intact", "corrupt"] as const)(
       additionalPaths: [postgres],
       postgresOffline: true,
       originalState: true,
+      discardsIncompleteCapture: true,
       originalCaptureSourcePaths: originals,
     });
     if (anchor === "corrupt") {
@@ -696,6 +697,27 @@ it.each(["intact", "corrupt"] as const)(
     expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
   },
 );
+
+it("refuses an invalid anchor before writing any payload when the caller keeps incomplete captures", async () => {
+  const f = await fixture();
+  // Sorts after the shared database, so it would be copied only after that payload.
+  const postgres = path.join(f.root, "z-postgres.sqlite");
+  writePostgresAnchor(postgres, "invalid.schema");
+  const originals = [f.shared, postgres];
+  const before = originals.map((file) => fs.readFileSync(file));
+  // An updater's self-acquired PostgreSQL custody retains incomplete original captures.
+  await expect(
+    f.capture({
+      additionalPaths: [postgres],
+      postgresOffline: true,
+      originalState: true,
+      originalCaptureSourcePaths: originals,
+    }),
+  ).rejects.toThrow("Invalid PostgreSQL anchor");
+  expect(fs.readdirSync(f.directory)).toEqual([]);
+  expect(originals.map((file) => fs.readFileSync(file))).toEqual(before);
+  expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
+});
 
 it("preserves the generic missing generation without acquiring or classifying an image", async () => {
   const f = await fixture();

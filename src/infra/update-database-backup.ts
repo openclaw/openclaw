@@ -125,6 +125,8 @@ type BackupInput = {
   sourceEngine?: "sqlite";
   /** Manual recovery evidence: live commits after its coherent image change nothing it promises. */
   originalState?: boolean;
+  /** The caller removes an incomplete capture, so a refusal after an earlier copy leaves nothing. */
+  discardsIncompleteCapture?: boolean;
   pluginOwners?: UpdateDatabaseBackup["pluginOwners"];
 };
 type InspectionPlan = z.infer<typeof UpdateStateSchemaInspectionPlanSchema>;
@@ -301,13 +303,16 @@ export async function createUpdateDatabaseBackupInProcess(
           ReturnType<typeof readUpdatePhysicalDatabaseObservation>
         >();
         // Reuse classification from the generation image; only a failed acquisition needs
-        // an engine probe. Stopped stores and offline original-state captures are classified
-        // from their verified capture below instead: each probe copies the whole source.
-        // Elsewhere an anchor keeps its probe: refusal and attribution need it before capture.
-        // PostgreSQL access still waits for the inventory custody gate.
+        // an engine probe. Stopped stores, and offline originals whose caller discards an
+        // incomplete capture, are classified from their verified capture below instead: each
+        // probe copies the whole source. Elsewhere every source keeps its probe, so an
+        // invalid anchor is refused before any payload is written. PostgreSQL access still
+        // waits for the inventory custody gate.
         const fromImage = (file: string) =>
           stoppedSources.has(file) ||
-          (Boolean(input.originalState && input.postgresOffline) &&
+          (Boolean(
+            input.originalState && input.postgresOffline && input.discardsIncompleteCapture,
+          ) &&
             requestedOriginalSources.has(file));
         const engines = new Map(
           inventory.present
