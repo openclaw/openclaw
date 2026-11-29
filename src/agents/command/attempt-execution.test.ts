@@ -221,6 +221,13 @@ describe("Claude CLI transcript probes", () => {
       homeDir: tmpDir,
     });
 
+  it("resumes a fork whose only native history is a compact summary", async () => {
+    await writeJsonlSession("summary-fork", [
+      { ...message("user", "The previous conversation summary"), isCompactSummary: true },
+    ]);
+    expect(await probe("summary-fork")).toBe(true);
+  });
+
   const GRACE_MS = 250;
 
   it("returns false when workspaceDir is missing (path cannot be computed)", async () => {
