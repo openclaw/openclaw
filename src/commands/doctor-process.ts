@@ -72,18 +72,20 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
       }),
     ).then(async (result) => {
       const pending = readCommandProcessCleanup(result);
-      const cleanup = pending
-        ? await pending.catch((cause: unknown) => {
-            throw new CommandProcessCleanupError({ cause });
-          })
-        : result.cleanup;
-      if (cleanup === "uncertain") {
-        throw new CommandProcessCleanupError();
+      if (!pending) {
+        return result;
       }
-      return result;
+      const cleanup = await pending.catch((cause: unknown) => {
+        throw new CommandProcessCleanupError({ cause });
+      });
+      return { ...result, cleanup };
     }),
   );
-  const settlement = worker.then(() => {});
+  const settlement = worker.then((result) => {
+    if (result.cleanup === "uncertain") {
+      throw new CommandProcessCleanupError();
+    }
+  });
   void settlement.catch(() => {});
   retainCommandProcessCleanup(settlement);
   const releaseExitGate = registerSignalExitGate(settlement, () => cancellation.abort());
@@ -97,6 +99,7 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
         write(stream, output[stream].pending);
       }
     }
+    await settlement;
     if (outputFailure) {
       throw outputFailure.error;
     }
