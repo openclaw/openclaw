@@ -127,7 +127,7 @@ struct AutomationDetail: View {
     private func header(_ job: AutomationGateway.Definition) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: job.title).font(OpenClawType.title2SemiBold).lineLimit(2)
+                Text(verbatim: job.title).font(OpenClawType.title3SemiBold).lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
                 AutomationStatusLine(job: job)
                 if let message {
