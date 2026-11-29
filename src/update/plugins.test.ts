@@ -107,8 +107,12 @@ it("closes the ClawHub request and releases the lease on CLI interruption", asyn
         try {
           await invocation.release();
         } finally {
-          registry.listener.closeAllConnections();
-          await registry.releaseListener().finally(() => registry.claim.release());
+          try {
+            registry.listener.closeAllConnections();
+            await registry.releaseListener();
+          } finally {
+            await registry.claim.release();
+          }
         }
       }
     },
