@@ -35,6 +35,7 @@ import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import {
   readTranscriptUpdateLifecycleOwner,
+  sessionEventPublicationRows,
   withPreparedEventRow,
 } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
@@ -515,14 +516,18 @@ async function handleTranscriptUpdateBroadcast(
   } else if (message !== undefined && messageSeq === undefined) {
     // Updates from raw transcript events may not carry seq; fall back to the
     // current transcript line count for cursor-compatible live history.
-    do {
-      await projection?.prepareMembership();
-    } while (projection?.needsMembershipPreparation());
-    const fallbackTarget = projection?.selectEntries({
-      agentId: routingAgentId,
-      key: sessionKey,
-      storePath: publicationStorePath,
-    })[0];
+    // Prepared rows reconcile pending facts, including entries left unread by store discovery.
+    const query = routingAgentId
+      ? { agentId: routingAgentId, key: sessionKey, storePath: publicationStorePath }
+      : undefined;
+    const fallbackTarget =
+      projection && query
+        ? await sessionEventPublicationRows(projection).withReadyRows(
+            () => [query],
+            (read) => read.selectEntries(query)[0],
+            { metadataOnly: true },
+          )
+        : undefined;
     const entry = fallbackTarget?.entry;
     const messageSessionId =
       compatibleLegacyMarker?.sessionId ??
