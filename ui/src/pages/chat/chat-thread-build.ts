@@ -150,6 +150,7 @@ export function buildChatItems(
   const matchSource = createChatSearchMatcher(
     searchFiltering ? (props.searchQuery ?? "") : "",
     props.messageRecovery,
+    props.skillCommands,
   );
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.

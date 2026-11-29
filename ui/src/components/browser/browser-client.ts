@@ -455,7 +455,10 @@ export function isBrowserOperatorInputUnsupportedError(error: unknown): boolean 
 }
 
 // Transport errors can echo request bodies containing pasted passwords.
-function redactOperatorInputError(error: unknown, inputs: BrowserOperatorInput[]): unknown {
+function redactOperatorInputError(
+  error: unknown,
+  inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[],
+): unknown {
   return isBrowserOperatorInputUnsupportedError(error) ||
     !inputs.some((input) => input.kind === "insertText")
     ? error
@@ -465,7 +468,7 @@ function redactOperatorInputError(error: unknown, inputs: BrowserOperatorInput[]
 /** Send one ordered burst of operator input; reports whether a navigation withheld the rest. */
 export async function sendBrowserOperatorInput(
   client: BrowserRequestClient,
-  params: { targetId: string; inputs: BrowserOperatorInput[] },
+  params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
 ): Promise<{ sent: number; navigated: boolean; blockedByDialog: boolean }> {
   const result = asRecord(
     await browserRequest(client, {

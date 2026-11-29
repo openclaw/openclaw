@@ -91,6 +91,30 @@ private struct ChatImageLoadingSurface: View {
     }
 }
 
+struct ChatImageLoadFailure: View {
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .accessibilityHidden(true)
+            // The viewer says the same when a page fails.
+            Text(String(localized: "Couldn’t load image."))
+            Button(action: self.retry) {
+                Text(String(localized: "Try again"))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+        }
+        .font(OpenClawChatTypography.footnote)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .padding(8)
+    }
+}
+
 /// A user's sent image, drawn as the Control UI draws it: from the bytes the phone still holds while
 /// the message is on its way, then from the upload history names (`media://inbound/<id>`, read
 /// through the Gateway's assistant-media route). Both share one memory entry (file name and size),
@@ -321,25 +345,9 @@ struct ChatMediaImageAttachment: View {
                     .accessibilityAddTraits(.isImage)
                     .accessibilityHint(String(localized: "Opens the image full screen."))
                 case .unavailable:
-                    VStack(spacing: 6) {
-                        Image(systemName: "photo.badge.exclamationmark")
-                            .accessibilityHidden(true)
-                        // The viewer says the same when a page fails.
-                        Text(String(localized: "Couldn’t load image."))
-                        Button {
-                            self.retryGeneration &+= 1
-                        } label: {
-                            Text(String(localized: "Try again"))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.primary)
+                    ChatImageLoadFailure {
+                        self.retryGeneration &+= 1
                     }
-                    .font(OpenClawChatTypography.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(8)
                 }
             }
             .clipShape(shape)
