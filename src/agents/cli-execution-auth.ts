@@ -7,6 +7,7 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 
@@ -60,14 +61,22 @@ export function selectCliExecutionAuthProfile(params: {
   if (!hasExplicitSelection && params.sessionBinding && !sessionAuthProfileId) {
     return undefined;
   }
+  // A rate-limited account must not keep a conversation by inertia: automatic pins and
+  // session bindings yield to the configured order until the cooldown ends. User pins stay.
+  const coolingDown = (profileId: string | undefined) =>
+    Boolean(profileId && store.profiles[profileId] && isProfileInCooldown(store, profileId));
+  const sessionProfileCoolingDown = !hasExplicitSelection && coolingDown(sessionAuthProfileId);
+  const preferredAutoProfileId =
+    hasExplicitSelection || !coolingDown(selectedAuthProfileId) ? selectedAuthProfileId : undefined;
   const retainedProfileId = hasExplicitSelection
     ? selectedAuthProfileId
     : sessionAuthProfileId &&
+        !sessionProfileCoolingDown &&
         (store.profiles[sessionAuthProfileId] ||
           nativeAuthProfileIds?.includes(sessionAuthProfileId))
       ? sessionAuthProfileId
       : undefined;
-  const nativeProfileId = retainedProfileId ?? selectedAuthProfileId;
+  const nativeProfileId = retainedProfileId ?? preferredAutoProfileId;
   if (nativeProfileId && nativeAuthProfileIds?.includes(nativeProfileId)) {
     // Preserve an explicit native choice separately from missing credentials so callers
     // can authorize an account transition without forwarding a stored credential.
@@ -115,7 +124,7 @@ export function selectCliExecutionAuthProfile(params: {
       cfg: params.config,
       store,
       provider,
-      preferredProfile: selectedAuthProfileId,
+      preferredProfile: preferredAutoProfileId,
       readinessMode: params.readinessMode,
       authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
     });
@@ -146,15 +155,28 @@ export async function resolveCliExecutionAuthSelection(
     params.loadAuthProfileStoreForRuntimeAsync ??
     (await import("./auth-profiles/store-runtime.js")).loadAuthProfileStoreForRuntimeAsync;
   const selected = params.selected?.authProfileId?.trim();
-  const store = await loadStore(params.agentDir, {
-    readOnly: true,
-    allowKeychainPrompt: false,
-    externalCliProviderIds: [params.cliExecutionProvider],
-    profileId:
-      selected && params.selected?.authProfileIdSource !== "auto"
-        ? selected
-        : (params.sessionBinding?.authProfileId?.trim() ?? selected),
-  });
+  const explicit = selected && params.selected?.authProfileIdSource !== "auto";
+  const scopedProfileId = explicit
+    ? selected
+    : (params.sessionBinding?.authProfileId?.trim() ?? selected);
+  const load = (profileId: string | undefined) =>
+    loadStore(params.agentDir, {
+      readOnly: true,
+      allowKeychainPrompt: false,
+      externalCliProviderIds: [params.cliExecutionProvider],
+      profileId,
+    });
+  let store = await load(scopedProfileId);
+  // A cooling automatic account hands the turn to the next one in order, which a store
+  // scoped to that account cannot see.
+  if (
+    !explicit &&
+    scopedProfileId &&
+    store.profiles[scopedProfileId] &&
+    isProfileInCooldown(store, scopedProfileId)
+  ) {
+    store = await load(undefined);
+  }
   return selectCliExecutionAuthProfile({ ...params, store });
 }
 

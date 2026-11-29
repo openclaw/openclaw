@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
@@ -6,14 +6,32 @@ import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
   profiles: {} as Record<string, AuthProfileCredential>,
+  usageStats: {} as Record<string, { cooldownUntil?: number; cooldownReason?: "rate_limit" }>,
+  loads: [] as Array<string | undefined>,
 }));
 // mock-isolation: profile selection uses fixture credentials without opening runtime auth stores.
 vi.mock("./auth-profiles/store-runtime.js", () => ({
-  loadAuthProfileStoreForRuntimeAsync: async () => ({ version: 1, profiles: mocks.profiles }),
+  loadAuthProfileStoreForRuntimeAsync: async (
+    _agentDir: string,
+    options?: { profileId?: string },
+  ) => {
+    mocks.loads.push(options?.profileId);
+    return { version: 1, profiles: mocks.profiles, usageStats: mocks.usageStats };
+  },
 }));
 // mock-isolation: fixture ordering avoids consulting runtime auth profile state.
 vi.mock("./auth-profiles/order.js", () => ({
-  resolveAuthProfileOrderWithMetadata: () => ({ profileIds: mocks.order, hasExplicitOrder: false }),
+  // Like the real order, cooling profiles go last and the pin leads only when given.
+  resolveAuthProfileOrderWithMetadata: (params: { preferredProfile?: string }) => {
+    const cooling = (id: string) => (mocks.usageStats[id]?.cooldownUntil ?? 0) > Date.now();
+    const ordered = [...mocks.order.filter((id) => !cooling(id)), ...mocks.order.filter(cooling)];
+    const pin = params.preferredProfile;
+    return {
+      profileIds:
+        pin && ordered.includes(pin) ? [pin, ...ordered.filter((id) => id !== pin)] : ordered,
+      hasExplicitOrder: false,
+    };
+  },
 }));
 import { resolveCliExecutionAuthProfileId } from "./cli-execution-auth.js";
 
@@ -56,6 +74,8 @@ function resolve(
 beforeEach(() => {
   mocks.order = [];
   mocks.profiles = {};
+  mocks.usageStats = {};
+  mocks.loads = [];
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [
       claude,
@@ -150,4 +170,59 @@ it("rejects a missing explicit profile instead of changing identities", async ()
   await expect(resolve(G, G, G + ":missing")).rejects.toThrow(
     'No credentials found for profile "' + G + ':missing"',
   );
+});
+
+describe("weekly-limited Claude accounts (sc-47081)", () => {
+  const exhausted = "anthropic:jarek";
+  const next = "anthropic:ryszard";
+  const binding = { sessionId: "native-1", authProfileId: exhausted };
+  beforeEach(() => {
+    mocks.profiles[exhausted] = credential("anthropic", "oauth");
+    mocks.profiles[next] = credential("anthropic", "oauth");
+    mocks.order.push(exhausted, next);
+    mocks.usageStats[exhausted] = {
+      cooldownUntil: Date.now() + 4 * 24 * 3_600_000,
+      cooldownReason: "rate_limit",
+    };
+  });
+
+  it("moves a session bound to a cooling account to the next one in order", async () => {
+    await expect(
+      resolve(C, "anthropic", exhausted, {
+        selected: { authProfileId: exhausted, authProfileIdSource: "auto" },
+        sessionBinding: binding,
+      }),
+    ).resolves.toBe(next);
+    // The first read is scoped to the bound account; the rotation needs the full store.
+    expect(mocks.loads).toEqual([exhausted, undefined]);
+  });
+
+  it("drops an automatic pin to a cooling account without a session binding", async () => {
+    await expect(
+      resolve(C, "anthropic", exhausted, {
+        selected: { authProfileId: exhausted, authProfileIdSource: "auto" },
+      }),
+    ).resolves.toBe(next);
+  });
+
+  it("keeps a user-pinned account even while it cools down", async () => {
+    await expect(resolve(C, "anthropic", exhausted, { sessionBinding: binding })).resolves.toBe(
+      exhausted,
+    );
+    expect(mocks.loads).toEqual([exhausted]);
+  });
+
+  it("keeps the bound account once its cooldown has passed", async () => {
+    mocks.usageStats[exhausted] = {
+      cooldownUntil: Date.now() - 1_000,
+      cooldownReason: "rate_limit",
+    };
+    await expect(
+      resolve(C, "anthropic", exhausted, {
+        selected: { authProfileId: exhausted, authProfileIdSource: "auto" },
+        sessionBinding: binding,
+      }),
+    ).resolves.toBe(exhausted);
+    expect(mocks.loads).toEqual([exhausted]);
+  });
 });
