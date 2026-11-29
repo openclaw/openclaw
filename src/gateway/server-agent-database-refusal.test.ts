@@ -133,7 +133,7 @@ it.each([false, true])(
         code: "agent-database-inspection-failed",
         repairHint: expect.stringContaining("openclaw doctor"),
       });
-      const repairCommand = "openclaw doctor --session-sqlite recover --session-sqlite-agent b";
+      const repairCommand = "openclaw doctor --fix";
       const agents = await rpcReq<{
         agents: Array<{
           id: string;
