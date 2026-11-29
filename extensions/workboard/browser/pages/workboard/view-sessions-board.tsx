@@ -89,6 +89,15 @@ export function SessionsBoard(props: SessionsBoardProps) {
         label: controller.peopleFilter.slice(8),
       });
     }
+    for (const matches of Map.groupBy(peopleOptions, (option) => option.label).values()) {
+      if (matches.length > 1) {
+        for (const option of matches) {
+          if (option.value.startsWith("profile:")) {
+            option.label += ` (${option.value.slice(8)})`;
+          }
+        }
+      }
+    }
     const agents = listSelectableAgents(host.agents.rows);
     const pending = controller.pendingMove;
     const move = snapshot?.columns.some((column) => column.id === pending?.columnId)

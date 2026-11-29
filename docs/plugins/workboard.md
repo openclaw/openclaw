@@ -193,7 +193,8 @@ override visibility, age, or archive settings.
 
 **People filter:** Choose **Everyone** (the default), **Involving me**, or a person
 beside the agent filter. Involving me shows sessions you own or previously prompted;
-a person selects their profile associations. The choice is remembered per viewer,
+a person selects their profile associations. When two choices have the same label,
+the picker shows the profile ID beside the person’s name. The choice is remembered per viewer,
 device, Gateway, and board. It does not change the shared board, rules, or
 the Board agent. API clients can pass `view: { agentId?: string, involvingMe?: boolean,
 involvingProfileId?: string, includePeople?: boolean }` to

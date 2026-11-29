@@ -229,4 +229,50 @@ suite.define(() => {
       },
     );
   });
+  it("shows which same-name person is selected and reads that profile on the current board", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const columns = [
+        { id: "working", label: "Working", description: "Active work", match: { run: ["active"] } },
+        { id: "done", label: "Done", description: "Other sessions", fallback: true },
+      ];
+      const board = {
+        id: "reviews",
+        name: "Design reviews",
+        kind: "sessions",
+        sessions: { columns },
+      };
+      const boards = [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }];
+      const method = "workboard.sessionsBoard.read";
+      const gateway = await installWorkboardPage(page, suite.server.baseUrl, board.id, {
+        "workboard.boards.list": { boards },
+        "workboard.cards.list": { boards, cards: [] },
+        [method]: {
+          board,
+          columns,
+          sessions: [],
+          total: 0,
+          people: ["p-east", "p-west"].map((id) => ({
+            identity: { type: "profile", id },
+            label: "Taylor Reed",
+            sessionCount: 1,
+          })),
+          revision: { epoch: "design", revision: 1, boardId: board.id, scope: "all" },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "workboard/reviews");
+      const picker = page.getByRole("button", { name: /^People filter:/ });
+      for (const id of ["p-east", "p-west"]) {
+        await picker.click();
+        const label = `Taylor Reed (${id})`;
+        const after = (await gateway.getRequests(method)).length;
+        await page.getByRole("option", { name: label, exact: true }).click();
+        const request = await gateway.waitForRequest(method, { after });
+        expect(request.params).toEqual({
+          boardId: board.id,
+          view: { includePeople: true, agentId: "main", involvingProfileId: id },
+        });
+        await page.getByRole("button", { name: `People filter: ${label}`, exact: true }).waitFor();
+      }
+    });
+  });
 });
