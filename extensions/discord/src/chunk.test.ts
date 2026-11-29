@@ -2,10 +2,22 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { countLines, hasBalancedFences } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it } from "vitest";
+import { planOutboundTextMessageUnits } from "../../../src/infra/outbound/message-plan.js";
 import { chunkDiscordTextWithMode } from "./chunk.js";
+import { discordOutbound } from "./outbound-payload.js";
 
 type ChunkOptions = Parameters<typeof chunkDiscordTextWithMode>[1];
 const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+
+/** A pipe table wide enough that its rows span more than one message. */
+function tableSource(rowCount: number): string {
+  const rows = Array.from(
+    { length: rowCount },
+    (_, index) =>
+      `| Day ${String(index + 1).padStart(2, "0")} | Session ${index + 1} | ${(5 + index / 10).toFixed(1)} km | ${140 + index} bpm |`,
+  );
+  return `| Day | Session | Distance | HR |\n|---|---|---|---|\n${rows.join("\n")}`;
+}
 
 function split(text: string, options: ChunkOptions = {}, cap = options.maxChars ?? 2000) {
   const chunks = chunkDiscordTextWithMode(text, { chunkMode: "length", ...options });
@@ -198,5 +210,119 @@ describe("chunkDiscordText", () => {
         expect(span.containers).toEqual(expected.containers);
       }
     }
+  });
+
+  describe("line-end preference", () => {
+    // A cut must land where a source line ends, so no row, bullet, or sentence is
+    // sliced across two messages. Each chunk is located in the source to prove it
+    // starts and ends on a line boundary, since the separator newline is dropped.
+    const startsAndEndsOnLines = (source: string, chunks: string[]) => {
+      let searchFrom = 0;
+      for (const chunk of chunks) {
+        const start = source.indexOf(chunk, searchFrom);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(start === 0 || source[start - 1] === "\n").toBe(true);
+        const end = start + chunk.length;
+        expect(end === source.length || source[end] === "\n").toBe(true);
+        searchFrom = end;
+      }
+    };
+
+    it.each(["length", "newline"] as const)(
+      "splits a 60-row table on row boundaries in %s mode",
+      (chunkMode) => {
+        const source = tableSource(60);
+        const chunks = split(source, { maxChars: 2000, maxLines: 50, chunkMode });
+        expect(chunks.length).toBeGreaterThan(1);
+        startsAndEndsOnLines(source, chunks);
+        expect(chunks.flatMap((chunk) => chunk.split("\n")).filter(Boolean)).toEqual(
+          source.split("\n"),
+        );
+      },
+    );
+
+    it.each(["length", "newline"] as const)(
+      "does not emit a fragment message after 28 short lines and a table in %s mode",
+      (chunkMode) => {
+        const intro = Array.from(
+          { length: 28 },
+          (_, index) =>
+            `Session ${index + 1} covered an easy recovery distance with a steady heart rate.`,
+        ).join("\n");
+        const source = `${intro}\n\n${tableSource(12)}`;
+        const chunks = split(source, { maxChars: 2000, maxLines: 50, chunkMode });
+        expect(chunks.length).toBeGreaterThan(1);
+        startsAndEndsOnLines(source, chunks);
+        // A chunk holding only a table fragment such as "• HR:" is the symptom this
+        // preference removes; every chunk must carry more than one short line.
+        for (const chunk of chunks) {
+          expect(countLines(chunk)).toBeGreaterThan(1);
+        }
+      },
+    );
+
+    it("splits multi-line prose at a line end", () => {
+      const source = Array.from(
+        { length: 40 },
+        (_, index) => `Line ${index}: easy recovery distance with a steady heart rate.`,
+      ).join("\n");
+      const chunks = split(source, { maxChars: 2000, maxLines: 50 });
+      expect(chunks.length).toBeGreaterThan(1);
+      startsAndEndsOnLines(source, chunks);
+    });
+
+    it("still hard-cuts a single line longer than the limit", () => {
+      const source = "x".repeat(2500);
+      const chunks = split(source, { maxChars: 2000, maxLines: 50 });
+      expect(chunks.length).toBeGreaterThan(1);
+      // One unbreakable line has no line end inside the limit, so a hard cut is the
+      // only way to make progress; the chunks must still be within the cap.
+      expect(chunks.join("")).toBe(source);
+    });
+
+    it("keeps a usage footer whole when it crosses the cap", () => {
+      // The footer is the last line, and its "-# " subtext marker only renders as
+      // subtext when it stays with the whole line. A mid-line cut leaves the marker
+      // on the previous message and renders the tail at normal size.
+      const footer = "-# gpt-6.2-sol (high) · 37k in + 73k cached (67%) · 812 out · 1m 22s";
+      for (let bullets = 20; bullets <= 46; bullets += 1) {
+        const source = `${Array.from(
+          { length: bullets },
+          (_, index) => `- Item ${index}: a short bullet that carries a little detail.`,
+        ).join("\n")}\n\n${footer}`;
+        const chunks = split(source, { maxChars: 2000, maxLines: 100 });
+        expect(chunks.some((chunk) => chunk.includes(footer))).toBe(true);
+      }
+    });
+
+    // The planner passes raw text to the adapter chunker before any Markdown
+    // conversion, so the boundary that ships is this one, not a direct chunker call.
+    it.each(["length", "newline"] as const)(
+      "keeps line boundaries through the planner and adapter chunker in %s mode",
+      (chunkMode) => {
+        const source = `${Array.from(
+          { length: 28 },
+          (_, index) =>
+            `Session ${index + 1} covered an easy recovery distance with a steady heart rate.`,
+        ).join("\n")}\n\n${tableSource(12)}`;
+        const units = planOutboundTextMessageUnits({
+          text: source,
+          overrides: {},
+          chunker: discordOutbound.chunker,
+          textLimit: 2000,
+          chunkMode,
+        });
+
+        expect(units.length).toBeGreaterThan(1);
+        const messages = units.map((unit) => unit.text);
+        for (const message of messages) {
+          expect(message.length).toBeLessThanOrEqual(2000);
+          // A message that starts mid-row or mid-sentence is the reported defect.
+          expect(source.includes(message)).toBe(true);
+          expect(countLines(message)).toBeGreaterThan(1);
+        }
+        startsAndEndsOnLines(source, messages);
+      },
+    );
   });
 });
