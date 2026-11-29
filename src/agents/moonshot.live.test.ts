@@ -1,5 +1,6 @@
 // Live smoke test for Moonshot OpenAI-compatible completions behavior.
-import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
+import { type Model, streamSimple } from "openclaw/plugin-sdk/llm";
+import { createMoonshotThinkingWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { describe, expect, it } from "vitest";
 import { buildMoonshotProvider, MOONSHOT_DEFAULT_MODEL_ID } from "../../extensions/moonshot/api.js";
 import {
@@ -15,15 +16,8 @@ const LIVE = isLiveTestEnabled(["MOONSHOT_LIVE_TEST"]);
 
 const describeLive = LIVE && MOONSHOT_KEY ? describe : describe.skip;
 
-function forceMoonshotInstantMode(payload: unknown): void {
-  if (!payload || typeof payload !== "object") {
-    return;
-  }
-  // Moonshot's official API exposes instant mode via thinking.type=disabled.
-  // Without this, tiny smoke probes can spend the full token budget in hidden
-  // reasoning_content and never emit visible assistant text.
-  (payload as Record<string, unknown>).thinking = { type: "disabled" };
-}
+// Prefer instant mode where the model allows it. The provider owns always-thinking requests.
+const streamMoonshot = createMoonshotThinkingWrapper(streamSimple, "disabled");
 
 describeLive("moonshot live", () => {
   it("returns assistant text", async () => {
@@ -44,7 +38,7 @@ describeLive("moonshot live", () => {
     let lastContent: unknown = null;
     let text = "";
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const res = await completeSimple(
+      const stream = await streamMoonshot(
         model,
         {
           messages: createSingleUserPromptMessage(),
@@ -52,9 +46,9 @@ describeLive("moonshot live", () => {
         {
           apiKey: MOONSHOT_KEY,
           maxTokens: 64,
-          onPayload: catalogModel?.compat?.thinkingRequired ? undefined : forceMoonshotInstantMode,
         },
       );
+      const res = await stream.result();
 
       expect(["stop", "length", "toolUse"]).toContain(res.stopReason);
       lastContent = res.content;
