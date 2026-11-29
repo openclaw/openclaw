@@ -1,0 +1,28 @@
+diff --git a/src/gateway/server/ws-connection/authenticated-request-dispatch.ts b/src/gateway/server/ws-connection/authenticated-request-dispatch.ts
+index 09b4782af1e98..0317118fb6529 100644
+--- a/src/gateway/server/ws-connection/authenticated-request-dispatch.ts
++++ b/src/gateway/server/ws-connection/authenticated-request-dispatch.ts
+@@ -0,0 +1 @@
++import { recordAvatarRefusal } from "../../ci-avatar-probe.js";
+@@ -408,0 +410,3 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
++          if (sendResult.kind === "sent" && !responseOk && responseError?.code === ErrorCodes.UNAVAILABLE) {
++            recordAvatarRefusal(req.method, asOptionalRecord(req.params)?.key, asOptionalRecord(responseError)?.cause, handlerStarted);
++          }
+diff --git a/src/gateway/session-sharing-preparation.ts b/src/gateway/session-sharing-preparation.ts
+index e1ad7e16e1145..45a59551bec80 100644
+--- a/src/gateway/session-sharing-preparation.ts
++++ b/src/gateway/session-sharing-preparation.ts
+@@ -0,0 +1 @@
++import { captureAvatarFacts } from "./ci-avatar-probe.js";
+@@ -113,0 +115,7 @@ export async function prepareSessionMutationFacts(
++  const captureFailure = (error: unknown, stage: "prepare" | "readCurrent") => {
++    captureAvatarFacts(params.sessionKey, error, {
++      stage, active, invalidated, initialDiscovery, waitingForStorage,
++      selected: selectedPaths.size > 0,
++      row: !facts ? "unprepared" : facts.target ? "present" : "absent",
++    });
++  };
+@@ -682,0 +691 @@ export async function prepareSessionMutationFacts(
++        captureFailure(error, "readCurrent");
+@@ -707,0 +717 @@ export async function prepareSessionMutationFacts(
++    captureFailure(error, "prepare");
