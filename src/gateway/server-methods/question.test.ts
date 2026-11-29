@@ -299,6 +299,16 @@ const credentialUrl = new URL("https://example.test/connect");
 credentialUrl.username = "fixture-user";
 credentialUrl.password = "fixture-password";
 
+it("keeps a form readable by clients with the original closed question schema", async () => {
+  const message = "Move the draft to the trash?";
+  await call("question.request", { ...requestParams, id: "file", message });
+  const [, result] = await call("question.get", { id: "file" });
+  expect(result).toMatchObject({
+    question: { questions: [{ question: "Move the draft to the trash?\n\nWhere next?" }] },
+  });
+  expect(result).not.toHaveProperty("question.message");
+});
+
 it.each([
   ["script", "javascript:alert(1)"],
   ["relative", "/connect"],

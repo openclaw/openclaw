@@ -28,6 +28,7 @@ import { OperatorRefusalError } from "../operator-refusal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { authorizeGatewaySessionCreation, hasOperatorBoundary } from "../operator-role-policy.js";
 import { canSelectQuestion, usesOwnRunQuestionAccess } from "../question-access.js";
+import { questionForClient } from "../question-client-presentation.js";
 import { QuestionManager, type QuestionObservation } from "../question-manager.js";
 import {
   prepareQuestionProducer,
@@ -627,7 +628,16 @@ export function createQuestionHandlers(
       }
       await selected
         .withCurrent(() => {
-          respond(true, { question: selected.observation!.record }, undefined);
+          respond(
+            true,
+            {
+              question: questionForClient(
+                selected.observation!.record,
+                options.client?.connect?.caps,
+              ),
+            },
+            undefined,
+          );
         })
         .catch((error: unknown) => {
           if (!managerError(error, respond)) {
@@ -663,7 +673,7 @@ export function createQuestionHandlers(
             observation?.record === question &&
             question.status === "pending" &&
             !authorize.authorize(prepared[index])
-              ? [question]
+              ? [questionForClient(question, options.client?.connect?.caps)]
               : [],
           );
           respond(true, { questions }, undefined);
