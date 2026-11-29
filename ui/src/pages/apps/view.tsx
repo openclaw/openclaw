@@ -1,3 +1,4 @@
+import type { RouteLocation } from "@openclaw/uirouter";
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import type { RouteId } from "../../app-route-paths.ts";
@@ -6,9 +7,11 @@ import { NativeChromeSetup } from "../../components/native-chrome-setup.tsx";
 import { BrandIcon, Icon } from "../../components/solid/icon.tsx";
 import { registerAppsEnglish } from "../../i18n/locales/en-apps.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
-import "../../styles/apps.css";
 import { COMMUNITY_DISCORD_URL, OFFICIAL_SUPPORT_URL } from "../../lib/product-links.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import "../../styles/apps.css";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
+import { APP_CARDS } from "./card-catalog.ts";
 
 registerEnglishCatalog(registerAppsEnglish);
 
@@ -49,6 +52,7 @@ const appsBrandIcons = {
 } as const;
 
 type AppsProps = {
+  cardLocation?: RouteLocation;
   onNavigate: (routeId: RouteId) => void;
   macGatewayLaunchUrl?: string | null;
   /** Opens the device-pairing dialog; absent when the operator cannot pair. */
@@ -59,12 +63,10 @@ type AppCardCta =
   | { kind: "external"; href: string; labelKey: string }
   | { kind: "internal"; routeId: RouteId; labelKey: string };
 
-type AppCard = {
-  id: string;
+type AppCard = (typeof APP_CARDS)[keyof typeof APP_CARDS] & {
   /** Two-stop gradient behind the card art; also covers image load latency. */
   gradient: readonly [string, string];
   icon: () => JSX.Element;
-  copyKey: string;
   badge?: string;
   ctas: readonly AppCardCta[];
 };
@@ -89,10 +91,9 @@ const APP_SECTIONS: readonly AppSection[] = [
     labelKey: "appsPage.sectionMobile",
     cards: [
       {
-        id: "ios",
+        ...APP_CARDS.ios,
         gradient: ["#38bdf8", "#1d4ed8"],
         icon: appsBrandIcons.apple,
-        copyKey: "appsPage.cards.ios",
         ctas: [
           externalCta(
             "https://apps.apple.com/app/openclaw-ai-that-does-things/id6780396132",
@@ -102,10 +103,9 @@ const APP_SECTIONS: readonly AppSection[] = [
         ],
       },
       {
-        id: "android",
+        ...APP_CARDS.android,
         gradient: ["#34d399", "#047857"],
         icon: appsBrandIcons.android,
-        copyKey: "appsPage.cards.android",
         ctas: [
           externalCta(
             "https://play.google.com/store/apps/details?id=ai.openclaw.app",
@@ -121,18 +121,16 @@ const APP_SECTIONS: readonly AppSection[] = [
     labelKey: "appsPage.sectionWatch",
     cards: [
       {
-        id: "apple-watch",
+        ...APP_CARDS.appleWatch,
         gradient: ["#f472b6", "#be185d"],
         icon: appsBrandIcons.watch,
-        copyKey: "appsPage.cards.appleWatch",
         badge: "appsPage.badgeBundledIos",
         ctas: [docsCta("/platforms/ios")],
       },
       {
-        id: "wear-os",
+        ...APP_CARDS.wearOs,
         gradient: ["#22d3ee", "#0e7490"],
         icon: appsBrandIcons.watch,
-        copyKey: "appsPage.cards.wearOs",
         badge: "appsPage.badgeBundledAndroid",
         ctas: [docsCta("/platforms/android")],
       },
@@ -143,20 +141,18 @@ const APP_SECTIONS: readonly AppSection[] = [
     labelKey: "appsPage.sectionDesktop",
     cards: [
       {
-        id: "macos",
+        ...APP_CARDS.macos,
         gradient: ["#a855f7", "#6b21a8"],
         icon: appsBrandIcons.apple,
-        copyKey: "appsPage.cards.macos",
         ctas: [
           externalCta("https://github.com/openclaw/openclaw/releases", "appsPage.ctaDownload"),
           docsCta("/platforms/macos"),
         ],
       },
       {
-        id: "windows",
+        ...APP_CARDS.windows,
         gradient: ["#818cf8", "#4338ca"],
         icon: appsBrandIcons.windows,
-        copyKey: "appsPage.cards.windows",
         ctas: [
           externalCta(
             "https://github.com/openclaw/openclaw-windows-node/releases/latest",
@@ -166,10 +162,9 @@ const APP_SECTIONS: readonly AppSection[] = [
         ],
       },
       {
-        id: "linux",
+        ...APP_CARDS.linux,
         gradient: ["#fbbf24", "#b45309"],
         icon: appsBrandIcons.linux,
-        copyKey: "appsPage.cards.linux",
         ctas: [
           externalCta("https://github.com/openclaw/openclaw/releases", "appsPage.ctaDownload"),
           docsCta("/platforms/linux"),
@@ -182,10 +177,9 @@ const APP_SECTIONS: readonly AppSection[] = [
     labelKey: "appsPage.sectionBrowser",
     cards: [
       {
-        id: "chrome-extension",
+        ...APP_CARDS.chrome,
         gradient: ["#f59e0b", "#ea580c"],
         icon: appsBrandIcons.chrome,
-        copyKey: "appsPage.cards.chrome",
         ctas: [
           externalCta(
             "https://chromewebstore.google.com/detail/openclaw/kcdjddhmeafeomebliikmbpblkmkfoig",
@@ -195,10 +189,9 @@ const APP_SECTIONS: readonly AppSection[] = [
         ],
       },
       {
-        id: "plugins",
+        ...APP_CARDS.plugins,
         gradient: ["#fb7185", "#9f1239"],
         icon: () => <Icon name="plug" />,
-        copyKey: "appsPage.cards.plugins",
         ctas: [
           { kind: "internal", routeId: "plugins", labelKey: "appsPage.ctaOpenPlugins" },
           externalCta("https://clawhub.ai", "appsPage.ctaBrowseClawHub"),
@@ -260,7 +253,12 @@ function AppCardView(props: { card: AppCard; options: AppsProps }) {
   const macGatewayLaunchUrl = () =>
     props.card.id === "macos" ? props.options.macGatewayLaunchUrl : null;
   return (
-    <article class="apps-card">
+    <article
+      id={props.card.anchor}
+      aria-labelledby={`${props.card.anchor}-title`}
+      class="apps-card"
+      tabindex={-1}
+    >
       <div
         class="apps-card__art"
         style={{ "--apps-art-a": props.card.gradient[0], "--apps-art-b": props.card.gradient[1] }}
@@ -284,7 +282,9 @@ function AppCardView(props: { card: AppCard; options: AppsProps }) {
           <span class="apps-card__icon" aria-hidden="true">
             {props.card.icon()}
           </span>
-          <h3 class="apps-card__title">{t(`${props.card.copyKey}.title`)}</h3>
+          <h3 class="apps-card__title" id={`${props.card.anchor}-title`}>
+            {t(`${props.card.copyKey}.title`)}
+          </h3>
           <Show when={props.card.badge}>
             {(badge) => <span class="apps-card__badge">{t(badge())}</span>}
           </Show>
@@ -338,10 +338,30 @@ function AppSectionView(props: { section: AppSection; options: AppsProps }) {
 }
 
 export function Apps(props: AppsProps) {
+  let directory!: HTMLDivElement;
+  let title!: HTMLHeadingElement;
+  createPendingFocus(() => props.cardLocation, {
+    requested: (location, previous) =>
+      Boolean(location && (location.hash || previous?.hash)) && location !== previous,
+    focus: (location) => {
+      if (!location?.hash) {
+        title.focus();
+        return;
+      }
+      const card = directory.ownerDocument.getElementById(location.hash.slice(1));
+      if (card?.classList.contains("apps-card") && directory.contains(card)) {
+        card.focus({ preventScroll: true });
+        // Focus may already have returned to this card after the palette closed.
+        card.scrollIntoView({ block: "center" });
+      }
+    },
+  });
   return (
-    <div class="apps-page">
+    <div class="apps-page" ref={(element) => (directory = element)}>
       <section class="apps-hero">
-        <h2 class="apps-hero__title">{t("appsPage.heroTitle")}</h2>
+        <h2 class="apps-hero__title" ref={(element) => (title = element)} tabindex={-1}>
+          {t("appsPage.heroTitle")}
+        </h2>
         <p class="apps-hero__tagline">{t("appsPage.heroTagline")}</p>
       </section>
       <For each={APP_SECTIONS}>

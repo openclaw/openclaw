@@ -20,6 +20,7 @@ import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitle
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
+import { APP_CARDS } from "../pages/apps/card-catalog.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
 import type { IconName } from "./icon-data.ts";
 import { askBrandLabel } from "./theme-brand-label.ts";
@@ -206,18 +207,6 @@ export function filterCommandPaletteItems(params: {
   ];
 }
 
-const APP_CARDS = [
-  "ios",
-  "android",
-  "appleWatch",
-  "wearOs",
-  "macos",
-  "windows",
-  "linux",
-  "chrome",
-  "plugins",
-] as const;
-
 export function getStaticCommandPaletteCatalogItems(
   canAdmin: boolean,
   nativeDeviceSettings: NativeDeviceSettingsCapability | null = null,
@@ -234,14 +223,15 @@ export function getStaticCommandPaletteCatalogItems(
       description: subtitleForRoute(routeId),
       searchText: routeId,
     }));
-  const apps = APP_CARDS.map((card) => ({
-    id: `app-${card}`,
-    label: t(`appsPage.cards.${card}.title`),
+  const apps = Object.entries(APP_CARDS).map(([key, card]) => ({
+    id: card.anchor,
+    hash: `#${card.anchor}`,
+    label: t(`${card.copyKey}.title`),
     icon: "layoutGrid" as const,
     category: "apps" as const,
     action: "nav:apps",
-    description: t(`appsPage.cards.${card}.desc`),
-    searchText: card,
+    description: t(`${card.copyKey}.desc`),
+    searchText: key,
   }));
   const capture = SETTINGS_SEARCH_TARGETS.meetingCapture;
   return [

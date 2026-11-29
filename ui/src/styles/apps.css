@@ -69,6 +69,11 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
     border-color 140ms ease;
 }
 
+.apps-card:focus {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 .apps-card:hover {
   transform: translateY(-1px);
   border-color: color-mix(in srgb, var(--border) 55%, var(--text) 45%);

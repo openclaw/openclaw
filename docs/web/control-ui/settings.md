@@ -498,7 +498,9 @@ local Gateway still uses **Update Mac app + Gateway** and the native update flow
 
 Open **Apps** from the sidebar’s **Pages** view, the command palette, or the
 sidebar agent menu (**Get the apps**), or use `/apps` relative to the
-configured Control UI base path. The page collects install links for every
+configured Control UI base path. Choose a named platform in the command palette
+to focus its card, or open the result in a new tab to keep the palette open.
+The page collects install links for every
 OpenClaw companion surface: the [iOS](/platforms/ios) and
 [Android](/platforms/android) apps, the Apple Watch and Wear OS companions
 bundled with them, the [macOS](/platforms/macos), [Windows](/platforms/windows),

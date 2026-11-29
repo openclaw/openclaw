@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { RouteLocation } from "@openclaw/uirouter";
 import { createMemo, Errored, lazy, Loading, Show } from "solid-js";
 import { isNativeWebChromeHost } from "../../app/native-web-chrome.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
@@ -13,6 +14,7 @@ import { mcpAppRouteFromSearch, resolveMcpAppRouteServer } from "../../lib/mcp-a
 import { projectAgentSelection, projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { buildMacGatewayLaunchUrl } from "./gateway-launch.ts";
 import { Apps } from "./view.tsx";
 
@@ -26,7 +28,20 @@ const AppsConversation = lazy(() => {
 
 type AppLaunch = { key: string; detail?: McpAppOpenDetail };
 
-export function AppsPage(props: { appSearch?: string }) {
+export function AppsRoute() {
+  // An explicit visit gets a new match location even when the URL is unchanged.
+  const location = projectOwner(
+    useApplication().router,
+    (router) => {
+      const match = router.getState().matches[0];
+      return match?.routeId === "apps" ? match.location : undefined;
+    },
+    Object.is,
+  );
+  return <AppsPage appSearch={location.read()?.search} cardLocation={location.read()} />;
+}
+
+export function AppsPage(props: { appSearch?: string; cardLocation?: RouteLocation }) {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
   const selection = projectAgentSelection(context.agentSelection);
@@ -114,6 +129,7 @@ export function AppsPage(props: { appSearch?: string }) {
             <HubPageHeader active="apps" docsUrl="https://docs.openclaw.ai/platforms" />
             <SettingsWorkspace>
               <Apps
+                cardLocation={props.cardLocation}
                 onNavigate={(route) => context.navigate(route)}
                 macGatewayLaunchUrl={macGatewayLaunchUrl()}
                 onPairDevice={
