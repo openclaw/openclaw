@@ -167,6 +167,15 @@ it.each([
   expect(isOllamaCompatProvider({ provider: "custom", baseUrl })).toBe(expected);
 });
 
+it("preserves the Ollama model namespace on a custom provider", async () => {
+  const body = await successfulRequest({
+    ...STREAM_MODEL,
+    provider: "ollama-fast",
+    id: "ollama/team-vision:latest",
+  });
+  expect(body.model).toBe("ollama/team-vision:latest");
+});
+
 describe("buildAssistantMessage", () => {
   it.each(["From thinking field", ""])("prefers thinking=%s over reasoning", (thinking) => {
     const response = makeOllamaResponse({

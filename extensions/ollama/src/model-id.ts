@@ -10,8 +10,7 @@ export function normalizeOllamaWireModelId(modelId: string, providerId?: string)
   }
   for (const candidate of normalizeUniqueTrimmedStringList([
     providerId,
-    normalizeProviderId(providerId ?? ""),
-    OLLAMA_PROVIDER_ID,
+    normalizeProviderId(providerId ?? "") || OLLAMA_PROVIDER_ID,
   ])) {
     const prefix = `${candidate}/`;
     if (trimmed.startsWith(prefix)) {

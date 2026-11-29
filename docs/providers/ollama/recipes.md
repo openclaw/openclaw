@@ -168,9 +168,10 @@ Replace model IDs with exact names from `ollama list` or
     }
     ```
 
-    OpenClaw strips the active provider prefix (falling back to a bare
-    `ollama/` prefix) before calling Ollama, so `ollama-large/qwen3.5:27b`
-    reaches Ollama as `qwen3.5:27b`.
+    OpenClaw strips only the active provider prefix before calling Ollama.
+    `ollama-large/qwen3.5:27b` reaches Ollama as `qwen3.5:27b`, while
+    `ollama-fast/ollama/team-vision:latest` keeps the model’s full name,
+    `ollama/team-vision:latest`.
 
   </Accordion>
 
