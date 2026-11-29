@@ -112,6 +112,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         gateway: { mode: "local" },
         plugins: { enabled: false },
         skills: { load: { watch: false } },
+        update: { checkOnStart: false },
       },
     });
     resources.defer(() => instance.cleanup());
