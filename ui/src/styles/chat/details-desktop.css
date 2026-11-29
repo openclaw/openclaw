@@ -494,9 +494,8 @@
   line-height: inherit;
 }
 
-/* Only unboxed icon buttons hang past the content edge; publication groups own their surface. */
-.chat-details .chat-details-desktop-body .chat-pr--summary .chat-pr__actions-trigger,
-.chat-details .chat-details-desktop-body .session-progress-card__options {
+/* Only the unboxed PR action hangs past the content edge; publication groups own their surface. */
+.chat-details .chat-details-desktop-body .chat-pr--summary .chat-pr__actions-trigger {
   margin-inline-end: -6px;
 }
 

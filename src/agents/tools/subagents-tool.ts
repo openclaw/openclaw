@@ -475,7 +475,17 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
               },
             },
           );
-          return jsonResult({ ...result, action, runId });
+          return jsonResult({
+            ...result,
+            action,
+            runId,
+            ...(result.found && result.reason === "no_controller_record"
+              ? {
+                  warning:
+                    "The worker may still be running. Check its status and effects before retrying.",
+                }
+              : {}),
+          });
         }
         throw new ToolInputError("Unsupported subagents action");
       } finally {

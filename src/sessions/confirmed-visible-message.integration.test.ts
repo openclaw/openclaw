@@ -244,50 +244,47 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
-  it.each(["key", "context"] as const)(
-    "does not wait on or duplicate its active producing conversation by %s",
-    async (kind) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        const { params, storePath } = setup();
-        const producerKey = kind === "key" ? route.sessionKey : "agent:main:main";
-        await replaceSessionEntry(
-          { sessionKey: producerKey, storePath },
-          {
-            sessionId: "producer",
-            updatedAt: 1,
-            delivery: {
-              kind: "external",
-              context: { channel: "telegram", to: route.to, threadId: 42 },
-              route: { channel: "telegram", target: { to: route.to }, thread: { id: "42" } },
-              origin: { provider: "telegram", to: route.to, threadId: 42 },
-            },
+  it("does not wait on or duplicate its active producing conversation", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const producerKey = route.sessionKey;
+      await replaceSessionEntry(
+        { sessionKey: producerKey, storePath },
+        {
+          sessionId: "producer",
+          updatedAt: 1,
+          delivery: {
+            kind: "external",
+            context: { channel: "telegram", to: route.to, threadId: 42 },
+            route: { channel: "telegram", target: { to: route.to }, thread: { id: "42" } },
+            origin: { provider: "telegram", to: route.to, threadId: 42 },
           },
-        );
-        const admission = await beginSessionEffect({
-          scope: storePath,
-          identities: [producerKey, "producer"],
-          assertAllowed: () => {},
-        });
-        try {
-          expect(
-            await commitConfirmedVisibleMessage({
-              ...params,
-              producer: { key: producerKey, agentId: "main" },
-            }),
-          ).toEqual({ ok: true, skipped: true });
-          expect(
-            await loadTranscriptEvents({
-              sessionKey: producerKey,
-              sessionId: "producer",
-              storePath,
-            }),
-          ).toEqual([]);
-        } finally {
-          admission.release();
-        }
+        },
+      );
+      const admission = await beginSessionEffect({
+        scope: storePath,
+        identities: [producerKey, "producer"],
+        assertAllowed: () => {},
       });
-    },
-  );
+      try {
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            producer: { key: producerKey, agentId: "main" },
+          }),
+        ).toEqual({ ok: true });
+        expect(
+          await loadTranscriptEvents({
+            sessionKey: producerKey,
+            sessionId: "producer",
+            storePath,
+          }),
+        ).toEqual([]);
+      } finally {
+        admission.release();
+      }
+    });
+  });
 
   it("does not confuse two topics of a producing chat", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -397,4 +394,57 @@ describe("confirmed visible message ownership", () => {
     });
     expect(loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath })).toBeUndefined();
   });
+  it.each([false, true])(
+    "records an isolated producer's send despite matching DM routing hints=%s",
+    async (withContext) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const { storePath } = setup();
+        const delivery = {
+          kind: "external" as const,
+          context: { channel: "telegram", to: "123" },
+          route: { channel: "telegram", target: { to: "123" } },
+          origin: { provider: "telegram", to: "123" },
+        };
+        const dm: OutboundSessionRoute = {
+          sessionKey: "agent:main:telegram:direct:123",
+          baseSessionKey: "agent:main:telegram:direct:123",
+          recipientSessionExact: true,
+          peer: { kind: "direct", id: "123" },
+          chatType: "direct",
+          from: "telegram:123",
+          to: "123",
+        };
+        await replaceSessionEntry(
+          { sessionKey: dm.sessionKey, storePath },
+          { sessionId: "dm", updatedAt: 1, chatType: "direct", delivery },
+        );
+        await replaceSessionEntry(
+          { sessionKey: "agent:main:bedtime-job", storePath },
+          { sessionId: "iso", updatedAt: 1, ...(withContext ? { delivery } : {}) },
+        );
+        const result = await commitConfirmedVisibleMessage({
+          config: { session: { store: storePath } },
+          channel: "telegram",
+          to: "123",
+          route: dm,
+          producer: { key: "agent:main:bedtime-job", agentId: "main" },
+          payload: { text: "It's 10:15pm, go to bed" },
+          deliveryId: "d1",
+          payloadIndex: 0,
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(result).not.toMatchObject({ skipped: true });
+        expect(
+          (await loadTranscriptEvents({ sessionKey: dm.sessionKey, sessionId: "dm", storePath }))
+            .map(readTranscriptEventMessage)
+            .filter(Boolean),
+        ).toEqual([
+          expect.objectContaining({
+            content: [{ type: "text", text: "It's 10:15pm, go to bed" }],
+            model: "automation-result",
+          }),
+        ]);
+      });
+    },
+  );
 });
