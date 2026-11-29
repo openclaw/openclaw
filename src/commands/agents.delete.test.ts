@@ -627,7 +627,7 @@ describe("agents delete command", () => {
       path: path.join(agentDir, "openclaw-agent.sqlite"),
     });
     await fs.mkdir(agentDir, { recursive: true });
-    const confirm = vi.fn(async () => false);
+    const confirm = vi.fn(async (_params: { message: string }) => false);
     wizardMocks.createClackPrompter.mockReturnValue({ confirm });
     await agentsDeleteCommand({ id: "retired", permanent: true });
     const message = String(confirm.mock.calls[0]?.[0]?.message);
