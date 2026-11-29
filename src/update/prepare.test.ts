@@ -143,7 +143,7 @@ process.exit(result.status ?? 1);
     );
   });
 
-  it("removes failed staging and Git registration while preserving the stderr tail", async () => {
+  it("preserves the bounded build failure diagnostics", async () => {
     const target = await repository(true);
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
@@ -154,14 +154,12 @@ process.exit(result.status ?? 1);
     expect(result.reason).toBe("build-failed");
     expect(result.stderrTail).toContain("fixture build failed");
     expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
-    await expect(fs.access(staging)).rejects.toMatchObject({ code: "ENOENT" });
-    expect((await exec("git", ["-C", target.checkout, "worktree", "list"])).stdout).not.toContain(
-      staging,
-    );
   });
 
   it("stores and reports the actual build error after ANSI-colored warnings", async () => {
     const { checkout } = await repository(true, ">=1", true);
+    const beforeWorktrees = (await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"]))
+      .stdout;
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("GIT_COMMIT", "");
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
@@ -187,6 +185,10 @@ process.exit(result.status ?? 1);
       expect(detail?.length).toBeLessThanOrEqual(1024);
       expect(error).toHaveBeenCalledWith(expect.stringContaining("fixture build failed"));
       expect(process.exitCode).toBe(1);
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+      expect((await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout).toBe(
+        beforeWorktrees,
+      );
     } finally {
       process.exitCode = undefined;
       await closeOpenClawStateDatabaseAsync();
@@ -409,7 +411,6 @@ if (args[0] === 'pack') {
         await expect(fs.stat(path.join(root, "dependencies-installed"))).rejects.toMatchObject({
           code: "ENOENT",
         });
-        await expect(fs.stat(staging)).rejects.toMatchObject({ code: "ENOENT" });
         return;
       }
       expect(result.ok).toBe(true);
@@ -459,6 +460,16 @@ describe("package release conversion", () => {
       expect(outcome.status).toBe(releaseAware ? "pending" : "failed");
       if (releaseAware) {
         expect(await readTrial()).toMatchObject({ phase: "pending", runId: run.runId });
+        if (outcome.status !== "pending") {
+          throw new Error("Expected a published release");
+        }
+        const worktrees = (
+          await exec("git", ["-C", target.checkout, "worktree", "list", "--porcelain", "-z"])
+        ).stdout
+          .split("\0")
+          .filter((field) => field.startsWith("worktree "))
+          .map((field) => path.resolve(field.slice("worktree ".length)));
+        expect(worktrees).toContain(await fs.realpath(outcome.releaseRoot));
       } else {
         expect(outcome).toMatchObject({
           reason: "release-updates-unsupported",
@@ -526,41 +537,55 @@ describe("package release conversion", () => {
     },
   );
 
-  it("refuses an unwritable global package before preparing or forwarding it", async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    const runningRoot = path.join(root, "global-package");
-    await fs.mkdir(runningRoot);
-    vi.spyOn(targets, "resolveTarget").mockResolvedValue({
-      kind: "package",
-      version: "2026.11.21",
-      spec: "openclaw@2026.11.21",
-    });
-    const access = vi.mocked(fs.access).getMockImplementation()!;
-    vi.mocked(fs.access).mockImplementation(async (file, mode) => {
-      if (file === runningRoot) {
-        throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+  it.each([false, true])(
+    "refuses an unwritable global package before preparing or forwarding it (Windows=%s)",
+    async (windows) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const runningRoot = path.join(root, "global-package");
+      await fs.mkdir(runningRoot);
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version: "2026.11.21",
+        spec: "openclaw@2026.11.21",
+      });
+      const access = vi.mocked(fs.access).getMockImplementation()!;
+      vi.mocked(fs.access).mockImplementation(async (file, mode) => {
+        if (file === runningRoot) {
+          vi.stubGlobal("process", { ...process, platform: windows ? "win32" : "darwin" });
+          throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+        }
+        return access(file, mode);
+      });
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        const run = await createUpdateRunAsync({
+          trigger: "cli",
+          before: { version: "2026.11.6" },
+        });
+        expect(
+          await prepareUpdate({
+            runId: run.runId,
+            runningRoot,
+            runningVersion: "2026.11.6",
+            channel: "stable",
+            node,
+          }),
+        ).toMatchObject({
+          status: "failed",
+          reason: "package-not-writable",
+          message: windows
+            ? `The global package at ${runningRoot} is not writable. Run the update as the user that owns it.`
+            : `The global package at ${runningRoot} is not writable. Run the update as the user that owns it, or, if OpenClaw runs as a system service, run: sudo openclaw update`,
+        });
+        expect(await fs.readdir(runningRoot)).toEqual([]);
+        expect(await readTrial()).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
       }
-      return access(file, mode);
-    });
-    try {
-      openOpenClawStateDatabase({ env: process.env });
-      const run = await createUpdateRunAsync({ trigger: "cli", before: { version: "2026.11.6" } });
-      expect(
-        await prepareUpdate({
-          runId: run.runId,
-          runningRoot,
-          runningVersion: "2026.11.6",
-          channel: "stable",
-          node,
-        }),
-      ).toMatchObject({ status: "failed", reason: "package-not-writable" });
-      expect(await fs.readdir(runningRoot)).toEqual([]);
-      expect(await readTrial()).toBeNull();
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
-  });
+    },
+  );
 
   it.each([
     { releaseAware: true, runtime: "node", adopt: false, readOnly: false },
@@ -865,7 +890,6 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -886,7 +910,6 @@ describe("update preflight", () => {
           engines: { node: ">=999" },
         },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -900,7 +923,6 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });
@@ -914,57 +936,28 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "dirty" });
   });
 
-  it("refuses insufficient installation and state disk space", async () => {
+  it("requires installation space but not a full copy of state databases", async () => {
     const target = await repository();
     const params = {
       kind: "git" as const,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
-      stateDir: path.join(root, "data"),
       node,
     };
     expect(
       await preflight({ ...params, statfs: async () => ({ bavail: 1, bsize: 1 }) }),
     ).toMatchObject({ ok: false, reason: "insufficient-install-space" });
-    await fs.mkdir(path.join(params.stateDir, "state"), { recursive: true });
-    await fs.writeFile(path.join(params.stateDir, "state", "openclaw.sqlite"), "database bytes");
     expect(
       await preflight({
         ...params,
-        statfs: async (file) => ({ bavail: file === root ? 2_000_000_000 : 1, bsize: 1 }),
+        statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
       }),
-    ).toMatchObject({ ok: false, reason: "insufficient-state-space" });
-  });
-
-  it("counts state databases past a dangling link a tool left in an agent home", async () => {
-    const target = await repository();
-    const stateDir = path.join(root, "data");
-    const shims = path.join(stateDir, "agents", "main", "agent", "codex-home", "tmp", "arg0");
-    await fs.mkdir(shims, { recursive: true });
-    await fs.symlink(path.join(root, "gone", "apply_patch"), path.join(shims, "apply_patch"));
-    await fs.writeFile(
-      path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
-      "database bytes",
-    );
-    const params = {
-      kind: "git" as const,
-      target: { kind: "git" as const, ...target, version: "2026.11.21" },
-      prefix: root,
-      stateDir,
-      node,
-    };
-    expect(
-      await preflight({
-        ...params,
-        statfs: async (file) => ({ bavail: file === root ? 2_000_000_000 : 1, bsize: 1 }),
-      }),
-    ).toMatchObject({ ok: false, reason: "insufficient-state-space" });
+    ).toEqual({ ok: true });
   });
 
   it("prepares an install that runs inside a container", async () => {
@@ -976,7 +969,6 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
         env: { ...process.env, container: "podman" },
         statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
