@@ -377,20 +377,16 @@ export function createSessionsListTool(opts?: {
         (archived === true || archived === "all") &&
         !hydrateTranscriptFieldsAfterFiltering &&
         messageLimit === 0;
-      const channelRead = {
+      const channelAccess = await prepareSessionsListChannelAccess({
+        cfg,
         visibility,
         sessions,
         requesterAgentId,
         requesterSessionKey: effectiveRequesterKey,
-        a2aPolicy,
-        sandboxed: opts?.sandboxed === true,
-        allowArchivedMetadata,
-      };
-      const channelAccess = await prepareSessionsListChannelAccess({
-        ...channelRead,
-        cfg,
         mainSessionKey,
+        a2aPolicy,
         callGateway: gatewayCall,
+        allowArchivedMetadata,
         ...(signal ? { signal } : {}),
       });
       sessions.splice(0, sessions.length, ...channelAccess.sessions);
@@ -717,7 +713,12 @@ export function createSessionsListTool(opts?: {
         return jsonResult(resultFor(count));
       };
       return finalizeSessionsListChannelRead({
-        ...channelRead,
+        sessions,
+        visibility,
+        requesterAgentId,
+        requesterSessionKey: effectiveRequesterKey,
+        a2aPolicy,
+        allowArchivedMetadata,
         requireSessionReadOwner,
         hasEnrichment: hydrateTranscriptFieldsAfterFiltering || messageLimit > 0,
         finalize,

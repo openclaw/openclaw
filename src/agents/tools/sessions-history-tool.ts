@@ -580,7 +580,7 @@ export function createSessionsHistoryTool(opts?: {
               requesterAgentId,
               requesterSessionKey: effectiveRequesterKey,
               a2aPolicy,
-              sandboxed: opts?.sandboxed === true,
+              channelAccess: "admitted",
               targets: [
                 {
                   key: resolvedKey,
