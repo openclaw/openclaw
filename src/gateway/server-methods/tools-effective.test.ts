@@ -226,13 +226,11 @@ function payloadOf(respond: ReturnType<typeof vi.fn>) {
 
 const makeMcpCatalog = () => ({ version: 1, generatedAt: 1, servers: {}, tools: [] });
 
-function mockMcpConfigSummary(
-  params: {
-    fingerprint?: string;
-    serverNames?: string[];
-    pluginIdsByServer?: Map<string, string>;
-  } = {},
-): void {
+function mockMcpConfigSummary(params: {
+  fingerprint?: string;
+  serverNames?: string[];
+  pluginIdsByServer?: Map<string, string>;
+}): void {
   runtimeMocks.resolveSessionMcpConfigSummary.mockReturnValueOnce({
     fingerprint: params.fingerprint ?? "mcp:1:test",
     pluginIdsByServer: params.pluginIdsByServer ?? new Map(),
