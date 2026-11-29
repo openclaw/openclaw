@@ -248,6 +248,7 @@ export async function runCronSessionTurn(
       scheduledAutomation: {
         job,
         occurrence: params.occurrence,
+        executionSessionDelivery: expectedTarget.deliveryContext,
         ...admission,
         readmitOperator: admission ? restoreOperator : undefined,
         admissionSource: params.admissionSource,

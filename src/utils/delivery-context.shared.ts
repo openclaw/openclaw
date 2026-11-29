@@ -97,7 +97,7 @@ export function isInternalRouteContext(context?: DeliveryContext): boolean {
   );
 }
 
-function hasExternalDeliveryTarget(context?: DeliveryContext): boolean {
+export function hasExternalDeliveryTarget(context?: DeliveryContext): boolean {
   const channel = context?.channel;
   return Boolean(
     channel &&

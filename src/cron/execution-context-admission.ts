@@ -23,6 +23,7 @@ import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { resolveNormalizedRouteBindingMatch } from "../routing/binding-scope.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
@@ -339,7 +340,10 @@ export async function admitScheduledOccurrence(
       const blockedTelegramAccounts =
         params.trigger === "cron" &&
         result.status === "ready" &&
-        (job.sessionTarget === "isolated" || result.facts.placement === "detached")
+        (job.sessionTarget === "isolated" ||
+          result.facts.placement === "detached" ||
+          (result.facts.placement === "in-session" &&
+            !hasExternalDeliveryTarget(run.executionSessionDelivery)))
           ? foreignTelegramAccounts(run.cfg, run.agentId)
           : undefined;
       const lease = generation;

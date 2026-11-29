@@ -104,50 +104,58 @@ const LINKED_JOB = {
 
 describe("admitScheduledOccurrence", () => {
   it.each([
-    ["cron", "isolated", ["other"]],
-    ["cron", "main", undefined],
-    ["event", "isolated", undefined],
-  ] as const)("scopes Telegram senders for %s %s runs", async (trigger, sessionTarget, blocked) => {
-    const cfg: OpenClawConfig = {
-      bindings: [
-        { agentId: "main", match: { channel: "telegram", accountId: "own" } },
-        { agentId: "operations", match: { channel: "telegram", accountId: "OTHER" } },
-        { agentId: "operations", match: { channel: "telegram", accountId: "shared" } },
-        { agentId: "main", match: { channel: "telegram", accountId: "shared" } },
-        {
-          agentId: "operations",
-          match: {
-            channel: "telegram",
-            accountId: "peer-only",
-            peer: { kind: "direct", id: "123" },
+    ["cron", "isolated", undefined, ["other"]],
+    ["cron", "main", undefined, ["other"]],
+    ["cron", "session:agent:main:named", { channel: "webchat", to: "internal" }, ["other"]],
+    ["cron", "session:agent:main:named", { channel: "telegram" }, ["other"]],
+    ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, undefined],
+    ["cron", "main", { channel: "telegram", to: "123" }, undefined],
+    ["event", "isolated", undefined, undefined],
+    ["event", "main", undefined, undefined],
+  ] as const)(
+    "scopes Telegram senders for %s %s runs with route %j",
+    async (trigger, sessionTarget, executionSessionDelivery, blocked) => {
+      const cfg: OpenClawConfig = {
+        bindings: [
+          { agentId: "main", match: { channel: "telegram", accountId: "own" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "OTHER" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "shared" } },
+          { agentId: "main", match: { channel: "telegram", accountId: "shared" } },
+          {
+            agentId: "operations",
+            match: {
+              channel: "telegram",
+              accountId: "peer-only",
+              peer: { kind: "direct", id: "123" },
+            },
           },
-        },
-        {
-          agentId: "main",
-          match: { channel: "telegram", accountId: "other", peer: { kind: "direct", id: "123" } },
-        },
-        { agentId: "main", match: { channel: "telegram", accountId: "*" } },
-      ],
-    };
-    const occurrence = await admitScheduledOccurrence({
-      cfg,
-      job: job({ sessionTarget }),
-      agentId: "main",
-      trigger,
-      ingressBoundary: "gateway.hooks.agent",
-    });
-    const run = await occurrence.mint({ ...RUN, cfg });
-    const instance = createOperationalRunInstanceRef(RUN.runId);
-    try {
-      run.bind(instance, () => {});
-      const targets = readScheduledToolTargets({ operationalRunInstance: instance });
-      expect(targets).toBeDefined();
-      expect(targets?.blockedTelegramAccounts).toEqual(blocked && new Set(blocked));
-    } finally {
-      run.release();
-      occurrence.release();
-    }
-  });
+          {
+            agentId: "main",
+            match: { channel: "telegram", accountId: "other", peer: { kind: "direct", id: "123" } },
+          },
+          { agentId: "main", match: { channel: "telegram", accountId: "*" } },
+        ],
+      };
+      const occurrence = await admitScheduledOccurrence({
+        cfg,
+        job: job({ sessionTarget }),
+        agentId: "main",
+        trigger,
+        ingressBoundary: "gateway.hooks.agent",
+      });
+      const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
+      const instance = createOperationalRunInstanceRef(RUN.runId);
+      try {
+        run.bind(instance, () => {});
+        const targets = readScheduledToolTargets({ operationalRunInstance: instance });
+        expect(targets).toBeDefined();
+        expect(targets?.blockedTelegramAccounts).toEqual(blocked && new Set(blocked));
+      } finally {
+        run.release();
+        occurrence.release();
+      }
+    },
+  );
 
   it("rechecks a stored Discord requester's owner status for each occurrence", async () => {
     readSessionEntryInWorker.mockResolvedValue({

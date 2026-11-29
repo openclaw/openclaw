@@ -9,6 +9,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
@@ -30,6 +31,7 @@ type ScheduledOccurrenceRun = {
   agentId: string;
   runId: string;
   runSessionKey: string;
+  executionSessionDelivery?: DeliveryContext;
   toolsAllow?: readonly string[];
   /** Restored operator source authority, when the occurrence carries one. */
   operatorAuthority?: AdmittedRunOperatorAuthority;

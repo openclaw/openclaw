@@ -154,6 +154,8 @@ export type ScheduledSessionAutomation = {
   job: CronStoredJob;
   /** The occurrence the cron service admitted; the turn's run admission mints from it. */
   occurrence: import("../../cron/scheduled-occurrence.js").ScheduledOccurrence;
+  /** The execution session's own route, before applying any announcement destination. */
+  executionSessionDelivery?: DeliveryContext;
   /** Selected with this admission's config and session; never persisted on the job. */
   modelFallbackPolicy?: {
     useSubagentFallbacks: boolean;
