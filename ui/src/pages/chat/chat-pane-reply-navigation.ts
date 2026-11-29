@@ -3,14 +3,20 @@ import { t } from "../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import {
+  SESSION_MESSAGE_PARAM,
+  SESSION_TRANSCRIPT_PARAM,
+} from "../../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { ChatPaneSession } from "./chat-pane-session.ts";
 import { persistedMessageEntryId } from "./chat-thread-items.ts";
 import type { ReplyMessageStatus } from "./components/chat-reply-preview.ts";
+import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 
 registerChatMessageMetadataEnglish();
 
 export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
+  routeMessageId?: string = undefined;
   private activeReplyNavigation: symbol | null = null;
   replyNavigationSessionKey: string | null = null;
   replyNavigationId: string | null = null;
@@ -88,7 +94,38 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyNavigationId = null;
   }
 
-  protected readonly openReplyMessage = async (messageId: string): Promise<void> => {
+  async openRouteMessage(messageId: string): Promise<void> {
+    const source = new URL(window.location.href);
+    const ownsRoute = () =>
+      this.routeMessageId === messageId &&
+      this.active &&
+      this.presented &&
+      window.location.href === source.href;
+    if (source.searchParams.get(SESSION_MESSAGE_PARAM) !== messageId || !ownsRoute()) {
+      return;
+    }
+    const search = getTranscriptState(this.presentationId).search;
+    if (search.snapshot.open) {
+      search.close();
+    }
+    const transcriptId = source.searchParams.get(SESSION_TRANSCRIPT_PARAM);
+    if (this.state && transcriptId && transcriptId !== this.state.currentSessionId) {
+      this.state.lastError = t("chat.messages.originalUnavailable");
+    } else {
+      await this.openReplyMessage(messageId, ownsRoute);
+    }
+    if (ownsRoute()) {
+      // A second activation of the same link is a new reader action.
+      source.searchParams.delete(SESSION_TRANSCRIPT_PARAM);
+      source.searchParams.delete(SESSION_MESSAGE_PARAM);
+      this.context.replace("chat", source);
+    }
+  }
+
+  protected readonly openReplyMessage = async (
+    messageId: string,
+    ownsRoute?: () => boolean,
+  ): Promise<void> => {
     const state = this.state;
     if (!state || parseCatalogSessionKey(state.sessionKey)) {
       return;
@@ -98,6 +135,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     const navigation = Symbol("reply-navigation");
     const isCurrent = () =>
       this.activeReplyNavigation === navigation &&
+      (!ownsRoute || ownsRoute()) &&
       this.state === state &&
       areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
       (!sessionId || state.currentSessionId === sessionId);
@@ -120,7 +158,8 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
           return;
         }
         if (!loaded) {
-          if (!state.chatHistoryPagination.hasMore && !state.lastError) {
+          // A route can start at the tail, far from the failed older-page control.
+          if ((ownsRoute || !state.chatHistoryPagination.hasMore) && !state.lastError) {
             state.lastError = t("chat.messages.originalUnavailable");
           }
           return;

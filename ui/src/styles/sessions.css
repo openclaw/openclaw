@@ -194,6 +194,7 @@
 
 .sessions-transcript-search__result {
   display: grid;
+  text-decoration: none;
   gap: 5px;
   width: 100%;
   padding: var(--space-2) 0;

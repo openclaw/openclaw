@@ -1,3 +1,4 @@
+import type { SessionsSearchHit } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { pathForSession } from "../../app-session-path-builder.ts";
@@ -19,6 +20,8 @@ import {
 export const SESSION_FACE_PREFERENCE_PARAM = "__openclawSessionFacePreference";
 export const SESSION_NAVIGATION_KEY_PARAM = "__openclawSessionKey";
 export const SESSION_COMPOSER_FOCUS_PARAM = "__openclawComposerFocus";
+export const SESSION_MESSAGE_PARAM = "message";
+export const SESSION_TRANSCRIPT_PARAM = "transcript";
 export const SESSION_DASHBOARD_EXPANDED_PARAM = "dashboard";
 
 type SessionNavigationTargetOptions = {
@@ -30,7 +33,23 @@ type SessionNavigationTargetOptions = {
   preferenceDerivedFace?: boolean;
   focusComposer?: boolean;
   navigationKey?: string;
+  messageId?: string;
+  transcriptId?: string;
 };
+
+export function messageSearchDestination(
+  hit: SessionsSearchHit,
+  scope: { basePath: string; fallbackAgentId: string; mainKey?: string | null },
+) {
+  return sessionNavigationTarget({
+    ...scope,
+    face: "chat",
+    exactKey: true,
+    sessionKey: hit.sessionKey,
+    messageId: hit.messageId,
+    transcriptId: hit.sessionId,
+  });
+}
 
 export function isSessionKeyAddressable(sessionKey: string, globalScope: boolean): boolean {
   // Home addresses raw global only in global scope; raw unknown has no exact URL.
@@ -168,7 +187,14 @@ export function sessionNavigationTarget<TRouteId extends string>(
     shortIdLength: params.shortIdLength,
   });
   const pathname = sessionPath ?? pathForRoute(params.face, basePath);
-  const search = catalogKey ? catalogSessionSearch(catalogKey) : undefined;
+  const navigationParams = new URLSearchParams(catalogKey ? catalogSessionSearch(catalogKey) : "");
+  if (!catalogKey && params.face === "chat" && params.messageId) {
+    navigationParams.set(SESSION_MESSAGE_PARAM, params.messageId);
+    if (params.transcriptId) {
+      navigationParams.set(SESSION_TRANSCRIPT_PARAM, params.transcriptId);
+    }
+  }
+  const href = navigationParams.size ? pathname + "?" + navigationParams.toString() : pathname;
   // A cached row carries the authoritative boardFace, so the caller's face is already
   // correct. Only an uncached key made it a guess: mark the in-app navigation so the
   // chat loader re-derives the face from the gateway and replaces the URL.
@@ -179,7 +205,6 @@ export function sessionNavigationTarget<TRouteId extends string>(
   // clean guessed path and can land on the other face for an uncached session, exactly
   // as every open did before gateway resolution existed. Opening another face
   // does not change the session's shared default.
-  const navigationParams = new URLSearchParams(search ?? "");
   if (params.preferenceDerivedFace && !row) {
     navigationParams.set(SESSION_FACE_PREFERENCE_PARAM, "1");
   }
@@ -199,5 +224,5 @@ export function sessionNavigationTarget<TRouteId extends string>(
   const options = serializedNavigation
     ? { pathname, search: `?${serializedNavigation}` }
     : { pathname };
-  return { href: `${pathname}${search ?? ""}`, options };
+  return { href, options };
 }

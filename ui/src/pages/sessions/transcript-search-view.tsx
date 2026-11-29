@@ -10,13 +10,16 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import type { ApplicationNavigationOptions } from "../../app/context.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { RetryAction } from "../../components/solid/settings-ui.tsx";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { messageSearchDestination } from "../../lib/sessions/route-navigation.ts";
 import {
   TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
   type TranscriptSearchResult,
@@ -32,10 +35,13 @@ export type TranscriptSearchProps = TranscriptSearchState & {
   onTranscriptSearchChange: (query: string) => void;
   onTranscriptSearch: () => void;
   onClearTranscriptSearch: () => void;
-  onNavigateToChat: (sessionKey: string) => void;
 };
 
 type TranscriptSearchViewProps = TranscriptSearchProps & {
+  basePath: string;
+  agentId: string;
+  mainKey?: string | null;
+  onNavigateToMessage: (options: ApplicationNavigationOptions) => void;
   /** The results slot consumes the owner-issued payload without issuing another read. */
   readSearch: () => TranscriptSearchResult | null;
 };
@@ -225,6 +231,13 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
           <div class="sessions-transcript-search__list">
             <For each={results()}>
               {(hit) => {
+                const target = createMemo(() =>
+                  messageSearchDestination(hit, {
+                    basePath: props.basePath,
+                    fallbackAgentId: props.agentId,
+                    mainKey: props.mainKey,
+                  }),
+                );
                 const label = createMemo(() => {
                   const row = rows().find((candidate) => candidate.key === hit.sessionKey);
                   return (
@@ -240,10 +253,14 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                   hit.timestamp > 0 ? formatMs(hit.timestamp) : timestamp(),
                 );
                 return (
-                  <button
+                  <a
                     class="sessions-transcript-search__result"
-                    type="button"
-                    onClick={() => props.onNavigateToChat(hit.sessionKey)}
+                    href={target().href}
+                    onClick={(event: MouseEvent) =>
+                      handleNavigationClick(event, () =>
+                        props.onNavigateToMessage(target().options),
+                      )
+                    }
                   >
                     <span class="sessions-transcript-search__result-header">
                       <strong>{label()}</strong>
@@ -253,7 +270,7 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                     </span>
                     <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
                     <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
-                  </button>
+                  </a>
                 );
               }}
             </For>

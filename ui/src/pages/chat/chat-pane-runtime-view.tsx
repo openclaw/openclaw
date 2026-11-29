@@ -33,6 +33,7 @@ import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { chatGoalOperations } from "./chat-goals.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   inlineCommandPresentation,
   type InlineCommandPresentation,
@@ -438,10 +439,23 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       function MountedPane() {
         // Commit transcript geometry and control the browser timer after Solid publishes the frame.
         createEffect(
-          () => ({ frame: frame(), presented: runtime.presented }),
+          () => ({
+            frame: frame(),
+            presented: runtime.presented,
+            messageId:
+              runtime.routeMessageId &&
+              runtime.presented &&
+              state &&
+              getChatHistoryLoadState(state).phase === "committed"
+                ? runtime.routeMessageId
+                : undefined,
+          }),
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
+            }
+            if (next.messageId && next.messageId !== previous?.messageId) {
+              void runtime.openRouteMessage(next.messageId);
             }
             if (next.presented) {
               minutePoll.start();
