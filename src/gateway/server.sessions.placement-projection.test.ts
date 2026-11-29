@@ -136,7 +136,7 @@ async function describePlacement(
 }
 
 function failedPlacement(
-  overrides: Partial<Extract<WorkerSessionPlacementRecord, { state: "failed" }>> = {},
+  overrides: Partial<Extract<WorkerSessionPlacementRecord, { state: "failed" }>>,
 ) {
   return {
     ...activePlacementRecord(),
