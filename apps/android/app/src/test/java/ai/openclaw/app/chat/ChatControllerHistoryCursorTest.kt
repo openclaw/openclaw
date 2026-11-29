@@ -111,7 +111,7 @@ class ChatControllerHistoryCursorTest {
               }
 
               cursor == "fresh-older" -> {
-                assertEquals("2", request["limit"]?.jsonPrimitive?.content)
+                assertEquals("3", request["limit"]?.jsonPrimitive?.content)
                 page(listOf(positioned("reading-here", 1), positioned("between", 2)).joinToString(","))
               }
 
@@ -161,6 +161,51 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun configRefreshReconfirmsExhaustedHiddenPrefix() =
+    runTest {
+      var refresh = false
+      val olderReads = mutableListOf<String>()
+      val controller =
+        backgroundScope.createChatController { method, raw ->
+          if (method != "chat.history") {
+            emptyChatGatewayResponse(method)
+          } else {
+            val cursor =
+              chatControllerTestJson
+                .parseToJsonElement(requireNotNull(raw))
+                .jsonObject["cursor"]
+                ?.jsonPrimitive
+                ?.content
+            if (cursor != null) olderReads += cursor
+            when (cursor) {
+              null -> {
+                val before = if (refresh) "hidden-1" else "initial"
+                page(positioned("oldest-visible", 1001), """, "olderCursor":"$before", "deltaCursor":"tail"""")
+              }
+
+              "hidden-1" -> {
+                page("", """, "olderCursor":"hidden-2"""")
+              }
+
+              else -> {
+                page("")
+              }
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertTrue(controller.historyPaging.value.olderComplete)
+      refresh = true
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      assertTrue("The confirmed beginning must survive a hidden prefix", controller.historyPaging.value.olderComplete)
+      assertEquals(listOf("initial", "hidden-1", "hidden-2"), olderReads)
+    }
+
+  @Test
   fun failedSettingsRefreshRetriesWithoutUsingRetiredPagingCursors() =
     runTest {
       var refreshing = false
@@ -195,6 +240,10 @@ class ChatControllerHistoryCursorTest {
 
               "last" -> {
                 if (attempts == 2) error("Older read timed out")
+                if (attempts == 3) """{"windowReset":true}""" else page(row("unavailable"), """, "olderCursor":"start"""")
+              }
+
+              "start" -> {
                 page(positioned("reading-here", 1))
               }
 
@@ -223,7 +272,7 @@ class ChatControllerHistoryCursorTest {
       assertTrue(controller.historyPaging.value.failed)
       controller.loadHistoryPage(older = true)
       runCurrent()
-      assertEquals(listOf("reading-here", "middle", "tail"), controller.messages.value.map { it.entryId })
+      assertEquals(listOf("reading-here", "unavailable", "middle", "tail"), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.olderComplete)
     }
 
