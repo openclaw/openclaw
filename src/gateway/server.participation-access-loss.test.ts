@@ -327,7 +327,7 @@ it("removes access at once when the stopped producer does not finish, and posts 
   );
 });
 
-it.each([
+it.for([
   { order: "before the notice task starts", at: "wait" as const },
   { order: "after the notice holds the conversation", at: "inject" as const },
 ])(
