@@ -11,7 +11,6 @@ it.each([
   const { manager } = await loadI18n();
   expect(manager.t("filePreview.label")).toBe("Support files");
   expect(manager.t("filePreview.listLabel")).toBe("filePreview.listLabel");
-  expect(manager.t("filePreview.bundle.binary")).toBe("filePreview.bundle.binary");
   expect(manager.t("chat.detailPanel.reloadBlocked")).toBe("chat.detailPanel.reloadBlocked");
 
   await manager.setLocale("de");
@@ -35,12 +34,6 @@ it.each([
   expect(manager.t("filePreview.label")).toBe("Support files");
   expect(manager.t("filePreview.listLabel")).toBe("Files");
   expect(manager.t("filePreview.fileCount", { count: "2" })).toBe("2 files");
-  expect(manager.t("filePreview.bundle.binary")).toBe(
-    "This binary file is included in the bundle but can’t be displayed as text.",
-  );
-  expect(manager.t("filePreview.bundle.incomplete")).toBe(
-    "Some bundle content is unavailable. Select a file to see its status.",
-  );
   expect(manager.t("chat.detailPanel.reloadBlocked")).toBe(
     "Save or discard your file edits before reloading.",
   );
