@@ -60,6 +60,7 @@ import {
   loadEmbeddedAgentRuntime,
   loadSessionUpdatesRuntime,
 } from "./get-reply-run-helpers.js";
+import { registerExecContextCase } from "./get-reply-run.exec-context.test-support.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import {
   bindOwnerIngress,
@@ -817,19 +818,7 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
-  it("includes current exec overrides in the queued runner prompt", async () => {
-    await runPrepared({
-      execOverrides: { host: "gateway", security: "full", ask: "always", node: "worker-1" },
-      resolvedElevatedLevel: "off",
-    });
-
-    const prompt = requireRunReplyAgentCall().followupRun.run.extraSystemPromptStatic;
-    expect(prompt).toContain(
-      "Current session exec defaults: host=gateway security=full ask=always node=worker-1.",
-    );
-    expect(prompt).toContain("Current elevated level: off.");
-    expect(prompt).toContain("Do not assume a prior denial still applies");
-  });
+  registerExecContextCase({ runPrepared, requireRunReplyAgentCall });
 
   it.each(["explicit", "stored"] as const)(
     "validates %s thinking while preserving the stored preference",
