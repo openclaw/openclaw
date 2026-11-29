@@ -196,7 +196,8 @@ import, including when the config still needs repair. This does not relax
 validation of the current policy: other malformed fields or conflicting legacy
 policies remain preserved for operator recovery. The Gateway and node host start
 degraded with canonical SQLite approvals still authoritative; they never import
-conflicting policy or socket credentials. Without canonical policy, exec approvals
+conflicting policy or socket credentials. Doctor and updates report a retained
+conflict as a warning and continue their other repairs. Without canonical policy, exec approvals
 remain unavailable until migration succeeds. Status and Doctor report the retained
 startup warning, including the possibility that an older node host or external
 writer is still changing the legacy file. Stop those writers and reconcile the

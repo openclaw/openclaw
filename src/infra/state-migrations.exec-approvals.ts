@@ -344,7 +344,12 @@ async function decideAndRecordMigration(params: {
   sourcePath: string;
   snapshot: LegacySourceSnapshot;
   emptyStub?: ArchivedEmptyLegacy;
-}): Promise<{ message: string; removeSource: boolean; sourceKey: string }> {
+}): Promise<{
+  decision: MigrationDecision;
+  message: string;
+  removeSource: boolean;
+  sourceKey: string;
+}> {
   const source = await openOpenClawStateDatabaseForDoctor({ env: params.env });
   const capturedLegacyFile =
     params.emptyStub?.file ?? (params.snapshot.legacy.ok ? params.snapshot.legacy.value : null);
@@ -428,7 +433,7 @@ async function decideAndRecordMigration(params: {
           : legacy.ok
             ? "Conflicting legacy exec approvals remain"
             : `Invalid legacy exec approvals (${legacy.error})`;
-        return { message, removeSource, sourceKey };
+        return { decision, message, removeSource, sourceKey };
       },
       { env: params.env },
       { operationLabel: "state-migration.exec-approvals" },
@@ -557,6 +562,10 @@ async function migrateWithExclusiveStateOwnership(params: {
       warnings: [
         `${result.message}${restoreError ? ` Claim restore failed: ${restoreError}` : ""}`,
       ],
+      // Canonical policy remains authoritative only once the legacy file is safely retained.
+      ...(!restoreError && result.decision === "canonical-preserved"
+        ? { warningDisposition: "recoverable" as const }
+        : {}),
     };
   }
 
