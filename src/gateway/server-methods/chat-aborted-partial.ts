@@ -190,7 +190,7 @@ export function armAbortedPartialFallback(params: {
           });
           const producerError = await producer.completed;
           if (isCliPartialOutputRejected(producerError)) {
-            return;
+            return undefined;
           }
           const snapshot = captureAbortedPartial({
             runId,

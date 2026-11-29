@@ -74,7 +74,7 @@ function createChatAbortContext(overrides: Parameters<typeof createUnarmedContex
 
 async function settleSaves(context: object) {
   await Promise.all(
-    (armedRuns.get(context) ?? []).map((entry) => entry.adapter.abortedPartialSave),
+    (armedRuns.get(context) ?? []).flatMap((entry) => entry.adapter.abortedPartialSave ?? []),
   );
 }
 
