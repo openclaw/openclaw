@@ -765,36 +765,33 @@ describe("loadGatewayPlugins", () => {
     },
   );
 
-  test.each(["startup"] as const)(
-    "prepares an empty %s candidate without loading plugins or replacing the active runtime",
-    async (loadIntent) => {
-      const previous = addLoadedPlugin(createRegistry([]), { id: "previous-plugin" });
-      runtimeRegistryModule.setActivePluginRegistry(previous);
-      initializeGlobalHookRunner(previous);
-      loadPluginLookUpTable.mockReturnValue({ startup: { pluginIds: [] } });
-      const cfg = {};
+  test("prepares an empty startup candidate without loading plugins or replacing the active runtime", async () => {
+    const previous = addLoadedPlugin(createRegistry([]), { id: "previous-plugin" });
+    runtimeRegistryModule.setActivePluginRegistry(previous);
+    initializeGlobalHookRunner(previous);
+    loadPluginLookUpTable.mockReturnValue({ startup: { pluginIds: [] } });
+    const cfg = {};
 
-      const result = await serverPluginBootstrapModule.prepareGatewayPluginLoad({
-        loadIntent,
-        cfg,
-        workspaceDir: "/tmp/gateway-workspace",
-        log: createTestLog(),
-        coreGatewayHandlers: {},
-        baseMethods: ["sessions.get"],
-      });
+    const result = await serverPluginBootstrapModule.prepareGatewayPluginLoad({
+      loadIntent: "startup",
+      cfg,
+      workspaceDir: "/tmp/gateway-workspace",
+      log: createTestLog(),
+      coreGatewayHandlers: {},
+      baseMethods: ["sessions.get"],
+    });
 
-      expect(loadOpenClawPlugins).not.toHaveBeenCalled();
-      expect(result.pluginRegistry.plugins).toStrictEqual([]);
-      expect(result.gatewayMethods).toEqual(["sessions.get"]);
-      expect(result.resolvedConfig).toEqual(cfg);
-      expect(getPluginRuntimeLoadContext(result.pluginRegistry)).toMatchObject({
-        config: cfg,
-        workspaceDir: "/tmp/gateway-workspace",
-      });
-      expect(runtimeRegistryModule.getActivePluginRegistry()).toBe(previous);
-      expect(getGlobalPluginRegistry()).toBe(previous);
-    },
-  );
+    expect(loadOpenClawPlugins).not.toHaveBeenCalled();
+    expect(result.pluginRegistry.plugins).toStrictEqual([]);
+    expect(result.gatewayMethods).toEqual(["sessions.get"]);
+    expect(result.resolvedConfig).toEqual(cfg);
+    expect(getPluginRuntimeLoadContext(result.pluginRegistry)).toMatchObject({
+      config: cfg,
+      workspaceDir: "/tmp/gateway-workspace",
+    });
+    expect(runtimeRegistryModule.getActivePluginRegistry()).toBe(previous);
+    expect(getGlobalPluginRegistry()).toBe(previous);
+  });
 
   test("provides subagent runtime session messages through sessions.get", async () => {
     const runtime = await createSubagentRuntime();
