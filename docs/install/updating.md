@@ -219,8 +219,11 @@ not repeat the same update command. Replace the package manually:
    sudo journalctl -u openclaw-gateway.service
    ```
 
-   The unit is reset and restarted only if the install succeeds; if npm fails,
-   the previous Gateway keeps running.
+   The unit is reset and restarted only if the install succeeds. If npm fails
+   before it changes any files, the previous Gateway keeps running; if it fails
+   partway, check the unit with `systemctl status` and run the same commands
+   again. If the refused update installed a tarball or another explicit package
+   spec instead of a registry version, install that same spec.
 
    - npm 12 needs `--allow-scripts=openclaw`: without it npm exits 0 but leaves
      the install incomplete. npm 11.15 and earlier do not know the option; they
