@@ -35,6 +35,7 @@ import type {
 } from "./server-chat-state.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
+import type { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 const HEADLINE_MAX_CHARS = 120;
 const ASSESSMENT_MAX_CHARS = 320;
@@ -74,6 +75,8 @@ export function isSameSessionObserverLifecycle(
 
 export type SessionObserverState = SessionActivityNoteState & {
   reader?: SessionObserverRead;
+  /** Session selection at admission; streaming events never reload it to route model work. */
+  sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
   sessionKey: string;
   sessionId?: string;
   lifecycleRevision?: string;
@@ -109,7 +112,6 @@ export type DormantSessionObserverRun = Pick<
   | "lifecycleRevision"
   | "runId"
   | "agentId"
-  | "utilityModelRef"
   | "startedAt"
   | "lastPersistedAt"
   | "revision"
@@ -199,7 +201,6 @@ export function createDormantSessionObserverRun(
     lifecycleRevision: state.lifecycleRevision,
     runId: state.runId,
     agentId: state.agentId,
-    ...(state.utilityModelRef ? { utilityModelRef: state.utilityModelRef } : {}),
     startedAt: state.startedAt,
     lastPersistedAt: state.lastPersistedAt,
     revision: state.revision,
