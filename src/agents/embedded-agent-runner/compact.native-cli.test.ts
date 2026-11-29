@@ -141,7 +141,7 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
     const binding = {
       sessionId: "native-parent",
       resumeCheckpointId: "checkpoint",
-      forkNextResume: true,
+      forkNextResume: true as const,
     };
     await seedSessionStore(storePath, {
       [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
