@@ -8,7 +8,6 @@
  * creation by its own code, or copy. A condition it cannot read is undecidable,
  * and only an all-`none` plan lets a caller skip a database.
  */
-import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
@@ -20,7 +19,7 @@ import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contra
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { agentDatabaseLifecycle } from "../state/openclaw-agent-db-lifecycle.js";
 import { assertOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-maintenance.js";
-import { compareAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
+import { hasCurrentAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { agentDatabasePermissionsNeedRepair } from "../state/openclaw-agent-db-permissions.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-open.js";
 import {
@@ -37,10 +36,8 @@ import {
   hasPendingSessionEntryValidity,
 } from "../state/openclaw-agent-db-session-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
-import { SESSION_TRANSCRIPT_ARCHIVES_TABLE } from "../state/openclaw-agent-session-transcript-archive-schema.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
-import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
 import { isTruthyEnvValue } from "./env.js";
 import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
@@ -62,11 +59,6 @@ import {
   type PreparedAgentDatabaseMigrationDiscovery,
 } from "./state-migrations.media-persistence-targets.js";
 import { transformMediaArchiveContent } from "./state-migrations.media-persistence-transform.js";
-import {
-  readTranscriptArchiveRecoveryJournal,
-  transcriptArchiveFingerprint,
-  transcriptArchivePathFor,
-} from "./state-migrations.transcript-archive-publication.js";
 import {
   MEDIA_ARCHIVE_VERIFICATION_KEY,
   migrateCanonicalTranscriptArchives,
@@ -91,10 +83,8 @@ type AgentDatabaseCondition =
   | "schema-additive"
   /** `session_nodes` rows still classified `entry_valid = 0`. */
   | "entry-validity"
-  /** The primary `schema_meta` row apart from its writer app version. */
+  /** The primary `schema_meta` row (`persistAgentSchemaMetadata` is a no-op). */
   | "schema-metadata"
-  /** The primary row's writer app version differs from this build's. */
-  | "writer-app-version"
   /** Missing or drifted canonical indexes (`repairCanonicalSqliteIndexes`). */
   | "canonical-indexes"
   /** Canonical runtime schema validation after index convergence. */
@@ -126,8 +116,8 @@ type AgentDatabaseMaintenancePlan = {
   realPath: string;
   conditions: Partial<Record<AgentDatabaseCondition, DoctorMaintenancePending>>;
   pending: DoctorMaintenancePending;
-  /** Boot reuses this store's clean-close proof, so the serving Gateway's refreshes wait for it. */
-  runtimeRefreshesDeferred: boolean;
+  /** Boot reuses this store's clean-close proof, so a statistics refresh alone moves nothing. */
+  statisticsDeferred: boolean;
 };
 
 export type AgentDatabaseMigrationPlan = {
@@ -140,22 +130,6 @@ export type AgentDatabaseMigrationPlan = {
 const COLD_NAVIGATION_CONDITIONS: ReadonlySet<string> = new Set<AgentDatabaseCondition>([
   "cold-navigation",
 ]);
-
-/**
- * Refreshes the serving Gateway already owns: its periodic WAL maintenance refreshes planner
- * statistics (`maintainPeriodic`), and its first open of a store last written by another build
- * rewrites the writer app version (`openOpenClawAgentDatabase`). Neither repairs the store, so
- * boot leaves them to those owners when it can reuse the store's clean-close proof, instead of
- * sending a healthy sealed store through the writing pass and its whole-database check. Without
- * that proof the store keeps the writing pass, whose own check finds and repairs damage once.
- * Statistics on a table whose leftmost b-tree path is unrepresentative never settle: SQLite's
- * optimize reanalyzes such a table on every pass and records the same row count again.
- */
-const RUNTIME_REFRESHES = [
-  "planner-statistics",
-  "writer-app-version",
-] as const satisfies readonly AgentDatabaseCondition[];
-const RUNTIME_REFRESH_CONDITIONS: ReadonlySet<string> = new Set(RUNTIME_REFRESHES);
 
 function combineAgentDatabasePending(
   answers: Iterable<DoctorMaintenancePending | undefined>,
@@ -173,8 +147,12 @@ function combineAgentDatabasePending(
 }
 
 /**
- * Whether the media pass may leave this database untouched (every condition but its own none,
- * and the serving Gateway's own refreshes when boot deferred them).
+ * Whether the media pass may leave this database untouched (every condition but its own none).
+ * When boot can reuse the store's clean-close proof, a `planner-statistics` refresh alone is
+ * treated as settled: the serving Gateway's periodic WAL maintenance refreshes statistics, and
+ * on tables whose leftmost b-tree path is unrepresentative SQLite's optimize reanalyzes on every
+ * pass and records the same count again, so the condition never settles. The store then takes
+ * exactly the route of the same store with settled statistics.
  */
 function agentDatabaseMediaPassIsNoop(plan: AgentDatabaseMaintenancePlan): boolean {
   return (
@@ -183,7 +161,7 @@ function agentDatabaseMediaPassIsNoop(plan: AgentDatabaseMaintenancePlan): boole
         .filter(
           ([condition]) =>
             !COLD_NAVIGATION_CONDITIONS.has(condition) &&
-            !(plan.runtimeRefreshesDeferred && RUNTIME_REFRESH_CONDITIONS.has(condition)),
+            !(plan.statisticsDeferred && condition === "planner-statistics"),
         )
         .map(([, answer]) => answer),
     ) === "none"
@@ -214,7 +192,7 @@ async function readAsyncCondition(read: () => Promise<boolean>): Promise<DoctorM
 function finish(
   target: AgentDatabaseMigrationTarget,
   conditions: AgentDatabaseMaintenancePlan["conditions"],
-  runtimeRefreshesDeferred = false,
+  statisticsDeferred = false,
 ): AgentDatabaseMaintenancePlan {
   return {
     agentId: target.agentId,
@@ -222,48 +200,8 @@ function finish(
     realPath: target.realPath,
     conditions,
     pending: combineAgentDatabasePending(Object.values(conditions)),
-    runtimeRefreshesDeferred,
+    statisticsDeferred,
   };
-}
-
-/**
- * Without reading archive blobs: whether archive verification would find nothing to do. Every
- * canonical archive's fingerprint, built from its row and its file's metadata the way verification
- * builds it, is in the stored receipt, which names no other archive, and no recovery is pending.
- * Collects the canonical archive paths the legacy-file condition excludes.
- */
-function canonicalArchiveReceiptIsCurrent(
-  database: DatabaseSync,
-  archiveDirectory: string,
-  canonicalArchives: Set<string>,
-): boolean {
-  if (readTranscriptArchiveRecoveryJournal(database) !== undefined) {
-    return false;
-  }
-  const receipt = database // sqlite-allow-raw -- Read-only receipt comparison.
-    .prepare("SELECT app_version FROM schema_meta WHERE meta_key = ?")
-    // SAFETY: schema_meta.app_version is a nullable TEXT column.
-    .get(MEDIA_ARCHIVE_VERIFICATION_KEY) as { app_version: string | null } | undefined;
-  const recorded = new Set(receipt?.app_version ? receipt.app_version.split("\n") : []);
-  const rows = tableExists(database, SESSION_TRANSCRIPT_ARCHIVES_TABLE)
-    ? (database // sqlite-allow-raw -- Archive metadata only; blobs stay unread.
-        .prepare("SELECT archive_name, archive_sha256, encoding FROM session_transcript_archives")
-        // SAFETY: the three selected columns are NOT NULL TEXT in the canonical schema.
-        .all() as Array<{ archive_name: string; archive_sha256: string; encoding: string }>)
-    : [];
-  for (const row of rows) {
-    const archivePath = transcriptArchivePathFor(archiveDirectory, row.archive_name);
-    canonicalArchives.add(path.resolve(archivePath));
-    // Verification records a missing copy's fingerprint yet still reports it on every pass.
-    if (!fs.existsSync(archivePath)) {
-      return false;
-    }
-    const fingerprint = transcriptArchiveFingerprint(archivePath, row.archive_sha256, row.encoding);
-    if (fingerprint === undefined || !recorded.has(fingerprint)) {
-      return false;
-    }
-  }
-  return recorded.size === rows.length;
 }
 
 function readRegisteredAgentDatabases(env: NodeJS.ProcessEnv) {
@@ -377,17 +315,14 @@ async function planAgentDatabaseMaintenance(
         hasPendingSessionAdditiveSchema(database),
     );
     conditions["entry-validity"] = readCondition(() => hasPendingSessionEntryValidity(database));
-    let metadataFacts: ReturnType<typeof compareAgentSchemaMetadata> | undefined;
-    const readMetadataFacts = () =>
-      (metadataFacts ??= compareAgentSchemaMetadata(
-        database,
-        target.agentId,
-        OPENCLAW_AGENT_SCHEMA_VERSION,
-        metadata.minReader ?? userVersion,
-      ));
-    conditions["schema-metadata"] = readCondition(() => !readMetadataFacts().schemaCurrent);
-    conditions["writer-app-version"] = readCondition(
-      () => !readMetadataFacts().writerVersionCurrent,
+    conditions["schema-metadata"] = readCondition(
+      () =>
+        !hasCurrentAgentSchemaMetadata(
+          database,
+          target.agentId,
+          OPENCLAW_AGENT_SCHEMA_VERSION,
+          metadata.minReader ?? userVersion,
+        ),
     );
     conditions["canonical-indexes"] = readCondition(
       () =>
@@ -418,21 +353,8 @@ async function planAgentDatabaseMaintenance(
     if (!agentDatabaseMediaPassIsNoop(finish(target, conditions, reusableIntegrityProof))) {
       return finish(target, conditions, reusableIntegrityProof);
     }
-    const archiveDirectory = resolveSqliteTranscriptArchiveDirectory({
-      agentId: target.agentId,
-      path: target.path,
-    });
     const canonicalArchives = new Set<string>();
-    // Deferring a refresh must not trade the writing pass for whole-store reads that pass would
-    // repeat: under deferral each expensive condition answers from its cheap proof, and without
-    // one answers work unread, which is the writing pass's route and count before deferral.
-    const deferring =
-      reusableIntegrityProof &&
-      RUNTIME_REFRESHES.some((condition) => conditions[condition] !== "none");
     conditions["transcript-archives"] = await readAsyncCondition(async () => {
-      if (deferring) {
-        return !canonicalArchiveReceiptIsCurrent(database, archiveDirectory, canonicalArchives);
-      }
       const verified = await migrateCanonicalTranscriptArchives({
         agentId: target.agentId,
         pathname: target.path,
@@ -452,10 +374,11 @@ async function planAgentDatabaseMaintenance(
       return finish(target, conditions, reusableIntegrityProof);
     }
     conditions["archive-files"] = readCondition(() =>
-      listTranscriptArchives(archiveDirectory).some(
+      listTranscriptArchives(
+        resolveSqliteTranscriptArchiveDirectory({ agentId: target.agentId, path: target.path }),
+      ).some(
         (archive) =>
-          !canonicalArchives.has(path.resolve(archive)) &&
-          (deferring || transcriptArchiveNeedsMigration(archive)),
+          !canonicalArchives.has(path.resolve(archive)) && transcriptArchiveNeedsMigration(archive),
       ),
     );
     if (conditions["archive-files"] !== "none") {

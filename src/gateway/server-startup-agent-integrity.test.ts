@@ -179,9 +179,10 @@ const shapes: Array<{ shape: StoreShape; wholeChecksBeforeListen: number }> = [
   { shape: "settled", wholeChecksBeforeListen: sealedChecks },
   // Negative control: without a clean-close proof boot keeps today's single check.
   { shape: "seal-missing", wholeChecksBeforeListen: 1 },
-  // Refreshes the running Gateway owns are not a reason to rescan a sealed store.
+  // A statistics refresh the running Gateway owns is not a reason to rescan a sealed store.
   { shape: "statistics-reanalyzed-every-pass", wholeChecksBeforeListen: sealedChecks },
-  { shape: "written-by-previous-release", wholeChecksBeforeListen: sealedChecks },
+  // The first boot after an update keeps main's writing pass, which rewrites the writer version.
+  { shape: "written-by-previous-release", wholeChecksBeforeListen: 1 },
 ];
 
 it.each(shapes)(

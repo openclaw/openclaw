@@ -11,18 +11,20 @@ type OpenClawAgentMetadataDatabase = {
 };
 
 /**
- * Read-only: which facts `persistAgentSchemaMetadata` with the same arguments would rewrite in the
- * primary row (its upsert writes only when one of them differs). The writer app version is
- * reported apart from the schema facts; one row read answers both.
+ * Read-only: whether `persistAgentSchemaMetadata` with the same arguments would leave the
+ * primary row unchanged (its upsert writes only when one of these facts differs).
  */
-export function compareAgentSchemaMetadata(
+export function hasCurrentAgentSchemaMetadata(
   db: DatabaseSync,
   agentId: string,
   targetVersion: number,
   minReader = targetVersion,
-): { schemaCurrent: boolean; writerVersionCurrent: boolean } {
+): boolean {
   const lowerFloor = minReader < targetVersion;
   const hasFloorColumn = tableHasColumn(db, "schema_meta", "min_reader");
+  if (lowerFloor && !hasFloorColumn) {
+    return false;
+  }
   const row = db // sqlite-allow-raw -- Read-only metadata comparison.
     .prepare(
       `SELECT schema_version, app_version, agent_id${hasFloorColumn ? ", min_reader" : ""} FROM schema_meta WHERE meta_key = 'primary'`,
@@ -31,15 +33,13 @@ export function compareAgentSchemaMetadata(
     .get() as
     | { schema_version: unknown; app_version: unknown; agent_id: unknown; min_reader?: unknown }
     | undefined;
-  return {
-    schemaCurrent:
-      row !== undefined &&
-      !(lowerFloor && !hasFloorColumn) &&
-      row.schema_version === targetVersion &&
-      (!hasFloorColumn || (row.min_reader ?? null) === (lowerFloor ? minReader : null)) &&
-      row.agent_id === agentId,
-    writerVersionCurrent: row?.app_version === VERSION,
-  };
+  return (
+    row !== undefined &&
+    row.schema_version === targetVersion &&
+    (!hasFloorColumn || (row.min_reader ?? null) === (lowerFloor ? minReader : null)) &&
+    row.app_version === VERSION &&
+    row.agent_id === agentId
+  );
 }
 
 export function persistAgentSchemaMetadata(

@@ -28,10 +28,10 @@ import { installDeletedAgentDatabaseFences } from "./agent-database-readers.js";
 import { listDirectoryTreeStrictSync } from "./directory-walk.js";
 import * as nodeSqlite from "./node-sqlite.js";
 import { compareValidSemver } from "./semver.js";
-import { readSqliteCleanCloseSeal, writeSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import * as integrityWorker from "./sqlite-integrity-worker.js";
+import { sqlitePlannerStatisticsNeedRefresh } from "./sqlite-planner-statistics.js";
 import { planAgentDatabaseMigration } from "./state-migrations.agent-database-plan.js";
 import { migrateLegacyMediaPersistence as migrate } from "./state-migrations.media-persistence.js";
 import {
@@ -136,7 +136,7 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(plan.discovery).toEqual({ discovery: "none", "misplaced-copies": "none" });
   expect(Object.entries(conditions).filter(([, answer]) => answer !== "none")).toEqual(alwaysWork);
   // Every condition the writing pass acts on was read, not skipped.
-  expect(Object.keys(conditions)).toHaveLength(19);
+  expect(Object.keys(conditions)).toHaveLength(18);
   if (alwaysWork.length === 0) {
     const reported: string[][] = [];
     const report = (targets: readonly { path: string }[]) =>
@@ -153,47 +153,38 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(fileFacts(agentDir, true)).toEqual(agentFiles);
 });
 
-/** Seal the closed store after a full check, as a clean stop after verification leaves it. */
-async function sealAfterFullCheck(env: NodeJS.ProcessEnv, databasePath: string) {
-  const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
-  try {
-    maintenance.run(() => openOpenClawAgentDatabase({ agentId: "main", env }));
-    closeOpenClawAgentDatabasesForTest();
-  } finally {
-    await maintenance.close();
-  }
-  closeOpenClawStateDatabaseForTest();
-  retireSqliteDatabaseAdmissionForPath(databasePath);
-}
+// Whole-database checks, archive verification passes and the integrity verdict after boot,
+// recorded on main `bdc9ee74e4e` with a pending legacy import. A sealed healthy store with
+// never-settling statistics must take main's route for the same store with settled statistics
+// (first three rows); a store without a reusable seal keeps main's route for its own statistics.
+const mainBoot: Record<string, string> = {
+  "none healthy sealed": "0 1 ok",
+  "current healthy sealed": "0 1 ok",
+  "pending healthy sealed": "1 2 ok",
+  "none healthy missing": "1 1 ok",
+  "current healthy missing": "1 1 ok",
+  "pending healthy missing": "1 1 ok",
+  // A damaged index changes the file, so its seal no longer matches.
+  "none corrupt sealed": "2 1 ok",
+  "current corrupt sealed": "2 1 ok",
+  "pending corrupt sealed": "2 1 ok",
+  "none corrupt missing": "2 1 ok",
+  "current corrupt missing": "2 1 ok",
+  "pending corrupt missing": "2 1 ok",
+};
 
-// Whole-database integrity checks and archive verification passes (each reads every archive
-// blob) during the boot pass, recorded from a run on main `5d5284c3ec6`: every cell takes the
-// writing pass, so one archive pass and one check, plus the repair's recheck when corrupt.
-const mainBootCost: Record<string, [checks: number, archivePasses: number]> = Object.fromEntries(
-  ["sealed", "missing"].flatMap((seal) =>
-    ["same", "previous"].flatMap((writer) =>
-      ["none", "one"].flatMap((archive) =>
-        ["healthy", "corrupt"].map((store) => [
-          `${seal} ${writer} ${archive} ${store}`,
-          [store === "corrupt" ? 2 : 1, 1],
-        ]),
-      ),
-    ),
-  ),
-);
-// A canonical archive whose file is missing: verification reports it on every pass.
-mainBootCost["sealed same missing-file healthy"] = [1, 1];
-// Every store has planner statistics SQLite reanalyzes on every pass and a pending legacy import.
-it.skipIf(alwaysWork.length > 0).each(Object.keys(mainBootCost))(
-  "boot with %s store costs no more than main and nothing for a healthy sealed store",
+it.skipIf(alwaysWork.length > 0).each(Object.keys(mainBoot))(
+  "boots a %s store with never-settling statistics on main's route",
   async (cell) => {
-    const [seal, writer, archive, store] = cell.split(" ");
+    const [archive, store, seal] = cell.split(" ");
     const { env, stateDir, databasePath } = await healthyInstall();
+    const rawDatabase = () => new (nodeSqlite.requireNodeSqlite().DatabaseSync)(databasePath);
     {
-      using db = new (nodeSqlite.requireNodeSqlite().DatabaseSync)(databasePath);
+      using db = rawDatabase();
       const insert = db.prepare(
         "INSERT INTO cache_entries(scope, key, value_json, updated_at) VALUES ('s', ?, ?, 1)",
       );
+      // A dense leftmost leaf keeps SQLite's row estimate over 10x the real count.
       for (let index = 0; index < 1_000; index++) {
         insert.run(`k${index}`, index < 400 ? "{}" : JSON.stringify({ t: "y".repeat(3_000) }));
       }
@@ -205,49 +196,34 @@ it.skipIf(alwaysWork.length > 0).each(Object.keys(mainBootCost))(
           path: databasePath,
         });
         fs.mkdirSync(directory, { recursive: true });
-        if (archive === "one") {
-          fs.writeFileSync(path.join(directory, name), bytes);
-        }
+        fs.writeFileSync(path.join(directory, name), bytes);
+        const digest = createHash("sha256").update(bytes).digest("hex");
         db.prepare(
-          "INSERT INTO session_transcript_archives(session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at, published_at) VALUES ('s', 'g', 'agent:main:s', 'deleted', 'identity', ?, ?, ?, 1, ?)",
-        ).run(
-          bytes,
-          createHash("sha256").update(bytes).digest("hex"),
-          name,
-          archive === "one" ? 1 : null,
-        );
+          "INSERT INTO session_transcript_archives(session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at, published_at) VALUES ('s', 'g', 'agent:main:s', 'deleted', 'identity', ?, ?, ?, 1, 1)",
+        ).run(bytes, digest, name);
       }
     }
-    // Doctor's writing pass records the archive receipt and the statistics a settled store has.
-    const { warnings } = await migrate({ env });
-    expect(warnings.some((warning) => warning.includes("Missing"))).toBe(
-      archive === "missing-file",
-    );
-    closeOpenClawAgentDatabasesForTest();
-    await sealAfterFullCheck(env, databasePath);
-    const proof = readSqliteCleanCloseSeal(
-      databasePath,
-      fs.statSync(databasePath, { bigint: true }),
-    );
-    expect(proof).toBeDefined();
-    if (writer === "previous") {
-      // A previous build wrote the version marker and fingerprinted archives with its version.
+    expect((await migrate({ env })).warnings).toEqual([]);
+    if (archive === "pending") {
       sql(
         databasePath,
-        "UPDATE schema_meta SET app_version = '2026.1.1' WHERE meta_key = 'primary'",
-      );
-      sql(
-        databasePath,
-        "UPDATE schema_meta SET app_version = 'previous-build' WHERE meta_key = ?",
+        "UPDATE schema_meta SET app_version = 'drifted' WHERE meta_key = ?",
         MEDIA_ARCHIVE_VERIFICATION_KEY,
       );
-      sql(databasePath, "PRAGMA wal_checkpoint(TRUNCATE)");
-      writeSqliteCleanCloseSeal(
-        databasePath,
-        proof!.schemaIdentity,
-        fs.statSync(databasePath, { bigint: true }),
-        proof!,
-      );
+    }
+    closeOpenClawAgentDatabasesForTest();
+    const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
+    try {
+      maintenance.run(() => openOpenClawAgentDatabase({ agentId: "main", env }));
+      closeOpenClawAgentDatabasesForTest();
+    } finally {
+      await maintenance.close();
+    }
+    closeOpenClawStateDatabaseForTest();
+    retireSqliteDatabaseAdmissionForPath(databasePath);
+    {
+      using db = rawDatabase();
+      expect(sqlitePlannerStatisticsNeedRefresh(db)).toBe(true);
     }
     if (store === "corrupt") {
       corruptSessionKeyIndex({ env, stateDir, databasePath });
@@ -272,22 +248,13 @@ it.skipIf(alwaysWork.length > 0).each(Object.keys(mainBootCost))(
     await upgradeStateOnGatewayStart({ ...env, OPENCLAW_CONFIG_PATH: configPath }, () => true);
 
     expect(fs.existsSync(legacy)).toBe(false);
-    const cost = [
+    closeOpenClawAgentDatabasesForTest();
+    const outcome = [
       check.mock.calls.filter(([pathname]) => pathname === databasePath).length,
       archivePasses.mock.calls.filter(([options]) => options.pathname === databasePath).length,
-    ];
-    const [mainChecks, mainPasses] = mainBootCost[cell]!;
-    expect(cost[0]).toBeLessThanOrEqual(mainChecks);
-    expect(cost[1]).toBeLessThanOrEqual(mainPasses);
-    if (archive === "missing-file") {
-      expect(cost).toEqual([mainChecks, mainPasses]);
-    } else if (
-      seal === "sealed" &&
-      store === "healthy" &&
-      !(writer === "previous" && archive === "one")
-    ) {
-      expect(cost).toEqual([0, 0]);
-    }
+      sql(databasePath, "SELECT integrity_check FROM pragma_integrity_check"),
+    ].join(" ");
+    expect(outcome).toBe(mainBoot[cell]);
   },
 );
 
@@ -336,8 +303,7 @@ const guards: Array<{
     repaired: (f) => sql(f.databasePath, "SELECT count(*) > 0 FROM sqlite_stat1"),
   },
   {
-    // Boot leaves this refresh to the Gateway's own open; explicit Doctor still repairs it.
-    condition: "writer-app-version",
+    condition: "schema-metadata",
     create: (f) =>
       sql(
         f.databasePath,
