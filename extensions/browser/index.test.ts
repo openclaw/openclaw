@@ -137,10 +137,14 @@ it.each(["direct", "group"] as const)(
 );
 
 it("describes and freezes only effective tab-bound actions when evaluation is disabled", async () => {
-  const tool = createTool({
-    runtimeConfig: { browser: { evaluateEnabled: false } },
-    toolBindings: { browser: tabBinding },
-  });
+  const decisions = { evaluate: vi.fn(), evaluateV2: vi.fn() };
+  const tool = createTool(
+    {
+      runtimeConfig: { browser: { evaluateEnabled: false } },
+      toolBindings: { browser: tabBinding },
+    },
+    decisions,
+  );
   const { action, kind, request, ...properties } = toolProperties(tool);
   assert(action && kind && request, "expected action, kind, and request schemas");
 
@@ -156,6 +160,7 @@ it("describes and freezes only effective tab-bound actions when evaluation is di
 
   await tool.execute("call-1", { action: "snapshot" });
   expect(runtimeApiMocks.createBrowserTool).toHaveBeenCalledWith({
+    decisions,
     runToolBinding: tabBinding,
     toolCapabilities: expect.objectContaining({ tabBound: true }),
   });
