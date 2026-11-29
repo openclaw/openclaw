@@ -352,8 +352,10 @@ last run. Each scribe turn also ends its reply with a plain status line, such as
 `Scribe status: done — read 3 files, saved 12 items`. The states are `on`,
 `done`, `failed`, and `needs attention`. The tab uses that line where the
 automation cannot tell: whether a once scribe is Done or Failing, and whether a
-run needs attention. It shows the sentence of the last run's line as its
-result.
+run needs attention. **Done** means the run finished, not that it saved anything.
+The latest successful result shows record writes confirmed by Knowledge for that run
+in the viewed store. Only writes to currently visible records count; when the page
+cannot verify the run, it says so. Run details label the scribe’s own report separately.
 
 A scheduled Learn from Granola run works toward ingesting 4 meetings; a
 one-time run ingests every pending meeting. Each amount is a target: a run

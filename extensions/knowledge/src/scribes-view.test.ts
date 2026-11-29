@@ -12,6 +12,39 @@ import {
 
 afterEach(() => document.body.replaceChildren());
 
+it("separates what a finished scribe said from writes confirmed in that turn", async () => {
+  const name = "Scribe · Learn from Memory";
+  const { render, invoke, ui } = fixture({
+    sessions: { [name]: { key: "s-mem", sessionId: "memory-1", displayName: name } },
+    history: {
+      "s-mem": [
+        { role: "user", timestamp: 2000, content: "Import from Memory" },
+        { role: "assistant", timestamp: 4000, content: "Scribe status: done — 1 claim written." },
+      ],
+    },
+  });
+  const write = (ms: number) => ({ at: new Date(ms).toISOString(), kind: "claim" });
+  invoke.mockResolvedValue({ items: [write(1000)], nextBefore: null });
+  const list = await render();
+  expect(list.textContent).toContain("Done · No confirmed Knowledge writes");
+  expect(list.textContent).not.toContain("1 claim written");
+  expect(invoke).toHaveBeenCalledWith(
+    "session_activity",
+    expect.objectContaining({
+      sessionKey: "s-mem",
+      sessionId: "memory-1",
+      filter: "write",
+    }),
+  );
+  ui.s.scribe = "memory";
+  invoke.mockResolvedValue({ items: [write(3000), write(1000)], nextBefore: null });
+  const detail = await render();
+  expect(detail.textContent).toContain("1 confirmed record write");
+  expect(detail.textContent).toContain("Scribe reported: 1 claim written.");
+  invoke.mockRejectedValue(new Error("offline"));
+  expect((await render()).textContent).toContain("Knowledge writes not verified");
+});
+
 it("asks for the Granola plugin before the Granola scribe can start", async () => {
   const { render } = fixture({});
   const view = await render();
@@ -362,7 +395,9 @@ it.each([false, true])(
     ui.s.scribe = "claim-consolidation";
     let view = await render();
     expect(view.textContent).toContain("1 recent run, all succeeded");
-    expect(view.querySelector(".scribe-run span")?.textContent).toBe("9 filed · 2 pages created");
+    expect(view.querySelector(".scribe-run span")?.textContent).toBe(
+      "Scribe reported: 9 filed · 2 pages created",
+    );
     expect(view.textContent).toContain("Alert after 2 failed runs");
     expect(view.textContent).toMatch(/Weekly on Sunday, 3:45\sAM/);
     buttonNamed(view, "Run now").click();
