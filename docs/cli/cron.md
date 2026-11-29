@@ -176,8 +176,11 @@ An isolated agent-turn job created from a conversation also captures that conver
 ### Binding older jobs to their conversation
 
 Jobs created before OpenClaw recorded the creating conversation's incarnation name
-their conversation only by session key. They keep their existing behavior, with
-the run session's board, memory, and workspace, until someone binds them. To bind
+their conversation only by session key. Detached runs can read that conversation's
+memory without binding; private memory still requires a verified owner requester
+in a direct chat. The run keeps its own board and workspace. If the conversation
+is removed or archived, or the job has changed owners, the key alone does not
+grant its memory. To bind
 one, ask the agent in that conversation to bind it (the automations tool's `bind`
 action) from an authenticated owner turn: a Control UI administrator or the
 configured channel owner. The binding records the

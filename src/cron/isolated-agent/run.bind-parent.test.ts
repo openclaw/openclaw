@@ -366,12 +366,16 @@ it.each([
     return;
   }
   const occurrence = await runOccurrence(config, job, context as never);
-  expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
   if (scenario === "unbound") {
-    // Unbound jobs keep the run-session decisions: no parent memory, no operator source.
-    expect(occurrence.memoryParent).toBeUndefined();
+    // A key-only job reads its conversation's memory; its requester's profile is not
+    // resident, so not as the owner. A detached run row records no receipt.
+    expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
+    expect(occurrence.runRowParent).toBeUndefined();
     expect(occurrence.operatorAdmitted).toBe(false);
-  } else if (scenario.startsWith("control ui owner binds")) {
+    return;
+  }
+  expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
+  if (scenario.startsWith("control ui owner binds")) {
     expect(occurrence.operatorAdmitted).toBe(true);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
   } else {

@@ -110,8 +110,9 @@ export function classifyScheduledJob(
   }
   // Memory lineage reads the chat type from the root row; a spawned parent is not a root.
   const parentChat = observation.parentChat;
-  if (principal.kind === "parent" && parentChat && !parentChat.spawned && !parentChat.chatType) {
-    report.missingChatType.push({ job: ref, parentSessionKey: principal.parent.sessionKey });
+  const { memory } = result.facts.resources;
+  if (memory.source === "parent" && parentChat && !parentChat.spawned && !parentChat.chatType) {
+    report.missingChatType.push({ job: ref, parentSessionKey: memory.parent.sessionKey });
   }
 }
 
@@ -178,7 +179,7 @@ export function formatScheduledContextReport(report: ScheduledContextReport): st
       report.unbound.map(
         (entry) => `- ${label(entry.job)}: \`${entry.parentSessionKey}\` is recorded by key only`,
       ),
-      "  These keep their current behavior and do not use the conversation's board, memory or workspace. Recreate one from its conversation to bind it.",
+      "  Eligible detached runs can read the conversation's memory without binding; they keep their own board and workspace. Bind an automation from its creating conversation to link it explicitly.",
     ),
     ...section(
       `${pluralize(report.runtimeOwner.length, "automation")} ${report.runtimeOwner.length === 1 ? "runs" : "run"} on a CLI backend, where scheduled runs now get the owner-only tools embedded runs already had:`,

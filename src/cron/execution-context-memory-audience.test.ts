@@ -288,14 +288,68 @@ it("drops owner-private memory when a published config removes the channel reque
   run.settle();
 });
 
-it.each([
-  ["a job that stores only a parent session key", { sourceConversation: undefined }],
-  ["a job with no recorded requester", { createdActor: undefined }],
-])("keeps %s off the parent's private memory", async (_label, overrides) => {
+it("keeps a bound job with no recorded requester off the parent's private memory", async () => {
   setParent("direct");
-  const run = await runOccurrence(storedJob(overrides));
+  const run = await runOccurrence(storedJob({ createdActor: undefined }));
   for (const audience of run.audiences) {
     expect(audience).not.toEqual({ kind: "owner-private", agentId: "main" });
   }
   run.settle();
 });
+
+// Jobs created before #179062 can name their conversation only by key.
+const keyOnly = (overrides: Partial<CronStoredJob> = {}) =>
+  storedJob({ sourceConversation: undefined, createdActor: undefined, ...overrides });
+
+it("gives a key-only job with a verified owner requester owner-private memory", async () => {
+  setParent("direct");
+  const run = await runOccurrence(
+    keyOnly({ createdActor: { type: "human", source: "profile", id: OWNER_PROFILE } }),
+  );
+  expect(run.audiences).toEqual([
+    { kind: "owner-private", agentId: "main" },
+    { kind: "owner-private", agentId: "main" },
+  ]);
+  run.settle();
+});
+
+it.each(["direct", "group"] as const)(
+  "gives a key-only job without a recorded requester only its %s conversation's memory",
+  async (chatType) => {
+    setParent(chatType);
+    const run = await runOccurrence(keyOnly());
+    for (const audience of run.audiences) {
+      expect(audience).toEqual(
+        expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+      );
+    }
+    run.settle();
+  },
+);
+
+it("checks a key-only job's recorded requester before owner-private memory", async () => {
+  setParent("direct");
+  profiles.revoked.add(OWNER_PROFILE);
+  const run = await runOccurrence(
+    keyOnly({ createdActor: { type: "human", source: "profile", id: OWNER_PROFILE } }),
+  );
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it.each(["gone", "archived"] as const)(
+  "runs a key-only job without memory when its conversation is %s",
+  async (state) => {
+    if (state === "archived") {
+      const parent = setParent("direct");
+      fakeSessionOwner.rows.set(PARENT_KEY, { ...parent, archivedAt: 2 });
+    }
+    const run = await runOccurrence(keyOnly());
+    expect(run.audiences).toEqual([undefined, undefined]);
+    run.settle();
+  },
+);

@@ -22,7 +22,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../gateway/operator-role-enforcement.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { decodeGatewayOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
@@ -139,29 +138,39 @@ export async function checkRequesterOwner(
   return NOT_OWNER;
 }
 
-/**
- * The stored parent key, with the builder's principal precedence: the operator source,
- * then the creating conversation. Shared with the development replay.
- */
-export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
-  if (job.operatorSource) {
-    try {
-      const source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
-      return source.kind === "gateway" ? job.sourceConversation?.sessionKey : source.sessionKey;
-    } catch {
-      return undefined;
-    }
-  }
-  return job.sourceConversation?.sessionKey;
+function keyOnlyMemoryParent(
+  job: CronStoredJob,
+  principal: ReturnType<typeof resolveScheduledPrincipal>,
+): string | undefined {
+  return !("error" in principal) &&
+    principal.kind === "unbound-parent" &&
+    job.sessionTarget !== "main" &&
+    !resolveCronSessionTargetSessionKey(job.sessionTarget) &&
+    !hasTransferredCronOwner(job)
+    ? principal.parentSessionKey
+    : undefined;
 }
 
-async function readParent(parentSessionKey: string, storePath: string) {
-  const entry = await readSessionEntryInWorker({
-    sessionKey: parentSessionKey,
+/** The conversation row needed by admission, Doctor, and the development replay. */
+export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
+  // No agent lookup is needed to resolve the key itself.
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: "" });
+  return !("error" in principal) && principal.kind === "parent"
+    ? principal.parent.sessionKey
+    : keyOnlyMemoryParent(job, principal);
+}
+
+function readParentEntry(sessionKey: string, storePath: string) {
+  return readSessionEntryInWorker({
+    sessionKey,
     storePath,
     readConsistency: "latest",
     projection: "list",
   });
+}
+
+async function readParent(parentSessionKey: string, storePath: string) {
+  const entry = await readParentEntry(parentSessionKey, storePath);
   const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
   const worktreeExists = worktreePath
     ? await access(worktreePath).then(
@@ -274,6 +283,7 @@ export async function admitScheduledOccurrence(
   });
   let parentRow: ScheduledAdmissionFacts["parentRow"];
   let requesterOwner: RequesterOwnerCheck | undefined;
+  let keyOnlyMemoryOwner: boolean | undefined;
   let generation: TranscriptLease | undefined;
   let pause: CronParentUnavailable | undefined;
   let childParent: ScheduledOccurrence["childParent"];
@@ -283,6 +293,27 @@ export async function admitScheduledOccurrence(
       const requester = resolveScheduledRequester(job);
       if (requester.kind !== "operator-source") {
         requesterOwner = await checkRequesterOwner(params.cfg, requester);
+      }
+    }
+    const memoryParentKey = keyOnlyMemoryParent(job, principal);
+    if (memoryParentKey) {
+      // Take a memory-only snapshot. Missing or unreadable rows do not pause the job.
+      const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
+        agentId: params.agentId,
+      });
+      parentRow = await readParentEntry(memoryParentKey, storePath).then(
+        (entry) => parentRowFactsFromEntry(entry, false),
+        () => undefined,
+      );
+      if (parentRow && typeof classifyScheduledParent(parentRow) !== "string") {
+        const requester = resolveScheduledRequester(job);
+        if (requester.kind !== "operator-source" && requester.kind !== "unknown") {
+          // Consume only the initial decision, not the live checks used by other paths.
+          keyOnlyMemoryOwner = await checkRequesterOwner(params.cfg, requester).then(
+            (check) => check.owner,
+            () => false,
+          );
+        }
       }
     }
     if (!("error" in principal) && principal.kind === "parent") {
@@ -371,7 +402,8 @@ export async function admitScheduledOccurrence(
             : // A fired condition can wait long for a run slot after admission, so the
               // requester's owner bit is read again for each run, not reused.
               (requesterOwner?.isOwner?.(selectLiveRuntimeConfig(run.cfg)) ??
-                requesterOwner?.owner),
+                requesterOwner?.owner ??
+                keyOnlyMemoryOwner),
         );
         result = buildScheduledExecutionContext(job, facts);
       } catch (error) {

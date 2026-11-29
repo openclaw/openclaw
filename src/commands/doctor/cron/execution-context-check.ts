@@ -204,7 +204,7 @@ async function reviewJob(
   const actor = job.createdActor;
   const profile =
     actor?.type === "human" && actor.id ? await readCreatorProfile(env, actor.id) : undefined;
-  // Read the parent row and requester only for a job linked to an exact incarnation.
+  // Read the parent row and requester for a job linked to its conversation, exactly or by key.
   const parentKey = scheduledParentKeyOf(job);
   let entry: SessionEntry | undefined;
   let parentRow;

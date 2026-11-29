@@ -144,6 +144,13 @@ switch, or reset, a linked detached job keeps that conversation's workspace,
 memory, and sandbox requirement, and still rechecks the creator's device and grant.
 A removed or archived conversation pauses the job.
 
+An older detached job that names its creating conversation only by session key
+can read that conversation's current memory without binding. It can read private
+memory only if the requester recorded on the job is verified as an owner at
+admission and the root conversation is a direct chat. The run keeps its own
+board, workspace, and sandbox. A missing or archived conversation, or a change
+of job owner, leaves it on run-session memory instead of pausing it.
+
 Stored jobs are unchanged: a source is never inferred for an existing job, so
 jobs created before this behavior keep their recorded ownership check. Binding
 an older job that names its conversation only by key from an authenticated
