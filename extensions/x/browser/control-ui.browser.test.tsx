@@ -181,10 +181,14 @@ it("retains account and allowlist rows by their domain keys across fresh reorder
 
   const withoutGitHub = structuredClone(next);
   delete withoutGitHub.verifiedFromGitHub;
+  const guestSwitch = container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  const switchTop = guestSwitch.getBoundingClientRect().top;
   const refresh = Promise.withResolvers<XAllowlistSnapshot>();
   request.mockReturnValueOnce(refresh.promise);
   container.querySelector<HTMLButtonElement>("header button")!.click();
   flush();
+  expect(guestSwitch.disabled).toBe(true);
+  expect(guestSwitch.getBoundingClientRect().top).toBe(switchTop);
   expect(container.querySelector(".x-replies__list tbody tr")).toBe(nextManualRows[0]);
   expect(container.querySelector(".x-replies__github tbody tr")).toBe(nextGitHubRows[0]);
   expect(format).toHaveBeenCalledTimes(3);

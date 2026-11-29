@@ -21,7 +21,7 @@ type RepliesState = {
   accountId: string | undefined;
   snapshot: XAllowlistSnapshot | undefined;
   username: string;
-  busy: boolean;
+  pendingMethod: RequestMethod | undefined;
   notice: Notice;
   connected: boolean;
   canAdmin: boolean;
@@ -65,7 +65,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
   let accountId: string | undefined;
   let snapshot: XAllowlistSnapshot | undefined;
   let username = "";
-  let busy = false;
+  let pendingMethod: RequestMethod | undefined;
   let notice: Notice = "";
   let generation = 0;
   let disposed = false;
@@ -76,7 +76,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     accountId,
     snapshot,
     username,
-    busy,
+    pendingMethod,
     notice,
     connected: host.connection.connected,
     canAdmin: host.connection.canAdmin,
@@ -96,12 +96,12 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     !disposed && !context.signal.aborted && generation === id && canManage();
 
   function request(method: RequestMethod, params: Record<string, unknown> = {}) {
-    if (busy || !canManage()) {
+    if (pendingMethod || !canManage()) {
       return;
     }
     const id = ++generation;
     const selectedAccount = accountId;
-    busy = true;
+    pendingMethod = method;
     notice = "";
     publish();
     const pending = (async () => {
@@ -134,7 +134,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
         }
       } finally {
         if (isCurrent(id)) {
-          busy = false;
+          pendingMethod = undefined;
           publish(result);
         }
       }
@@ -145,6 +145,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
   }
 
   function XReplies() {
+    const busy = () => view.pendingMethod !== undefined;
     const completed = createMemo(() => completion()?.then(() => null) ?? null);
     return (
       <section class="x-replies" aria-labelledby="x-replies-title">
@@ -158,7 +159,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
           <button
             class="btn"
             type="button"
-            disabled={view.busy || !view.connected || !view.canAdmin}
+            disabled={busy() || !view.connected || !view.canAdmin}
             onClick={() => request("x.allowlist.list")}
           >
             {t("xReplies.refresh")}
@@ -175,7 +176,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                 <span>{t("xReplies.xAccount")}</span>
                 <select
                   value={view.accountId ?? ""}
-                  disabled={view.busy || !view.snapshot}
+                  disabled={busy() || !view.snapshot}
                   onChange={(event) => {
                     accountId = event.currentTarget.value;
                     snapshot = undefined;
@@ -226,14 +227,14 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                     maxlength="16"
                     required
                     value={view.username}
-                    disabled={view.busy}
+                    disabled={busy()}
                     onInput={(event) => {
                       username = event.currentTarget.value;
                       publish();
                     }}
                   />
                 </label>
-                <button class="btn primary" type="submit" disabled={view.busy}>
+                <button class="btn primary" type="submit" disabled={busy()}>
                   {t("xReplies.addAccount")}
                 </button>
               </form>
@@ -278,8 +279,15 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
               </Errored>
             </Loading>
             <div aria-live="polite">
-              {view.busy ? (
-                <p>{t("xReplies.updating")}</p>
+              {busy() ? (
+                <p
+                  class={{
+                    "x-replies__sr-only":
+                      view.pendingMethod === "x.allowlist.list" && view.snapshot !== undefined,
+                  }}
+                >
+                  {t("xReplies.updating")}
+                </p>
               ) : view.notice ? (
                 <p>{t(`xReplies.notices.${view.notice}`)}</p>
               ) : null}
@@ -299,7 +307,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                         role="switch"
                         aria-label={t("xReplies.guests.title")}
                         aria-checked={currentSnapshot().guests.enabled ? "true" : "false"}
-                        disabled={view.busy}
+                        disabled={busy()}
                         onClick={() =>
                           request("x.guests.set", {
                             enabled: !currentSnapshot().guests.enabled,
@@ -373,7 +381,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                       </p>
                     )}
                   </Show>
-                  <div class="x-replies__list" aria-busy={view.busy ? "true" : "false"}>
+                  <div class="x-replies__list" aria-busy={busy() ? "true" : "false"}>
                     {currentSnapshot().entries.length ? (
                       <table>
                         <thead>
@@ -419,7 +427,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                                           ? `@${entry.username}`
                                           : entry.userId,
                                       })}
-                                      disabled={view.busy}
+                                      disabled={busy()}
                                       onClick={() =>
                                         request("x.allowlist.remove", {
                                           userId: entry.userId,
@@ -590,7 +598,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
           accountId,
           snapshot,
           username,
-          busy,
+          pendingMethod,
           notice,
           connected: host.connection.connected,
           canAdmin: host.connection.canAdmin,
@@ -605,7 +613,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     if (next !== available) {
       available = next;
       generation += 1;
-      busy = false;
+      pendingMethod = undefined;
       snapshot = undefined;
       setCompletion(undefined);
       notice = "";
