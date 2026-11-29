@@ -15,6 +15,7 @@ export function createServiceChildCleanupDeadline(params: {
   let expiryTimer: NodeJS.Timeout | undefined;
   let expiryPoll: NodeJS.Immediate | undefined;
   let escalationTimer: NodeJS.Timeout | undefined;
+  let escalationPoll: NodeJS.Immediate | undefined;
   const clear = () => {
     clearTimeout(expiryTimer);
     expiryTimer = undefined;
@@ -22,6 +23,8 @@ export function createServiceChildCleanupDeadline(params: {
     expiryPoll = undefined;
     clearTimeout(escalationTimer);
     escalationTimer = undefined;
+    clearImmediate(escalationPoll);
+    escalationPoll = undefined;
   };
   const begin = (shutdownBudget?: ProcessCleanupBudget) => {
     // Shutdown may adopt cleanup already started by a receipt. Accept that
@@ -44,7 +47,7 @@ export function createServiceChildCleanupDeadline(params: {
         // Like expiry, let one I/O poll deliver a queued receipt before the hard step.
         escalationTimer = setTimeout(
           () => {
-            expiryPoll = setImmediate(params.force, true);
+            escalationPoll = setImmediate(params.force, true);
           },
           Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, Math.max(0, end - performance.now()) / 2),
         );
