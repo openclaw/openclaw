@@ -491,6 +491,8 @@ suite.define(() => {
         actor: { type: "human", id: "zoe", label: "Zoe" },
         typing: false,
       });
+      const thread = page.locator(".chat-thread");
+      const { x: desktopX, width: desktopWidth } = await bounds(thread);
       for (const [mode, width, height] of [
         ["light", 1180, 760],
         ["dark", 1180, 760],
@@ -527,6 +529,10 @@ suite.define(() => {
       });
       await ownerTyping(draft);
       await expect(previewBubble).toHaveText(draft);
+      // The resize ACK can precede both the desktop sidebar and the transcript's width update.
+      await expect
+        .poll(() => thread.boundingBox())
+        .toMatchObject({ x: desktopX, width: desktopWidth });
       await waitForLayoutSettled(page, '[data-virtual-row-key="presence:typing"] .chat-group');
       const beforeSend = await bubbleGeometry(previewBubble);
       await gateway.emitGatewayEvent("session.message", {
