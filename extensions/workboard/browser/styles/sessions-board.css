@@ -9,11 +9,15 @@
   color: var(--text);
   font: inherit;
   text-align: start;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
 }
 
 .workboard-session-tile:hover,
 .workboard-session-tile:focus-within {
-  border-color: var(--workboard-column-accent);
+  border-color: var(--border-strong);
+  background: var(--card);
 }
 
 .workboard-session-tile--dragging {
