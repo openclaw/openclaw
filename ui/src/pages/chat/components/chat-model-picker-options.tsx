@@ -113,7 +113,7 @@ function optionPresentation(options: ModelPresentationProps) {
     options.selectedModelValue,
     options.selectedAgentRuntime,
   );
-  const modelLabel = formatModelLabel(options.entry);
+  const modelLabel = formatModelLabel(options.entry.label, options.groupLabel);
   const runtime = formatModelRuntimeLabel(options.entry.provider, options.entry.agentRuntimeId, t);
   const runtimeLabel = runtime?.label ?? "";
   const routeDetail = runtime?.detail ?? "";
@@ -164,15 +164,16 @@ function createOptionPresentation(props: ChatModelPickerOptionProps) {
 }
 
 export function modelOptionSearchRows(
-  options: Omit<ModelPresentationProps, "entry"> & {
+  options: Omit<ModelPresentationProps, "entry" | "groupLabel"> & {
     groups: ReturnType<typeof prepareChatModelPickerPanel>["orderedProviderGroups"];
+    heading: (provider: string) => string | undefined;
     filtering: boolean;
     favoriteRefs: readonly string[];
     modelOptions: readonly ModelPickerOption[];
   },
   defaultLabel: string,
 ): ChatModelSearchRow[] {
-  const { groups, filtering, favoriteRefs, modelOptions, ...presentation } = options;
+  const { groups, heading, filtering, favoriteRefs, modelOptions, ...presentation } = options;
   const starred = new Set(favoriteRefs);
   const modelRefs = new Set(
     modelOptions.filter((entry) => entry.catalogBacked).map((entry) => entry.value),
@@ -180,9 +181,10 @@ export function modelOptionSearchRows(
   return groups
     .filter(([provider]) => provider !== FAVORITES_GROUP || !filtering)
     .flatMap(([provider, { lead, more }]) => {
+      const groupLabel = heading(provider);
       const row = (entry: ModelPickerOption, collapsed: boolean) =>
         modelOptionSearchRow(
-          { ...presentation, entry, starred, modelRefs },
+          { ...presentation, entry, groupLabel, starred, modelRefs },
           defaultLabel,
           provider,
           collapsed,
@@ -217,7 +219,7 @@ function modelOptionSearchRow(
     provider,
     list: more ? `${provider}:more` : provider,
     more,
-    name: formatModelLabel(options.entry).toLocaleLowerCase(),
+    name: formatModelLabel(options.entry.label, options.groupLabel).toLocaleLowerCase(),
     catalogName: options.entry.catalogName,
     keywords: [
       options.entry.isDefault ? defaultLabel : "",
@@ -260,7 +262,9 @@ function ModelOptionButton(
     props.entry.isDefault ? t("chat.modelControls.default") : "",
   );
   const key = createMemo(() => props.rowKey ?? modelPickerOptionKey(props.entry));
-  const modelName = createMemo(() => formatModelLabel(props.entry).toLocaleLowerCase());
+  const modelName = createMemo(() =>
+    formatModelLabel(props.entry.label, props.groupLabel).toLocaleLowerCase(),
+  );
   // Query changes should reach only rows whose displayed search facts changed.
   const rank = createMemo(() => search?.row(key())?.rank);
   const hidden = createMemo(() => search?.row(key())?.hidden ?? false);
