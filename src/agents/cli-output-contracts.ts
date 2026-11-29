@@ -37,6 +37,12 @@ export type CliOutput = {
   textParts?: string[];
   /** Completed held answers, excluding narration, mirrored by native identity in canonical history. */
   interimNativeReplies?: Array<{ text: string; cliSessionId: string; externalId: string }>;
+  /**
+   * Visible assistant text streamed before an error result ended the turn
+   * (narration between tool calls). Kept so a failed turn can still record
+   * the progress it reported instead of losing it with the error.
+   */
+  failedTurnProgressText?: string;
   rawText?: string;
   /**
    * Raw text of the model's final message when it differs from the cumulative

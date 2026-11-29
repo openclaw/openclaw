@@ -193,6 +193,8 @@ export async function persistCliAssistantTranscript(params: {
   /** Held answers commit before the final run-owned row and retain their own retry identity. */
   interim?: true;
   interimReplies?: CliOutput["interimNativeReplies"];
+  /** Explicit item key for rows that are neither the final answer nor a native interim. */
+  idempotencyKey?: string;
 }): Promise<{
   owned: boolean;
   idempotencyKey?: string;
@@ -227,8 +229,9 @@ export async function persistCliAssistantTranscript(params: {
       stopReason: "stop",
     });
   }
-  const idempotencyKey =
-    params.interim && params.nativeIdentity
+  const idempotencyKey = params.idempotencyKey
+    ? params.idempotencyKey
+    : params.interim && params.nativeIdentity
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : cliAssistantItemId(runParams.runId);
   let committed = false;

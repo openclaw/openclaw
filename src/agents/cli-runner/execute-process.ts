@@ -39,6 +39,7 @@ import {
   createCliStreamRefusalError,
   resolveCliResumeAtError,
 } from "./exit-error.js";
+import { attachCliFailedTurnProgress } from "./failed-turn-progress.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
 import {
@@ -547,7 +548,7 @@ export async function executeCliProcess(params: {
   if (parsedStructuredOutput?.terminalFailure) {
     const terminalError = createOutputFailoverError(parsedStructuredOutput);
     if (terminalError) {
-      throw terminalError;
+      throw attachCliFailedTurnProgress(terminalError, parsedStructuredOutput);
     }
   }
 
@@ -668,7 +669,7 @@ export async function executeCliProcess(params: {
   const parsed = parsedStructuredOutput ?? parseOutput();
   const parsedError = createOutputFailoverError(parsed);
   if (parsedError) {
-    throw parsedError;
+    throw attachCliFailedTurnProgress(parsedError, parsed);
   }
   const rawText = parsed.text;
   cliBackendLog.info(

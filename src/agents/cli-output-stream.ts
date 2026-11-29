@@ -431,7 +431,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         delete result.errorText;
         delete result.terminalFailure;
       } else if (result.errorText) {
-        output = result;
+        // The error result replaces the reply, but narration streamed before it
+        // already reached the user as progress; keep it for the failure path.
+        const progressText = assistantText.trim();
+        output = progressText ? { ...result, failedTurnProgressText: progressText } : result;
         return;
       }
       if (claudeStreamJson && result.text) {

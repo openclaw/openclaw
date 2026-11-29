@@ -120,8 +120,41 @@ describe("parseCliJsonl errors", () => {
       {
         sessionId: "claude-execution-error",
         errorText: "API Error: 529 Overloaded",
+        failedTurnProgressText: "partial",
       },
     );
+  });
+
+  it("keeps narration streamed before a Claude usage-limit error", () => {
+    const limit = "You've hit your weekly limit · resets Dec 4 at 2am (Europe/Warsaw)";
+    const output = parseCliJsonl(
+      joinJsonlFrames(
+        claudeTextDelta("Server bought."),
+        resultFrame({
+          subtype: "success",
+          is_error: true,
+          session_id: "claude-weekly-limit",
+          result: limit,
+        }),
+      ),
+      createClaudeBackend("claude"),
+      "claude-cli",
+    );
+    expect(output?.errorText).toBe(limit);
+    expect(output?.text).toBe("");
+    expect(output?.failedTurnProgressText).toBe("Server bought.");
+  });
+
+  it("adds no progress field when nothing streamed before the error", () => {
+    const output = parseCliJsonl(
+      joinJsonlFrames(
+        resultFrame({ subtype: "success", is_error: true, session_id: "s", result: "boom" }),
+      ),
+      createClaudeBackend("claude"),
+      "claude-cli",
+    );
+    expect(output?.errorText).toBe("boom");
+    expect(output).not.toHaveProperty("failedTurnProgressText");
   });
 
   it("extracts and classifies nested Claude API errors", () => {

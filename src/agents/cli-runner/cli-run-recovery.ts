@@ -2,6 +2,7 @@ import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { isCliSessionInvalidatingFailoverReason } from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
+import { persistCliFailedTurnProgress } from "./failed-turn-progress.js";
 import { cliBackendLog } from "./log.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
@@ -86,6 +87,8 @@ export async function runCliRecovery<TAttempt>(params: {
   const failTerminal = async (error: unknown): Promise<never> => {
     // Record only after every eligible recovery path is exhausted.
     logFailure("terminal", error);
+    // Narration this attempt already streamed as progress outlives the error.
+    await persistCliFailedTurnProgress(runParams, context.modelId, error);
     await params.onTerminalFailure(error);
     throw error;
   };
