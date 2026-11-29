@@ -365,7 +365,6 @@ export async function prepareToolExecutionEnd(
   }
   if (didDeliverMessagingResult && messageText) {
     ctx.state.messagingToolSentTexts.push(messageText);
-    ctx.state.messagingToolSentTextsNormalized.push(normalizeTextForComparison(messageText));
     ctx.trimMessagingToolSent();
   }
   if (didDeliverMessagingResult && confirmedMessageTarget) {
