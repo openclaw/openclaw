@@ -1,11 +1,18 @@
 import type { ServerResponse } from "node:http";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
+import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import {
+  getRpcSource,
+  requestRpcSourceCancellation,
+} from "../sessions/session-controller.rpc-sources.js";
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import type * as ChatInject from "./server-methods/chat-inject.js";
+import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 
 // Holds the background access-loss notice at one step so a test can order it around a reset:
 // `wait` before the notice task starts, `inject` after it took its hold on the conversation.
@@ -486,6 +493,77 @@ it("stops nothing on an equal access write or a role upgrade, and every session 
       for (const runId of ["hold-first", "hold-second"]) {
         expect(aborted(fixture, runId)).toMatchObject({ stopReason: "access-reduced" });
       }
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
+const assistantTexts = (events: unknown[]) =>
+  events.flatMap((event) => {
+    const message = (event as { message?: { role?: string; content?: unknown } }).message;
+    return message?.role === "assistant" ? [JSON.stringify(message.content)] : [];
+  });
+
+it("keeps a streamed partial when a Stop route cancels the run directly, as a parent cascade does", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Cancelled directly");
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-direct");
+      await until(() => replies.held("hold-direct"), "streaming run");
+
+      // Child cascade and reset cancel the controller source directly, with no Stop-side capture.
+      const source = getRpcSource("hold-direct");
+      assert.isDefined(source);
+      expect(requestRpcSourceCancellation(source, createAgentRunDirectAbortError())).toBe(true);
+
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await historyText(fixture, signal, sessionKey)).split("partial hold-direct").length,
+          ).toBe(2),
+        { timeout: 10_000 },
+      );
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
+it("resets during a streaming reply and keeps the partial in the conversation it belonged to", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Reset while streaming");
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-reset");
+      await until(() => replies.held("hold-reset"), "streaming run");
+
+      await expect(
+        fixture.sender.request("sessions.reset", { agentId: "main", key: sessionKey }, { signal }),
+      ).resolves.toMatchObject({ ok: true });
+
+      // The save is source work, so the reset rotated only after the partial landed.
+      const { storePath, entry } = await loadSessionEntryAsync(sessionKey);
+      const events = await loadTranscriptEvents({
+        agentId: "main",
+        sessionKey,
+        sessionId: entry?.sessionId,
+        storePath,
+      });
+      const boundary = events.findIndex((event) => (event as { type?: string }).type === "reset");
+      expect(boundary).toBeGreaterThan(-1);
+      expect(assistantTexts(events.slice(0, boundary)).join("")).toContain("partial hold-reset");
+      expect(assistantTexts(events.slice(boundary)).join("")).not.toContain("partial hold-reset");
+      expect(
+        chatEvents(fixture, "hold-reset").some(
+          (event) => event.stopReason === "aborted-partial-persistence-failed",
+        ),
+      ).toBe(false);
     },
     { maxInvitedAccess: "send" },
   );

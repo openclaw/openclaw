@@ -103,7 +103,7 @@ it.each([
 });
 
 it.each([false, true])(
-  "settles producer handoff before delivery can admit a successor (cleanup expired=%s)",
+  "settles producer-owned transcript work before delivery can admit a successor (cleanup expired=%s)",
   async (cleanupExpired) => {
     const { controller, operation, owner } = controlled("session-1", true);
     const persistence = createDeferred();
@@ -114,16 +114,16 @@ it.each([false, true])(
     void operation.ownerSettlement.then(ownerSettled);
     let handoff: Promise<void> | undefined;
     try {
-      expect(
-        owner?.handoff((producerCompleted) => {
-          handoff = producerCompleted.then(async (error) => {
-            expect(error).toBe(producerError);
-            started();
-            await persistence.promise;
-          });
-          return handoff;
-        }),
-      ).toBe(true);
+      const producer = owner?.producer;
+      if (!producer) {
+        throw new Error("expected the live reply producer");
+      }
+      handoff = producer.completed.then(async (error) => {
+        expect(error).toBe(producerError);
+        started();
+        await persistence.promise;
+      });
+      producer.fenceSuccessor(handoff);
 
       controller.abort();
       if (cleanupExpired) {
@@ -160,7 +160,6 @@ it.each([false, true])(
       createOperation("successor").complete();
       delivery.resolve();
       await operation.ownerSettlement;
-      expect(owner?.handoff(async () => {})).toBe(false);
     } finally {
       persistence.resolve();
       delivery.resolve();
