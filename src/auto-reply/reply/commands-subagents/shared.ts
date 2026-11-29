@@ -45,18 +45,18 @@ export function resolveSubagentEntryForToken(
     const entry = entries[0];
     return entry ? { entry } : undefined;
   };
+  // Both IDs are command aliases for the visible worker after it resumes.
+  const matchRun = (allowPrefix: boolean) =>
+    match(
+      latest.filter((run) => {
+        const aliases = [run.runId, run.taskRunId];
+        return aliases.includes(trimmed) || (allowPrefix && run.runId.startsWith(trimmed));
+      }),
+      allowPrefix ? "Ambiguous run id prefix" : "Ambiguous subagent run id",
+    );
   if (trimmed.includes(":")) {
     const entry = latest.find((run) => run.childSessionKey === trimmed);
-    if (entry) {
-      return { entry };
-    }
-    // A worker resumed by a requester notification can have a colon-delimited run ID.
-    return (
-      match(
-        latest.filter((run) => run.runId === trimmed || run.taskRunId === trimmed),
-        "Ambiguous subagent run id",
-      ) ?? fail(`Unknown subagent session: ${trimmed}`)
-    );
+    return entry ? { entry } : (matchRun(false) ?? fail(`Unknown subagent session: ${trimmed}`));
   }
   const lowered = normalizeLowercaseStringOrEmpty(trimmed);
   const matchLabel = (prefix: boolean) => {
@@ -79,10 +79,7 @@ export function resolveSubagentEntryForToken(
   return (
     matchLabel(false) ??
     matchLabel(true) ??
-    match(
-      latest.filter((entry) => entry.runId.startsWith(trimmed) || entry.taskRunId === trimmed),
-      "Ambiguous run id prefix",
-    ) ??
+    matchRun(true) ??
     fail(`Unknown subagent id: ${trimmed}`)
   );
 }
