@@ -34,7 +34,10 @@ import {
   resolvePluginMetadataEnvFingerprint,
   resolvePluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
-import { withConfiguredPluginStateEngine } from "./plugin-state-database-engine.js";
+import {
+  isPluginStateEngineUnavailable,
+  withConfiguredPluginStateEngine,
+} from "./plugin-state-database-engine.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRegistry } from "./registry.js";
 import { degradedPluginMatchesRoot, findActiveDegradedPlugin } from "./runtime-degraded-state.js";
@@ -176,7 +179,13 @@ function withPreparedPluginCliLoad<T>(
   const session = params.session ?? createPluginCliLoadSession();
   const config = params.cfg ?? getRuntimeConfig();
   return withConfiguredPluginStateEngine(
-    { config, env: params.env, prepareMachineState: true, withCache: session.withCache },
+    {
+      config,
+      env: params.env,
+      prepareMachineState: true,
+      allowUnavailableMetadataOnly: true,
+      withCache: session.withCache,
+    },
     () => run(session.resolve({ ...params, cfg: config })),
   );
 }
@@ -252,7 +261,7 @@ async function loadPluginCliMetadataRegistryWithContext(
       .map((plugin) => plugin.id);
   }
   prepared.assertCurrent();
-  if (onlyPluginIds?.length === 0) {
+  if (onlyPluginIds?.length === 0 || isPluginStateEngineUnavailable()) {
     return createEmptyPluginRegistry();
   }
   const registry = await (prepared.metadataRegistry ??= prepared.withCache(() => {
@@ -395,6 +404,7 @@ async function loadPluginCliCommandRegistryWithContext(params: {
   // Database families need their boot choice before registration can open a store.
   // Unrelated CLI commands retain their independent credential requirements.
   if (
+    isPluginStateEngineUnavailable() ||
     listDatabaseEngineStores().some(
       ({ id, postgres }) => postgres && (!onlyPluginIds || onlyPluginIds.includes(id)),
     )

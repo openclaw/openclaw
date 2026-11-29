@@ -134,7 +134,12 @@ export async function resolveConfigWidePluginMetadataSnapshotAsync(
   const cache = getPluginCache();
   return withPluginCache(cache, () =>
     withConfiguredPluginStateEngine(
-      { config: captured.config, env: captured.env, stateDir: captured.stateDir },
+      {
+        config: captured.config,
+        env: captured.env,
+        stateDir: captured.stateDir,
+        allowUnavailableMetadataOnly: true,
+      },
       async () => {
         // Policy and inventory share one worker read before synchronous metadata derivation.
         const activateDiscovery =

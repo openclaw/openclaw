@@ -13,7 +13,7 @@ const unavailablePluginStateEngine = resolveGlobalSingleton(
   () => new AsyncLocalStorage<boolean>(),
 );
 
-/** True while a configured PostgreSQL state store lacks credentials during non-owning CLI discovery. */
+/** True while a configured PostgreSQL state store lacks credentials during metadata-only discovery. */
 export function isPluginStateEngineUnavailable(): boolean {
   return unavailablePluginStateEngine.getStore() === true;
 }
@@ -46,6 +46,7 @@ export async function withConfiguredPluginStateEngine<T>(
     env?: NodeJS.ProcessEnv;
     stateDir?: string;
     prepareMachineState?: boolean;
+    allowUnavailableMetadataOnly?: boolean;
     withCache?: <R>(run: () => R) => R;
   },
   run: () => Promise<T>,
@@ -69,7 +70,10 @@ export async function withConfiguredPluginStateEngine<T>(
   let selection;
   try {
     selection = await resolveDatabaseEngineSelection(params.config, env);
-  } catch {
+  } catch (error) {
+    if (!params.allowUnavailableMetadataOnly) {
+      throw error;
+    }
     return await unavailablePluginStateEngine.run(true, run);
   }
   return await withDatabaseEngineSelection(selection, async () => {

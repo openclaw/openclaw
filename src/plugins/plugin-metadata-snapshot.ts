@@ -617,7 +617,12 @@ export async function resolvePluginMetadataSnapshotAsync(
   const cache = getPluginCache();
   return withPluginCache(cache, () =>
     withConfiguredPluginStateEngine(
-      { config: captured.config, env: captured.env, stateDir: captured.stateDir },
+      {
+        config: captured.config,
+        env: captured.env,
+        stateDir: captured.stateDir,
+        allowUnavailableMetadataOnly: true,
+      },
       async () => {
         const current = selectPluginMetadataSnapshot(captured, false);
         if (current.kind === "current") {

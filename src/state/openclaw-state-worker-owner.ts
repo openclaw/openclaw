@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isWorkerIdleForPressure } from "@openclaw/worker-runtime";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { observeSqliteDatabaseAdmissionLocation } from "../infra/sqlite-database-admission.js";
@@ -428,7 +429,7 @@ function createSharedStateWorkerOwner() {
       if (!entry) {
         const openingGuard = captureOpenClawStateWorkerOpeningGuard(context);
         const nativeLostListeners = new Set<() => void>();
-        const open = () =>
+        const openStore = () =>
           openingGuard.run(() =>
             openSharedStateSqliteWorkerStore<OpenClawStateWorkerOperations>(
               {
@@ -458,6 +459,10 @@ function createSharedStateWorkerOwner() {
               },
             ),
           );
+        const open = () =>
+          context.databaseEngineSelection
+            ? withDatabaseEngineSelection(context.databaseEngineSelection, openStore)
+            : openStore();
         const admitted: Entry = {
           source,
           context,
