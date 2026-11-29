@@ -318,7 +318,10 @@ export function submitForcedTalkRealtimeRelayToolResult(
     throw new Error("Cancelled realtime consult is missing its original turn");
   }
   if (cancelled) {
-    const providerResult = buildRealtimeVoiceAgentCancelProviderResult();
+    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
+      undefined,
+      session.toolCalls.wasStoppedByUser(callId),
+    );
     const existing = session.forcedTerminalProviderResults.get(forcedConsult.id);
     const terminal: ForcedTerminalProviderResult =
       existing?.epoch === session.toolResultEpoch

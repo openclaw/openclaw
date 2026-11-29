@@ -370,9 +370,7 @@ export async function submitRealtimeTalkConsult(params: {
     if (params.submitAbortResult !== false) {
       await submitOnce(
         aborted || params.signal?.aborted
-          ? buildRealtimeVoiceAgentCancelProviderResult(
-              "The user stopped this task. Do not retry unless the user asks again.",
-            )
+          ? buildRealtimeVoiceAgentCancelProviderResult(undefined, true)
           : buildRealtimeVoiceAgentCancelProviderResult(),
       );
     }

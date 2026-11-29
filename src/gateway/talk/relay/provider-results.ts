@@ -119,7 +119,10 @@ export function submitFinalProviderToolResult(params: {
       const cancellationEpoch = params.session.toolResultEpoch;
       await params.session.bridge.submitToolResult(
         providerCallId,
-        buildRealtimeVoiceAgentCancelProviderResult(),
+        buildRealtimeVoiceAgentCancelProviderResult(
+          undefined,
+          params.session.toolCalls.wasStoppedByUser(params.callId),
+        ),
         suppressedToolResultOptions(params.session),
       );
       if (

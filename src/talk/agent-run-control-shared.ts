@@ -224,11 +224,16 @@ export function buildRealtimeVoiceAgentControlSpeechMessage(text: string): strin
 
 /** Provider result payload used when the control tool cancels active work. */
 export function buildRealtimeVoiceAgentCancelProviderResult(
-  message = "The user stopped this task. Do not retry unless the user asks again.",
+  message?: string,
+  userStopped = false,
 ): RealtimeVoiceAgentControlProviderResult {
   return {
-    status: "cancelled_by_user",
-    message,
+    status: userStopped ? "cancelled_by_user" : "cancelled",
+    message:
+      message ??
+      (userStopped
+        ? "The user stopped this task. Do not retry unless the user asks again."
+        : "Cancelled the active OpenClaw run."),
   };
 }
 

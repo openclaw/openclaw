@@ -14,7 +14,7 @@ export async function appendTalkConsultStopTranscript(params: {
     ...target,
     expectedSessionId: target.sessionId,
     idempotencyKey: `talk-consult-stop:${runId}`,
-    message: buildRealtimeVoiceAgentCancelProviderResult().message,
+    message: buildRealtimeVoiceAgentCancelProviderResult(undefined, true).message,
     literal: true,
   });
   if (!result.ok) {

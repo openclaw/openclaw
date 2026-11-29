@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RealtimeVoiceAgentRunActivity } from "./agent-run-control-shared.js";
 import {
+  buildRealtimeVoiceAgentErrorProviderResult,
   classifyRealtimeVoiceAgentControlText as classify,
   controlRealtimeVoiceAgentRun,
   parseRealtimeVoiceAgentControlToolArgs as parseArgs,
@@ -281,6 +282,13 @@ describe("controlRealtimeVoiceAgentRun", () => {
     });
     expect(result.message).toContain("cannot safely accept scoped voice steering");
     expect(deps.queueEmbeddedAgentMessageWithOutcomeAsync).not.toHaveBeenCalled();
+  });
+
+  it("reports a generic host abort as a neutral cancellation", () => {
+    expect(buildRealtimeVoiceAgentErrorProviderResult(AbortSignal.abort().reason)).toEqual({
+      status: "cancelled",
+      message: "Cancelled the active OpenClaw run.",
+    });
   });
 
   it("cancels the active run without queueing a steering message", async () => {

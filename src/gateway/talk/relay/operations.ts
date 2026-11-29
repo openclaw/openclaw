@@ -333,7 +333,10 @@ export function submitTalkRealtimeRelayToolResult(params: {
 
   if (cancelledAgentCall) {
     const cancellationEpoch = session.toolResultEpoch;
-    const providerResult = buildRealtimeVoiceAgentCancelProviderResult();
+    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
+      undefined,
+      session.toolCalls.wasStoppedByUser(params.callId),
+    );
     const submitCancellation = () => {
       if (
         relaySessions.get(session.id) !== session ||
@@ -639,15 +642,18 @@ export async function cancelTalkRealtimeRelayTurn(params: {
       rootCallIds.add(callId);
     }
   }
+  const userStopped = reason === "client-cancelled" || reason === "android-stop-tts";
   const terminalEpoch = ++session.toolResultEpoch;
   session.forcedTerminalProviderResults.clear();
-  if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
+  if (
+    !session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId, userStopped)
+  ) {
     throw new Error("Realtime relay cancellation could not record tool state");
   }
   for (const { handle, nativeCallIds } of forcedConsults) {
     session.harness.forcedConsults.markCancelled(handle);
     session.forcedTerminalProviderResults.set(handle.id, {
-      result: buildRealtimeVoiceAgentCancelProviderResult(),
+      result: buildRealtimeVoiceAgentCancelProviderResult(undefined, userStopped),
       options: suppressedToolResultOptions(session),
       turnId,
       epoch: terminalEpoch,

@@ -511,7 +511,7 @@ export class OpenAIQuicksilverDelegationController {
           this.consultController?.abort(error);
           // Only native delegation needs this equivalent of the tool result.
           this.sendAppend(
-            buildRealtimeVoiceAgentCancelProviderResult().message,
+            buildRealtimeVoiceAgentCancelProviderResult(undefined, true).message,
             "commentary",
             delegationId,
           );

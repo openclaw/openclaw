@@ -1,5 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import {
+  createAgentRunDirectAbortError,
+  isUserInitiatedAgentRunAbortReason,
+} from "../../agents/run-termination.js";
 import { retireUnadoptedReplySource } from "../../auto-reply/reply/reply-source-binding.js";
 import { formatErrorMessage as formatError, readErrorName } from "../../infra/errors.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -189,7 +193,7 @@ export function createTalkClientGatewayControlOwner(
       assertActive();
       if (result.mode === "cancel" && result.ok) {
         for (const { controller } of admittedConsults) {
-          controller.abort(new Error("Realtime voice consult cancelled"));
+          controller.abort(createAgentRunDirectAbortError(true));
         }
       }
       return result;
@@ -215,7 +219,12 @@ export function createTalkClientGatewayControlOwner(
       }
       const result =
         (input?.abortSignal ?? controller.signal).aborted || readErrorName(error) === "AbortError"
-          ? buildRealtimeVoiceAgentCancelProviderResult()
+          ? buildRealtimeVoiceAgentCancelProviderResult(
+              undefined,
+              isUserInitiatedAgentRunAbortReason(controller.signal.reason) ||
+                isUserInitiatedAgentRunAbortReason(input?.abortSignal.reason) ||
+                isUserInitiatedAgentRunAbortReason(error),
+            )
           : { error: formatError(error) };
       await submit(event.callId, result);
     } finally {

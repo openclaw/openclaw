@@ -309,7 +309,9 @@ export async function controlTalkAgentRun(
       ...(aborted ? {} : { reason: "abort_rejected" }),
       message,
       ...controlResultPresentation,
-      ...(aborted ? { providerResult: buildRealtimeVoiceAgentCancelProviderResult(message) } : {}),
+      ...(aborted
+        ? { providerResult: buildRealtimeVoiceAgentCancelProviderResult(message, true) }
+        : {}),
     };
   }
 

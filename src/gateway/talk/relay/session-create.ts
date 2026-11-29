@@ -511,7 +511,10 @@ export function createTalkRealtimeRelaySession(
         if (forcedConsult.kind === "in_flight" || forcedConsult.kind === "already_delivered") {
           if (forcedConsult.kind === "already_delivered") {
             const result = relay.harness.forcedConsults.isCancelled(forcedConsult.handle)
-              ? buildRealtimeVoiceAgentCancelProviderResult()
+              ? buildRealtimeVoiceAgentCancelProviderResult(
+                  undefined,
+                  relay.toolCalls.wasStoppedByUser(forcedConsult.handle.id),
+                )
               : buildAlreadyDeliveredToolResult();
             return submitFinalProviderToolResult({
               session: relay,

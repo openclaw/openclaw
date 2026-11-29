@@ -86,8 +86,8 @@ const WORKING_RESULT = {
     "Tell the person briefly that you are checking, then wait for the final OpenClaw result before answering with the actual result.",
 };
 const CANCELLED_RESULT = {
-  status: "cancelled_by_user",
-  message: "The user stopped this task. Do not retry unless the user asks again.",
+  status: "cancelled",
+  message: "Cancelled the active OpenClaw run.",
 };
 const DELIVERED_RESULT = {
   status: "already_delivered",
