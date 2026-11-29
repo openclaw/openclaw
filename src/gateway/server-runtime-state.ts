@@ -106,6 +106,7 @@ export async function createGatewayHttpTransport(params: {
   getPluginRouteRegistry?: () => PluginRegistry;
   isRequestRuntimeReady?: () => boolean;
   isStartupPluginRuntimeReady?: () => boolean;
+  isChannelAutostartSuppressed?: () => boolean;
   getGatewayRequestContext?: () => GatewayRequestContext | undefined;
   httpRequestLifetime?: GatewayHttpRequestLifetime;
   deferHookWake?: DeferredHookWake;
@@ -376,6 +377,7 @@ export async function createGatewayHttpTransport(params: {
       waitForRequestRuntime: params.waitForRequestRuntime,
       isRequestRuntimeReady: params.isRequestRuntimeReady,
       isStartupPluginRuntimeReady: params.isStartupPluginRuntimeReady,
+      isChannelAutostartSuppressed: params.isChannelAutostartSuppressed,
       httpRequestLifetime: params.httpRequestLifetime,
       isTerminalEnabled: params.isTerminalEnabled,
       tlsOptions,
