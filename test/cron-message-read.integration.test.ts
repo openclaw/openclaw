@@ -131,6 +131,9 @@ const configPath = argument("--mcp-config");
 if (!process.argv.includes("--mcp-config") || !configPath) {
   throw new Error("The real CLI runner did not generate an MCP config.");
 }
+if (process.env.CLAUDE_CODE_ENTRYPOINT !== "openclaw") {
+  throw new Error("Scheduled Claude runs must report the openclaw entrypoint.");
+}
 const server = JSON.parse(readFileSync(configPath, "utf8")).mcpServers.openclaw;
 const url = new URL(server.url);
 if (url.hostname !== "127.0.0.1" || url.protocol !== "http:" || url.pathname !== "/mcp") {
