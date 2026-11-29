@@ -189,7 +189,9 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               const omittedSessions = request.sources?.includes("sessions");
               const warnings = [result.coverage.message];
               if (result.queryMode === "any") {
-                warnings.push("No record matched every search word; retried with any non-stopword.");
+                warnings.push(
+                  "No record matched every search word; retried with any non-stopword.",
+                );
               }
               if (omittedSessions) {
                 warnings.push("Chat history was not searched.");
