@@ -86,14 +86,22 @@ it(
       bindError: "synthetic model did not bind",
       onRequest: async (request, response) => {
         await readRequestText(request);
-        await delay(8_000);
-        if (!response.destroyed) {
-          writeOpenAiResponsesText(response, {
-            text: "ROUTE_DEADLINE_LATE_REPLY",
-            messageId: "message_late",
-            responseId: "response_late",
-          });
+        // A run that times out closes the request; closing the server ends any wait left.
+        const closed = new AbortController();
+        response.once("close", () => closed.abort());
+        try {
+          await delay(8_000, undefined, { signal: closed.signal });
+        } catch {
+          return;
         }
+        if (response.destroyed) {
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "ROUTE_DEADLINE_LATE_REPLY",
+          messageId: "message_late",
+          responseId: "response_late",
+        });
       },
     });
     const config = createOpenAiResponsesModelConfig({
