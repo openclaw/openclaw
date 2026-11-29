@@ -14,7 +14,6 @@ export type PluginInstallUpdate = PluginInstallRecord & { pluginId: string };
 
 export { buildNpmResolutionFields as buildNpmResolutionInstallFields } from "../infra/npm-registry-spec.js";
 
-/** Artifact identity excludes record-maintenance timestamps; absence has no identity. */
 export const identity = (record: PluginInstallRecord | undefined) =>
   record &&
   hashStableJson({

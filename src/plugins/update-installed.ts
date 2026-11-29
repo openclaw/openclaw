@@ -633,7 +633,7 @@ async function runInstalledPluginUpdate(
       next = retainedConfig;
     } else {
       const resolvedPluginId = result.pluginId;
-      retainPluginInstallTransaction(params, result);
+      changed = retainPluginInstallTransaction(params, result) || changed;
       if (resolvedPluginId !== pluginId) {
         installOwnerMigrations[pluginId] = resolvedPluginId;
         changed = true;
