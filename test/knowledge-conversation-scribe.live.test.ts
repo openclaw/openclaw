@@ -181,6 +181,7 @@ export default { id: "history-barrier", register(api) {
         if (!hit) {
           throw new Error("Scribe did not create its checkpoint");
         }
+        expect(lookup.result.hits).toHaveLength(1);
         const checkpoint = await rpc<{ result: { record: { body: string } } }>(
           "plugins.sessionAction",
           {
