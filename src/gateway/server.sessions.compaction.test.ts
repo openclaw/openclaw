@@ -433,8 +433,10 @@ test("sessions.compact targets the persisted native CLI session", async () => {
     entry: {
       providerOverride: "anthropic",
       modelOverride: "claude-opus-4-6",
+      authProfileOverride: "anthropic:child",
+      authProfileOverrideSource: "user",
       cliSessionBindings: {
-        "claude-cli": { sessionId: "native-claude-session" },
+        "claude-cli": { sessionId: "native-claude-session", authProfileId: "anthropic:parent" },
       },
     },
   });
@@ -451,6 +453,8 @@ test("sessions.compact targets the persisted native CLI session", async () => {
         agentHarnessId: "claude-cli",
         cliSessionBinding: expect.objectContaining({ sessionId: "native-claude-session" }),
         cliSessionId: "native-claude-session",
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
         trigger: "manual",
       }),
       expect.objectContaining({ onCommitted: expect.any(Function) }),

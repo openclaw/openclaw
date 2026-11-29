@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { CLI_AUTH_EPOCH_VERSION } from "../cli-auth-epoch.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
   loadPersistedSessionEntry,
@@ -157,12 +158,46 @@ describe("session pin conversion for the CLI child", () => {
     expect(runCliAgentMock.mock.calls[0]?.[0]?.authProfileId).toBeUndefined();
   });
 
-  it("forwards an explicitly selected API key", async () => {
+  it.each([
+    {
+      stage: "an inherited checkpoint",
+      binding: {
+        sessionId: "native-parent",
+        forkNextResume: true,
+        resumeCheckpointId: "checkpoint",
+      },
+      recovery: "Send a message in this fork first",
+    },
+    {
+      stage: "a persisted fork successor",
+      binding: {
+        sessionId: "native-child",
+        authEpoch: "parent-epoch",
+        authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+      },
+      recovery: "Send a message with the selected account first",
+    },
+  ])("refuses $stage under a different Claude account", async ({ binding, recovery }) => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: { ...binding, authProfileId: "anthropic:parent" },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result?.reason).toContain(recovery);
+  });
+
+  it("forwards an explicitly selected API key for the bound account", async () => {
     storedProfiles["anthropic:default"] = apiKey;
     await compactNativeCliSession({
       runtime: "claude-cli",
       compactParams: compactParams({
-        cliSessionBinding: { sessionId: "native-session" },
+        cliSessionBinding: { sessionId: "native-session", authProfileId: "anthropic:default" },
         authProfileId: "anthropic:default",
         authProfileIdSource: "user",
       }),

@@ -369,6 +369,7 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       modelStarted.resolve();
       expect(params.opts?.awaitSessionDiffBaseline).toBeTypeOf("function");
       await params.opts?.awaitSessionDiffBaseline?.();
+      expect(sessionEntryHandle.getCurrent()).toBe(updated);
       events.push("tool");
       return { text: "ok" };
     });

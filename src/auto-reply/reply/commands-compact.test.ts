@@ -174,8 +174,10 @@ describe("handleCompactCommand", () => {
           updatedAt: Date.now(),
           totalTokens: 999,
           totalTokensFresh: true,
+          authProfileOverride: "anthropic:child",
+          authProfileOverrideSource: "user",
           cliSessionBindings: {
-            "claude-cli": { sessionId: "native-claude-session" },
+            "claude-cli": { sessionId: "native-claude-session", authProfileId: "anthropic:parent" },
           },
         },
       }),
@@ -185,6 +187,8 @@ describe("handleCompactCommand", () => {
     expect(requireCompactEmbeddedAgentSessionCall()).toMatchObject({
       agentHarnessId: "claude-cli",
       cliSessionId: "native-claude-session",
+      authProfileId: "anthropic:child",
+      authProfileIdSource: "user",
       trigger: "manual",
     });
     expect(requireResolveSessionAgentIdCall().sessionKey).toBe("agent:main:main");
