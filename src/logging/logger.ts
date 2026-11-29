@@ -54,7 +54,8 @@ type ResolvedRuntimeSettings = ResolvedSettings & {
   defaultRoot?: boolean;
   target?: ReturnType<typeof fileLogTransport.prepareTarget>;
 };
-export type LoggerResolvedSettings = ResolvedSettings;
+/** `file` is absent when the default log directory cannot be resolved. */
+export type LoggerResolvedSettings = Omit<ResolvedSettings, "file"> & { file?: string };
 type TsLogRecord = Record<string, unknown>;
 
 const MAX_DIAGNOSTIC_LOG_BINDINGS_JSON_CHARS = 8 * 1024;
@@ -639,9 +640,7 @@ export type PinoLikeLogger = {
  * transport then drops records with a warning that names the cause; readers
  * report the path as unavailable instead of failing.
  */
-export async function getResolvedLoggerSettings(): Promise<
-  Omit<LoggerResolvedSettings, "file"> & { file?: string }
-> {
+export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSettings> {
   const settings = getRuntimeSettings();
   const target = getRuntimeFileTarget(settings);
   return {
