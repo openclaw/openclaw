@@ -38,7 +38,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.lastFailureNotificationId;
   return {
     ...publicJob,
-    ...(requiresOperatorSource && !job.operatorSource ? { activationPending: true as const } : {}),
+    ...(requiresOperatorSource && !job.enabled ? { activationPending: true as const } : {}),
     state,
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }

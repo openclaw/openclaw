@@ -259,7 +259,7 @@ const enCron = {
       readOnlyPayloadHelp:
         "This task was created outside the app. You can’t edit its contents here, but saving other changes keeps them.",
       scriptCopyHelp:
-        "The copy keeps this script and its tool limits. It starts paused and runs with the permissions of the person who turns it on.",
+        "The copy starts paused and keeps this script and its tool limits. It runs with your permissions, even if someone else turns it on.",
       systemEvent: "Post to main session",
       agentTurn: "Run agent task",
       systemEventHelp: "Adds your text to the agent’s main timeline for reminders.",

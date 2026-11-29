@@ -28,7 +28,7 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { isCronScriptActivation, retainCronControlSource } from "../cron-operator-source.js";
+import { retainCronControlSource } from "../cron-operator-source.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
@@ -172,10 +172,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       patch,
     );
     const definitionPatch = accountOnly ? {} : patch;
-    const activatesScript = isCronScriptActivation(currentJob, patch);
     const expectedRevision =
       p.expectedConfigRevision ??
-      (accountOnly || convertsUnboundReminder || activatesScript
+      (accountOnly || convertsUnboundReminder
         ? resolveCronJobConfigRevision(currentJob)
         : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
@@ -310,8 +309,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.streamOperatorSource,
       );
       const captureSource = currentJob.requiresOperatorSource
-        ? activatesScript ||
-          (sealed && (sealed.executionRevision !== nextSourceRevision || requiresStreamExec))
+        ? Object.keys(definitionPatch).some(
+            (key) => !["enabled", "description", "displayName", "ownerProfileId"].includes(key),
+          )
         : creatorScope ||
           // Explicit UI enable also reauthorizes historical jobs that predate source capture.
           // The capture owner still validates the live direct-device authority.

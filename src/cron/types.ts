@@ -425,7 +425,7 @@ export type CronJob = CronJobBase<
 > & {
   declarationKey?: string;
   displayName?: string;
-  /** Disabled script copy awaiting its first authenticated enable. */
+  /** A paused script copy cannot run, even manually. */
   activationPending?: true;
   /** Read-only execution placement derived from the stored stream target. */
   streamExecutionHost?: "gateway" | "sandbox";

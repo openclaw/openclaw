@@ -628,7 +628,7 @@ export const CronScratchSetResultSchema = Type.Union([
 /** Creates a scheduled job with schedule, target, payload, and delivery policy. */
 export const CronAddParamsSchema = closedObject({
   name: NonEmptyString,
-  /** Save a disabled script without execution authority until its first explicit enable. */
+  /** Save a disabled script copy bound to the authenticated cloner's source. */
   activationPending: Type.Optional(Type.Literal(true)),
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),

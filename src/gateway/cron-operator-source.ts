@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
+import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
@@ -65,13 +66,23 @@ export async function restoreCronOperatorSource(params: {
     let admitted = false;
     const assertCurrent = () => {
       params.signal?.throwIfAborted();
-      // Admission may force-run an already paused job; later disable/remove edits
+      // Ordinary jobs can be forced while paused; later disable/remove edits
       // revoke this exact occurrence through its existing cancellation owner.
       fence.assertCurrent();
       if (admitted) {
         return;
       }
       const current: CronStoredJob | undefined = context.cron.getJob(params.job.id);
+      if (
+        current?.requiresOperatorSource &&
+        (!current.enabled ||
+          current.state.autoDisabled ||
+          !isCronScriptClonerSource(current, source))
+      ) {
+        throw new Error(
+          operatorRefusalText("automation-script-source-required", "run this script"),
+        );
+      }
       const policy = current?.scheduledToolPolicy;
       if (
         context.resolveGatewayContext?.() !== context ||
@@ -159,15 +170,6 @@ type CronSourceCapture = {
   disposeOperatorSource?: () => void;
 };
 
-/** Enabling a script copy binds the enabler, even when a previous enabler left a source. */
-export function isCronScriptActivation(job: CronStoredJob, patch: CronJobPatch): boolean {
-  return (
-    job.requiresOperatorSource === true &&
-    patch.enabled === true &&
-    (!job.enabled || !job.operatorSource)
-  );
-}
-
 /** Timing controls retain the task's requester; they never promote its code to the editing admin. */
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
@@ -177,7 +179,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
   const previous = params.job.operatorSource;
   const fresh = params.capture.operatorSource;
-  if (!previous || isCronScriptActivation(params.job, params.patch)) {
+  if (!previous) {
     return params.capture;
   }
   // A stream's schedule is its process definition, not timing; enabling it remains a control.

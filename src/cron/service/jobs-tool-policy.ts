@@ -3,6 +3,7 @@ import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { isCronScriptClonerSource } from "../human-owner.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
 import {
@@ -107,11 +108,7 @@ export function reconcileCronOperatorSource(params: {
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
-  if (
-    !params.captured &&
-    !previousJob?.operatorSource &&
-    !(job.requiresOperatorSource && job.enabled)
-  ) {
+  if (!params.captured && !previousJob?.operatorSource && !job.requiresOperatorSource) {
     delete job.operatorSource;
     return;
   }
@@ -130,16 +127,21 @@ export function reconcileCronOperatorSource(params: {
       "Choose a time-based schedule before enabling this script copy. Its process watcher needs separate execution authority.",
     );
   }
-  if (
-    job.requiresOperatorSource &&
-    ((captured && (captured.kind !== "gateway" || (!previous && !job.enabled))) ||
-      (job.enabled && (!previous || !previousJob?.enabled) && !captured))
-  ) {
+  const source = captured ?? previous?.source;
+  if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
+    // Pausing a broken copy or transferring management retires its source, never replaces it.
+    if (
+      previousJob &&
+      !params.captured &&
+      (!job.enabled || job.ownerProfileId !== previousJob.ownerProfileId)
+    ) {
+      delete job.operatorSource;
+      return;
+    }
     throw new TypeError(
       operatorRefusalText("automation-script-source-required", "authorize this script"),
     );
   }
-  const source = captured ?? previous?.source;
   if (source?.kind === "gateway") {
     if (!captured && previous?.executionRevision !== executionRevision) {
       throw new TypeError(
@@ -329,7 +331,7 @@ function reconcileScheduledToolPolicy(params: {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 }): void {
   const { job } = params;
-  // Script copies derive their message grant at each start from the enabler, never the stored cap.
+  // Script copies derive their message grant at each start from the cloner, never the stored cap.
   if (job.requiresOperatorSource) {
     delete job.scheduledToolPolicy;
     return;

@@ -58,8 +58,8 @@ const refusalCauses = {
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
   "automation-script-source-required": {
-    why: "This script needs execution access from the person enabling it.",
-    nextStep: "Sign in to the Automations page and enable the script there.",
+    why: "This script copy needs the authenticated access of the person who cloned it.",
+    nextStep: "Sign in to Automations and make your own copy.",
   },
   "automation-script-source-unsupported": {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",

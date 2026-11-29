@@ -24,11 +24,11 @@ import type { GatewayClient } from "./types.js";
 
 afterEach(clearRuntimeConfigSnapshot);
 
-it("runs a script copy only with its activating Control UI requester's tool authority", async () => {
+it("runs a script copy only with the cloner’s authority across another operator’s switch changes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const editor = "cloner@example.test";
     const activator = "enabler@example.test";
-    const config: OpenClawConfig = {
+    let config: OpenClawConfig = {
       agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
       gateway: {
         auth: {
@@ -60,9 +60,8 @@ it("runs a script copy only with its activating Control UI requester's tool auth
         },
       }) satisfies GatewayClient;
     const cloner = ui(editor);
-    const enabler = ui(activator);
+    const manager = ui(activator);
     const clonerId = cloner.authenticatedUserProfile.profileId;
-    const enablerId = enabler.authenticatedUserProfile.profileId;
     const effect = vi.fn();
     const runtime = createCronScriptRuntime({
       config,
@@ -128,74 +127,128 @@ it("runs a script copy only with its activating Control UI requester's tool auth
         timeoutSeconds: 41,
         toolBudget: 2,
       };
-      const copy = await rpc<{ id: string }>(cloner, "cron.add", {
-        name: "Script copy",
+      const definition = {
+        name: "Original",
         enabled: false,
-        activationPending: true,
         agentId: "main",
         sessionTarget: "isolated",
         schedule: { kind: "every", everyMs: 3_600_000 },
         delivery: { mode: "none" },
         payload,
+      };
+      const original = await rpc<{ id: string }>(manager, "cron.add", definition);
+      const originalRow = await cron.readJob(original.id);
+      const copy = await rpc<{ id: string }>(cloner, "cron.add", {
+        ...definition,
+        name: "Script copy",
+        activationPending: true,
       });
+      const { id } = copy;
       expect(copy).toMatchObject({
         payload,
         enabled: false,
         activationPending: true,
         ownerProfileId: clonerId,
       });
-      const { id } = copy;
-      const pending = await cron.readJob(id);
-      expect(pending?.createdActor).toMatchObject({
-        type: "human",
-        source: "profile",
-        id: clonerId,
-      });
+      const saved = await cron.readJob(id);
+      expect(saved?.createdActor).toMatchObject({ type: "human", source: "profile", id: clonerId });
+      const source = saved?.operatorSource;
+      expect(source?.source).toMatchObject({ kind: "gateway", snapshot: { profileId: clonerId } });
       for (const key of [
-        "operatorSource",
         "scheduledToolPolicy",
         "runtimeAuthority",
         "owner",
         "toolsAllowProvenance",
         "inferenceBinding",
       ] as const) {
-        expect(pending?.[key], key).toBeUndefined();
+        expect(saved?.[key], key).toBeUndefined();
       }
-      await expect(rpc(cloner, "cron.run", { id, mode: "force" })).resolves.toMatchObject({
-        ran: false,
-        reason: "disabled",
-      });
-      const enable = { id, patch: { enabled: true } };
-      const unprofiled = {
-        ...enabler,
-        authenticatedUserId: undefined,
-        authenticatedUserProfile: undefined,
-      };
-      await expect(rpc(unprofiled, "cron.update", enable)).rejects.toThrow(/Automations page/);
-      expect(effect).not.toHaveBeenCalled();
-      await expect(rpc(enabler, "cron.update", enable)).resolves.toMatchObject({
-        id,
-        enabled: true,
-        ownerProfileId: clonerId,
-      });
-      await expect(
-        rpc(cloner, "cron.update", { id, patch: { state: { triggerState: { target: "other" } } } }),
-      ).rejects.toThrow(/script manages its own state/);
-      expect((await cron.readJob(id))?.state.triggerState).toBeUndefined();
-      async function run() {
+      const toggle = (enabled: boolean) => rpc(manager, "cron.update", { id, patch: { enabled } });
+      const force = () => rpc(manager, "cron.run", { id, mode: "force" });
+      await expect(force()).resolves.toMatchObject({ ran: false, reason: "disabled" });
+      for (const [patch, refusal] of [
+        [
+          { enabled: true, payload: { kind: "script", script: "return {};" } },
+          /original requester/,
+        ],
+        [{ enabled: true, payload: { kind: "script", toolsAllow: ["*"] } }, /original requester/],
+        [
+          { enabled: true, state: { triggerState: { target: "other" } } },
+          /script manages its own state/,
+        ],
+      ] as const) {
+        await expect(rpc(manager, "cron.update", { id, patch })).rejects.toThrow(refusal);
+      }
+      expect(await cron.readJob(id)).toEqual(saved);
+      let expectedSource = source;
+      for (const count of [1, 2]) {
+        if (count === 2) {
+          // Only the cloner can re-save the executable; their narrower connection replaces the old grant.
+          await rpc(ui(editor, "operator.write"), "cron.update", {
+            id,
+            patch: { payload: { kind: "script", script: `${payload.script} // edited` } },
+          });
+          expectedSource = (await cron.readJob(id))?.operatorSource;
+          expect(expectedSource?.source.snapshot.profileId).toBe(clonerId);
+          expect(expectedSource?.source.snapshot.scopes).not.toContain("operator.admin");
+          expect(expectedSource?.executionRevision).not.toBe(source?.executionRevision);
+          const resavedScopes = expectedSource?.source.snapshot.scopes;
+          for (const [caller, everyMs] of [
+            [manager, 90_000],
+            [cloner, 120_000],
+          ] as const) {
+            await rpc(caller, "cron.update", {
+              id,
+              patch: { schedule: { kind: "every", everyMs } },
+            });
+            expectedSource = (await cron.readJob(id))?.operatorSource;
+            expect(expectedSource?.source.snapshot.profileId).toBe(clonerId);
+            expect(expectedSource?.source.snapshot.scopes).toEqual(resavedScopes);
+          }
+        }
+        await expect(toggle(true)).resolves.toMatchObject({
+          id,
+          enabled: true,
+          ownerProfileId: clonerId,
+        });
+        expect((await cron.readJob(id))?.operatorSource).toEqual(expectedSource);
         await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
         const state = (await cron.readJob(id))?.state;
         expect(state?.lastRunStatus, state?.lastError).toBe("ok");
+        expect(effect).toHaveBeenCalledTimes(count);
+        expect(effect).toHaveBeenLastCalledWith(
+          clonerId,
+          clonerId,
+          count === 1 ? undefined : false,
+        );
+        await toggle(false);
+        await expect(force()).resolves.toMatchObject({ ran: false, reason: "disabled" });
       }
-      await run();
-      expect(effect.mock.calls).toEqual([[enablerId, enablerId, undefined]]);
-      await rpc(enabler, "cron.update", { id, patch: { enabled: false } });
-      await rpc(ui(editor, "operator.write"), "cron.update", enable);
-      await run();
-      expect(effect.mock.calls).toEqual([
-        [enablerId, enablerId, undefined],
-        [clonerId, clonerId, false],
-      ]);
+      config = {
+        ...config,
+        gateway: {
+          ...config.gateway,
+          auth: { ...config.gateway?.auth, identityScopes: { [activator]: ["operator.admin"] } },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      await toggle(true);
+      await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
+      const refused = (await cron.readJob(id))?.state;
+      expect(refused?.lastRunStatus).toBe("error");
+      expect(refused?.lastError).toMatch(/operator authority.*refused/i);
+      expect(effect).toHaveBeenCalledTimes(2);
+      // Management can transfer as usual, but its new owner cannot reauthorize the cloner's code.
+      const newOwner = manager.authenticatedUserProfile.profileId;
+      await expect(
+        rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner, enabled: true } }),
+      ).resolves.toMatchObject({ ownerProfileId: newOwner, enabled: false });
+      expect((await cron.readJob(id))?.operatorSource).toBeUndefined();
+      await expect(toggle(true)).rejects.toThrow(/person who cloned/);
+      await expect(
+        rpc(manager, "cron.update", { id, patch: { enabled: true, payload } }),
+      ).rejects.toThrow(/person who cloned/);
+      expect(await cron.readJob(original.id)).toEqual(originalRow);
     } finally {
       profiles.release();
       cron.stop();

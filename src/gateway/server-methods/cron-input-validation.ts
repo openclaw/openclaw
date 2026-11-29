@@ -344,19 +344,6 @@ export async function captureCronPromptInference(
   );
 }
 
-export function isDirectCronControlUi(
-  caller: Pick<InferenceCaller, "client" | "hasCurrentClientAuthority">,
-) {
-  return (
-    caller.client?.internal?.authenticatedControlUi === true &&
-    !caller.client.internal.syntheticClient &&
-    !caller.client.internal.agentRuntimeIdentity &&
-    !caller.client.internal.agentToolCaller &&
-    Boolean(caller.client.connId) &&
-    readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined
-  );
-}
-
 export async function captureCronCreatorSession(
   job: CronJobCreate &
     Pick<CronStoredJob, "operatorSource" | "streamOperatorSource" | "requiresOperatorSource">,
@@ -368,7 +355,9 @@ export async function captureCronCreatorSession(
   hasRuntimeAuthority = false,
 ) {
   const inheritedAuthority = caller.client?.internal?.operatorRunAuthority;
+  const scriptCopy = job.activationPending || job.requiresOperatorSource;
   const hasConversationResult =
+    !scriptCopy &&
     job.sessionTarget !== "main" &&
     (job.payload.kind === "agentTurn" ||
       job.payload.kind === "script" ||
@@ -408,7 +397,13 @@ export async function captureCronCreatorSession(
         loaded: sessionKey ? { key: sessionKey, entry: loaded?.entry } : undefined,
       })
     : undefined;
-  const directControlUi = isDirectCronControlUi(caller);
+  const directControlUi =
+    caller.client?.internal?.authenticatedControlUi === true &&
+    !caller.client.internal.syntheticClient &&
+    !caller.client.internal.agentRuntimeIdentity &&
+    !caller.client.internal.agentToolCaller &&
+    Boolean(caller.client.connId) &&
+    readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const independent = Boolean(
     directControlUi ||
     caller.captureIndependentOperatorSource ||
@@ -433,7 +428,7 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
-    if (job.requiresOperatorSource) {
+    if (scriptCopy) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;
       if (
         !directControlUi ||

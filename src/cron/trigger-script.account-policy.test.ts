@@ -159,7 +159,7 @@ it.each(["trigger", "payload"] as const)(
   },
 );
 
-it("uses the current account or enabler grant for scheduled writes across warm cache changes", async () => {
+it("uses the current account or cloner grant for scheduled writes across warm cache changes", async () => {
   await withCronStore("cron-script-delete-origin", async (state) => {
     const registrySnapshot = plugins.captureActivePluginRegistrySnapshot();
     try {
@@ -243,9 +243,15 @@ it("uses the current account or enabler grant for scheduled writes across warm c
         resolveGatewayContext: () => gatewayContext,
       });
       const jobId = "script-delete-origin";
+      const profile = ensureProfileForEmail("cloner@example.test");
       const invoke = async (
         callerOrigin?: CronScheduledToolCallerOrigin,
-        copy?: { snapshot: OperatorRunRecoverySnapshot; toolsAllow: string[]; script: string },
+        copy?: {
+          snapshot?: OperatorRunRecoverySnapshot;
+          toolsAllow: string[];
+          script: string;
+          clonerId?: string;
+        },
       ) => {
         const marker = markCronJobActive(jobId);
         const job: CronStoredJob = makeCronJob({
@@ -272,16 +278,20 @@ it("uses the current account or enabler grant for scheduled writes across warm c
           delete job.owner;
           delete job.scheduledToolPolicy;
           job.payload = { kind: "script", script: copy.script, toolsAllow: copy.toolsAllow };
-          job.operatorSource = {
-            source: {
-              kind: "gateway",
-              version: 1,
-              agentId: "main",
-              sourceRunId: "enable",
-              snapshot: copy.snapshot,
-            },
-            executionRevision: resolveCronOperatorExecutionRevision(job),
-          };
+          job.ownerProfileId = copy.clonerId ?? profile.id;
+          job.createdActor = { type: "human", source: "profile", id: job.ownerProfileId };
+          if (copy.snapshot) {
+            job.operatorSource = {
+              source: {
+                kind: "gateway",
+                version: 1,
+                agentId: "main",
+                sourceRunId: "save-copy",
+                snapshot: copy.snapshot,
+              },
+              executionRevision: resolveCronOperatorExecutionRevision(job),
+            };
+          }
           liveJob = job;
         }
         try {
@@ -333,13 +343,12 @@ it("uses the current account or enabler grant for scheduled writes across warm c
 
       // Start the same script without any account grant. Only a re-admitted operator
       // reaches the scheduled writer, even if a previous run warmed this job's runtime.
-      const profile = ensureProfileForEmail("enabler@example.test");
-      const enabler = await recoveryFixture(state.stateDir, profile.id, {
+      const cloner = await recoveryFixture(state.stateDir, profile.id, {
         context: gatewayContext,
         config,
       });
       const copy = {
-        snapshot: enabler.snapshot,
+        snapshot: cloner.snapshot,
         toolsAllow: ["exec", "message"],
         script: [
           'const check = await exec({ command: "printf ready" });',
@@ -354,6 +363,15 @@ it("uses the current account or enabler grant for scheduled writes across warm c
       expect(handoff?.conversationReadOrigin).toBe("direct-operator");
       expect(handoff?.requesterSenderId).toBeUndefined();
       expect(() => handoff?.assertDirectAdapterHandoff?.()).toThrow(/invocation ended/);
+
+      // Both forms existed before copies captured their cloner: missing source, or the manager's source.
+      for (const saved of [
+        { ...copy, snapshot: undefined },
+        { ...copy, clonerId: ensureProfileForEmail("other-cloner@example.test").id },
+      ]) {
+        await expect(invoke(undefined, saved)).rejects.toThrow(/person who cloned/);
+      }
+      expect(handleAction).toHaveBeenCalledTimes(3);
 
       const undeclared = await invoke(undefined, {
         ...copy,
@@ -370,7 +388,7 @@ it("uses the current account or enabler grant for scheduled writes across warm c
         [["operator.cron"], ["exec"], "role"],
         [["operator.cron"], ["*"], "role"],
       ] as const) {
-        enabler.setConfig({
+        cloner.setConfig({
           ...config,
           gateway: {
             roles: {
