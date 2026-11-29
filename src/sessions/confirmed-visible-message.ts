@@ -54,10 +54,10 @@ export type ConfirmedVisibleMessageParams = {
 
 type ConfirmedDestination = { sessionKey: string; peer?: RoutePeer };
 
-const skipped = (diagnostics?: string): BackgroundPayloadsCommit => ({
+const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   ok: true,
   skipped: true,
-  ...(diagnostics ? { diagnostics } : {}),
+  diagnostics,
 });
 
 /** Commits only confirmed external output; a producing conversation already owns its own turn. */
@@ -73,35 +73,24 @@ export async function commitConfirmedVisibleMessage(
   const toStoreKey = (requestKey: string) =>
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
   const producerKey = params.producer?.key ? toStoreKey(params.producer.key) : undefined;
-  // A producer replying into its own conversation already wrote this turn.
-  if (params.route && producerKey === toStoreKey(params.route.sessionKey)) {
-    return skipped();
-  }
-  const matchesProducer = await createProducerMatcher({ params, producerKey, storePath });
-  if (matchesProducer(params.route?.to ?? params.to, params.route?.threadId ?? params.threadId)) {
-    return skipped();
-  }
 
   const resolved = await resolveConfirmedDestination({ params, agentId, storePath });
   if ("skip" in resolved) {
     return skipped(resolved.skip);
   }
   const { destination, route } = resolved;
+  const destinationKey = toStoreKey(destination.sessionKey);
+  if (producerKey === destinationKey) {
+    return { ok: true };
+  }
   if (!belongsToAgent(params, destination, agentId)) {
     return skipped("Conversation context skipped: the destination belongs to a different agent.");
-  }
-  const destinationKey = toStoreKey(destination.sessionKey);
-  if (
-    producerKey === destinationKey ||
-    (route && matchesProducer(route.to, route.threadId ?? params.threadId))
-  ) {
-    return skipped();
   }
   if (!hasRecordablePayload(params.payload)) {
     return skipped(
       hasReplyChannelData(params.payload.channelData)
         ? "native-only payload not added to conversation"
-        : undefined,
+        : "empty payload not added to conversation",
     );
   }
 
@@ -141,37 +130,6 @@ export async function commitConfirmedVisibleMessage(
       assertCurrent: params.assertCurrent,
     }),
   );
-}
-
-// Returns a predicate that is true when a delivery address is the producer's own chat.
-async function createProducerMatcher(input: {
-  params: ConfirmedVisibleMessageParams;
-  producerKey: string | undefined;
-  storePath: string;
-}): Promise<(to: string, threadId: string | number | null | undefined) => boolean> {
-  const { params, producerKey } = input;
-  if (!producerKey) {
-    return () => false;
-  }
-  const producer = await readSessionEntryInWorker({
-    sessionKey: producerKey,
-    storePath: input.storePath,
-    readConsistency: "latest",
-  });
-  const context = deliveryContextFromSession(producer);
-  const producerContext = deliveryContextKey({
-    ...context,
-    accountId: normalizeAccountId(context?.accountId),
-  });
-  return (to, threadId) => {
-    const destinationContext = deliveryContextKey({
-      channel: params.channel,
-      to,
-      accountId: normalizeAccountId(params.accountId),
-      threadId: threadId ?? undefined,
-    });
-    return Boolean(destinationContext && destinationContext === producerContext);
-  };
 }
 
 // Prefers a recorded live conversation for the address, then the channel route.
