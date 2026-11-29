@@ -141,14 +141,16 @@ flow:
                   expr: "Number.isSafeInteger(Number(receipt.messageId)) && Number(receipt.messageId) > 0"
                   message: the canonical send must return a native Telegram message ID
               - call: waitForCondition
+                saveAs: received
                 args:
                   - lambda:
                       params: []
-                      expr: "readTelegramMessages().slice(startIndex).some((message) => String(message.botApiMessageId) === String(receipt.messageId))"
+                      expr: |
+                        (() => {
+                          const messages = readTelegramMessages().slice(startIndex);
+                          return messages.length >= fixture.expectedChunks.length && messages.some(message => String(message.botApiMessageId) === String(receipt.messageId)) ? messages : undefined;
+                        })()
                   - 30000
-              - set: received
-                value:
-                  expr: "readTelegramMessages().slice(startIndex)"
               - set: actual
                 value:
                   expr: "received.map(({ contentType, text, entities }) => ({ contentType, text, entities: entities.map(({ offset, length, type }) => ({ offset, length, type: { '@type': type['@type'], ...(type['@type'] === 'textEntityTypeTextUrl' ? { url: type.url } : {}), ...(type['@type'] === 'textEntityTypePreCode' ? { language: type.language } : {}) } })) }))"
