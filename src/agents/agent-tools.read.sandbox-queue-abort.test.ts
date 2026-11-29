@@ -1,12 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { createSandboxedReadTool, createSandboxedWriteTool } from "./agent-tools.read.js";
 import { createSandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
+import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -79,12 +81,22 @@ it.each(["access", "read", "stat", "staged"] as const)(
         retryFinished = true;
         return result;
       });
-      // Path resolution holds admission for the whole scope, not only for the same file.
-      if (phase !== "staged") {
-        await expect(read.execute("unrelated", { path: "other.txt" })).resolves.toMatchObject({
-          content: [{ type: "text", text: expect.stringContaining("independent") }],
-        });
-      }
+      // Calls from one assistant message are admitted in order, so a read that is still resolving
+      // its path holds that message's later calls; another message's calls proceed.
+      const readUnrelated = () => read.execute("unrelated", { path: "other.txt" });
+      const unrelated =
+        phase === "staged"
+          ? runWithAgentToolExecutionContext(
+              {
+                assistantMessage: makeAssistantMessageFixture(),
+                toolCall: { type: "toolCall", id: "unrelated", name: "read", arguments: {} },
+              },
+              readUnrelated,
+            )
+          : readUnrelated();
+      await expect(unrelated).resolves.toMatchObject({
+        content: [{ type: "text", text: expect.stringContaining("independent") }],
+      });
       expect(retryFinished).toBe(false);
       controller.abort();
       // Observer cancellation alone is insufficient: the container command must settle.
