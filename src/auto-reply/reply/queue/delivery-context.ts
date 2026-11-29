@@ -232,13 +232,25 @@ export async function prepareNextDeliveryGroup(
   });
 }
 
-function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
+export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
   if (run.originatingReplyToMode === "off") {
     return undefined;
   }
   const replyToId = normalizeOptionalString(run.originatingReplyToId);
-  if (replyToId || normalizeMessageChannel(run.originatingChannel) !== "slack") {
+  if (replyToId) {
     return replyToId;
+  }
+  if (run.originatingReplyThreading?.implicitCurrentMessage === "allow") {
+    const origin = normalizeMessageChannel(run.originatingChannel);
+    const provenance = run.run.inputProvenance?.kind;
+    return origin &&
+      origin === normalizeMessageChannel(run.run.messageProvider) &&
+      (provenance === undefined || provenance === "external_user")
+      ? normalizeOptionalString(run.messageId)
+      : undefined;
+  }
+  if (normalizeMessageChannel(run.originatingChannel) !== "slack") {
+    return undefined;
   }
   const threadId = run.originatingThreadId;
   const hasRoutedThread =
@@ -430,6 +442,7 @@ export function getFollowupOriginRouting(source: FollowupRun) {
     originatingChatId: source.originatingChatId,
     originatingReplyToId: source.originatingReplyToId,
     originatingReplyToMode: source.originatingReplyToMode,
+    originatingReplyThreading: source.originatingReplyThreading,
     originatingChatType: source.originatingChatType,
   };
 }

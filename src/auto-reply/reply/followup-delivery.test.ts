@@ -95,6 +95,26 @@ describe("resolveFollowupDeliveryDecision", () => {
   const progressTarget = { ...sourceReplyTarget, sourceReplyFinal: false };
   const finalTarget = { ...sourceReplyTarget, sourceReplyFinal: true };
 
+  it("quotes the source of a coalesced WhatsApp follow-up, but not a standalone one", async () => {
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
+    turn.queued.originatingReplyToMode = "batched";
+    turn.queued.messageId = "second-message";
+    for (const policy of ["allow", "deny"] as const) {
+      turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
+      const decision = await decide(turn, createSettledExecution("Queued answer"));
+      expect(decision.kind === "deliver" && decision.payloads.map((p) => p.replyToId)).toEqual([
+        policy === "allow" ? "second-message" : undefined,
+      ]);
+    }
+    turn.queued.originatingReplyThreading = { implicitCurrentMessage: "allow" };
+    turn.queued.run.messageProvider = "slack";
+    const mismatchedOrigin = await decide(turn, createSettledExecution("Queued answer"));
+    expect(
+      mismatchedOrigin.kind === "deliver" && mismatchedOrigin.payloads.map((p) => p.replyToId),
+    ).toEqual([undefined]);
+  });
+
   it.each([
     {
       state: undefined,

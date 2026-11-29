@@ -3,7 +3,7 @@ import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setReplyPayloadMetadata, isRenderablePayload } from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
-import type { ReplyPayload } from "../types.js";
+import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
@@ -14,24 +14,30 @@ import {
   resolveReplyToMode,
 } from "./reply-threading.js";
 
-/** Normalizes delivery content, applies threading, and dedupes message-tool sends. */
-export function resolveFollowupDeliveryPayloads(params: {
+type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
-  payloads: ReplyPayload[];
+  implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
   originatingChannel?: string;
   originatingChatType?: string | null;
   originatingReplyToMode?: ReplyToMode;
+  originatingReplyThreading?: ReplyThreadingPolicy;
   originatingTo?: string;
   originatingThreadId?: string | number;
+};
+
+type FollowupDeliveryOptions = {
   reasoningPayloadsEnabled?: boolean;
   commentaryPayloadsEnabled?: boolean;
   sentMediaUrls?: string[];
   sentTargets?: MessagingToolSend[];
   sentTexts?: string[];
   onDeliveredTerminalDuplicate?: () => void;
-}): ReplyPayload[] {
+};
+
+/** Normalize delivery and retain the implicit quote budget across terminal payload batches. */
+export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
   const replyMessageProvider = resolveOriginMessageProvider({
     originatingChannel: params.originatingChannel,
     provider: params.messageProvider,
@@ -53,32 +59,52 @@ export function resolveFollowupDeliveryPayloads(params: {
         ...(accountId ? { accountId } : {}),
       }
     : undefined;
-  const sanitizedPayloads = params.payloads.flatMap((payload) =>
-    (payload.isReasoning === true && params.reasoningPayloadsEnabled !== true) ||
-    (payload.isCommentary === true && params.commentaryPayloadsEnabled !== true)
-      ? []
-      : (normalizeReplyPayload(payload, { applyChannelTransforms: false }) ?? []),
-  );
-  const applyReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
-  return sanitizedPayloads.flatMap((payload) =>
-    filterMessagingToolReplyPayload({
-      payload: applyReplyToMode.preview(
-        setReplyPayloadMetadata(applyReplyTagsToPayload({ payload }), {
-          replyDelivery,
-          ...(replyDeliverySource ? { replyDeliverySource } : {}),
-        }),
-      ),
-      config: params.cfg,
-      messageProvider: replyMessageProvider,
-      messagingToolSentTargets: params.sentTargets,
-      originatingTo: params.originatingTo,
-      originatingThreadId: params.originatingThreadId,
-      accountId,
-      sentMediaUrls: params.sentMediaUrls,
-      sentTexts: params.sentTexts,
-      onDeliveredTerminalDuplicate: params.onDeliveredTerminalDuplicate,
-    })
-      .filter(isRenderablePayload)
-      .map(applyReplyToMode),
-  );
+  const quoteBudget = params.implicitReplyToId
+    ? createReplyToModeFilterForChannel(replyToMode, replyToChannel)
+    : undefined;
+  return (payloads: ReplyPayload[], options: FollowupDeliveryOptions = {}): ReplyPayload[] => {
+    const sanitizedPayloads = payloads.flatMap((payload) =>
+      (payload.isReasoning === true && options.reasoningPayloadsEnabled !== true) ||
+      (payload.isCommentary === true && options.commentaryPayloadsEnabled !== true)
+        ? []
+        : (normalizeReplyPayload(payload, { applyChannelTransforms: false }) ?? []),
+    );
+    const applyReplyToMode =
+      quoteBudget ?? createReplyToModeFilterForChannel(replyToMode, replyToChannel);
+    return sanitizedPayloads.flatMap((payload) =>
+      filterMessagingToolReplyPayload({
+        payload: applyReplyToMode.preview(
+          setReplyPayloadMetadata(
+            applyReplyTagsToPayload({
+              payload,
+              replyToMode,
+              implicitReplyToId: params.implicitReplyToId,
+              replyThreading: params.originatingReplyThreading,
+            }),
+            {
+              replyDelivery,
+              ...(replyDeliverySource ? { replyDeliverySource } : {}),
+            },
+          ),
+        ),
+        config: params.cfg,
+        messageProvider: replyMessageProvider,
+        messagingToolSentTargets: options.sentTargets,
+        originatingTo: params.originatingTo,
+        originatingThreadId: params.originatingThreadId,
+        accountId,
+        sentMediaUrls: options.sentMediaUrls,
+        sentTexts: options.sentTexts,
+        onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
+      })
+        .filter(isRenderablePayload)
+        .map(applyReplyToMode),
+    );
+  };
+}
+
+export function resolveFollowupDeliveryPayloads(
+  params: FollowupDeliveryRoute & FollowupDeliveryOptions & { payloads: ReplyPayload[] },
+): ReplyPayload[] {
+  return createFollowupPayloadPreparer(params)(params.payloads, params);
 }
