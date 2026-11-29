@@ -168,6 +168,10 @@ export function shouldBundleRuntimeSqliteDependency(id: string): boolean {
   return id === "kysely" || id.startsWith("kysely/");
 }
 
+// Explicit ESM chunks avoid repeated package-format parsing in Node;
+// named entrypoints retain their public .js paths.
+export const sharedRuntimeChunkFileNames = "[name]-[hash].mjs";
+
 export function sharedRuntimeProcessBuildEntries(entries: Record<string, string>) {
   return Object.fromEntries(
     Object.entries(entries).filter(

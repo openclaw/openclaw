@@ -2,17 +2,14 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { createMemo, createSignal, Show } from "solid-js";
 import type { ChannelPickerOption } from "../../components/solid/channel-picker.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsRow,
+  SettingsSection,
+  SettingsValue,
+} from "../../components/solid/settings-ui.tsx";
 import type { CronFormState } from "../../lib/cron/types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import {
-  CronSelect,
-  CronInput,
-  ToggleRow,
-  FieldRow,
-  errorIdForField,
-  inputIdForField,
-} from "./view-fields.tsx";
+import { CronSelect, CronInput, ToggleRow, FieldRow, errorIdForField } from "./view-fields.tsx";
 import { DurationRow } from "./view-schedule.tsx";
 import type { CronProps, CronPanelMode } from "./view-types.ts";
 function buildChannelOptions(data: CronProps): ChannelPickerOption[] {
@@ -137,6 +134,8 @@ export function Advanced(
   const hasAdvancedError = createMemo(() =>
     ADVANCED_FIELDS.some((field) => Boolean(props.fieldErrors[field])),
   );
+  const showTriggerRows = () =>
+    props.form.payloadKind === "script" ? props.form.triggerEnabled : props.status !== null;
   return (
     <details
       class="cron-advanced"
@@ -179,7 +178,7 @@ export function Advanced(
               }
             />
           ) : undefined}
-          {props.mode === "create" ? (
+          {props.mode === "create" && props.form.payloadKind !== "script" ? (
             <ToggleRow
               {...props}
               field="enabled"
@@ -198,19 +197,13 @@ export function Advanced(
         </SettingsSection>
         <SettingsSection title={t("cron.form.advancedTask")}>
           {props.form.payloadLocked ? (
-            <FieldRow
-              label={t("cron.form.action")}
-              controlId={inputIdForField("payloadKind")}
+            <SettingsRow
+              title={t("cron.form.action")}
               control={
-                <input
-                  id={inputIdForField("payloadKind")}
-                  class="settings-input"
-                  value={
-                    props.form.payloadKind === "script"
-                      ? t("cron.form.script")
-                      : t("cron.form.command")
-                  }
-                  readonly
+                <SettingsValue
+                  value={t(
+                    props.form.payloadKind === "script" ? "cron.form.script" : "cron.form.command",
+                  )}
                 />
               }
             />
@@ -229,7 +222,7 @@ export function Advanced(
             {...props}
             field="sessionTarget"
             label={t("cron.form.runsIn")}
-            help={t("cron.form.sessionHelp")}
+            help={props.form.payloadKind === "script" ? undefined : t("cron.form.sessionHelp")}
             options={[
               { value: "main", label: t("cron.form.mainSession") },
               { value: "isolated", label: t("cron.form.isolatedSession") },
@@ -281,17 +274,21 @@ export function Advanced(
             <DurationRow {...props} kind="stagger" />
           </Show>
         </SettingsSection>
-        <SettingsSection title={t("cron.form.advancedConditions")}>
-          {props.isAgentTurn ? (
-            <ToggleRow
-              {...props}
-              field="payloadSkipIfScratchEmpty"
-              label={t("cron.form.skipIfScratchEmpty")}
-              help={t("cron.form.skipIfScratchEmptyHelp")}
-            />
-          ) : undefined}
-          <TriggerRows {...props} />
-        </SettingsSection>
+        <Show when={props.isAgentTurn || showTriggerRows()}>
+          <SettingsSection title={t("cron.form.advancedConditions")}>
+            {props.isAgentTurn ? (
+              <ToggleRow
+                {...props}
+                field="payloadSkipIfScratchEmpty"
+                label={t("cron.form.skipIfScratchEmpty")}
+                help={t("cron.form.skipIfScratchEmptyHelp")}
+              />
+            ) : undefined}
+            <Show when={showTriggerRows()}>
+              <TriggerRows {...props} />
+            </Show>
+          </SettingsSection>
+        </Show>
         <SettingsSection title={t("cron.form.advancedResults")}>
           <DeliveryRows {...props} channelOptions={channelOptions()} />
         </SettingsSection>
@@ -308,8 +305,7 @@ function TriggerRows(props: CronProps) {
   const scriptPayload = () => props.form.payloadKind === "script";
   return (
     <>
-      {!scriptPayload() && props.status === null ? undefined : props.status?.triggersEnabled !==
-          true || scriptPayload() ? (
+      {props.status?.triggersEnabled !== true || scriptPayload() ? (
         <SettingsRow
           title={t("cron.form.conditionTrigger")}
           description={

@@ -59,7 +59,7 @@ export async function repository(
   engine = ">=1",
   releaseAware: boolean | CheckReleaseResult = false,
   schemaVersions?: OpenClawSchemaVersions,
-  pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{warnings:[],errors:[]},npm:{outcomes:[]}}));",
+  pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));",
   version = "2026.11.21",
 ) {
   const source = path.join(root, "source");

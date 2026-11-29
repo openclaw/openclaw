@@ -270,7 +270,11 @@ take reviewer IDs from model-authored arguments.
 
 `toolContext.runId` is the host run id of the agent turn that built the tool.
 `toolContext.inputProvenance` is the host-stamped origin of that turn's input,
-when its producer supplied one. A background exec completion wake carries
+when its producer supplied one. On a direct Control UI turn, a Codex tool factory
+receives the same `external_user` origin the Gateway recorded for that input.
+An absent origin is not evidence of a direct user request.
+
+A background exec completion wake carries
 `{ kind: "internal_system", sourceTool: "exec", runId }`, where `runId` names
 the run whose `exec` call started the command. Compare it with the `runId` the
 factory saw on that earlier turn in the same session to recognize the

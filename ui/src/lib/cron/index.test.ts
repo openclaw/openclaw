@@ -441,6 +441,27 @@ it.each`
   expect(request).not.toHaveBeenCalled();
 });
 
+it("copies the saved script and its limits without inheriting its authority", async () => {
+  const payload = {
+    kind: "script" as const,
+    script: 'return { notify: "done" };\n',
+    toolsAllow: [],
+    timeoutSeconds: 42,
+    toolBudget: 3,
+  };
+  const source = makeJob({
+    delivery: { mode: "none" },
+    payload: { ...payload, toolsAllowIsDefault: true },
+    owner: { agentId: "main", sessionKey: "agent:main:main", accountId: "source" },
+  });
+  const { state, submit } = cloneJob(source);
+  expect(state.cronForm).toMatchObject({ payloadLocked: true, payloadText: payload.script });
+  const create = await submit();
+  expect(create).toMatchObject({ enabled: false, activationPending: true });
+  expect(create.payload).toEqual(payload);
+  expect(create).not.toHaveProperty("owner");
+});
+
 it.each([
   ["systemEvent", agentPayload(hiddenPolicy), undefined],
   [
