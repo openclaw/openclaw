@@ -437,6 +437,11 @@ describe("scribes state", () => {
       [{ session }, "available"],
       [{ session, messages: [start] }, "starting"],
       [{ session: { ...session, status: "interrupted" }, messages: [start] }, "failing"],
+      // A start turn that finished without a status line (a rate-limited model) can be started again.
+      [
+        { session: { ...session, status: "done" }, messages: [start, assistant("Rate limited.")] },
+        "failing",
+      ],
       [{ session, job: job() }, "on"],
       [{ session, job: job({ enabled: false }) }, "paused"],
       [{ session, job: job(), messages: [result("failed")] }, "failing"],

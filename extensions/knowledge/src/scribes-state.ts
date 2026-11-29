@@ -212,8 +212,8 @@ const isRunMessage = (sent: string) =>
 const lastSent = (messages: readonly unknown[]) =>
   messages.findLastIndex((message) => isRecord(message) && message.role === "user");
 
-/** Session run states that mean its last turn stopped before it could answer. */
-const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
+/** Session run states that mean its last turn ended; without a status line it needs a new start. */
+const ENDED_WITHOUT_RESULT = new Set(["done", "failed", "interrupted", "killed", "timeout"]);
 
 /**
  * Derive one scribe's state.
@@ -221,7 +221,7 @@ const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeou
  * - With an automation: Paused, Failing or On from the scheduler state.
  * - Without one: Done / Failing from the last result line, Available when an ongoing scribe was
  *   turned off or the setup never reached the conversation, Starting until the conversation
- *   answers its setup, and Failing when that turn stopped without an answer.
+ *   answers its setup, and Failing when that turn ended without a status line.
  */
 function deriveStatus(input: {
   scribe: ScribeDefinition;
