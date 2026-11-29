@@ -90,8 +90,8 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
         ...buildAssistantMessage({
           model: { api: "openai-responses", provider: "openclaw", id: "gateway-injected" },
           content: [
-            { type: "text", text },
-            ...(stopped ? [{ type: "text", text: STOPPED_PARTIAL_MODEL_TAG }] : []),
+            { type: "text" as const, text },
+            ...(stopped ? [{ type: "text" as const, text: STOPPED_PARTIAL_MODEL_TAG }] : []),
           ],
           stopReason: "stop",
           usage: buildUsageWithNoCost({}),
