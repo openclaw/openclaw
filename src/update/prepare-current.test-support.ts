@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import {
@@ -28,8 +29,27 @@ export function registerAlreadyCurrentUpdateTests() {
     it.each([
       {
         name: "a change despite a runtime security warning",
-        result: pluginResult({ changed: true }),
+        result: pluginResult({
+          changed: true,
+          reloadTargets: collectPluginReloadTargets(
+            {},
+            { example: { source: "git", gitCommit: "a" } },
+          ),
+        }),
         changed: true,
+        detail: undefined,
+        exitCode: 0,
+      },
+      {
+        name: "a timestamp-only rewrite without requesting a restart",
+        result: pluginResult({
+          changed: true,
+          reloadTargets: collectPluginReloadTargets(
+            { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-28" } },
+            { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-29" } },
+          ),
+        }),
+        changed: false,
         detail: undefined,
         exitCode: 0,
       },
