@@ -325,3 +325,21 @@ it("admits changed options and rejects schema drift in a replacement file", () =
   using db = openNodeSqliteDatabase(filename);
   expect(() => ensure(db, false)).toThrow("canonical memory source identity schema is invalid");
 });
+
+it("indexes the chunk lookups used by embedding cache eviction", () => {
+  using db = openNodeSqliteDatabase(":memory:");
+  admitSqliteSchema(db);
+  ensure(db);
+  const plan = (sql: string) =>
+    db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all()
+      .map((row) => String((row as { detail: unknown }).detail))
+      .join("\n");
+  expect(plan("SELECT MIN(updated_at) FROM memory_index_chunks")).toContain(
+    "idx_memory_index_chunks_updated_at",
+  );
+  expect(plan("SELECT 1 WHERE 'x' NOT IN (SELECT hash FROM memory_index_chunks)")).toContain(
+    "idx_memory_index_chunks_hash",
+  );
+});

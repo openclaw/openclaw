@@ -99,6 +99,14 @@ An earlier development preview used the same version 44 for the marker without i
 That is not the canonical v44 predecessor. Automatic upgrade is unsupported: keep writers stopped,
 preserve the preview store, and restore a verified pre-preview backup with its matching build.
 
+### Memory cache eviction indexes (same-version additive index)
+
+Nonunique indexes on `memory_index_chunks(updated_at)` and `memory_index_chunks(hash)`
+let embedding cache eviction avoid scanning published chunks while it holds the
+writer. Stored rows, constraints, eviction order, and schema markers are unchanged.
+Fresh databases declare both indexes, and existing stores add them through memory
+schema admission. The first admission on a large store takes longer while they build.
+
 ### Session deletion indexes (same-version additive index, lead-approved 2026-10-31)
 
 Agent schema 39 adds nonunique indexes on
