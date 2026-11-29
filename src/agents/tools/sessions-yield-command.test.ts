@@ -39,9 +39,10 @@ it("releases the reply to subsequent input while a single native exit is pending
     operation.setPhase("running");
     operation.attachBackend({ kind: "embedded", runId, cancel: () => {} });
     const cleanup = createDeferredCore();
-    const terminal = createDeferredCore<number>();
+    const terminal = createDeferredCore<{ exitCode: number; outputTail: string }>();
     const received = createDeferredCore<string>();
     const release = vi.fn();
+    const onHandoff = vi.fn();
     const enqueue = vi
       .spyOn(events, "enqueueSessionEventForHost")
       .mockImplementation((text, opts) => {
@@ -70,15 +71,17 @@ it("releases the reply to subsequent input while a single native exit is pending
           sessionId,
           runId,
           observeCommandExit: async (handle) =>
-            handle === "572" ? { exit: terminal.promise, release } : undefined,
+            handle === "572" ? { exit: terminal.promise, release, onHandoff } : undefined,
           onYield: () => operation.completeWithAfterClearBarrier(cleanup.promise),
         });
         expect((await tool.execute("miss", { commandSessionId: "573" })).details).toMatchObject({
           status: "nothing_pending",
         });
+        expect(onHandoff).not.toHaveBeenCalled();
         expect((await tool.execute("yield", { commandSessionId: "572" })).details).toMatchObject({
           status: "yielded",
         });
+        expect(onHandoff).toHaveBeenCalledOnce();
       });
     try {
       await withPluginRuntimeGatewayRequestScope(
@@ -99,13 +102,15 @@ it("releases the reply to subsequent input while a single native exit is pending
       successor.setPhase("running");
       expect(enqueue).not.toHaveBeenCalled();
       successor.complete();
-      terminal.resolve(7);
+      terminal.resolve({ exitCode: 7, outputTail: "terminal stderr" });
       expect(await received.promise).toContain("Command session 572 exited with code 7");
+      expect(await received.promise).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(await received.promise).toContain("terminal stderr");
       expect(enqueue).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => expect(release).toHaveBeenCalled());
     } finally {
       cleanup.resolve();
-      terminal.resolve(7);
+      terminal.resolve({ exitCode: 7, outputTail: "terminal stderr" });
       operation.complete();
     }
   });

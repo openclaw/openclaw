@@ -117,6 +117,10 @@ export async function runCodexAppServerAttempt(
               source,
               commands: () =>
                 resources.projectorRef.current?.getPendingNativeCommands("active") ?? new Map(),
+              releaseForegroundItem: (itemId) => {
+                resources.projectorRef.current?.recordCommandHandoff(itemId, handle);
+                turnRuntime.activeTurnItemIds.delete(itemId);
+              },
               ownsItem: (itemId) =>
                 !resources.nativeProcessAuthority?.requiresProcessAdmission ||
                 resources.nativeProcessAuthority.ownsCurrentCommand(client, {

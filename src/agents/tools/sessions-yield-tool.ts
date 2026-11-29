@@ -114,7 +114,14 @@ function formatPendingChildrenMessage(children: readonly UnsettledRequesterChild
 export type ObserveCommandExit = (
   handle: string,
   signal?: AbortSignal,
-) => Promise<{ exit: Promise<number>; release: () => void } | undefined>;
+) => Promise<
+  | {
+      exit: Promise<{ exitCode: number; outputTail?: string }>;
+      release: () => void;
+      onHandoff?: () => void;
+    }
+  | undefined
+>;
 
 const SessionsYieldToolSchema = Type.Object({
   waitFor: Type.Optional(

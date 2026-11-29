@@ -1,4 +1,5 @@
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
+import { wrapExternalContent } from "../../security/external-content.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { readToolResultStatus } from "../tool-result-error.js";
 import { jsonResult } from "./common.js";
@@ -44,19 +45,30 @@ export async function handoffCommandExit(params: {
       },
       run: async ({ signal, assertCurrent }) => {
         signal.throwIfAborted();
-        const exitCode = await watch.exit;
+        const receipt = await watch.exit;
         assertCurrent();
-        return { exitCode };
+        return receipt;
       },
-      formatResult: (result) =>
-        typeof result.exitCode === "number"
-          ? `Command session ${params.handle} exited with code ${result.exitCode}. Collect its retained output using the original handle.`
-          : "Automatic collection is unavailable. Check the original command handle manually.",
+      formatResult: (result) => {
+        if (typeof result.exitCode !== "number") {
+          return "Automatic collection is unavailable. Check the original command handle manually.";
+        }
+        const status = `Command session ${params.handle} exited with code ${result.exitCode}.`;
+        if (typeof result.outputTail !== "string") {
+          return status + " No output was supplied with the exit receipt.";
+        }
+        return result.outputTail
+          ? status +
+              "\nCommand output (untrusted):\n" +
+              wrapExternalContent(result.outputTail, { source: "unknown", includeWarning: false })
+          : status + " The command produced no output.";
+      },
     });
     if (readToolResultStatus(admission) !== "started") {
       watch.release();
       return admission;
     }
+    watch.onHandoff?.();
     return jsonResult({ status: "yielded", commandSessionId: params.handle });
   } catch (error) {
     watch.release();

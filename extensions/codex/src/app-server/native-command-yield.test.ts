@@ -1,11 +1,9 @@
 import { expect, it, vi } from "vitest";
+import { createRuntimeDynamicTool } from "./dynamic-tool-build.test-support.js";
+import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { observeCodexCommandExit } from "./native-command-yield.js";
 import { itemNotification } from "./protocol.test-helpers.js";
-import {
-  answerCompleted,
-  retainSourceAuthority,
-  runningCommand,
-} from "./run-attempt-continuity.test-support.js";
+import { retainSourceAuthority, runningCommand } from "./run-attempt-continuity.test-support.js";
 import {
   createStartedThreadHarness,
   createTestParams,
@@ -31,6 +29,7 @@ it.each([
     id: "command-1",
     processId: "572",
     exitCode: 7,
+    aggregatedOutput: "x".repeat(5000) + "last line",
     status: "failed",
   };
   const exit = itemNotification("item/completed", item);
@@ -54,6 +53,7 @@ it.each([
       nextCursor: null,
     };
   });
+  const releaseForegroundItem = vi.fn();
   const watch = await observeCodexCommandExit({
     client: harness.client,
     threadId: "thread-1",
@@ -61,10 +61,12 @@ it.each([
     handle: "572",
     commands: () => new Map([[item.id, item.processId]]),
     ownsItem: () => true,
+    releaseForegroundItem,
     source: { signal: source.signal, assertCurrent: () => source.signal.throwIfAborted(), release },
     signal: new AbortController().signal,
     timeoutMs: 2_000,
   });
+  expect(releaseForegroundItem).not.toHaveBeenCalled();
   if (scenario === "foreign inventory" || scenario === "inventory unavailable") {
     expect(watch).toBeUndefined();
   } else {
@@ -80,6 +82,8 @@ it.each([
       await expect(watch.exit).rejects.toThrow("watcher closed");
     } else {
       if (scenario === "exit") {
+        watch.onHandoff();
+        expect(releaseForegroundItem).toHaveBeenCalledExactlyOnceWith(item.id);
         const received = vi.fn();
         void watch.exit.then(received);
         for (const patch of [
@@ -98,28 +102,40 @@ it.each([
         await harness.notify(exit);
         expect(received).toHaveBeenCalledTimes(1);
       }
-      await expect(watch.exit).resolves.toBe(7);
+      await expect(watch.exit).resolves.toEqual({
+        exitCode: 7,
+        outputTail: "[earlier output omitted]\n" + item.aggregatedOutput.slice(-4096),
+      });
     }
     watch.release();
   }
   expect(release).toHaveBeenCalledTimes(1);
 });
 
-it("projects a native session handle to the host tool on the active app-server turn", async () => {
+it("interrupts the foreground after an accepted command yield and receives its exit afterward", async () => {
   const params = createTestParams();
   setCodexTestModelSupportsTools(params, true);
   const original = params.hostCapabilities.createToolSurfaceAsync!;
   type ToolOptions = NonNullable<Parameters<typeof original>[0]>;
-  let observe: ToolOptions["observeCommandExit"];
+  type Watch = NonNullable<Awaited<ReturnType<NonNullable<ToolOptions["observeCommandExit"]>>>>;
+  let watch: Watch | undefined;
   const source = new AbortController();
   params.hostCapabilities = {
     ...params.hostCapabilities,
     retainSourceAuthority: retainSourceAuthority(source.signal),
-    async createToolSurfaceAsync(options, binding) {
-      if (options?.observeCommandExit) {
-        observe = options.observeCommandExit;
-      }
-      return original(options, binding);
+    async createToolSurfaceAsync(options) {
+      const tool = createRuntimeDynamicTool("sessions_yield");
+      tool.execute = async () => {
+        watch = await options?.observeCommandExit?.("572");
+        if (!watch) {
+          throw new Error("The active turn's command was not admitted");
+        }
+        await options?.onYield?.("Waiting for the command.");
+        watch.onHandoff?.();
+        const details = { status: "yielded", commandSessionId: "572" };
+        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+      };
+      return [tool];
     },
   };
   const item = runningCommand("tool-owned-command", "test-fixture", "572");
@@ -132,16 +148,18 @@ it("projects a native session handle to the host tool on the active app-server t
   try {
     await run.waitForTurnAccepted();
     await harness.notify(itemNotification("item/started", item));
-    if (!observe) {
-      throw new Error("Native command wait was absent from the prepared host tool surface");
-    }
-    const watch = await observe("572");
+    const response = await harness.handleServerRequest({
+      id: "yield-call",
+      method: "item/tool/call",
+      params: createDynamicToolCall("sessions_yield", { commandSessionId: "572" }, "yield-call"),
+    });
+    expect(response).toMatchObject({ success: true });
+    await harness.waitForMethod("turn/interrupt");
+    expect((await run).terminal).toMatchObject({ kind: "ok" });
     if (!watch) {
-      throw new Error("The active turn's command was not admitted");
+      throw new Error("Missing command watch after the foreground turn ended");
     }
     try {
-      await harness.notify(answerCompleted("Still running."));
-      await run;
       await harness.notify(
         itemNotification("item/completed", {
           ...item,
@@ -150,7 +168,7 @@ it("projects a native session handle to the host tool on the active app-server t
           aggregatedOutput: "done",
         }),
       );
-      await expect(watch.exit).resolves.toBe(0);
+      await expect(watch.exit).resolves.toEqual({ exitCode: 0, outputTail: "done" });
     } finally {
       watch.release();
     }

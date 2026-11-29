@@ -3,6 +3,10 @@ import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject } from "./protocol.js";
 import { retainSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
 
+const MAX_EXIT_OUTPUT_CHARS = 4096;
+
+type CommandExit = { exitCode: number; outputTail?: string };
+
 /** Subscribe before the inventory read so an exit during admission cannot disappear. */
 export async function observeCodexCommandExit(params: {
   client: CodexAppServerClient;
@@ -11,6 +15,7 @@ export async function observeCodexCommandExit(params: {
   handle: string;
   commands: () => ReadonlyMap<string, string | null>;
   ownsItem: (itemId: string) => boolean;
+  releaseForegroundItem: (itemId: string) => void;
   source: { assertCurrent: () => void; release: () => void; signal?: AbortSignal };
   signal: AbortSignal;
   timeoutMs: number;
@@ -33,12 +38,12 @@ export async function observeCodexCommandExit(params: {
     source.release();
     return undefined;
   }
-  const completion = Promise.withResolvers<number>();
+  const completion = Promise.withResolvers<CommandExit>();
   // Revocation or exit can arrive before the tool takes ownership of the promise.
   void completion.promise.catch(() => {});
   let released = false;
   let confirmedItem: string | undefined;
-  const earlyExits = new Map<string, number>();
+  const earlyExits = new Map<string, CommandExit>();
   const releaseClient = retainSharedCodexAppServerClientIfCurrent(client);
   const releaseThread = protectCodexAppServerLiveThread(client, threadId);
   const unsubscribe = client.addNotificationHandler(({ method, params: event }) => {
@@ -64,10 +69,18 @@ export async function observeCodexCommandExit(params: {
     ) {
       return;
     }
+    const receipt: CommandExit = { exitCode: item.exitCode };
+    if (typeof item.aggregatedOutput === "string") {
+      const output = item.aggregatedOutput;
+      receipt.outputTail =
+        output.length > MAX_EXIT_OUTPUT_CHARS
+          ? "[earlier output omitted]\n" + output.slice(-MAX_EXIT_OUTPUT_CHARS)
+          : output;
+    }
     if (confirmedItem === item.id) {
-      completion.resolve(item.exitCode);
+      completion.resolve(receipt);
     } else if (!confirmedItem) {
-      earlyExits.set(item.id, item.exitCode);
+      earlyExits.set(item.id, receipt);
     }
   });
   const unsubscribeClose = client.addCloseHandler(() => release());
@@ -116,7 +129,12 @@ export async function observeCodexCommandExit(params: {
     }
     earlyExits.clear();
     claimed = true;
-    return { exit: completion.promise, release };
+    return {
+      exit: completion.promise,
+      release,
+      // Keep observing the native exit after the host commits this exact command's handoff.
+      onHandoff: () => params.releaseForegroundItem(terminal.itemId),
+    };
   } finally {
     if (!claimed) {
       release();
