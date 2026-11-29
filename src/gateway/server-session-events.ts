@@ -516,7 +516,7 @@ async function handleTranscriptUpdateBroadcast(
   } else if (message !== undefined && messageSeq === undefined) {
     // Updates from raw transcript events may not carry seq; fall back to the
     // current transcript line count for cursor-compatible live history.
-    // Prepared rows reconcile pending facts, including entries left unread by store discovery.
+    // Prepare the exact row so store discovery can finish without dropping the update.
     const query = routingAgentId
       ? { agentId: routingAgentId, key: sessionKey, storePath: publicationStorePath }
       : undefined;
@@ -525,7 +525,6 @@ async function handleTranscriptUpdateBroadcast(
         ? await sessionEventPublicationRows(projection).withReadyRows(
             () => [query],
             (read) => read.selectEntries(query)[0],
-            { metadataOnly: true },
           )
         : undefined;
     const entry = fallbackTarget?.entry;
