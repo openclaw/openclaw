@@ -231,7 +231,17 @@ export async function prepareNextDeliveryGroup(
   });
 }
 
-function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
+export function resolveFollowupSourceMessageId(run: FollowupRun): string | undefined {
+  const origin = normalizeMessageChannel(run.originatingChannel);
+  const kind = run.run.inputProvenance?.kind;
+  return origin &&
+    origin === normalizeMessageChannel(run.run.messageProvider) &&
+    (kind === undefined || kind === "external_user")
+    ? run.messageId
+    : undefined;
+}
+
+export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
   if (run.originatingReplyToMode === "off") {
     return undefined;
   }
