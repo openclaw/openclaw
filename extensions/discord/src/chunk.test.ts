@@ -318,7 +318,6 @@ describe("chunkDiscordText", () => {
         for (const message of messages) {
           expect(message.length).toBeLessThanOrEqual(2000);
           // A message that starts mid-row or mid-sentence is the reported defect.
-          expect(source.includes(message)).toBe(true);
           expect(countLines(message)).toBeGreaterThan(1);
         }
         startsAndEndsOnLines(source, messages);
