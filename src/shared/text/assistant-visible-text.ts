@@ -45,8 +45,10 @@ export type AssistantVisibleTextSanitizerProfile =
   | "final-answer-delivery"
   | "history"
   | "internal-scaffolding"
-  | "live-chat"
   | "tool-progress";
+
+/** Gateway live-chat projection keeps its profile internal to core. */
+type AssistantVisibleTextInternalProfile = AssistantVisibleTextSanitizerProfile | "live-chat";
 
 const invisibleTextFilter: TextFilter = {
   transform: stripInvisibleAssistantText,
@@ -224,7 +226,7 @@ const memoriesTextFilter: TextFilter = {
 };
 
 export function assistantVisibleTextFilters(
-  profile: AssistantVisibleTextSanitizerProfile,
+  profile: AssistantVisibleTextInternalProfile,
   streaming = false,
   options?: { preserveTrailingWhitespace?: boolean },
 ): readonly TextFilter[] {

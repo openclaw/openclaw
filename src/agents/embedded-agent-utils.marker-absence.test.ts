@@ -105,6 +105,14 @@ it("resets rejected and activated heads after replacement", () => {
   expect(stream.append("< / final >Fresh").text).toBe("Fresh");
 });
 
+it("preserves marker-free trailing whitespace when requested", () => {
+  const stream = createAssistantVisibleStreamText("final_answer", {
+    preserveTrailingWhitespace: true,
+  });
+
+  expect(stream.append("Hello.\n\n").text).toBe("Hello.\n\n");
+});
+
 it.each(["[docs](https://example.com) ", "Context: "])(
   "bounds inbound-metadata work after ordinary %s with append and replacement starts",
   (prefix) => {

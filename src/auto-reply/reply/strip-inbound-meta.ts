@@ -47,10 +47,19 @@ function findTextLine(text: string, value: string, from = 0): TextLine | undefin
   return undefined;
 }
 
-function skipEmptyLines(text: string, start: number, trimmed = true): number {
+function skipEmptyLines(
+  text: string,
+  start: number,
+  trimmed = true,
+  terminatedOnly = false,
+): number {
   let next = start;
   let line = readTextLine(text, next);
   while (line && (trimmed ? line.trimmed === "" : line.start === line.end)) {
+    if (terminatedOnly && line.end >= text.length) {
+      // An unterminated blank line can still gain content; keep it mutable.
+      break;
+    }
     next = line.next;
     line = readTextLine(text, next);
   }
@@ -222,6 +231,25 @@ export function createInboundMetadataStreamProjector(options?: {
           : body.slice(0, activeMemoryOutputStart);
       return prefix.replace(/^(?:\r?\n)+/u, "");
     }
+    if (
+      skipBlankLines &&
+      removedMetadata &&
+      !text.slice(cursor).includes("\n") &&
+      text.slice(cursor).trim() === ""
+    ) {
+      // An unfinished blank tail can still gain content; withhold it until settled.
+      const visible = passthroughStart !== null ? text.slice(passthroughStart, cursor) : body;
+      return options?.preserveBoundaryWhitespace ? visible : trimInboundStreamBoundary(visible);
+    }
+    if (
+      !removedMetadata &&
+      !hasInboundMetadataSentinel(text) &&
+      !hasPotentialLeadingTimestamp(text)
+    ) {
+      // Marker-free streams keep their requested boundary whitespace; the canonical
+      // sanitizer is the identity transform there.
+      return text;
+    }
     const projected =
       body.length === 0 && passthroughStart !== null ? text.slice(passthroughStart) : body;
     return options?.preserveBoundaryWhitespace ? projected : trimInboundStreamBoundary(projected);
@@ -342,7 +370,7 @@ export function createInboundMetadataStreamProjector(options?: {
           activeMemorySourceStart = null;
           activeMemoryOutputStart = null;
           activeMemoryOpen = false;
-          const resumeAt = skipEmptyLines(text, next);
+          const resumeAt = skipEmptyLines(text, next, true, true);
           resumePassthrough(resumeAt);
           startNextLine(resumeAt);
           skipBlankLines = true;

@@ -237,6 +237,22 @@ describe("stripInboundMetadata", () => {
     expect(result.text).toBe("Answer");
   });
 
+  it("does not skip an unterminated whitespace-only line after an active-memory close", () => {
+    const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>\n";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: () => createInboundMetadataStreamProjector({ preserveBoundaryWhitespace: true }),
+      },
+    ]);
+
+    expect(projection.append(`${source} `).text).toBe(stripInboundMetadata(`${source} `));
+    const result = projection.append("Answer");
+
+    expect(result.text).toBe(stripInboundMetadata(`${source} Answer`));
+    expect(result.text.endsWith("Answer")).toBe(true);
+  });
+
   it("waits for a later historical requester companion instead of settling the json block", () => {
     const source = `${metadataBlock("Conversation info:", {
       requester_profile: { id: "human-1" },
