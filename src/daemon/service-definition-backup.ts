@@ -59,6 +59,45 @@ const matchesTaskPolicy = (xml: string, expected: string) =>
 const receiptPath = (receipt: GatewayServiceDefinitionBackupReceipt) =>
   `${receipt.files[0]!.sourcePath}.reconcile-${receipt.id}.receipt.bak`;
 
+async function prunePreviousReconcileBackups(receipt: GatewayServiceDefinitionBackupReceipt) {
+  const sourcePaths = [
+    ...receipt.files.map((file) => file.sourcePath),
+    ...(receipt.task ? [`${receipt.files[0]!.sourcePath}.task.xml`] : []),
+  ];
+  const byDir = new Map<string, string[]>();
+  for (const sourcePath of sourcePaths) {
+    const dir = path.dirname(sourcePath);
+    const list = byDir.get(dir) ?? [];
+    list.push(path.basename(sourcePath));
+    byDir.set(dir, list);
+  }
+  await Promise.all(
+    [...byDir.entries()].map(async ([dir, basenames]) => {
+      let entries: string[];
+      try {
+        entries = await fs.readdir(dir);
+      } catch {
+        return;
+      }
+      const keep = new Set<string>();
+      for (const base of basenames) {
+        keep.add(`${base}.reconcile-${receipt.id}.bak`);
+        keep.add(`${base}.reconcile-${receipt.id}.receipt.bak`);
+      }
+      await Promise.all(
+        entries
+          .filter(
+            (name) =>
+              !keep.has(name) &&
+              name.endsWith(".bak") &&
+              basenames.some((base) => name.startsWith(`${base}.reconcile-`)),
+          )
+          .map((name) => fs.rm(path.join(dir, name), { force: true }).catch(() => {})),
+      );
+    }),
+  );
+}
+
 async function checkpointReceipt(params: Context, receipt: GatewayServiceDefinitionBackupReceipt) {
   await publishServiceFile({
     filePath: receiptPath(receipt),
@@ -341,6 +380,7 @@ export async function captureGatewayServiceDefinitionBackup(
     hooks,
     finish: async () => {
       await hooks.beforeWrite();
+      await prunePreviousReconcileBackups(receipt);
       return receipt;
     },
     compensate: async (): Promise<boolean> => {
