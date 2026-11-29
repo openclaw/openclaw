@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -15,8 +14,9 @@ type CronJobState = {
 };
 
 // Real Gateway, isolated cron run held at the model, then the operator's Stop or a restart.
+// Every cron cancellation stays status error / completion failed; only its cause is under test.
 it(
-  "records an operator abort of an isolated cron run as cancelled, not a restart",
+  "names an operator abort of an isolated cron run, not a restart",
   { timeout: 120_000 },
   async ({ signal }) => {
     await withOpenClawTestState(kernelGatewayTestStateOptions("cron-operator-abort"), async () => {
@@ -84,22 +84,26 @@ it(
             await fixture.client.request<{ state: CronJobState }>("cron.get", { id: jobId })
           ).state;
           const evidence = JSON.stringify({ aborted, abortedState });
+          // The run and the job carry the operator's Stop, not a restart.
+          expect(aborted?.error, evidence).toContain("OPENCLAW_DIRECT_ABORT");
           expect(aborted?.error, evidence).not.toMatch(/restart/i);
-          expect(abortedState.lastError, evidence).not.toBe(STARTUP_INTERRUPTED_ERROR);
+          expect(abortedState.lastError, evidence).toBe(aborted?.error);
+          // Still a cancellation, never a timeout or other counted failure.
+          expect(aborted?.errorReason, evidence).toBeUndefined();
           expect(abortedState.consecutiveErrors ?? 0, evidence).toBe(0);
-          // A restart-interrupted run is retried soon; a stopped daily job waits for its next day.
           expect(abortedState.nextRunAtMs! - Date.now(), evidence).toBeGreaterThan(3_600_000);
 
-          // Control: a real Gateway restart still records the restart interruption.
+          // Control: a real Gateway restart still records its run as a restart interruption.
           await startHeldRun();
           await fixture.restart();
           release.resolve();
-          const restartedState = (
-            await fixture.client.request<{ state: CronJobState }>("cron.get", { id: jobId })
-          ).state;
-          expect(restartedState.lastError, JSON.stringify(restartedState)).toBe(
-            STARTUP_INTERRUPTED_ERROR,
-          );
+          const restarted = (
+            await fixture.client.request<{ entries: Array<Record<string, unknown>> }>("cron.runs", {
+              id: jobId,
+              limit: 1,
+            })
+          ).entries[0];
+          expect(restarted?.error, JSON.stringify(restarted)).toMatch(/restart/i);
           expect(fixture.errors).toEqual([]);
         },
         () => {

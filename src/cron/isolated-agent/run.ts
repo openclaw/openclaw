@@ -9,7 +9,7 @@ import {
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
-  createAgentRunRestartAbortError,
+  createAgentRunDirectAbortError,
   resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
@@ -136,9 +136,12 @@ async function runCronIsolatedAgentTurnInTrace(
     preparation = await prepareCronRunContext({
       input: { ...params, abortSignal },
       isFastTestEnv,
-      // The session controller names the cause (operator Stop, restart, supersede).
+      // The session controller names the cause (operator Stop, restart, supersede), as it does
+      // for its own effects; restart drains always pass the restart error.
       onLifecycleInterrupt: (reason) =>
-        lifecycleAbortController.abort(reason ?? createAgentRunRestartAbortError()),
+        lifecycleAbortController.abort(
+          reason instanceof Error ? reason : createAgentRunDirectAbortError(),
+        ),
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
