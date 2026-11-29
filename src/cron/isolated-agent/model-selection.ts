@@ -294,8 +294,10 @@ export async function resolveCronModelSelection(
   };
 
   if (params.payloadKind === "systemEvent") {
-    const ref = resolveSessionModelRef(owner.config, params.sessionEntry, ownerAgentId);
-    return ref ? selection(ref, "session") : { ok: false, error: NO_MODEL_CONFIGURED_MESSAGE };
+    return selection(
+      resolveSessionModelRef(owner.config, params.sessionEntry, ownerAgentId),
+      "session",
+    );
   }
   const payloadSelection = override(
     typeof params.payloadModel === "string" ? params.payloadModel.trim() : undefined,

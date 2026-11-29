@@ -72,6 +72,18 @@ beforeEach(() => {
 afterEach(clearRuntimeConfigSnapshot);
 
 describe("cron model selection", () => {
+  it("keeps a system event on the resolved session model instead of a payload model", async () => {
+    await expectSelection(
+      {
+        payloadKind: "systemEvent",
+        payloadModel: "anthropic/claude-sonnet-4-6",
+        sessionEntry: { providerOverride: "openai", modelOverride: "gpt-4.1-mini" },
+      },
+      "session",
+      { provider: "openai", model: "gpt-4.1-mini" },
+    );
+  });
+
   it("ignores a malformed persisted payload model", async () => {
     const overrides: Partial<SelectionParams> = {};
     // Persisted rows can contain values outside the TypeScript contract.
