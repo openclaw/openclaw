@@ -1,9 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  isUserMessage,
-  projectRecordedModelPrompt,
-} from "../../sessions/user-turn-transcript.message.js";
+import { isUserMessage } from "../../sessions/user-turn-transcript.message.js";
 import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import {
   extractTranscriptIndexEntry,
@@ -21,6 +18,9 @@ export function transcriptRewritePreservesAdmission(
     isRecord(before) && isUserMessage(before.message) ? before.message["__openclaw"] : undefined;
   const previousSteerTarget = beforeMetadata?.steerTargetRunId;
   const previousProjection = beforeMetadata?.modelPromptProjection;
+  // The loop below strips keys from both events in place; keep the original before-metadata for the
+  // first-time annotation check on the after event.
+  const beforeMetadataSnapshot = isRecord(beforeMetadata) ? { ...beforeMetadata } : undefined;
   for (const event of [before, after]) {
     if (!isRecord(event) || event.type !== "message" || !isUserMessage(event.message)) {
       return false;
@@ -55,7 +55,10 @@ export function transcriptRewritePreservesAdmission(
         delete metadata.cliSessionId;
       }
       delete metadata.steerTargetRunId;
-      // Recording already-identical replay text must not revoke earlier completed turns.
+      // Recording the prompt the model saw for this turn, for the first time, does not change any
+      // existing history: earlier completed turns stay admitted. The projection usually differs from the
+      // stored content (that is why it is recorded: a prompt hook prepended or appended text), so the
+      // first-time attach is accepted on its shape alone. Overwriting an existing projection still rotates.
       if (event === after && previousProjection === undefined && metadata.modelPromptProjection) {
         const projection = metadata.modelPromptProjection;
         if (
@@ -65,11 +68,17 @@ export function transcriptRewritePreservesAdmission(
         ) {
           return false;
         }
-        const projected = projectRecordedModelPrompt(event.message);
-        if (!isDeepStrictEqual(projected.content, event.message.content)) {
-          return false;
-        }
         delete metadata.modelPromptProjection;
+      }
+      // A first-time Codex user-turn annotation (mirror identity and provenance for this run) is
+      // bookkeeping on the just-persisted user row, not a history change.
+      if (event === after && isFirstTimeUserTurnAnnotation(metadata, beforeMetadataSnapshot)) {
+        for (const key of USER_TURN_ANNOTATION_KEYS) {
+          delete metadata[key];
+        }
+        if (beforeMetadataSnapshot?.runId === undefined) {
+          delete metadata.runId;
+        }
       }
       if (Object.keys(metadata).length === 0) {
         delete event.message["__openclaw"];
@@ -77,6 +86,42 @@ export function transcriptRewritePreservesAdmission(
     }
   }
   return isDeepStrictEqual(before, after);
+}
+
+const USER_TURN_ANNOTATION_KEYS = [
+  "mirrorIdentity",
+  "upstreamUserText",
+  "mirrorOrigin",
+  "mirrorSourceFingerprint",
+] as const;
+
+/** All four annotation keys appear for the first time as strings (identity, origin and fingerprint non-empty),
+ * bound to a non-empty run id that is new or unchanged, and the run is not terminal on either side. */
+function isFirstTimeUserTurnAnnotation(
+  after: Record<string, unknown>,
+  before: Record<string, unknown> | undefined,
+): boolean {
+  if (before?.runTerminal !== undefined || after.runTerminal !== undefined) {
+    return false;
+  }
+  if (
+    !USER_TURN_ANNOTATION_KEYS.every(
+      (key) => before?.[key] === undefined && typeof after[key] === "string",
+    )
+  ) {
+    return false;
+  }
+  if (
+    !(after.mirrorIdentity as string) ||
+    !(after.mirrorOrigin as string) ||
+    !(after.mirrorSourceFingerprint as string)
+  ) {
+    return false;
+  }
+  if (typeof after.runId !== "string" || !after.runId) {
+    return false;
+  }
+  return before?.runId === undefined || before.runId === after.runId;
 }
 
 export function transcriptRewritePreservesProjection(
