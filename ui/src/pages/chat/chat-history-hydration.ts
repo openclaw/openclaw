@@ -7,6 +7,7 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
   captureChatHistoryRun,
   chatHistoryRequestParams,
@@ -233,7 +234,7 @@ export async function hydrateChatHistory(
     const runResponse = response;
     const run = runResponse.inFlightRun;
     // Idle history needs no stream restoration. A capped run with no events skips progress replay.
-    let applyStream;
+    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
     if (run) {
       const { prepareHistoryStream } =
         run.events?.length === 0
