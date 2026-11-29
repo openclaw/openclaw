@@ -213,6 +213,38 @@ it.each([
   },
 );
 
+it("checks the original assignment after child settlement even without a plan", async () => {
+  const { session } = await createTestSession();
+  const completionCheck = { unfinishedPlan: false, checked: false };
+  const prepared = prepareCatalogExecutor({
+    activeSession: session,
+    attempt: {
+      completionCheck,
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      terminalReplyExpectation: "optional",
+      silentExpected: true,
+    },
+  });
+  streams.push(prepared);
+  let requests = 0;
+  streamMocks.streamSimple.mockImplementation((model: Model, context: Context) => {
+    requests += 1;
+    if (requests === 1) {
+      return createAssistantResultStream(
+        createAssistant(model, [{ type: "text", text: "The child has finished its review." }]),
+      );
+    }
+    expect(JSON.stringify(context.messages.at(-1)?.content)).toContain("the original assignment");
+    return createAssistantResultStream(
+      createAssistant(model, [{ type: "text", text: "Independent repair verified." }]),
+    );
+  });
+  await session.prompt("Finish the original assignment after the child reports.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests).toBe(2);
+  expect(completionCheck.checked).toBe(true);
+});
+
 it("keeps a reply that already reports the blocker as the only reply after the check", async () => {
   const completionCheck = { unfinishedPlan: false, checked: false };
   const plan = [

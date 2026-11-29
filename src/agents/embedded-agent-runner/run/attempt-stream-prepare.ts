@@ -150,10 +150,13 @@ function prepareStream(
   const shouldRunBeforeAgentFinalize =
     attempt.operation !== "settled-tool-finalization" &&
     hookRunner?.hasHooks("before_agent_finalize");
+  const settlingChildren =
+    attempt.inputProvenance?.kind === "inter_session" &&
+    attempt.inputProvenance.sourceTool === "subagent_settle";
   const completionCheck =
     attempt.operation !== "settled-tool-finalization" &&
-    !attempt.silentExpected &&
-    resolveReplyExpectation(attempt) === "required"
+    (settlingChildren ||
+      (!attempt.silentExpected && resolveReplyExpectation(attempt) === "required"))
       ? attempt.completionCheck
       : undefined;
   const onBeforeTerminalDelivery: Parameters<
@@ -295,7 +298,8 @@ function prepareStream(
             }
             const currentState = input.getRunState();
             if (
-              !completionCheck?.unfinishedPlan ||
+              !completionCheck ||
+              (!completionCheck.unfinishedPlan && !settlingChildren) ||
               completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
@@ -320,7 +324,9 @@ function prepareStream(
               {
                 customType: "openclaw.plan-completion-check",
                 display: false,
-                content: `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
+                content: settlingChildren
+                  ? `Continue unfinished work on the original assignment from the current results, within the existing authorization. If nothing can advance, don’t repeat the status.`
+                  : `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
               },
               { deliverAs: "followUp" },
             );
