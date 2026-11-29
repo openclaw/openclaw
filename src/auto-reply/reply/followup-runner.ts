@@ -56,6 +56,7 @@ import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
+import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
 
@@ -105,13 +106,26 @@ function resolveFollowupCompletion(
   return { kind: "completed", ...stopReason };
 }
 
+/** The dispatch that queued an input sealed its typing on return; the input owns fresh typing. */
+export function createFollowupTyping(
+  opts: FollowupRunnerParams["opts"],
+  queued: FollowupRun,
+): TypingController {
+  return createTypingController({
+    onReplyStart: opts?.onReplyStart,
+    onCleanup: opts?.onTypingCleanup,
+    typingIntervalSeconds: queued.run.config.agents?.defaults?.typingIntervalSeconds,
+    keepalive: opts?.typingKeepalive ?? true,
+    log: defaultRuntime.log,
+  });
+}
+
 export function createFollowupRunner(
-  initialDefaults: FollowupRunnerParams,
+  initialDefaults: Omit<FollowupRunnerParams, "typing"> & { typing?: TypingController },
 ): (queued: FollowupRun) => Promise<void> {
   const resolveGatewayContext = Object.hasOwn(initialDefaults, "resolveGatewayContext")
     ? initialDefaults.resolveGatewayContext
     : getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-  const defaults = { ...initialDefaults, resolveGatewayContext };
   // Follow-ups retain the host owner, never the invoking turn's transcript or request scope.
   const runFollowup = (queued: FollowupRun): Promise<void> =>
     withoutRequiredSessionPlacement(() =>
@@ -128,6 +142,11 @@ export function createFollowupRunner(
       ),
     );
   const executeFollowup = async (queued: FollowupRun): Promise<void> => {
+    const defaults = {
+      ...initialDefaults,
+      resolveGatewayContext,
+      typing: initialDefaults.typing ?? createFollowupTyping(initialDefaults.opts, queued),
+    };
     let disposition: FollowupDrainDisposition = { kind: "retry", error: undefined };
     let operation: ReplyOperation | undefined;
     let admittedTurn: AdmittedFollowupTurn | undefined;
