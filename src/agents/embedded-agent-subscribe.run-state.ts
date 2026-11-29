@@ -208,7 +208,6 @@ export class EmbeddedAgentSubscribeState {
   pendingEventChain: Promise<void> | null = null;
 
   messagingToolSentTexts: string[] = [];
-  messagingToolSentTextsNormalized: string[] = [];
   currentSourceMessagingToolSentTextsNormalized: string[] = [];
   currentSourceMessagingToolHeldPartial?: string = undefined;
   messagingToolSentTargets: MessagingToolSend[] = [];
