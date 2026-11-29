@@ -18,32 +18,37 @@ const preferenceCount = Object.keys(preferenceRanks).length;
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
 function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
-  const name = normalizeSearch(row.name);
   const reference = normalizeSearch(row.reference);
+  // A provider-local ID can itself contain a slash, as with routed models.
+  if (row.modelId !== undefined && reference === query && reference.includes("/")) {
+    return 0;
+  }
+  const name = normalizeSearch(row.name);
   if (
     name === query ||
+    (row.catalogName && normalizeSearch(row.catalogName) === query) ||
     reference === query ||
     (row.modelId && normalizeSearch(row.modelId) === query)
   ) {
-    return 0;
-  }
-  if (name.startsWith(query)) {
     return 1;
   }
-  if (name.includes(query)) {
+  if (name.startsWith(query)) {
     return 2;
   }
-  if (row.keywords && normalizeSearch(row.keywords).includes(query)) {
+  if (name.includes(query)) {
     return 3;
+  }
+  if (row.keywords && normalizeSearch(row.keywords).includes(query)) {
+    return 4;
   }
   const providerLabel = normalizeSearch(row.providerLabel);
   if (providerLabel.startsWith(query)) {
-    return 4;
-  }
-  if (providerLabel.includes(query)) {
     return 5;
   }
-  return reference.includes(query) ? 6 : null;
+  if (providerLabel.includes(query)) {
+    return 6;
+  }
+  return reference.includes(query) ? 7 : null;
 }
 
 /** The retained lazy panel owns ranking, disclosure, row focus, and shortcuts. */

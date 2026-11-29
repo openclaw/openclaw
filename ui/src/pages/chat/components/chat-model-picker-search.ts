@@ -5,6 +5,7 @@ export type ChatModelSearchRow = {
   key: string;
   list?: string;
   name: string;
+  catalogName?: string;
   keywords?: string;
   providerLabel: string;
   reference: string;

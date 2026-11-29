@@ -14,13 +14,17 @@ import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ChatContextWindowControl } from "./chat-context-window-control.tsx";
 import { ChatModelCatalogState } from "./chat-model-catalog-state.tsx";
 import {
+  FAVORITES_GROUP,
   formatModelContextMeta,
   formatModelLabel,
   isModelPickerOptionSelected,
   modelPickerOptionKey,
+  modelRowKey,
+  type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerOptionProps,
   type ChatModelPickerTargetOptionProps,
   type ChatModelPickerTargetGroup,
+  type prepareChatModelPickerPanel,
 } from "./chat-model-picker-options.ts";
 import { ChatModelSearchContext, type ChatModelSearchRow } from "./chat-model-picker-search.ts";
 import type { createModelPickerWindow } from "./chat-model-picker-window.tsx";
@@ -159,12 +163,42 @@ function createOptionPresentation(props: ChatModelPickerOptionProps) {
   return createMemo(() => optionPresentation(props));
 }
 
-export function modelOptionSearchRow(
+export function modelOptionSearchRows(
+  options: Omit<ModelPresentationProps, "entry"> & {
+    groups: ReturnType<typeof prepareChatModelPickerPanel>["orderedProviderGroups"];
+    filtering: boolean;
+    favoriteRefs: readonly string[];
+    modelOptions: readonly ModelPickerOption[];
+  },
+  defaultLabel: string,
+): ChatModelSearchRow[] {
+  const { groups, filtering, favoriteRefs, modelOptions, ...presentation } = options;
+  const starred = new Set(favoriteRefs);
+  const modelRefs = new Set(
+    modelOptions.filter((entry) => entry.catalogBacked).map((entry) => entry.value),
+  );
+  return groups
+    .filter(([provider]) => provider !== FAVORITES_GROUP || !filtering)
+    .flatMap(([provider, { lead, more }]) => {
+      const row = (entry: ModelPickerOption, collapsed: boolean) =>
+        modelOptionSearchRow(
+          { ...presentation, entry, starred, modelRefs },
+          defaultLabel,
+          provider,
+          collapsed,
+        );
+      return [...lead.map((entry) => row(entry, false)), ...more.map((entry) => row(entry, true))];
+    });
+}
+
+function modelOptionSearchRow(
   options: ModelPresentationProps & {
     starred: ReadonlySet<string>;
     modelRefs: ReadonlySet<string>;
   },
   defaultLabel: string,
+  provider: string,
+  more: boolean,
 ): ChatModelSearchRow {
   const selected = isModelPickerOptionSelected(
     options.entry,
@@ -179,8 +213,12 @@ export function modelOptionSearchRow(
   // when the same provider also offers its undated ID.
   const alias = ref.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{8})$/u, "");
   return {
-    key: modelPickerOptionKey(options.entry),
+    key: modelRowKey(options.entry, provider),
+    provider,
+    list: more ? `${provider}:more` : provider,
+    more,
     name: formatModelLabel(options.entry).toLocaleLowerCase(),
+    catalogName: options.entry.catalogName,
     keywords: [
       options.entry.isDefault ? defaultLabel : "",
       runtimeLabel,

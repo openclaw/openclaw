@@ -30,7 +30,7 @@ import {
   ChatModelPickerOption,
   ChatModelPickerTargets,
   ModelList,
-  modelOptionSearchRow,
+  modelOptionSearchRows,
 } from "./chat-model-picker-options.tsx";
 import {
   createChatModelSearchView,
@@ -153,11 +153,11 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     const providerGroups = unlocked ? current.orderedProviderGroups : [];
     const targetGroups = unlocked ? current.targetGroups : [];
     const account = accounts();
-    const starred = new Set(filtering() ? opening().keys : []);
-    const modelRefs = new Set(filtering() ? runtimeModelOptions().map((entry) => entry.value) : []);
     const modelSearchProps = {
-      starred,
-      modelRefs,
+      groups: providerGroups,
+      filtering: filtering(),
+      favoriteRefs: filtering() ? opening().keys : [],
+      modelOptions: filtering() ? runtimeModelOptions() : [],
       disabled: disabled(),
       selectedModelValue: selectedModelValue(),
       selectedAgentRuntime: selectedAgentRuntime(),
@@ -178,21 +178,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         ...(account ? ["accounts"] : []),
       ],
       rows: [
-        ...providerGroups
-          .filter(([provider]) => provider !== FAVORITES_GROUP || !filtering())
-          .flatMap(([provider, { lead, more }]) => {
-            const row = (entry: ModelPickerOption, collapsed: boolean) => {
-              const result = modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel);
-              result.key = modelRowKey(entry, provider);
-              result.provider = provider;
-              result.list = collapsed ? `${provider}:more` : provider;
-              result.more = collapsed;
-              return result;
-            };
-            return lead
-              .map((entry) => row(entry, false))
-              .concat(more.map((entry) => row(entry, true)));
-          }),
+        ...modelOptionSearchRows(modelSearchProps, defaultLabel),
         ...targetGroups.flatMap((group) =>
           group.options.map((entry) => ({
             key: `target:${group.id}:${entry.value}`,

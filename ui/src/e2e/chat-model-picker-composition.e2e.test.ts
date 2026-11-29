@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
+import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { installMockGateway } from "./chat-flow.test-support.ts";
 import {
   polledAttribute,
@@ -25,6 +26,14 @@ const catalog = (
 });
 const authStatus = (profileId: string, email: string) =>
   modelAuthStatus([{ profileId, type: "oauth", status: "ok", displayName: accountLabel, email }]);
+const visualModelOrder = (picker: ReturnType<typeof modelPicker>["picker"]) =>
+  picker
+    .locator("[data-chat-model-option]:visible")
+    .evaluateAll((rows) =>
+      rows
+        .toSorted((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+        .map((row) => row.getAttribute("data-chat-model-option")),
+    );
 
 suite.define(() => {
   it("loads accounts independently of the catalog and only enables the picker when ready", async () => {
@@ -131,14 +140,7 @@ suite.define(() => {
         await trigger.click();
         await picker.getByRole("tab", { name: "Favorites" }).waitFor();
         await search.fill("5.5");
-        const visualOrder = () =>
-          picker
-            .locator("[data-chat-model-option]:visible")
-            .evaluateAll((rows) =>
-              rows
-                .toSorted((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
-                .map((r) => r.getAttribute("data-chat-model-option")),
-            );
+        const visualOrder = () => visualModelOrder(picker);
         await expect.poll(async () => (await visualOrder()).length).toBe(models.length);
         expect(await visualOrder()).toEqual([
           opus,
@@ -161,6 +163,108 @@ suite.define(() => {
         });
       },
     );
+  });
+
+  it("selects the exact qualified model before another provider's favorited local ID", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const direct = "openai/gpt-5.5";
+      const routed = "clawrouter/openai/gpt-5.5";
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/current",
+        models: [
+          { provider: "openai", id: "current", name: "Current" },
+          { provider: "openai", id: "gpt-5.5", name: "GPT-5.5" },
+          { provider: "clawrouter", id: direct, name: "GPT-5.5" },
+        ],
+        presenceUsers: [{ id: "synthetic-operator", self: true }],
+        featureMethods: [...defaultControlUiFeatureMethods, "users.prefs.get", "users.prefs.set"],
+        bootstrapPreferences: {
+          profileId: "synthetic-operator",
+          entries: { "ui.modelFavorites:main": [routed] },
+        },
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href);
+      const { picker, trigger, search } = modelPicker(page);
+      await trigger.click();
+      await picker.getByRole("tab", { name: "Favorites" }).waitFor();
+      await search.fill(direct);
+      await expect.poll(() => visualModelOrder(picker)).toHaveLength(2);
+      await search.press("Enter");
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+        model: direct,
+      });
+    });
+  });
+
+  it("finds an exact catalog name even when the provider heading shortens the model label", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const model = "minimax/MiniMax-M3.1-Flash";
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/current",
+        models: [
+          { provider: "openai", id: "current", name: "Current" },
+          { provider: "minimax", id: "MiniMax-M3.1-Flash", name: "MiniMax M3.1 Flash" },
+        ],
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href);
+      const { picker, trigger, search, option } = modelPicker(page);
+      await trigger.click();
+      await picker.getByRole("tab", { name: "MiniMax", exact: true }).click();
+      await option(model).getByText("M3.1 Flash", { exact: true }).waitFor();
+      const rowId = await option(model).getAttribute("id");
+      for (const query of ["M3.1 Flash", "MiniMax M3.1 Flash"]) {
+        await search.fill(query);
+        await polledAttribute(search, "aria-activedescendant").toBe(rowId);
+      }
+      await search.press("Enter");
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({ model });
+    });
+  });
+
+  it("does not treat synthetic Default or pinned-current rows as catalog snapshot aliases", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const key = "agent:main:snapshot-alias-proof";
+      const row = {
+        key,
+        sessionId: "synthetic-snapshot-alias",
+        kind: "direct",
+        model: "gpt-5.5-pro",
+        modelProvider: "openai",
+        modelOverrideSource: "user",
+        updatedAt: 1,
+      };
+      const catalogIds = ["gpt-5.5-2026-04-23", "gpt-5.5-pro-20260423", "gpt-5.5-other"];
+      await installMockGateway(page, {
+        agentModel: "openai/gpt-5.5",
+        sessionKey: key,
+        sessionInfo: row,
+        sessions: [row],
+        models: catalogIds.map((id) => ({ provider: "openai", id, name: id })),
+        methodResponses: {
+          "sessions.list": {
+            ts: 1,
+            path: "",
+            count: 1,
+            defaults: { model: "gpt-5.5", modelProvider: "openai", contextTokens: 128_000 },
+            sessions: [row],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      const { picker, trigger, search, option } = modelPicker(page);
+      await trigger.click();
+      await polledVisible(option("openai/gpt-5.5")).toBe(true);
+      await polledVisible(option("openai/gpt-5.5-pro")).toBe(true);
+      await search.fill("gpt-5.5-");
+      const catalogRefs = catalogIds.map((id) => `openai/${id}`);
+      await expect
+        .poll(async () =>
+          (await visualModelOrder(picker)).filter(
+            (ref) => ref !== null && catalogRefs.includes(ref),
+          ),
+        )
+        .toEqual(catalogRefs);
+    });
   });
 
   it("refreshes the mounted composer's account identity after an auth publication", async () => {

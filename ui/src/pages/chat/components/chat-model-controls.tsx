@@ -197,6 +197,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ...(catalogEntry?.runtimeChoices?.length && !runtimeSelectionLocked
           ? { agentRuntime: agentRuntime?.id ?? null, agentRuntimeId: agentRuntime?.id }
           : {}),
+        catalogBacked: true,
+        catalogName: catalogEntry?.name.trim(),
         commitValue: isDefault ? "" : option.value,
         isDefault,
         value: option.value,
@@ -233,6 +235,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           continue;
         }
         options.push({
+          catalogBacked: true,
+          catalogName: pickerOption.catalogName,
           value: option.value,
           commitValue: option.value,
           isDefault: false,
