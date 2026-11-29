@@ -5,6 +5,8 @@ import {
   loadCanonicalSessionRepairEntries,
 } from "../config/sessions/session-accessor.js";
 import { readStoredCanonicalSessionMainKey } from "../config/sessions/session-canonical-key.js";
+import { find as findPlacement } from "../gateway/worker-environments/placement-row-codec.js";
+import { resolvePlacementIdentity } from "../gateway/worker-environments/worker-turn-admission.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import {
   readSessionProgressCard,
@@ -12,6 +14,7 @@ import {
 } from "../session-cards/progress-card-store.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.test-support.js";
@@ -96,6 +99,60 @@ describe("doctor canonical session-key repair", () => {
       });
     },
   );
+
+  it("admits the exact upgraded Matrix thread without taking over another placement", async () => {
+    await withFixture(async ({ env, insert, load, repair }) => {
+      const db = openOpenClawStateDatabase({ env }).db;
+      const seed = db.prepare(
+        "INSERT INTO worker_session_placements (agent_id, session_id, session_key, state, created_at_ms, updated_at_ms, state_changed_at_ms) VALUES ('main', ?, ?, ?, 1, 1, 1)",
+      );
+      const key = (root: string) => `agent:main:main:thread:${root}`;
+      for (const [sessionId, root, placementRoot, state] of [
+        ["repaired", "$MixedEvent", "$mixedevent", "local"],
+        ["already-canonical", "$AnotherRoot", "$anotherroot", "local"],
+        ["sibling", "$MiXEDEvent", "$MiXEDEvent", "local"],
+        ["other-case", "$AnotherEvent", "$aNOTHERevent", "local"],
+        ["remote", "$RemoteEvent", "$remoteevent", "requested"],
+        ["claimed", "$ClaimedEvent", "$claimedevent", "local"],
+      ] as const) {
+        insert(sessionId === "repaired" ? key(root.toLowerCase()) : key(root), {
+          sessionId,
+          updatedAt: 1,
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "matrix", to: "!room:example.org", threadId: root },
+          }),
+        });
+        seed.run(sessionId, key(placementRoot), state);
+      }
+      db.prepare(
+        "UPDATE worker_session_placements SET turn_claim_owner='local', turn_claim_id='claim', turn_claim_run_id='run', turn_claim_generation=0 WHERE session_id='claimed'",
+      ).run();
+      const preview = await repair(false);
+      expect(findPlacement(db, "repaired")?.sessionKey).toBe(key("$mixedevent"));
+      await repair();
+      const claim = {
+        sessionId: "repaired",
+        sessionKey: key("$MixedEvent"),
+        agentId: "main",
+        runId: "followup",
+      };
+      expect(load(claim.sessionKey)?.entry.sessionId).toBe(claim.sessionId);
+      const placements = openOpenClawStateDatabase({ env }).db;
+      const placement = findPlacement(placements, claim.sessionId);
+      expect(placement).toBeDefined();
+      expect(resolvePlacementIdentity(claim, placement).sessionKey).toBe(claim.sessionKey);
+      expect(() =>
+        resolvePlacementIdentity({ ...claim, sessionKey: key("$MiXEDEvent") }, placement),
+      ).toThrow("does not match its placement");
+      expect(findPlacement(placements, "already-canonical")?.sessionKey).toBe(key("$AnotherRoot"));
+      expect(findPlacement(placements, "sibling")?.sessionKey).toBe(key("$MiXEDEvent"));
+      expect(findPlacement(placements, "other-case")?.sessionKey).toBe(key("$aNOTHERevent"));
+      expect(findPlacement(placements, "remote")?.sessionKey).toBe(key("$remoteevent"));
+      expect(findPlacement(placements, "claimed")?.sessionKey).toBe(key("$claimedevent"));
+      expect(preview.localPlacementKeys).toBe(2);
+      expect((await repair()).localPlacementKeys).toBe(0);
+    });
+  });
 
   it("bounds same-database repair batches while collapsing whole-store projections", async () => {
     await withFixture(async ({ insert, expectRepair }) => {
