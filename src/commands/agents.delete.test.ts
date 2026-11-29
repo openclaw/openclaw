@@ -617,6 +617,26 @@ describe("agents delete command", () => {
     },
   );
 
+  it("tells a retired agent's --permanent prompt that remaining files are erased", async ({
+    state,
+  }) => {
+    await state.setup();
+    const agentDir = path.join(state.stateDir, "agents", "retired", "agent");
+    registerOpenClawAgentDatabase({
+      agentId: "retired",
+      path: path.join(agentDir, "openclaw-agent.sqlite"),
+    });
+    await fs.mkdir(agentDir, { recursive: true });
+    const confirm = vi.fn(async () => false);
+    wizardMocks.createClackPrompter.mockReturnValue({ confirm });
+    await agentsDeleteCommand({ id: "retired", permanent: true });
+    const message = String(confirm.mock.calls[0]?.[0]?.message);
+    expect(message).toMatch(new RegExp(`will be permanently erased:\\n.*${agentDir}`));
+    expect(message).toContain("This cannot be undone.");
+    expect(message).not.toContain("Trash");
+    expectNoLocalMutation();
+  });
+
   it.for(["files gone", "directory remains", "unknown id"] as const)(
     "retires an unconfigured agent that is still registered (%s)",
     async (shape, { state }) => {
