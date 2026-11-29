@@ -103,7 +103,7 @@ function ConfigMapRow(
   );
   return (
     <>
-      <div class="settings-row cfg-collection-row">
+      <div id={configFieldId(valuePath(), "entry")} class="settings-row cfg-collection-row">
         <div class="settings-row__text">
           <input
             type="text"

@@ -12,6 +12,7 @@ import {
   For,
 } from "solid-js";
 import type { EnvironmentsListResult } from "../../../../packages/gateway-protocol/src/index.js";
+import { configFieldId } from "../../components/config-form.shared.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -176,7 +177,10 @@ export function CloudWorkersPage() {
       return;
     }
     if (profile && (profile.providerId !== "crabbox" || !profile.machineClass)) {
-      context.navigate("advanced", { search: "?section=cloudWorkers" });
+      context.navigate("advanced", {
+        search: "?section=cloudWorkers",
+        hash: `#${configFieldId(["cloudWorkers", "profiles", profile.id], "entry")}`,
+      });
       return;
     }
     setView((state) => {
