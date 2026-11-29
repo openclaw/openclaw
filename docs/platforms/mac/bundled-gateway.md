@@ -488,8 +488,10 @@ a migration conflict stops startup and shows recovery guidance.
 
 After an in-place app update, the app stops a previous build's app-managed
 Gateway before preparing credentials and installing the updated service.
-Normal migrations complete automatically; unsupported or inconsistent state
-requires Doctor recovery.
+If the app’s separate identity directory contains an older OpenClaw shared SQLite
+database, the bundled Doctor verifies and migrates that database before the app
+opens its control socket. Native credential-only databases keep their read-only
+import path. Unsupported or inconsistent state still requires recovery.
 
 For storage, migration, and rollback details, see
 [local client credentials](/reference/database-schemas/versioning#local-client-credentials).
