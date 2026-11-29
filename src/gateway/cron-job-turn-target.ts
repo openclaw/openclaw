@@ -17,7 +17,15 @@ export async function captureCronJobTurnTarget(params: {
 }): Promise<SessionEventTarget> {
   const { job, agentId, sessionKey, context } = params;
   const capture = async (options?: Parameters<typeof captureSessionEventTargetForHost>[2]) => {
-    const target = await captureSessionEventTargetForHost(agentId, sessionKey, options);
+    const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
+      ...options,
+      // Fence the notice's subject, not its requester's already admitted authority.
+      assertCurrent: () => {
+        if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
+          throw new Error("The automation for this notice no longer exists.");
+        }
+      },
+    });
     bindGatewayContextResolver(target, context.resolveGatewayContext ?? (() => context));
     return target;
   };
