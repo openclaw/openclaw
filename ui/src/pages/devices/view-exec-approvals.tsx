@@ -20,7 +20,10 @@ import {
   type NativeExecApprovalsSnapshot,
 } from "../../lib/nodes/page-operations.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import { gatewayCommandDefaults } from "../config/gateway-command-defaults.ts";
+import {
+  GATEWAY_COMMAND_DEFAULTS_ID,
+  gatewayCommandDefaults,
+} from "../config/gateway-command-defaults.ts";
 import { resolveGatewayExecPolicy } from "../config/security-model.ts";
 import {
   agentDisplayName,
@@ -185,6 +188,7 @@ export function ExecApprovals(props: ExecApprovalsState) {
           <HostRow {...props} />
           {props.gatewayDefaults ? (
             <SettingsRow
+              id={GATEWAY_COMMAND_DEFAULTS_ID}
               title={props.gatewayDefaults.title}
               description={props.gatewayDefaults.description}
               control={<SettingsValue value={props.gatewayDefaults.value} />}

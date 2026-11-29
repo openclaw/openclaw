@@ -738,7 +738,8 @@ per-agent overrides, and allowlists. Pick a scope (Host defaults or an agent),
 tweak the policy, add/remove allowlist patterns, then **Save**. The UI
 shows last-used metadata per pattern so you can keep the list tidy.
 
-With the Gateway selected, **Gateway command defaults** combines the saved
+From **Privacy & security**, select **Gateway command defaults** to jump to
+the read-only summary in Devices. With the Gateway selected, it combines the saved
 Gateway configuration with the host’s saved approval defaults. It does not
 include agent or session overrides. Setting host security to **Full** does not
 allow commands that the Gateway configuration denies.

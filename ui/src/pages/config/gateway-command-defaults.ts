@@ -3,6 +3,8 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerPreferencesEnglish);
 
+export const GATEWAY_COMMAND_DEFAULTS_ID = "gateway-command-defaults";
+
 const EXEC_POLICY_VALUES = new Set(["deny", "allowlist", "ask", "auto", "full", "unknown"]);
 
 export function gatewayCommandDefaults(policy: string) {

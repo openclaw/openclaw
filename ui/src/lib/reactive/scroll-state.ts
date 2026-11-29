@@ -77,7 +77,7 @@ export function createScrollPosition(
     | {
         retain?: never;
         reset?: ScrollTarget;
-        reveal?: ScrollTarget & { block?: "start" };
+        reveal?: ScrollTarget & { block?: "start" | "center"; focus?: boolean };
         restore?: {
           identity: readonly unknown[];
           target: HTMLElement | null | undefined;
@@ -212,14 +212,18 @@ export function createScrollPosition(
       revealPending = false;
       if (options.region) {
         const region = options.region();
-        if (region.contains(target)) {
-          (options.revealAxis === "inline" ? revealInlineInScrollRegion : revealInScrollRegion)(
-            region,
-            target,
-          );
+        if (!region.contains(target)) {
+          return;
         }
+        (options.revealAxis === "inline" ? revealInlineInScrollRegion : revealInScrollRegion)(
+          region,
+          target,
+        );
       } else {
         target.scrollIntoView?.({ block: request.block ?? "nearest" });
+      }
+      if (request.focus) {
+        target.focus({ preventScroll: true, focusVisible: true });
       }
     };
     if (options.revealTiming === "animation-frame") {

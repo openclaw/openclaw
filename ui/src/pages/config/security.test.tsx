@@ -176,7 +176,7 @@ describe("Security", () => {
     ["Gateway authentication", "onOpenGatewaySettings"],
     ["Network access", "onOpenGatewaySettings"],
     ["Devices", "onOpenDevices"],
-    ["Gateway command defaults", "onOpenDevices"],
+    ["Gateway command defaults", "onOpenGatewayCommandDefaults"],
     ["Approvals", "onOpenApprovals"],
   ] as const)("opens the owner of %s", (title, handler) => {
     const open = vi.fn();

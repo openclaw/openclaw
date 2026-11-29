@@ -20,7 +20,7 @@ import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecy
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { gatewayCommandDefaults } from "./gateway-command-defaults.ts";
+import { GATEWAY_COMMAND_DEFAULTS_ID, gatewayCommandDefaults } from "./gateway-command-defaults.ts";
 import {
   extractQuickSettingsSecurity,
   type ExecApprovalDefaults,
@@ -34,6 +34,7 @@ export type SecurityViewProps = {
   configBusy: boolean;
   onOpenGatewaySettings?: () => void;
   onOpenDevices?: () => void;
+  onOpenGatewayCommandDefaults?: () => void;
   onBrowserEnabledToggle?: (enabled: boolean) => void;
   /** An empty profile clears the setting, returning to the Gateway default. */
   onToolProfileChange?: (profile: string) => void;
@@ -154,7 +155,7 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
         title={defaults().title}
         description={defaults().description}
         control={<SettingsValue value={defaults().value} />}
-        onClick={() => props.onOpenDevices?.()}
+        onClick={() => props.onOpenGatewayCommandDefaults?.()}
       />
       <SettingsRow
         title={t("quickSettings.security.toolProfile")}
@@ -288,6 +289,9 @@ export function SecurityPage(props: {
       configBusy={props.configBusy}
       onOpenGatewaySettings={() => props.context.navigate("infrastructure")}
       onOpenDevices={() => props.context.navigate("devices")}
+      onOpenGatewayCommandDefaults={() =>
+        props.context.navigate("devices", { hash: `#${GATEWAY_COMMAND_DEFAULTS_ID}` })
+      }
       onOpenApprovals={() => props.context.navigate("approvals")}
       onBrowserEnabledToggle={(enabled) =>
         enabled

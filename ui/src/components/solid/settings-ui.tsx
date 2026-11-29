@@ -236,7 +236,7 @@ function SettingsRowText(
   );
 }
 
-export function SettingsRow(props: SettingsRowProps & { role?: "alert" | "status" }) {
+export function SettingsRow(props: SettingsRowProps & { id?: string; role?: "alert" | "status" }) {
   const control = children(() => props.control);
   return (
     <div
@@ -251,6 +251,8 @@ export function SettingsRow(props: SettingsRowProps & { role?: "alert" | "status
         },
       ]}
       role={props.role}
+      id={props.id}
+      tabindex={props.id ? -1 : undefined}
     >
       <SettingsRowText
         title={props.title}

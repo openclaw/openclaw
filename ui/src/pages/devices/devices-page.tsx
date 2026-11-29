@@ -46,6 +46,7 @@ import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";
 import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
+import { gatewayCommandDefaultsArrival } from "./gateway-command-defaults-arrival.ts";
 import {
   createDeviceInventoryRead,
   type InventoryReadReceipt,
@@ -712,7 +713,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     setRouteData,
   );
   return (
-    <openclaw-devices-page>
+    <openclaw-devices-page ref={[gatewayCommandDefaultsArrival(context.router)]}>
       <SettingsPageHeader
         title={titleForRoute("devices", t)}
         subtitle={
