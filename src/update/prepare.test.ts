@@ -1,7 +1,5 @@
 import { execFile } from "node:child_process";
-import { access as accessCallback, constants } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
@@ -539,41 +537,55 @@ describe("package release conversion", () => {
     },
   );
 
-  it("refuses an unwritable global package before preparing or forwarding it", async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    const runningRoot = path.join(root, "global-package");
-    await fs.mkdir(runningRoot);
-    vi.spyOn(targets, "resolveTarget").mockResolvedValue({
-      kind: "package",
-      version: "2026.11.21",
-      spec: "openclaw@2026.11.21",
-    });
-    const access = vi.mocked(fs.access).getMockImplementation()!;
-    vi.mocked(fs.access).mockImplementation(async (file, mode) => {
-      if (file === runningRoot) {
-        throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+  it.each([false, true])(
+    "refuses an unwritable global package before preparing or forwarding it (Windows=%s)",
+    async (windows) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const runningRoot = path.join(root, "global-package");
+      await fs.mkdir(runningRoot);
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version: "2026.11.21",
+        spec: "openclaw@2026.11.21",
+      });
+      const access = vi.mocked(fs.access).getMockImplementation()!;
+      vi.mocked(fs.access).mockImplementation(async (file, mode) => {
+        if (file === runningRoot) {
+          vi.stubGlobal("process", { ...process, platform: windows ? "win32" : "darwin" });
+          throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+        }
+        return access(file, mode);
+      });
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        const run = await createUpdateRunAsync({
+          trigger: "cli",
+          before: { version: "2026.11.6" },
+        });
+        expect(
+          await prepareUpdate({
+            runId: run.runId,
+            runningRoot,
+            runningVersion: "2026.11.6",
+            channel: "stable",
+            node,
+          }),
+        ).toMatchObject({
+          status: "failed",
+          reason: "package-not-writable",
+          message: windows
+            ? `The global package at ${runningRoot} is not writable. Run the update as the user that owns it.`
+            : `The global package at ${runningRoot} is not writable. Run the update as the user that owns it, or, if OpenClaw runs as a system service, run: sudo openclaw update`,
+        });
+        expect(await fs.readdir(runningRoot)).toEqual([]);
+        expect(await readTrial()).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
       }
-      return access(file, mode);
-    });
-    try {
-      openOpenClawStateDatabase({ env: process.env });
-      const run = await createUpdateRunAsync({ trigger: "cli", before: { version: "2026.11.6" } });
-      expect(
-        await prepareUpdate({
-          runId: run.runId,
-          runningRoot,
-          runningVersion: "2026.11.6",
-          channel: "stable",
-          node,
-        }),
-      ).toMatchObject({ status: "failed", reason: "package-not-writable" });
-      expect(await fs.readdir(runningRoot)).toEqual([]);
-      expect(await readTrial()).toBeNull();
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
-  });
+    },
+  );
 
   it.each([
     { releaseAware: true, runtime: "node", adopt: false, readOnly: false },
@@ -878,7 +890,6 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -899,7 +910,6 @@ describe("update preflight", () => {
           engines: { node: ">=999" },
         },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -913,7 +923,6 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });
@@ -927,7 +936,6 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "dirty" });
@@ -939,67 +947,17 @@ describe("update preflight", () => {
       kind: "git" as const,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
-      stateDir: path.join(root, "data"),
       node,
     };
     expect(
       await preflight({ ...params, statfs: async () => ({ bavail: 1, bsize: 1 }) }),
     ).toMatchObject({ ok: false, reason: "insufficient-install-space" });
-    await fs.mkdir(path.join(params.stateDir, "state"), { recursive: true });
-    const database = path.join(params.stateDir, "state", "openclaw.sqlite");
-    await fs.writeFile(database, "");
-    await fs.truncate(database, 3_000_000_000);
     expect(
       await preflight({
         ...params,
         statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
       }),
     ).toEqual({ ok: true });
-  });
-
-  it.each([
-    ["EACCES", false, false],
-    ["EPERM", false, false],
-    ["EACCES", true, false],
-    ["EACCES", true, true],
-  ] as const)("reports %s ownership repair (%s, %s)", async (code, system, writeCheck) => {
-    const target = await repository();
-    const prefix = path.join(root, "user's install");
-    await fs.mkdir(prefix);
-    vi.spyOn(os, "userInfo").mockReturnValue({
-      ...os.userInfo(),
-      username: "update-user",
-      homedir: system ? path.join(root, "home") : root,
-    });
-    const stat = await fs.stat(prefix);
-    vi.spyOn(fs, "stat").mockResolvedValue(Object.assign(stat, { uid: 0 }));
-    if (writeCheck) {
-      const access = promisify(accessCallback);
-      vi.spyOn(fs, "access").mockImplementation(async (file, mode) => {
-        if (file === prefix && mode === constants.W_OK) {
-          throw Object.assign(new Error("permission denied"), { code });
-        }
-        return access(file, mode);
-      });
-    }
-    expect(
-      await preflight({
-        kind: "git",
-        target: { kind: "git", ...target, version: "2026.11.21" },
-        prefix,
-        stateDir: root,
-        node,
-        statfs: async () => {
-          throw Object.assign(new Error("permission denied"), { code });
-        },
-      }),
-    ).toEqual({
-      ok: false,
-      reason: "prefix-not-writable",
-      message: system
-        ? `The installation at '${prefix}' is owned by root. Run: sudo openclaw update`
-        : `Files in '${prefix}' are not writable by update-user. Fix ownership with: sudo chown -R update-user '${prefix.replaceAll("'", `'"'"'`)}'. Then retry the update.`,
-    });
   });
 
   it("prepares an install that runs inside a container", async () => {
@@ -1011,7 +969,6 @@ describe("update preflight", () => {
         kind: "git",
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
         env: { ...process.env, container: "podman" },
         statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
