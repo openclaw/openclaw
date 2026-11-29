@@ -53,8 +53,7 @@ export function StartPage(props: StartProps & { query: string; onQuery: (query: 
       props.view().sort,
     );
     const archived: SkillRowEntry[] = archivedWorkshopSkills(list());
-    const move = props.view().membership;
-    if (move) {
+    for (const move of props.view().memberships) {
       const source = move.destination === "archived" ? active : archived;
       const target = move.destination === "archived" ? archived : active;
       const index = source.findIndex((entry) => entry.name === move.name);
@@ -378,10 +377,7 @@ function LearnedSkills(
 
 /** A learned skill: what it is and how much it is used. */
 function SkillRow(props: { skill: SkillRowEntry; view: WorkshopView; page: WorkshopPage }) {
-  const move = () => {
-    const pending = props.view().membership;
-    return pending?.name === props.skill.name ? pending : null;
-  };
+  const move = () => props.view().memberships.find((entry) => entry.name === props.skill.name);
   const live = () => ("versions" in props.skill ? null : props.skill);
   const description = () => {
     const moving = move();

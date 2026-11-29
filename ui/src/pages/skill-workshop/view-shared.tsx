@@ -41,7 +41,7 @@ export type WorkshopView = () => {
   onStartView: (view: WorkshopStartView) => void;
   /** Learned skills: the active or the archived list. */
   filter: WorkshopFilter;
-  membership: { name: string; destination: WorkshopFilter } | null;
+  memberships: readonly { name: string; destination: WorkshopFilter }[];
   sort: WorkshopSort;
   tab: WorkshopTab;
   pendingAction: string | null;
@@ -79,6 +79,17 @@ export function WorkshopChangeText(props: { change: SkillWorkshopChange; prefix:
   );
 }
 
+// Archive and restore move one named skill. Draft review and history actions keep
+// their existing exclusive list transition.
+export function workshopMutationBlocked(
+  pendingAction: string | null,
+  moves: ReturnType<WorkshopView>["memberships"],
+  name: string,
+  destination?: WorkshopFilter,
+) {
+  return pendingAction !== null || moves.some((move) => !destination || move.name === name);
+}
+
 export function MutationButton(props: {
   view: WorkshopView;
   label: string;
@@ -91,13 +102,26 @@ export function MutationButton(props: {
 }) {
   const allowed = () => canRunWorkshopMutation(props.view().access, props.mutation.method);
   const membership = () =>
-    props.view().pendingAction === props.actionKey && props.view().membership;
+    props.destination &&
+    props
+      .view()
+      .memberships.find(
+        (move) => move.name === props.mutation.name && move.destination === props.destination,
+      );
+  const blocked = () =>
+    workshopMutationBlocked(
+      props.view().pendingAction,
+      props.view().memberships,
+      props.mutation.name,
+      props.destination,
+    );
   const label = () => {
-    if (props.view().pendingAction !== props.actionKey) {
-      return props.label;
-    }
-    const move = props.view().membership;
-    return move ? membershipLabel(move.destination) : t("skillWorkshop.viewer.loading");
+    const move = membership();
+    return move
+      ? membershipLabel(move.destination)
+      : props.view().pendingAction === props.actionKey
+        ? t("skillWorkshop.viewer.loading")
+        : props.label;
   };
   const icon = () => props.icon ?? (props.variant === "danger" ? "archive" : undefined);
   return (
@@ -117,12 +141,12 @@ export function MutationButton(props: {
               ]
         }
         title={props.title}
-        disabled={props.view().pendingAction !== null && !membership()}
+        disabled={blocked() && !membership()}
         aria-disabled={membership() ? "true" : undefined}
         aria-busy={membership() ? "true" : undefined}
         onClick={(event) => {
           event.stopPropagation();
-          if (!props.view().pendingAction) {
+          if (!blocked()) {
             props.view().onMutate(props.mutation, props.actionKey, props.destination);
           }
         }}

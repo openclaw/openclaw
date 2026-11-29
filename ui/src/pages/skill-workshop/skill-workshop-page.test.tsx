@@ -514,6 +514,147 @@ it("keeps newer Workshop navigation and ignores a pre-archive Retry after settle
   });
 });
 
+it.each(["succeeds", "fails"] as const)(
+  "archives another skill while the first archive is held and then %s",
+  async (outcome) => {
+    const other = { ...skill, name: "release-notes", useCount: 2 };
+    const third = { ...skill, name: "review-changes", useCount: 1 };
+    let inventory: SkillsWorkshopListResult = {
+      ...list,
+      skills: [skill, other, third],
+      archived: [],
+    };
+    const firstWrite = createDeferredCore<object>();
+    const request = gateway(
+      {
+        list: () => inventory,
+        read: ({ name }) => ({ ...skillRead, content: `Instructions for ${name}` }),
+        archive: ({ name }) => {
+          if (name === SKILL) {
+            return firstWrite.promise;
+          }
+          inventory = {
+            ...inventory,
+            skills: inventory.skills.filter((entry) => entry.name !== name),
+            archived: [archived(other.name, "other-version", false)],
+          };
+          return { change };
+        },
+      },
+      [],
+    );
+    const page = await mount(request, mutationAccess);
+    await openSkill(page, SKILL);
+    const busy = await click(page, "Archive");
+    await waitForSolid(() => expect(busy.getAttribute("aria-busy")).toBe("true"));
+    busy.click();
+    const back = () => getByRole(page, "link", { name: /skill workshop/i }).click();
+    back();
+    await click(page, "Active 2");
+    await openSkill(page, other.name);
+    await waitText(page, `Instructions for ${other.name}`);
+    expect(button(page, "Archive")?.disabled).toBe(false);
+    await click(page, "Archive");
+    await waitForSolid(() => expect(button(page, "Restore")?.disabled).toBe(false));
+    expect(title(page)).toBe(other.name);
+    expect(
+      request.mock.calls
+        .filter(([method]) => method === "skills.workshop.archive")
+        .map(([, params]) => params.name),
+    ).toEqual([SKILL, other.name]);
+
+    // The completed second write stays inspectable and navigation stays usable.
+    await click(page, "History 1");
+    back();
+    await click(page, "Active 1");
+    await openSkill(page, third.name);
+    await click(page, "Instructions");
+    await waitText(page, `Instructions for ${third.name}`);
+    if (outcome === "succeeds") {
+      inventory = {
+        ...inventory,
+        skills: [third],
+        archived: [archived(SKILL, VERSION, false), archived(other.name, "other-version", false)],
+      };
+      firstWrite.resolve({ change });
+    } else {
+      firstWrite.reject(new Error("First archive failed"));
+      await waitText(page, "First archive failed");
+    }
+    await waitForSolid(() => expect(button(page, "Archive")?.disabled).toBe(false));
+    expect(title(page)).toBe(third.name);
+    back();
+    await waitForSolid(() =>
+      expect(button(page, outcome === "succeeds" ? "Active 1" : "Active 2", true)).not.toBeNull(),
+    );
+    expect([...page.querySelectorAll(".sw-row__name")].map((entry) => entry.textContent)).toEqual(
+      outcome === "succeeds" ? [third.name] : [SKILL, third.name],
+    );
+    await click(page, outcome === "succeeds" ? "Archived 2" : "Archived 1");
+    await openSkill(page, other.name);
+    await waitForSolid(() => expect(button(page, "Restore")?.disabled).toBe(false));
+    expect(request).toHaveBeenCalledWith("skills.workshop.read", {
+      agentId: "research",
+      name: other.name,
+      filePath: "SKILL.md",
+      versionId: "other-version",
+    });
+  },
+);
+
+it("keeps both accepted archives when their inventory replies arrive out of order", async () => {
+  const other = { ...skill, name: "release-notes" };
+  const third = { ...skill, name: "review-changes" };
+  const original = { ...list, skills: [skill, other, third], archived: [] };
+  const stale = {
+    ...list,
+    skills: [skill, third],
+    archived: [archived(other.name, "other-version", false)],
+  };
+  const saved = {
+    ...stale,
+    skills: [third],
+    archived: [archived(SKILL, VERSION, false), ...stale.archived],
+  };
+  const firstWrite = createDeferredCore<object>();
+  const olderRead = createDeferredCore<SkillsWorkshopListResult>();
+  const readList = vi
+    .fn()
+    .mockResolvedValueOnce(original)
+    .mockReturnValueOnce(olderRead.promise)
+    .mockResolvedValue(saved);
+  const request = gateway(
+    {
+      list: readList,
+      read: skillRead,
+      archive: ({ name }) => (name === SKILL ? firstWrite.promise : { change }),
+    },
+    [],
+  );
+  const page = await mount(request, mutationAccess);
+  const back = () => getByRole(page, "link", { name: /skill workshop/i }).click();
+  await openSkill(page, SKILL);
+  await click(page, "Archive");
+  back();
+  await click(page, "Active 2");
+  await openSkill(page, other.name);
+  await click(page, "Archive");
+  await waitForSolid(() => expect(readList).toHaveBeenCalledTimes(2));
+  firstWrite.resolve({ change });
+  await waitForSolid(() => expect(readList).toHaveBeenCalledTimes(3));
+  olderRead.resolve(stale);
+  await waitForSolid(() => expect(button(page, "Restore")?.disabled).toBe(false));
+  expect(title(page)).toBe(other.name);
+  back();
+  await waitForSolid(() => expect(button(page, "Archived 2", true)).not.toBeNull());
+  await click(page, "Active 1");
+  expect(text(page, ".sw-grid")).toContain(third.name);
+  expect(text(page, ".sw-grid")).not.toContain(SKILL);
+  await click(page, "Archived 2");
+  await openSkill(page, SKILL);
+  await waitForSolid(() => expect(button(page, "Restore")?.disabled).toBe(false));
+});
+
 it("does not offer Archive again when the write succeeds but the inventory read fails", async () => {
   const inventory = vi
     .fn()

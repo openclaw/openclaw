@@ -8,11 +8,6 @@ import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-c
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import {
-  normalizeAgentId,
-  parseAgentSessionKey,
-  resolveUiSelectedGlobalAgentId,
-} from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildInitialChatSubmission } from "../chat/user-message-content.ts";
 import { retainRejectedInitialTurn } from "../new-session/rejected-initial-turn.ts";
@@ -30,9 +25,13 @@ import {
   setWorkshopMode,
   type SkillWorkshopMode,
 } from "./mode.ts";
-import { readWorkshopPage, workshopPageSearch } from "./page-location.ts";
+import { readWorkshopPage, resolveWorkshopAgentId, workshopPageSearch } from "./page-location.ts";
 import { WorkshopPluginAvailabilityOwner } from "./plugin-availability.ts";
-import { defaultStartView, type WorkshopViewerResult } from "./view-shared.tsx";
+import {
+  defaultStartView,
+  workshopMutationBlocked,
+  type WorkshopViewerResult,
+} from "./view-shared.tsx";
 import {
   SkillWorkshopView,
   type WorkshopFilter,
@@ -51,15 +50,6 @@ type WorkshopScope = {
   retire: () => void;
 };
 
-function resolveWorkshopAgentId(context: ApplicationContext): string {
-  const snapshot = context.gateway.snapshot;
-  return normalizeAgentId(
-    context.agentSelection.state.selectedId ||
-      parseAgentSessionKey(snapshot.sessionKey)?.agentId ||
-      resolveUiSelectedGlobalAgentId(snapshot),
-  );
-}
-
 export class SkillWorkshopPageState {
   scope: WorkshopScope | null = null;
   listRequest: { result: Promise<WorkshopSnapshot | null> } | null = null;
@@ -67,11 +57,11 @@ export class SkillWorkshopPageState {
   private snapshot: WorkshopSnapshot | null = null;
   private viewer: WorkshopViewer | null = null;
   private pendingAction: string | null = null;
-  private membership: {
+  private readonly memberships: {
     name: string;
     destination: WorkshopFilter;
     rollbackFilter: WorkshopFilter | null;
-  } | null = null;
+  }[] = [];
   // A Retry that started before an accepted move cannot put its old membership back.
   private membershipRevision = 0;
   private actionError: string | null = null;
@@ -152,7 +142,7 @@ export class SkillWorkshopPageState {
     this.viewerRequest = null;
     this.viewer = null;
     this.pendingAction = null;
-    this.membership = null;
+    this.memberships.length = 0;
     this.actionError = null;
     this.learningBusy = false;
     this.learningError = null;
@@ -176,8 +166,12 @@ export class SkillWorkshopPageState {
     const targetAtStart = this.viewer?.target;
     const membershipRevision = this.membershipRevision;
     const result = loadWorkshopSnapshot(scope.client, scope.agentId).then((snapshot) => {
-      if (this.scope !== scope || this.membershipRevision !== membershipRevision) {
+      if (this.scope !== scope) {
         return null;
+      }
+      if (this.membershipRevision !== membershipRevision) {
+        // A later accepted move started a reread covering both writes.
+        return this.listRequest?.result ?? null;
       }
       // The first read for this agent; later reads follow mutations and keep the open page.
       const first = this.snapshot === null;
@@ -301,8 +295,10 @@ export class SkillWorkshopPageState {
     if (!scope) {
       return;
     }
-    if (this.membership && (target.name !== this.membership.name || target.draftId)) {
-      this.membership.rollbackFilter = null;
+    for (const move of this.memberships) {
+      if (target.name !== move.name || target.draftId) {
+        move.rollbackFilter = null;
+      }
     }
     this.viewer = { target };
     this.syncLocation();
@@ -372,9 +368,10 @@ export class SkillWorkshopPageState {
   };
 
   private readonly setFilter = (filter: WorkshopFilter) => {
-    if (this.membership) {
-      this.membership.rollbackFilter = null;
-    } else if (filter === this.filter) {
+    for (const move of this.memberships) {
+      move.rollbackFilter = null;
+    }
+    if (filter === this.filter) {
       return;
     }
     this.filter = filter;
@@ -423,14 +420,22 @@ export class SkillWorkshopPageState {
   ) => {
     const scope = this.scope;
     const access = resolveWorkshopAccess(this.context.gateway.snapshot);
-    if (!scope || !canRunWorkshopMutation(access, mutation.method) || this.pendingAction) {
+    if (
+      !scope ||
+      !canRunWorkshopMutation(access, mutation.method) ||
+      workshopMutationBlocked(this.pendingAction, this.memberships, mutation.name, destination)
+    ) {
       return;
     }
-    if (destination) {
-      this.membership = { name: mutation.name, destination, rollbackFilter: this.filter };
-      this.filter = destination;
+    const move: (typeof this.memberships)[number] | null = destination
+      ? { name: mutation.name, destination, rollbackFilter: this.filter }
+      : null;
+    if (move) {
+      this.memberships.push(move);
+      this.filter = move.destination;
+    } else {
+      this.pendingAction = key;
     }
-    this.pendingAction = key;
     this.actionError = null;
     this.changed();
     try {
@@ -439,11 +444,9 @@ export class SkillWorkshopPageState {
       if (this.scope !== scope) {
         return;
       }
-      if (destination) {
+      if (move) {
         this.membershipRevision++;
-        if (this.membership) {
-          this.membership.rollbackFilter = null;
-        }
+        move.rollbackFilter = null;
       }
       const appliedDraft = mutation.method === "skills.workshop.applyDraft" ? mutation : undefined;
       const reload = this.load(false, appliedDraft);
@@ -487,15 +490,18 @@ export class SkillWorkshopPageState {
       }
     } catch (error) {
       if (this.scope === scope) {
-        if (this.membership?.rollbackFilter) {
-          this.filter = this.membership.rollbackFilter;
+        if (move?.rollbackFilter) {
+          this.filter = move.rollbackFilter;
         }
         this.actionError = formatUiError(error);
       }
     } finally {
       if (this.scope === scope) {
-        this.membership = null;
-        this.pendingAction = null;
+        if (move) {
+          this.memberships.splice(this.memberships.indexOf(move), 1);
+        } else {
+          this.pendingAction = null;
+        }
         this.changed();
       }
     }
@@ -654,7 +660,7 @@ export class SkillWorkshopPageState {
         this.startView ?? (this.snapshot ? defaultStartView(this.snapshot) : ("skills" as const)),
       draftsShown: this.draftsShown(),
       onStartView: this.setStartView,
-      membership: this.membership,
+      memberships: this.memberships,
       filter: this.filter,
       sort: this.sort,
       tab: this.tab,

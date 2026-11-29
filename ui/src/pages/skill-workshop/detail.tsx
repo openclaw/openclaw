@@ -89,10 +89,7 @@ export function Detail(props: {
       versions().some((version) => version.id === selected.versionId)
     );
   };
-  const moving = () => {
-    const move = props.view().membership;
-    return move?.name === target().name ? move : null;
-  };
+  const moving = () => props.view().memberships.find((move) => move.name === target().name);
   const archiving = () => {
     const move = moving();
     return move ? move.destination === "archived" : Boolean(skill());
