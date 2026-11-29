@@ -225,10 +225,7 @@ async function reconcileMirrorPath(params: {
   excludeDirs?: readonly string[];
 }): Promise<PreservedEntry> {
   const targetStats = await runLimitedFs(lstatIfExists, params.targetPath, "ENOENT");
-  // Preserve host entries mirror transport cannot represent and their ancestor directories.
-  if (targetStats && !targetStats.isDirectory() && !targetStats.isFile()) {
-    return "other";
-  }
+  const preserveHost = targetStats && !targetStats.isDirectory() && !targetStats.isFile();
   const sourceStats = params.sourcePath ? await runLimitedFs(fs.lstat, params.sourcePath) : null;
   // Source symlinks and special files never cross the sandbox boundary.
   const sourceDir = sourceStats?.isDirectory() ? params.sourcePath : undefined;
@@ -249,12 +246,10 @@ async function reconcileMirrorPath(params: {
       return "other";
     }
     // Regular files compare the host version at publication, after staging the download.
-    if (!sourceFile) {
-      const local = await mirrorSignature(
-        params.targetPath,
-        params.relativePath,
-        params.excludeDirs,
-      );
+    if (preserveHost || !sourceFile) {
+      const local = preserveHost
+        ? "other"
+        : await mirrorSignature(params.targetPath, params.relativePath, params.excludeDirs);
       if (remote === local) {
         return "other";
       }
@@ -268,6 +263,9 @@ async function reconcileMirrorPath(params: {
         );
       }
     }
+  }
+  if (preserveHost) {
+    return "other";
   }
   let prepareDirectory: (() => Promise<PreservedEntry | "conflict">) | undefined;
   if (sourceDir || targetStats?.isDirectory()) {
