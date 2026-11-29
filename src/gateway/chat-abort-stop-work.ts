@@ -71,23 +71,14 @@ export async function stopWorkStartedBy(
   await commands.settle().catch((error: unknown) => {
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  const bySession = new Map<
-    string,
-    {
-      agentId?: string;
-      sessionId: string;
-      lifecycleRevision?: string | null;
-      runs: number;
-      saves: Promise<void>[];
-    }
-  >();
+  const bySession = new Map<string, { agentId?: string; runs: number; saves: Promise<void>[] }>();
   for (const session of stopped) {
     if (!session) {
       continue;
     }
     let group = bySession.get(session.sessionKey);
     if (!group) {
-      group = { ...session, runs: 0, saves: [] };
+      group = { agentId: session.agentId, runs: 0, saves: [] };
       bySession.set(session.sessionKey, group);
     }
     group.runs++;
@@ -95,7 +86,7 @@ export async function stopWorkStartedBy(
       group.saves.push(session.deferredSave);
     }
   }
-  for (const [stoppedKey, group] of bySession) {
+  for (const [stoppedKey, { agentId, runs: count, saves }] of bySession) {
     // A stopped run recorded this profile when it started, so its display entry exists.
     const name = getResidentUserProfileDisplay(profileId).displayName ?? "a former member";
     const warn = (message: string) =>
@@ -103,24 +94,21 @@ export async function stopWorkStartedBy(
     const recordNotice = async () => {
       const notice = await injectGatewayAssistantMessage(context, {
         sessionKey: stoppedKey,
-        agentId: group.agentId,
-        message: accessLossStopText(group.runs, name),
+        agentId,
+        message: accessLossStopText(count, name),
         literal: true,
-        // A conversation reset or replaced since the stop gets no notice about the old one.
-        expectedSessionId: group.sessionId,
-        expectedLifecycleRevision: group.lifecycleRevision,
       });
       if (!notice.ok) {
         warn(notice.error.message);
       }
     };
     // A producer can retain execution after cancellation. Only its session notice waits for it,
-    // and a save that never settles still gets its notice at the Stop acknowledgment bound.
-    if (group.saves.length) {
+    // and a producer that never finishes still gets its notice at the Stop acknowledgment bound.
+    if (saves.length) {
       void context
         .trackExecution(() =>
           runWithRetainedGatewayRootWork(() =>
-            waitForChatAbortAcknowledgment(Promise.all(group.saves))
+            waitForChatAbortAcknowledgment(Promise.all(saves))
               .catch(() => undefined)
               .then(recordNotice),
           ),
@@ -182,16 +170,6 @@ async function stopRun(
     throw new Error(descendants.error);
   }
   return aborted
-    ? {
-        sessionKey,
-        sessionId,
-        agentId,
-        // The conversation lifecycle this run stopped in; undefined skips that fence.
-        lifecycleRevision:
-          session.ok && session.value.entry?.sessionId === sessionId
-            ? (session.value.entry.lifecycleRevision ?? null)
-            : undefined,
-        deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined,
-      }
+    ? { sessionKey, agentId, deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined }
     : undefined;
 }
