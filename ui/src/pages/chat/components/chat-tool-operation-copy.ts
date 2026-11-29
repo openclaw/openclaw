@@ -5,10 +5,7 @@ import {
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
-import {
-  AUTOMATIONS_TOOL_NAME,
-  isAutomationsToolName,
-} from "../../../../../src/agents/tools/automations-tool-name.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import type { IconName } from "../../../components/icon-data.ts";
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
@@ -205,8 +202,8 @@ export function preparedAutomationLabel(
   title: string,
 ): string | undefined {
   const normalizedTitle = title.trim().toLowerCase();
-  return isAutomationsToolName(name?.trim().toLowerCase() ?? "") &&
-    (!normalizedTitle || isAutomationsToolName(normalizedTitle))
+  return name?.trim().toLowerCase() === AUTOMATIONS_TOOL_NAME &&
+    (!normalizedTitle || normalizedTitle === AUTOMATIONS_TOOL_NAME)
     ? t("chat.toolCards.operationLabels.automations.default.action")
     : undefined;
 }
@@ -332,8 +329,7 @@ export function catalogToolOperation(
   addressed?: { name?: string },
 ): { label: string; showOutcome?: true } | undefined {
   const call = unwrapToolCallForDisplay(card);
-  const toolName = call.name.trim().toLowerCase();
-  const name = isAutomationsToolName(toolName) ? AUTOMATIONS_TOOL_NAME : toolName;
+  const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(
     name === AUTOMATIONS_TOOL_NAME && typeof call.args === "string"
       ? safeParseJsonRecord(call.args)

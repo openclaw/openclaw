@@ -1,5 +1,4 @@
 import { TOOL_DISPLAY_BASE, type ToolDisplayConfig } from "./tool-display-config.js";
-import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 function displayAction(label: string, detailKeys?: string[]) {
   return detailKeys === undefined ? { label } : { label, detailKeys };
@@ -197,10 +196,5 @@ const tools: ToolDisplayConfig["tools"] = { ...TOOL_DISPLAY_BASE.tools };
 for (const [name, actions] of Object.entries(actionSpecs)) {
   tools[name] = { ...tools[name]!, actions };
 }
-
-tools[AUTOMATIONS_TOOL_NAME] = {
-  ...TOOL_DISPLAY_BASE.tools[AUTOMATIONS_TOOL_NAME],
-  actions: actionSpecs.cron,
-};
 
 export const TOOL_DISPLAY_CONFIG: ToolDisplayConfig = { ...TOOL_DISPLAY_BASE, tools };
