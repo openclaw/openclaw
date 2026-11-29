@@ -180,15 +180,19 @@ it.each([
   );
 });
 
-it("releases interrupted boot maintenance without publishing its staged plugin records", async () => {
+it("releases boot maintenance after repeated stops without publishing staged plugin records", async () => {
   await withOpenClawTestState({ label: "boot-maintenance-stop" }, async (state) => {
     await prepareUpdate(state, { plugins: { enabled: false } });
     const previous = new Set(process.listeners("SIGTERM"));
+    const maintenanceHandlers = () =>
+      process.listeners("SIGTERM").filter((fn) => !previous.has(fn));
+    let deliveries = 0;
     mocks.convergence.mockImplementationOnce(async ({ cfg }) => {
-      // Deliver the stop only to this command, not to Vitest or sibling process owners.
-      for (const listener of process.listeners("SIGTERM")) {
-        if (!previous.has(listener)) {
+      // The process group and the respawn launcher can both deliver the same stop.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        for (const listener of maintenanceHandlers()) {
           listener("SIGTERM");
+          deliveries++;
         }
       }
       return {
@@ -200,6 +204,8 @@ it("releases interrupted boot maintenance without publishing its staged plugin r
     await expect(
       maintainPlugins({ channel: "stable", timeoutMs: 1_000, acceptCapabilities: false }),
     ).rejects.toThrow(/abort/i);
+    expect(deliveries).toBe(2);
+    expect(maintenanceHandlers()).toHaveLength(0);
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
       expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual({});
     });

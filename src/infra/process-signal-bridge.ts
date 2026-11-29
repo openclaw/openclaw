@@ -3,7 +3,9 @@ export type ProcessSignal = "SIGINT" | "SIGTERM";
 const PROCESS_SIGNALS: readonly ProcessSignal[] = ["SIGINT", "SIGTERM"];
 
 /** Bridges process signals into run cancellation so cleanup can unwind. */
-export function createProcessSignalBridge() {
+export function createProcessSignalBridge(
+  lifetime: "first-signal" | "until-dispose" = "first-signal",
+) {
   const controller = new AbortController();
   let receivedSignal: ProcessSignal | undefined;
   const handlers = new Map<ProcessSignal, () => void>();
@@ -15,9 +17,11 @@ export function createProcessSignalBridge() {
   };
   for (const signal of PROCESS_SIGNALS) {
     const handler = () => {
-      receivedSignal = signal;
+      receivedSignal ??= signal;
       controller.abort();
-      dispose();
+      if (lifetime === "first-signal") {
+        dispose();
+      }
     };
     handlers.set(signal, handler);
     process.on(signal, handler);

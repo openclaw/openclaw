@@ -23,7 +23,7 @@ export async function maintainPlugins(opts: {
   if (!root) {
     throw new Error("This release's package root was not found.");
   }
-  const stop = createProcessSignalBridge();
+  const stop = createProcessSignalBridge("until-dispose");
   try {
     return await withCommandProcessScope(
       async () =>
