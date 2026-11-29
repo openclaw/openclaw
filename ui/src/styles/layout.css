@@ -738,7 +738,7 @@ div.shell.shell--onboarding {
   align-items: center;
   padding: 0 12px;
   min-height: var(--shell-topbar-height);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  border-bottom: 1px solid var(--shell-divider-color);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px) saturate(1.6);
 }
