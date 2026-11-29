@@ -211,6 +211,32 @@ describe("ordinary session agent turns", () => {
 });
 
 describe("unstarted scheduled admission", () => {
+  it("records the skipped manual request without consuming the one-shot", async () => {
+    const { cron, storePath, scheduler } = await service();
+    const dueAt = scheduler.now() + 3_600_000;
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        activeHours: { start: "00:00", end: "00:00", timezone: "UTC" },
+        payload: { kind: "systemEvent", text: "probe" },
+      }),
+    );
+    await cron.start();
+    const request = await cron.enqueueRun(job.id, "force");
+    if (!("runId" in request)) {
+      throw new Error("Expected a queued manual run");
+    }
+    await cron.waitForManualRun(request.runId, 5_000);
+    expect(
+      readCronRunHistoryPageForTests({
+        storeKey: cronStoreKey(storePath),
+        jobId: job.id,
+        runId: request.runId,
+      }).entries,
+    ).toMatchObject([{ runId: request.runId, status: "skipped" }]);
+    expect(cron.getJob(job.id)).toMatchObject({ enabled: true, state: { nextRunAtMs: dueAt } });
+  });
+
   it.each(["at", "every", "cron"] as const)(
     "retains only one-shot occurrences outside active hours (%s)",
     async (scheduleKind) => {

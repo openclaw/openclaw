@@ -75,11 +75,11 @@ suite.define(() => {
       const length = await page.evaluate(() => history.length);
       await page.goto(suite.server.baseUrl + "workboard/deleted?agent=main");
       await waitForControlUiRoute(page, {
-        pathname: "/workboard",
+        pathname: "/workboard/default",
         routeId: "workboard",
         search: "?agent=main",
       });
-      await page.locator(".workboard-page-title", { hasText: "All boards" }).waitFor();
+      await page.locator(".workboard-page-title", { hasText: "Default board" }).waitFor();
       expect(await page.evaluate(() => history.length)).toBe(length + 1);
     });
   });
