@@ -161,7 +161,7 @@ ordering release alone proves settlement.
 
 Runtime acceptance and transcript commitment are separate facts. A failed or
 lost confirmation after possible commitment does not make an input safe to
-replay. Collect batches and overflow summaries retain their contributing input
+replay. Collect batches and combined overflow turns retain their contributing input
 identities so cancellation, attribution, and recovery still target the sources.
 
 A model effect is an instruction to attempt work, not evidence that it happened.

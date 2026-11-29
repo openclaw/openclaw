@@ -587,8 +587,7 @@ describe("runPreparedReply media-only handling", () => {
           }
           if (kind === "owner-overflow") {
             expect(getExistingFollowupQueue(key)?.items).toHaveLength(1);
-            expect(getExistingFollowupQueue(key)?.summaryEntries).toHaveLength(1);
-            expect(getExistingFollowupQueue(key)?.summaryElisions[0]?.entries).toHaveLength(1);
+            expect(getExistingFollowupQueue(key)?.summarySources).toHaveLength(2);
           }
           if (kind === "revoked-before-drain") {
             current = false;
@@ -636,7 +635,7 @@ describe("runPreparedReply media-only handling", () => {
           }
           if (kind === "owner-overflow") {
             expect(executedPrompts).toEqual([
-              "[Queue overflow] Dropped 2 messages due to cap.\nSummary:\n- list all automations",
+              "[Queued messages while agent was busy]\n\n---\nQueued #1 (from owner-1)\nlist all automations\n\n---\nQueued #2 (from owner-1)\nlist all automations",
               "list all automations",
             ]);
             expect(scopes).toEqual(["gateway", "gateway"]);

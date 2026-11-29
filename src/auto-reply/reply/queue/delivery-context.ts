@@ -266,9 +266,7 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
 }
 
-export function collectCurrentInboundContext(
-  items: FollowupRun[],
-): FollowupRun["currentInboundContext"] {
+function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
   const contexts = items.flatMap((item, index) =>
     item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
   );
@@ -447,50 +445,5 @@ export function getFollowupOriginRouting(source: FollowupRun) {
     originatingReplyToMode: source.originatingReplyToMode,
     originatingReplyThreading: source.originatingReplyThreading,
     originatingChatType: source.originatingChatType,
-  };
-}
-
-export function createOverflowSummaryRetrySource(source: InternalFollowupRun): InternalFollowupRun {
-  return {
-    controllerInput: source.controllerInput,
-    ambientOverflowContext: source.ambientOverflowContext,
-    prompt: source.prompt,
-    sourceTurnId: source.sourceTurnId,
-    createChannelCronAuthority: source.createChannelCronAuthority,
-    readAdmissionConfig: source.readAdmissionConfig,
-    admissionSessionId: source.admissionSessionId,
-    operatorAuthority: source.operatorAuthority,
-    personalBootstrapEligible: source.personalBootstrapEligible,
-    queueAbortSignal: source.queueAbortSignal,
-    transcriptPrompt: source.transcriptPrompt,
-    userTurnTranscriptRecorder: source.userTurnTranscriptRecorder,
-    explicitSkillSelections: source.explicitSkillSelections,
-    toolsAllow: source.toolsAllow,
-    disableTools: source.disableTools,
-    currentTurnImagesPrepared: source.currentTurnImagesPrepared,
-    images: source.images,
-    imageOrder: source.imageOrder,
-    mediaImageLayout: source.mediaImageLayout,
-    media: source.media,
-    channelAdmissionEvidence: source.channelAdmissionEvidence,
-    gatewayLocalUserIngress: source.gatewayLocalUserIngress,
-    messageId: source.messageId,
-    summaryLine: source.summaryLine,
-    enqueuedAt: source.enqueuedAt,
-    ...getFollowupOriginRouting(source),
-    abortSignal: source.abortSignal,
-    deliveryCorrelations: source.deliveryCorrelations,
-    prepareQueuedOriginReply: source.prepareQueuedOriginReply,
-    [replyCallbackCustody]: source[replyCallbackCustody],
-    onQueueDisposition: source.onQueueDisposition,
-    turnAdoptionLifecycle: source.turnAdoptionLifecycle,
-    replyOperationRunStates: source.replyOperationRunStates,
-    queuedFollowupReplyDisposition: source.queuedFollowupReplyDisposition,
-    runObservers: source.runObservers,
-    ...(source.currentInboundEventKind === "room_event"
-      ? { currentInboundEventKind: "room_event" }
-      : {}),
-    currentInboundContext: source.currentInboundContext,
-    run: source.run,
   };
 }

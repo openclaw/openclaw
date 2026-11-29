@@ -593,8 +593,6 @@ export type SessionControllerMailboxClaim = {
   retryBeforeExecution?: boolean;
 };
 
-type FollowupSummaryEntry = { source: FollowupRun; line: string };
-
 /** All runnable inputs, including direct native producers, share this ordered owner. */
 export type SessionControllerMailbox = {
   readonly key: string;
@@ -619,13 +617,8 @@ export type SessionControllerMailbox = {
   cap: number;
   dropPolicy: "old" | "new" | "summarize";
   droppedCount: number;
-  summaryEntries: FollowupSummaryEntry[];
-  activeSummarySources: Set<FollowupRun>;
-  summaryElisions: Array<{
-    contextKey: string;
-    entries: FollowupSummaryEntry[];
-    sourceRefs: Map<FollowupRun, FollowupRun>;
-  }>;
+  /** Overflowed sources that run together as one combined turn, each with its full text. */
+  summarySources: FollowupRun[];
   lastRun?: FollowupRun["run"];
   // Redelivery records outlive runs; retain only the exact input identity.
   recentSources: Map<
