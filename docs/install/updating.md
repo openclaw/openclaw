@@ -234,7 +234,7 @@ The Gateway's `update.run` and `openclaw update` both use one path:
    completion, fail the update, or trigger rollback.
 8. The serving release updates installed plugins in the background, then reloads
    changed plugins through the existing runtime lifecycle. Plugin failures appear
-   in the same update details and warning count; they never fail the core update
+   in the same update details and warning count; timestamp-only install-record changes do not restart the Gateway. Plugin failures never fail the core update
    or trigger rollback.
 
 Packaged bundled plugins belong to the selected core release, not a second
