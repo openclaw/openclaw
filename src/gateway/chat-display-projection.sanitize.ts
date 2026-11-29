@@ -30,6 +30,7 @@ import {
   hasTranscriptMediaFacts,
   isAssistantTextContentType,
   isProjectedForwardedMessage,
+  markChatHistoryDisplayTruncated,
   shouldPreserveAssistantControlReplyText,
   stripAssistantMediaDirectivesForDisplay,
   stripPrivateToolCallContextForDisplay,
@@ -438,6 +439,7 @@ export function sanitizeChatHistoryMessage(
     changed = true;
   }
   let truncated = false;
+  let detailsTruncated = false;
   if ("providerReplay" in entry || "openclawResponsesInputReplay" in entry) {
     delete entry.providerReplay;
     delete entry.openclawResponsesInputReplay;
@@ -534,7 +536,7 @@ export function sanitizeChatHistoryMessage(
       delete entry.details;
     }
     changed = true;
-    truncated ||= toolResultDetails?.truncated === true;
+    detailsTruncated = toolResultDetails?.truncated === true;
   }
 
   for (const field of ["usage", "cost"] as const) {
@@ -637,17 +639,12 @@ export function sanitizeChatHistoryMessage(
     entry.text = projectText(entry.text);
   }
 
-  if (truncated) {
+  if (truncated || detailsTruncated) {
     // Record the display cap where it is applied so any session.message or
     // chat.history consumer can tell a bounded preview from the full row and
     // fetch it via chat.message.get. An upstream "oversized" transcript
     // marker already explains the truncation; never overwrite its reason.
-    const meta = readRecord(entry["__openclaw"]);
-    entry["__openclaw"] = {
-      ...meta,
-      truncated: true,
-      reason: typeof meta?.reason === "string" ? meta.reason : "display-cap",
-    };
+    entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"], !truncated);
     changed = true;
   }
 

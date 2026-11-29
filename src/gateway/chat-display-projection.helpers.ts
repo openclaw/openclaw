@@ -143,6 +143,22 @@ export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {
   return DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
 }
 
+export function markChatHistoryDisplayTruncated(metadata: unknown, detailsOnly = false) {
+  const previous = readRecord(metadata);
+  const next: Record<string, unknown> = {
+    ...previous,
+    truncated: true,
+    reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
+  };
+  // A later content cap supersedes an earlier details-only cap, never the reverse.
+  if (!detailsOnly) {
+    delete next.truncatedField;
+  } else if (previous?.truncated !== true) {
+    next.truncatedField = "details";
+  }
+  return next;
+}
+
 export function truncateChatHistoryText(
   text: string,
   maxChars: number = DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,

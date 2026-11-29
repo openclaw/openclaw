@@ -306,7 +306,7 @@ describe("transcript display metadata", () => {
     const result = toolResult("edit", { details });
     for (const projected of sanitizeChatHistoryMessages(toolRows(result), 32)) {
       expect(JSON.stringify(projected)).toContain("...(truncated)...");
-      expect(projected).toHaveProperty("__openclaw", { truncated: true, reason: "display-cap" });
+      expect(projected).toMatchObject({ __openclaw: { truncated: true, reason: "display-cap" } });
     }
   });
 });

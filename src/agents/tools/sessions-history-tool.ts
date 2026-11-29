@@ -11,7 +11,10 @@ import {
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { messageHasToolResultShape } from "../../gateway/chat-display-projection.canvas.js";
-import { DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS } from "../../gateway/chat-display-projection.helpers.js";
+import {
+  DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
+  markChatHistoryDisplayTruncated,
+} from "../../gateway/chat-display-projection.helpers.js";
 import { sanitizeChatHistoryContentBlock } from "../../gateway/chat-display-projection.sanitize.js";
 import { capArrayByJsonBytes } from "../../gateway/session-transcript-readers.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
@@ -148,7 +151,20 @@ function sanitizeHistoryMessage(
     return { message, truncated: false };
   }
   const entry = { ...(message as Record<string, unknown>) };
-  let truncated = asOptionalRecord(entry["__openclaw"])?.truncated === true;
+  const meta = asOptionalRecord(entry["__openclaw"]);
+  const detailsOnly = meta?.reason === "display-cap" && meta.truncatedField === "details";
+  let truncated = meta?.truncated === true && !detailsOnly;
+  if (detailsOnly) {
+    const retained = { ...meta };
+    delete retained.truncated;
+    delete retained.reason;
+    delete retained.truncatedField;
+    if (Object.keys(retained).length) {
+      entry["__openclaw"] = retained;
+    } else {
+      delete entry["__openclaw"];
+    }
+  }
   const visibleTextMaxChars = messageHasToolResultShape(entry)
     ? SESSIONS_HISTORY_TEXT_MAX_CHARS
     : maxChars;
@@ -179,8 +195,7 @@ function sanitizeHistoryMessage(
       const preview = visibleText ? undefined : sanitizeChatHistoryContentBlock(rawContent);
       const content = { ...asOptionalRecord(preview?.block ?? rawContent) };
       if (preview?.truncated) {
-        const meta = asOptionalRecord(entry["__openclaw"]);
-        entry["__openclaw"] = { ...meta, truncated: true, reason: meta?.reason ?? "display-cap" };
+        entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"]);
         truncated = true;
       }
       const fields =

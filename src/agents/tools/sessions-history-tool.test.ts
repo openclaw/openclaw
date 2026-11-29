@@ -741,15 +741,38 @@ it("does not expand reasoning or tool argument previews", async () => {
   expect(expanded.messages).toEqual(normal.messages);
 });
 
-it("retains upstream display-cap incompleteness", async () => {
-  const { tool } = historyFixture({
-    messages: [
+it.each([false, true])(
+  "reports only retained content clipping when tool details overflow (%s)",
+  async (clipText) => {
+    const { sanitizeChatHistoryMessage } =
+      await import("../../gateway/chat-display-projection.sanitize.js");
+    const source = {
+      role: "toolResult",
+      content: "done",
+      details: { diff: "x".repeat(9_000) },
+      __openclaw: { id: "edit" },
+    };
+    const first = sanitizeChatHistoryMessage(source).message;
+    const projected = sanitizeChatHistoryMessage(first, clipText ? 2 : undefined).message;
+    const { tool } = historyFixture({ messages: [projected] });
+    const result = readHistoryDetails(
+      await tool.execute("tool-details", { sessionKey: "main", includeTools: true }),
+    );
+    expect(result).toMatchObject({ truncated: clipText, contentTruncated: clipText });
+    expect(result.messages).toEqual([
       {
-        role: "assistant",
-        content: "x".repeat(64000),
-        __openclaw: { id: "upstream-clipped", truncated: true, reason: "display-cap" },
+        role: "toolResult",
+        content: clipText ? "do" : "done",
+        __openclaw: { id: "edit", ...(clipText ? { truncated: true, reason: "display-cap" } : {}) },
       },
-    ],
+    ]);
+  },
+);
+
+it("retains upstream display-cap incompleteness", async () => {
+  const meta = { id: "upstream-clipped", truncated: true, reason: "display-cap" };
+  const { tool } = historyFixture({
+    messages: [{ role: "assistant", content: "x".repeat(64000), __openclaw: meta }],
   });
   const details = readHistoryDetails(
     await tool.execute("upstream-clipped", { sessionKey: "main", maxChars: 64000 }),
