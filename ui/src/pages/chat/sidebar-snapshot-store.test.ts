@@ -1,7 +1,9 @@
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { restoreSnapshotNavigation } from "../../components/app-sidebar-session-navigation-logic.ts";
 import { projectSidebarSession } from "../../components/app-sidebar-session-navigation.test-support.ts";
+import { sidebarPinnedSessionRows } from "../../components/app-sidebar-session-types.ts";
 import { parseSidebarSnapshot, snapshotSessions } from "../../components/sidebar-snapshot-model.ts";
 import { sidebarSnapshot } from "../../components/sidebar-snapshot.test-support.ts";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
@@ -184,6 +186,38 @@ it.each([1, 2, 3, 4, 5, 6])(
     expect(await store.read(sessionKey)).toMatchObject(transcript);
   },
 );
+
+it("retires only legacy owner-scoped pins and restores the recaptured pin order", async () => {
+  const last = "agent:main:last";
+  const parent = "agent:main:parent";
+  const first = "agent:main:first";
+  const keys = [last, parent, first];
+  const legacy = {
+    ...sidebarSnapshot,
+    pinnedSessions: snapshotSessions(keys.map((key) => projectSidebarSession({ key }))),
+    entries: [...keys.map((key) => `session:${key}`), `session-rail:${parent}`],
+  };
+  const store = createStore();
+  const read = () => store.readSidebar(key(scope), parseSidebarSnapshot);
+  await putSidebar({ ...legacy, ownerId: null }, Date.now());
+  const allOwners = await read();
+  assert(allOwners);
+  const unfiltered = restoreSnapshotNavigation(allOwners, "");
+  expect(sidebarPinnedSessionRows(unfiltered.zone).map((row) => row.key)).toEqual(keys);
+
+  const filtered = { ...legacy, ownerId: "profile-a" };
+  await putSidebar(filtered, Date.now());
+  expect(await read()).toBeNull();
+
+  const recaptured = { ...filtered, ownerScopedPinKeys: [last, first] };
+  expect(await store.writeSidebar(key(scope), recaptured, parseSidebarSnapshot)).toBe(true);
+  const cached = await read();
+  assert(cached);
+  const restored = restoreSnapshotNavigation(cached, "");
+  expect(sidebarPinnedSessionRows(restored.zone).map((row) => row.key)).toEqual([last, first]);
+  expect(restored.zone.sidebarEntries).toEqual(legacy.entries);
+  expect(restored.zone.entries).toContainEqual({ type: "session", key: parent, rail: true });
+});
 
 it("prunes oldest records by count, UTF-8 bytes, and age", async () => {
   let now = 1;
