@@ -40,25 +40,37 @@ async function mountSessionsEditor(sessions = createDefaultWorkboardSessionsBoar
   return { board, form, page, sessions };
 }
 
-it("saves the subagent choice without undoing sessions hidden while the editor was open", async () => {
+it("saves thematic filters and the subagent choice without undoing concurrent scope edits", async () => {
   const { board, form, page } = await mountSessionsEditor();
   const option = expectDefined(
-    form.querySelector<HTMLInputElement>(".workboard-sessions-scope input"),
+    form.querySelector<HTMLInputElement>(".workboard-sessions-scope__options input"),
     "subagent choice",
   );
   expect(option.checked).toBe(true);
   option.click();
-  board.sessions.scope = { maxAgeHours: 24, hiddenSessionKeys: ["agent:main:planning"] };
+  const title = expectDefined(
+    form.querySelector<HTMLInputElement>(".workboard-sessions-scope__filters input"),
+    "title filter",
+  );
+  title.value = " Planning ";
+  title.dispatchEvent(new Event("input", { bubbles: true }));
+  board.sessions.scope = {
+    maxAgeHours: 24,
+    hiddenSessionKeys: ["agent:main:planning"],
+    projectId: "peer-project",
+  };
   form.requestSubmit();
   await vi.advanceTimersByTimeAsync(0);
   expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.update", {
     boardId: board.id,
-    patch: { scopeChanges: { includeSubagents: false } },
+    patch: { scopeChanges: { includeSubagents: false, titleContains: "Planning" } },
   });
   expect(board.sessions.scope).toEqual({
     maxAgeHours: 24,
     hiddenSessionKeys: ["agent:main:planning"],
+    projectId: "peer-project",
     includeSubagents: false,
+    titleContains: "Planning",
   });
 });
 
