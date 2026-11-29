@@ -47,15 +47,10 @@ type RunwayTaskDetailResponse = {
 
 type RunwaySourceAsset = Pick<VideoGenerationSourceAsset, "buffer" | "mimeType" | "url">;
 
-const TEXT_ONLY_MODELS = new Set(["gen4.5", "veo3.1", "veo3.1_fast", "veo3"]);
-const IMAGE_MODELS = new Set([
-  "gen4.5",
-  "gen4_turbo",
-  "gen3a_turbo",
-  "veo3.1",
-  "veo3.1_fast",
-  "veo3",
-]);
+const VEO_MODELS = new Set(["veo3.1", "veo3.1_fast", "veo3"]);
+const VEO_IMAGE_SIZES = new Set(["1280:720", "720:1280", "1080:1920", "1920:1080"]);
+const TEXT_ONLY_MODELS = new Set(["gen4.5", ...VEO_MODELS]);
+const IMAGE_MODELS = new Set(["gen4.5", "gen4_turbo", "gen3a_turbo", ...VEO_MODELS]);
 const VIDEO_MODELS = new Set(["gen4_aleph"]);
 const RUNWAY_TEXT_ASPECT_RATIOS = ["16:9", "9:16"] as const;
 const RUNWAY_EDIT_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "3:4", "4:3", "21:9"] as const;
@@ -181,6 +176,9 @@ function buildCreateBody(
       throw new Error(
         `Runway ${mode} does not support model ${model}. Use one of: ${[...models].join(", ")}.`,
       );
+    }
+    if (imageToVideo && VEO_MODELS.has(model) && !VEO_IMAGE_SIZES.has(ratio)) {
+      throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
     }
     const promptImage = imageToVideo
       ? resolveSourceUri(req.inputImages?.[0], "image/png")

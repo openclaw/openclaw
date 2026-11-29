@@ -229,6 +229,22 @@ describe("runway video generation provider", () => {
     );
   });
 
+  it.each(["veo3.1", "veo3.1_fast", "veo3"])(
+    "rejects square image requests for %s before egress but preserves HD portrait",
+    async (model) => {
+      const inputImages = [{ url: "https://example.com/frame.png" }];
+      await expect(generateVideo({ model, inputImages, aspectRatio: "1:1" })).rejects.toThrow(
+        "16:9 or 9:16",
+      );
+      expect(postJsonRequestMock).not.toHaveBeenCalled();
+      mockSuccessfulTask();
+      await generateVideo({ model, inputImages, size: "1080:1920" });
+      expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+        ratio: "1080:1920",
+      });
+    },
+  );
+
   it("requires gen4_aleph for video-to-video", async () => {
     await expect(
       generateVideo({ inputVideos: [{ url: "https://example.com/input.mp4" }] }),
