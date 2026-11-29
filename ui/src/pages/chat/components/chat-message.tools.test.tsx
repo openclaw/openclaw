@@ -9,6 +9,7 @@ import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-f
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
+import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupsOf } from "../chat-thread-fixtures.test-support.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import {
@@ -172,6 +173,76 @@ describe("grouped chat rendering", () => {
     );
     expect(harness.view.textContent!.match(/Composer fix finished/g)).toHaveLength(1);
   });
+
+  it.each(["notice", "wait", "grouped"] as const)(
+    "shows a stopped child's name once in reopened history (%s)",
+    async (kind) => {
+      const runId = "parent";
+      const sessionKey = "agent:main:subagent:cinder";
+      const childRun = "child-run";
+      const stop = (id: string, child: string, key: string) => [
+        createAssistantMessage(
+          [createToolCall(id, "subagents", { action: "cancel", runId: child })],
+          { timestamp: 2, runId },
+        ),
+        createToolResultMessage(
+          id,
+          "subagents",
+          JSON.stringify({
+            found: true,
+            killed: true,
+            sessionKey: key,
+            targetState: { state: "terminal", task: { status: "cancelled" } },
+          }),
+          { timestamp: 3, runId, isError: false },
+        ),
+      ];
+      const completions = [
+        { runId: childRun, sessionKey, label: "Cinder", outcome: "killed" },
+        {
+          runId: "side-run",
+          sessionKey: "agent:main:subagent:atlas",
+          label: "Atlas",
+          outcome: "killed",
+        },
+      ];
+      const messages = [
+        { role: "user", content: "Stop the search.", timestamp: 1 },
+        ...stop("stop", childRun, sessionKey),
+        ...(kind === "grouped"
+          ? stop("other-stop", "unlisted-run", "agent:main:subagent:other")
+          : []),
+        kind === "wait"
+          ? createToolResultMessage(
+              "wait",
+              "agents_wait",
+              JSON.stringify({
+                completed: completions.map(({ outcome, ...child }) => ({
+                  ...child,
+                  status: outcome,
+                })),
+              }),
+              { timestamp: 4, runId, isError: false },
+            )
+          : createAssistantMessage([{ type: "subagent_completion" }], {
+              timestamp: 4,
+              runId,
+              subagentCompletions: completions,
+            }),
+      ];
+      const history = attachHistoryActivity(prepareChatHistoryFixture(messages)).messages;
+      await renderToolGroups(groupsOf(buildItems({ messages: history })), {
+        subagents: { recordedStopNames: indexRecordedSubagentStopNames(history) },
+      });
+      expect(harness.view.textContent).toContain(
+        kind === "grouped" ? "Stopped 2 agents" : "Stopped Cinder",
+      );
+      expect(harness.view.textContent).toContain(
+        kind === "grouped" ? "Cinder and Atlas stopped" : "Atlas stopped",
+      );
+      expect(harness.view.textContent!.match(/Cinder/g)).toHaveLength(1);
+    },
+  );
 
   it("shows interrupted tracking after a nested collector result is capped", async () => {
     const activity = createNestedToolActivity({

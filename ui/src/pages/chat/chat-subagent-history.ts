@@ -1,20 +1,23 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
+import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import {
   readSubagentCancellation,
   resolveSessionLaunchPresentation,
   subagentStopIdentity,
 } from "./chat-spawned-subagent.ts";
+import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
 import { buildMessageItems } from "./chat-thread-items.ts";
+import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 
 type Position = { index: number; canonical: ReturnType<typeof readTranscriptDisplayPosition> };
 const names = createTranscriptMemo<ReadonlyMap<string, string>>();
 
-/** Derive names from loaded, earlier launch receipts without manufacturing roster rows. */
+/** Name stops from their recorded launch or terminal receipt when the roster is unavailable. */
 export function indexRecordedSubagentStopNames(messages: readonly unknown[]) {
   return names(messages, [], () => {
     const items = buildMessageItems([...messages]);
@@ -41,6 +44,7 @@ export function indexRecordedSubagentStopNames(messages: readonly unknown[]) {
       runId: string;
       sessionKey: string;
       position: Position;
+      terminalKey?: string;
     }> = [];
     for (const item of coalesceToolActivityMessages(items)) {
       if (
@@ -72,11 +76,20 @@ export function indexRecordedSubagentStopNames(messages: readonly unknown[]) {
         const stop = readSubagentCancellation(card);
         const identity = subagentStopIdentity(card);
         if (stop?.runId && stop.sessionKey && identity) {
-          stops.push({ identity, runId: stop.runId, sessionKey: stop.sessionKey, position });
+          stops.push({
+            identity,
+            runId: stop.runId,
+            sessionKey: stop.sessionKey,
+            position,
+            terminalKey: stop.stopped
+              ? JSON.stringify([card.runId, stop.sessionKey, stop.runId])
+              : undefined,
+          });
         }
       }
     }
     const result = new Map<string, string>();
+    const unnamedStops = new Map<string, string[]>();
     for (const stop of stops) {
       const labels = new Set(
         launches
@@ -93,7 +106,32 @@ export function indexRecordedSubagentStopNames(messages: readonly unknown[]) {
           .map((launch) => launch.label),
       );
       if (labels.size === 1) {
-        result.set(stop.identity, [...labels][0]!);
+        result.set(stop.identity, labels.values().next().value!);
+      } else if (stop.terminalKey) {
+        const targets = unnamedStops.get(stop.terminalKey) ?? [];
+        targets.push(stop.identity);
+        unnamedStops.set(stop.terminalKey, targets);
+      }
+    }
+    if (unnamedStops.size) {
+      // Use the same receipts, including collected waits, as the transcript.
+      for (const item of projectSubagentCompletions(items, true)) {
+        if (item.kind !== "message") {
+          continue;
+        }
+        const parentRun = transcriptRunId(item.message);
+        for (const { outcome, label, sessionKey, runId } of messageSubagentCompletions(
+          item.message,
+        )) {
+          if (outcome !== "killed" || !label || !parentRun) {
+            continue;
+          }
+          const key = JSON.stringify([parentRun, sessionKey, runId]);
+          for (const identity of unnamedStops.get(key) ?? []) {
+            result.set(identity, label);
+          }
+          unnamedStops.delete(key);
+        }
       }
     }
     return result;

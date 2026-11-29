@@ -13,7 +13,8 @@ import {
 } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { getMessageDerivations } from "../../lib/chat/message-derivations.ts";
-import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
+import { readSubagentCancellation } from "./chat-spawned-subagent.ts";
 import {
   insertChatItemsByTimestamp,
   rawMessageTimestamp,
@@ -33,6 +34,76 @@ function rebuildProjectedCompletion(source: unknown, completions: readonly Subag
         __openclaw: { ...receipt["__openclaw"], continuation: { source: continuation } },
       }
     : receipt;
+}
+
+/** Inside one display turn, a visible stop receipt can already report a child's outcome. */
+export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
+  if (
+    !items.some(
+      (item) =>
+        item.kind === "message" &&
+        messageSubagentCompletions(item.message).some(({ outcome }) => outcome === "killed"),
+    )
+  ) {
+    return items;
+  }
+  const stopsByRun = new Map<
+    string,
+    { index: number; sessionKey: string; childRun: string } | null
+  >();
+  for (const [index, item] of items.entries()) {
+    if (item.kind !== "message") {
+      continue;
+    }
+    const parentRun = transcriptRunId(item.message);
+    const message = asOptionalRecord(item.message);
+    if (!message || !parentRun || asOptionalRecord(message["__openclaw"])?.catalogSource === true) {
+      continue;
+    }
+    for (const card of extractToolCardsCached(message)) {
+      const stop = readSubagentCancellation(card);
+      if (!stop) {
+        continue;
+      }
+      const run = card.runId ?? parentRun;
+      // Grouped stops can show a count instead of naming the stopped children.
+      stopsByRun.set(
+        run,
+        !stopsByRun.has(run) &&
+          stop.stopped &&
+          stop.sessionKey &&
+          stop.runId &&
+          !card.parentToolCallId &&
+          !card.activity?.hideFromChannelProgress &&
+          (!Array.isArray(message.activity) || card.activity) &&
+          (!card.live || card.completed) &&
+          resolveToolCardOutcome(card, false) === "succeeded"
+          ? { index, sessionKey: stop.sessionKey, childRun: stop.runId }
+          : null,
+      );
+    }
+  }
+  return items.flatMap<ChatItem>((item, index) => {
+    // A wake also places the resumed run in the transcript.
+    if (item.kind !== "message" || readProjectedContinuation(item.message)) {
+      return [item];
+    }
+    const parentRun = transcriptRunId(item.message);
+    const stop = parentRun ? stopsByRun.get(parentRun) : undefined;
+    if (!stop || stop.index >= index) {
+      return [item];
+    }
+    const completions = messageSubagentCompletions(item.message);
+    const fresh = completions.filter(
+      ({ outcome, sessionKey, runId }) =>
+        outcome !== "killed" || sessionKey !== stop.sessionKey || runId !== stop.childRun,
+    );
+    return fresh.length === completions.length
+      ? [item]
+      : fresh.length
+        ? [{ ...item, message: rebuildProjectedCompletion(item.message, fresh) }]
+        : [];
+  });
 }
 
 /** Read the result before call/result coalescing moves it to the invocation's start. */
