@@ -2025,9 +2025,12 @@
       },
       {
         "deferLoading": true,
-        "description": "Read sanitized visible-session history. Before reply/debug/resume. Use messageId for anchored history; sessionId selects its transcript and requires messageId. Omit both for the latest tail. offset pages unanchored history and is ignored with messageId. limit bounds either mode. Include tool messages with includeTools. pendingInputs are accepted inputs outside model history; page with pendingBefore=nextBefore. Cancelled inputs never replay; interrupted means saved without an active retry. Eligible durable peer sends can regain queued custody on startup. Lower limit for richer pending previews.",
+        "description": "Read sanitized visible-session history before reply/debug/resume. messageId anchors, else offset pages the tail; limit bounds both. includeTools adds results; conversationOnly hides tool activity. Reuse sessions_search's sessionKey, messageId and sessionId; otherwise use a known key/transcript ID and small limit. Search line numbers are not history offsets; never read raw transcript files. 80 KiB total: inspect truncation flags; page with nextOffset. Oversized rows may remain incomplete. pendingInputs: accepted inputs outside model history. Page with pendingBefore=nextBefore; smaller limit gives richer previews. Cancelled inputs never replay; interrupted means saved, not retrying. Eligible durable peer sends may requeue at startup.",
         "inputSchema": {
           "properties": {
+            "conversationOnly": {
+              "type": "boolean"
+            },
             "includeTools": {
               "type": "boolean"
             },
@@ -2036,13 +2039,19 @@
               "minimum": 1,
               "type": "integer"
             },
+            "maxChars": {
+              "description": "Visible text: 1..64000 chars/field (default 4000); tool/reasoning limits unchanged.",
+              "maximum": 64000,
+              "minimum": 1,
+              "type": "integer"
+            },
             "messageId": {
-              "description": "Return history around this message id. Ignores offset; limit bounds the window.",
+              "description": "Anchor message ID.",
               "minLength": 1,
               "type": "string"
             },
             "offset": {
-              "description": "Plain-pagination offset. Ignored when messageId is set; limit still bounds anchored history.",
+              "description": "Tail-page offset; ignored with messageId.",
               "minimum": 0,
               "type": "integer"
             },
@@ -2051,7 +2060,7 @@
               "type": "integer"
             },
             "sessionId": {
-              "description": "Transcript session id that owns messageId. Requires messageId; omit for the latest tail.",
+              "description": "Transcript owning messageId; requires it.",
               "minLength": 1,
               "type": "string"
             },

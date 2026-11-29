@@ -20,6 +20,10 @@ import {
   readSubagentCompletions,
   subagentCompletionMessage,
 } from "../shared/subagent-completion.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../shared/tool-block-contract.js";
 
 export { isAssistantTextContentType };
 
@@ -139,6 +143,36 @@ export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {
     return maxChars;
   }
   return DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
+}
+
+export function isChatHistoryToolActivityBlock(block: unknown): boolean {
+  const type = readRecord(block)?.type;
+  return (
+    isToolCallContentType(type) ||
+    isToolResultContentType(type) ||
+    isContractToolCallBlock(block) ||
+    isContractToolResultBlock(block)
+  );
+}
+
+export function markChatHistoryDisplayTruncated(
+  metadata: unknown,
+  truncatedField?: "details" | "activity",
+) {
+  const previous = readRecord(metadata);
+  const next: Record<string, unknown> = {
+    ...previous,
+    truncated: true,
+    reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
+  };
+  // Retained content dominates activity, which dominates discarded top-level details.
+  // Unknown upstream clipping stays unknown through repeated projection.
+  if (truncatedField === undefined) {
+    delete next.truncatedField;
+  } else if (previous?.truncated !== true || previous.truncatedField === "details") {
+    next.truncatedField = truncatedField;
+  }
+  return next;
 }
 
 export function truncateChatHistoryText(
