@@ -558,7 +558,10 @@ suite.define(() => {
         await page.getByRole("alert").filter({ hasText: "Refresh unavailable" }).waitFor();
         await expect.poll(() => tile.getAttribute("aria-busy")).toBeNull();
         expect(await column.getByRole("button", { name: row.label }).count()).toBe(1);
-        expect(await tile.getAttribute("title")).toContain("Moved by operator");
+        expect(await tile.getAttribute("title")).toBeNull();
+        expect(
+          await tile.getByRole("button", { name: row.label }).getAttribute("aria-description"),
+        ).toContain("Moved by operator");
         expect(await page.locator(".workboard-session-tile").count()).toBe(1);
       }
 
@@ -577,7 +580,11 @@ suite.define(() => {
         .locator('[data-session-column="done"]')
         .getByRole("button", { name: "Review complete" })
         .waitFor();
-      expect(await tile.getAttribute("title")).toContain("New session facts");
+      expect(
+        await tile
+          .getByRole("button", { name: "Review complete" })
+          .getAttribute("aria-description"),
+      ).toContain("New session facts");
     });
   });
 
