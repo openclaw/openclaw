@@ -34,6 +34,11 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+Outside an update trial, startup's ACP metadata scan skips agents whose stores
+are already refused. The affected agent remains unavailable, with its name and
+repair command in the agent list and `openclaw status --all`; healthy agents
+keep serving. Trial startup retains its existing refusal and rollback behavior.
+
 A compatible schema step that preserves the derived minimum reader version
 needs no recovery image. Before a step raises that floor, boot records an
 independent preimage for the affected database. If the trial fails, the launcher
@@ -45,6 +50,8 @@ for server-backed storage requirements.
 
 `--no-restart` prepares the release but leaves the running Gateway alone; its next
 start still receives the same automatic trial and rollback protection.
+Running `openclaw --container <name> gateway run` targets the container, not the
+host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
 entries and stages an owned user service's launcher definition with a backup.
 System-owned service definitions keep their forwarding entries.
@@ -433,6 +440,12 @@ that handoff; forward migration does not replace the database file.
 On Windows, the task supervisor starts without the Gateway's config or state
 bootstrap. Only its child opens the state databases; the waiting supervisor must
 not retain a connection or admission descriptor across a release switch.
+
+Outside an update trial, a format-5 launcher returns the Gateway's exit status
+when the Gateway reports invalid arguments. For example, `openclaw gateway run
+--port typo` prints the port error once and exits 1. A missing `--password-file`
+is not an argument error: the launcher retries, so the Gateway can start once
+the file is available. Unexpected exits still restart.
 
 The Gateway's launcher IPC listener does not keep the child process alive. Once
 Gateway cleanup settles, the child exits naturally so the resident launcher can
