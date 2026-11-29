@@ -168,10 +168,13 @@ Replace model IDs with exact names from `ollama list` or
     }
     ```
 
-    OpenClaw strips only the active provider prefix before calling Ollama.
-    `ollama-large/qwen3.5:27b` reaches Ollama as `qwen3.5:27b`, while
-    `ollama-fast/ollama/team-vision:latest` keeps the model’s full name,
-    `ollama/team-vision:latest`.
+    Native chat strips the active provider prefix: `ollama-large/qwen3.5:27b`
+    reaches Ollama as `qwen3.5:27b`. With a custom provider, chat tries a model
+    name starting with `ollama/` exactly as written. For example,
+    `ollama-fast/ollama/team-vision:latest` uses `ollama/team-vision:latest`
+    when installed. Only if Ollama reports that exact model missing does chat
+    retry without `ollama/`, so `ollama-fast/ollama/qwen2.5:0.5b` also works
+    when only `qwen2.5:0.5b` is installed.
 
   </Accordion>
 
