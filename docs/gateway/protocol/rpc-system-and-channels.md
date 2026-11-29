@@ -283,7 +283,7 @@ No cross-kind category taxonomy or global relevance ranking is introduced.
 ## Messaging and logs
 
 - `chat.history`, `chat.startup`, and live `session.message` payloads contain display projections. Provider replay bookkeeping stays in the durable transcript for model continuation; it is omitted from these client payloads without changing visible message content or tool arguments.
-- `send` is the direct outbound-delivery RPC for channel/account/thread-targeted sends outside the chat runner.
+- `send` is the direct outbound-delivery RPC for channel/account/thread-targeted sends outside the chat runner. When a `message_sending` plugin hook cancels the send before any platform accepts it, `send` fails with non-retryable `INVALID_REQUEST` and `details: { deliveryStatus: "suppressed", suppressionReason: "cancelled_by_message_sending_hook" }`. Nothing was delivered; retrying with the same idempotency key returns the same error.
 - `logs.tail` returns the configured gateway file-log tail with cursor/limit and max-byte controls.
 
 ## Operator terminal
