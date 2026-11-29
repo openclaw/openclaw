@@ -540,6 +540,20 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       ]);
       assert.equal(readJson(lockPath).ownerId, holder.ownerId, "Crash lost its legacy lock");
     }
+    const cloudModel = "deepseek-v4.1-flash:cloud";
+    if (process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1") {
+      const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      beforeUpdate.models ??= {};
+      beforeUpdate.models.providers ??= {};
+      beforeUpdate.models.providers.ollama = {
+        api: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+        models: [
+          { id: cloudModel, name: cloudModel, contextWindow: 1_048_576, maxTokens: 1_048_576 },
+        ],
+      };
+      fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, JSON.stringify(beforeUpdate) + "\n");
+    }
     let update;
     let updateFailure;
     const sqliteBefore = legacySqlite ? inspectPublishedDriverSqlite(state, 0) : undefined;
@@ -666,6 +680,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       );
     }
     if (process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1") {
+      const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      assert.equal(
+        afterUpdate.models.providers.ollama.models.find((row) => row.id === cloudModel)?.maxTokens,
+        1_048_576,
+        "Unattended update removed or changed the saved Ollama Cloud output cap",
+      );
       await run("stop-before-scoped-restore", path.join(bin, "systemctl"), [
         "--user",
         "stop",

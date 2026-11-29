@@ -211,6 +211,21 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       explicitSetPaths.push(["agents", "ownership"]);
     }
   }
+  if (snapshot.valid && state.candidate.models?.providers) {
+    const { offerOllamaCloudOutputCapRepair } = await import("./doctor-ollama-output-caps.js");
+    applyConfigMutation(
+      await offerOllamaCloudOutputCapRepair({
+        config: state.candidate,
+        authored: snapshot.authoredConfig ?? snapshot.sourceConfig,
+        cloudCatalog:
+          preflight.pluginMetadataSnapshot?.byPluginId.get("ollama")?.modelCatalog?.providers?.[
+            "ollama-cloud"
+          ],
+        prompter: params.prompter,
+      }),
+      `Run "${doctorFixCommand}" interactively to review the saved Ollama Cloud output cap.`,
+    );
+  }
   const { prepareSessionStoreOwnerRecovery } = await import("./doctor-session-store-owner.js");
   const sessionStoreOwnerRecovery = await prepareSessionStoreOwnerRecovery({
     config: state.candidate,
