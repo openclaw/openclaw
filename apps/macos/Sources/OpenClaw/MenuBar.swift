@@ -393,14 +393,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.pendingDashboardOpen = false
                 DeviceCredentialAccess.close()
                 guard !Task.isCancelled else { return }
-                if error is InvalidStartupConfigError {
-                    // Configuration problems can name user-defined keys.
-                    self.credentialLogger
-                        .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
-                } else {
-                    self.credentialLogger
-                        .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                }
+                self.credentialLogger
+                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
                 self.showCredentialStartupFailure(error)
             }
         }
@@ -420,11 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let message = schemaMismatch?.localizedDescription ?? invalidConfig?.localizedDescription ??
             ("Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
                 "If you restored a backup, restore its matching client credentials too.")
-        if invalidConfig != nil {
-            self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .private)")
-        } else {
-            self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
-        }
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical

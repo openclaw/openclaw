@@ -17,8 +17,9 @@ struct InvalidStartupConfigError: LocalizedError {
 
     var errorDescription: String? {
         "OpenClaw could not read the configuration at \(self.detail)\n\n" +
-            "If a newer Gateway wrote this configuration, install a compatible OpenClaw app. " +
-            "Otherwise, fix the listed settings, then reopen OpenClaw. " +
+            "If a newer Gateway wrote this configuration, install a compatible OpenClaw app " +
+            "and keep those settings. Otherwise, quit OpenClaw, run openclaw doctor --fix " +
+            "with the matching CLI, then reopen OpenClaw. " +
             "Do not delete your data or credentials."
     }
 }
