@@ -987,6 +987,8 @@ esac
     ["prefix", "unknown"],
     ["prefix", "git"],
     ["prefix-other", "git"],
+    ["prefix", "git-missing-node"],
+    ["prefix-other", "git-missing-node"],
   ])("refreshes only its own loaded package (%s, %s)", (servicePrefix, layout) => {
     const f = makeFixture("refresh");
     f.runtime("prefix/tools/node/bin");
@@ -994,16 +996,19 @@ esac
     const repo = join(home, "repo");
     mkdirSync(repo);
     const runtime = join(servicePrefix, "tools/node-v22.23.1");
-    const runner = f.write(join(runtime, "bin/node"), "");
-    const pkg =
-      layout === "git"
-        ? repo
-        : join(
-            home,
-            runtime,
-            layout === "release" ? "releases/previous" : "",
-            "lib/node_modules/openclaw",
-          );
+    const gitCheckout = layout.startsWith("git");
+    const runner =
+      layout === "git-missing-node"
+        ? join(home, runtime, "bin/node")
+        : f.write(join(runtime, "bin/node"), "");
+    const pkg = gitCheckout
+      ? repo
+      : join(
+          home,
+          runtime,
+          layout === "release" ? "releases/previous" : "",
+          "lib/node_modules/openclaw",
+        );
     f.write(
       "status.json",
       JSON.stringify({
@@ -1012,7 +1017,7 @@ esac
           layout:
             layout === "unknown"
               ? undefined
-              : { packageRootReal: pkg, entrypointSourceCheckout: layout === "git" },
+              : { packageRootReal: pkg, entrypointSourceCheckout: gitCheckout },
           command: { programArguments: [runner, join(pkg, "dist/index.js"), "gateway"] },
         },
       }),

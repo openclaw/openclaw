@@ -1269,9 +1269,14 @@ if (service?.loaded !== true) {
   const npmOwned = root && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, root));
   // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
   const runner = service.command?.programArguments?.[0];
+  function resolveRecordedPath(file) {
+    // A removed private Node (or its whole version directory) is still repairable.
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
+    return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
+  }
   const gitOwned = service.layout?.entrypointSourceCheckout === true &&
-    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner &&
-    /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, fs.realpathSync(runner)));
+    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
+    /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
   console.log(npmOwned || gitOwned ? "owned" : "unowned");
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
