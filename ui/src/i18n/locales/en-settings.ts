@@ -1449,6 +1449,7 @@ const enSettings = {
         "Extended stable reports available releases but never installs them automatically.",
       checksDisabledAutomaticHint: "Turn on Check for updates to resume automatic updates.",
       statusTitle: "Update status",
+      hostManaged: "Updates are managed by the app or host that runs this Gateway.",
       scheduleStatus: "Status",
       activePhase: "Updating · {phase}",
       currentStep: "Current step",
