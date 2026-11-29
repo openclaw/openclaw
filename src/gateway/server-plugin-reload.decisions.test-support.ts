@@ -85,16 +85,15 @@ export async function verifyDecisionSelectionIsolation(
   expect(fixture.siblingStop).not.toHaveBeenCalled();
 }
 
-export async function verifyDecisionEarlyReloadRecovery(
+export async function verifyDeferredDecisionAdmission(
   createRecoveryFixture: (
     options: Parameters<typeof createPluginReloadRecoveryFixture>[1],
   ) => ReturnType<typeof createPluginReloadRecoveryFixture>,
-  boundary: "prepare" | "drain" | "discovery",
 ) {
   const entered = createDeferredCore();
+  const release = createDeferredCore();
   let callbackSignal: AbortSignal | undefined;
   let settled = false;
-  const failure = new Error(`synthetic ${boundary} failure`);
   const fixture = await createRecoveryFixture({
     config: { agents: { defaults: { decisionModel: "recovery-probe/synthetic" } } },
     abortOnCandidateStart: false,
@@ -110,14 +109,8 @@ export async function verifyDecisionEarlyReloadRecovery(
           if (batch.state === "hang") {
             callbackSignal = signal;
             entered.resolve();
-            try {
-              await new Promise<void>((resolve) => {
-                signal.addEventListener("abort", () => resolve(), { once: true });
-              });
-              signal.throwIfAborted();
-            } finally {
-              settled = true;
-            }
+            await release.promise;
+            settled = true;
           }
           return {
             status: "ok",
@@ -134,7 +127,7 @@ export async function verifyDecisionEarlyReloadRecovery(
     evaluateDecisionInRegistry(
       { state, questions: { check: { type: "boolean" } } },
       {
-        purpose: "test.recovery",
+        purpose: "test.deferred",
         rubricVersion: "fixture-v1",
         timeoutMs: 5000,
         signal: new AbortController().signal,
@@ -144,50 +137,26 @@ export async function verifyDecisionEarlyReloadRecovery(
     );
   const initial = await run("ready");
   const pending = run("hang");
-  await entered.promise;
-  let failed = false;
-  const failOnce = () => {
-    expect(callbackSignal?.aborted).toBe(true);
-    if (!failed) {
-      failed = true;
-      throw failure;
+  try {
+    await entered.promise;
+    await expect(fixture.reload()).resolves.toMatchObject({
+      runtime: { restartRequired: true, pluginIds: ["first"] },
+    });
+    expect(callbackSignal?.aborted).toBe(false);
+    expect(settled).toBe(false);
+    expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+    const current = await run("ready");
+    expect(current).toMatchObject({ status: "ok" });
+    if (initial.status === "ok" && current.status === "ok") {
+      expect(current.provenance.runtimeGeneration).toBe(initial.provenance.runtimeGeneration);
     }
-  };
-  fixture.runtime.runtimeState.gatewayLifetimeSidecars.publish({
-    stop: async () => {},
-    preparePluginReload: () => {
-      if (boundary === "prepare") {
-        failOnce();
-      }
-      return {
-        drain: async () => {
-          if (boundary === "drain") {
-            failOnce();
-          }
-        },
-        resume() {},
-      };
-    },
-  });
-  if (boundary === "discovery") {
-    fixture.runtime.runtimeState.discovery = {
-      stop: async () => {},
-      update: async () => {
-        failOnce();
-      },
-    };
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ status: "ok" });
+    expect(settled).toBe(true);
+    expect(fixture.firstStop).not.toHaveBeenCalled();
+    expect(fixture.siblingStop).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await pending;
   }
-  await expect(fixture.reload()).rejects.toThrow(`synthetic ${boundary} failure`);
-  expect(await pending).toMatchObject({ status: "unavailable", reason: "retiring" });
-  expect(settled).toBe(true);
-  const recovered = await run("ready");
-  expect(recovered).toMatchObject({ status: "ok" });
-  if (initial.status === "ok" && recovered.status === "ok") {
-    expect(recovered.provenance.runtimeGeneration).not.toBe(initial.provenance.runtimeGeneration);
-  }
-  expect(
-    fixture.registryOwner.registry.decisionProviders[0]!.host.inspect(fixture.getConfig()),
-  ).toMatchObject({ callable: true, activeRequests: 0 });
-  expect(fixture.firstStop).not.toHaveBeenCalled();
-  expect(fixture.siblingStop).not.toHaveBeenCalled();
 }

@@ -81,11 +81,18 @@ export function schedulePluginMaintenance(): void {
           // The child released its lease; the batch owner verifies its published install hashes.
           const application = await reload(targets);
           if (application.restartRequired) {
-            throw new Error(
-              application.warnings?.join("\n") || "Gateway restart required to load edited code.",
+            step.status = "failed";
+            step.detail = redactSensitiveText(
+              [
+                step.detail,
+                ...(application.warnings ?? []),
+                "Updated plugins are installed. The new version becomes active after `openclaw gateway restart` or the next Gateway boot.",
+              ]
+                .filter(Boolean)
+                .join("\n"),
+              { mode: "tools" },
             );
-          }
-          if (application.warnings?.length) {
+          } else if (application.warnings?.length) {
             step.detail = redactSensitiveText(
               [step.detail, ...application.warnings].filter(Boolean).join("\n"),
               { mode: "tools" },

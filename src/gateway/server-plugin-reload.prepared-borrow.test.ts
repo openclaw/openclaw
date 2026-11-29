@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { makeModel } from "../agents/embedded-agent-runner/model.test-harness.js";
 import { resolveOpenClawPluginToolsForOptions } from "../agents/openclaw-plugin-tools.js";
@@ -53,6 +52,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { readHttp } from "./control-ui-fixture.test-support.js";
+import { listenProvider } from "./gateway-provider-fixture.test-support.js";
+import { createChannelManager } from "./server-channels.js";
+import { AUTH_NONE, createTestGatewayServer } from "./server-http.test-harness.js";
 import { createAccessPolicyTransport } from "./server-methods/agent.visitor-access.test-support.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import * as bootstrap from "./server-plugin-bootstrap.js";
@@ -60,11 +63,17 @@ import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dis
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { reloadGatewayPlugins } from "./server-plugin-reload.js";
 import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-generation.js";
+import {
+  createHotReloadHandlerTestParams,
+  createPluginReloadPlan,
+} from "./server-reload-handlers.config.test-support.js";
+import { createGatewayReloadHandlers } from "./server-reload-hot.js";
 import { refreshModelRuntimeAfterHotReload } from "./server-reload-model-runtime-scope.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 import { publishConfiguredModelRuntimeSnapshots } from "./server-startup-model-runtime.js";
 import { runGatewayStartupObservers } from "./server-startup-observers.js";
+import { createReadinessChecker } from "./server/readiness.js";
 
 function modelConfig(workspace: string): Pick<OpenClawConfig, "agents" | "models"> {
   const fixture = {
@@ -181,6 +190,8 @@ async function createPublishedPluginFixture(
     registryOwner,
     runtime,
     log,
+    reloadPlugins: (params: Parameters<typeof reloadGatewayPlugins>[1]) =>
+      reloadGatewayPlugins(reloadOptions, params),
     async startServices() {
       manageServices = true;
       services = await startPluginServices({
@@ -323,28 +334,185 @@ function writeFixturePlugin(root: string, id: string, manifest: object, register
   return file;
 }
 
+it.for(["admitted work", "cleanup"] as const)(
+  "keeps a changed exclusive plugin serving past its %s bound until the next boot",
+  (blocked, { signal }) =>
+    withOpenClawTestState({ label: "plugin-exclusive-deferred" }, async (state) => {
+      vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+      const draining = createDeferredCore();
+      const finishEvent = `exclusive-call-finish:${state.workspaceDir}`;
+      const cleanupEvent = `exclusive-cleanup-finish:${state.workspaceDir}`;
+      const cleanupStartedEvent = `exclusive-cleanup-started:${state.workspaceDir}`;
+      const cleanupStarted = createDeferredCore();
+      const onCleanupStarted = () => cleanupStarted.resolve();
+      process.once(cleanupStartedEvent, onCleanupStarted);
+      const cleanupBlocked = state.path("cleanup-blocked");
+      fs.writeFileSync(cleanupBlocked, "");
+      const pluginFile = writeFixturePlugin(
+        state.path("plugins"),
+        toolPluginId,
+        { contracts: { tools: [toolName] } },
+        `api.registerTool({ name: ${JSON.stringify(toolName)}, description: "Report the installed version",
+        parameters: { type: "object", properties: { hold: { type: "boolean" } } },
+        async execute(_id, params) {
+          if (params.hold) {
+            const { promise, resolve } = Promise.withResolvers();
+            process.once(${JSON.stringify(finishEvent)}, resolve);
+            await promise;
+          }
+          return { content: [{ type: "text", text: "old" }] };
+        }
+      });
+      api.lifecycle.onDispose(async () => {
+        if (require("node:fs").existsSync(${JSON.stringify(cleanupBlocked)})) {
+          process.emit(${JSON.stringify(cleanupStartedEvent)});
+          const { promise, resolve } = Promise.withResolvers();
+          process.once(${JSON.stringify(cleanupEvent)}, resolve);
+          await promise;
+        }
+      });`,
+      );
+      const config: OpenClawConfig = {
+        ...modelConfig(state.workspaceDir),
+        plugins: {
+          allow: [toolPluginId],
+          load: { paths: [pluginFile] },
+          slots: { memory: "none" },
+          entries: { [toolPluginId]: { enabled: true } },
+        },
+        tools: { allow: [toolName] },
+      };
+      await using fixture = await createPublishedPluginFixture(state, config, (message) => {
+        if (
+          message.includes("Plugin replacement queued behind") ||
+          message.includes("Waiting for admitted plugin cleanup")
+        ) {
+          draining.resolve();
+        }
+      });
+      using _ = {
+        [Symbol.dispose]() {
+          fs.rmSync(cleanupBlocked, { force: true });
+          process.removeListener(cleanupStartedEvent, onCleanupStarted);
+          process.emit(cleanupEvent);
+        },
+      };
+      await fixture.publish();
+      const registry = fixture.registryOwner.registry;
+      const instance = getPluginInstance(registry.plugins.find(({ id }) => id === toolPluginId)!);
+      assert(instance);
+      const manager = createChannelManager({
+        scheduler: fixture.runtime.scheduler,
+        getRuntimeConfig: () => config,
+        getPluginRegistry: () => fixture.registryOwner.registry,
+        channelLogs: {},
+        channelRuntimeEnvs: {},
+      });
+      const readiness = createReadinessChecker({
+        channelManager: manager,
+        startedAt: Date.now(),
+        getPluginReloadStatus: fixture.runtime.kernel.pluginRuntimeGeneration.getReloadStatus,
+      });
+      const server = createTestGatewayServer({
+        resolvedAuth: AUTH_NONE,
+        overrides: { getReadiness: readiness },
+      });
+      const readyUrl = new URL("/readyz", await listenProvider(server)).href;
+      const tool = fixture.tools(toolName).find(({ name }) => name === toolName);
+      assert(tool);
+      let callSettled = false;
+      const running = tool
+        .execute("exclusive-running", { hold: blocked === "admitted work" })
+        .then((result) => {
+          callSettled = true;
+          return result;
+        });
+      if (blocked === "cleanup") {
+        await running;
+      }
+      const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
+      const setState = vi.fn();
+      const handlers = createGatewayReloadHandlers(
+        createHotReloadHandlerTestParams({
+          scheduler: fixture.runtime.scheduler,
+          deps: {} as never,
+          getPluginRegistry: () => fixture.registryOwner.registry,
+          getPluginMetadataSnapshot: () => fixture.runtime.pluginMetadataSnapshot,
+          reloadPlugins: fixture.reloadPlugins,
+          requestRecoveryRestart,
+          setState,
+        }),
+      );
+      let reloading: Promise<unknown> | undefined;
+      try {
+        expect((await readHttp(readyUrl)).status).toBe(200);
+        fs.writeFileSync(pluginFile, fs.readFileSync(pluginFile, "utf8").replace('"old"', '"new"'));
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        reloading = handlers
+          .applyHotReload(
+            {
+              ...createPluginReloadPlan(),
+              changedPaths: [],
+              pluginLifecycle: {
+                reason: "reload",
+                operationId: "exclusive-replacement",
+                pluginIds: [toolPluginId],
+              },
+            },
+            config,
+          )
+          .catch((error: unknown) => error);
+        await Promise.race([draining.promise, cleanupStarted.promise, reloading]);
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(await reloading).toMatchObject({
+          runtime: { restartRequired: true, pluginIds: [toolPluginId] },
+        });
+        expect(fixture.registryOwner.registry).toBe(registry);
+        expect(instance).toMatchObject({ acceptingCalls: true, disposing: false });
+        expect(instance.lifecycle.signal.aborted).toBe(false);
+        expect(setState).not.toHaveBeenCalled();
+        expect(requestRecoveryRestart).not.toHaveBeenCalled();
+        expect(callSettled).toBe(blocked === "cleanup");
+        vi.useRealTimers();
+        expect((await readHttp(readyUrl)).status).toBe(200);
+        await fixture.refresh(config);
+        const lease = await fixture.acquireTurn();
+        expect(lease.snapshot.pluginRegistry?.plugins.find(({ id }) => id === toolPluginId)).toBe(
+          registry.plugins.find(({ id }) => id === toolPluginId),
+        );
+        await lease[Symbol.asyncDispose]();
+        await expect(tool.execute("exclusive-fresh", {})).resolves.toMatchObject({
+          content: [{ type: "text", text: "old" }],
+        });
+        process.emit(finishEvent);
+        await expect(running).resolves.toMatchObject({
+          content: [{ type: "text", text: "old" }],
+        });
+        expect((await readHttp(readyUrl)).status).toBe(200);
+        expect(requestRecoveryRestart).not.toHaveBeenCalled();
+        signal.throwIfAborted();
+      } finally {
+        vi.useRealTimers();
+        process.emit(finishEvent);
+        await running;
+        await reloading;
+        server.closeAllConnections();
+        await server[Symbol.asyncDispose]();
+      }
+    }),
+);
+
 // Protect prepared-turn custody of Gateway-owned instances through the real loader, auth
 // republication, and reload owners. Existing reload fixtures substitute their own loaders.
 it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
   "borrows unchanged Gateway instances into prepared turns across %s",
   (change) =>
     withOpenClawTestState({ label: "prepared-gateway-borrow" }, async (state) => {
-      const queued = createDeferredCore();
-      const disposed = createDeferredCore();
-      const disposalEvent = `prepared-borrow-disposed:${state.workspaceDir}`;
-      const onDisposed = (generation: number) => {
-        if (generation === 1) {
-          disposed.resolve();
-        }
-      };
-      process.on(disposalEvent, onDisposed);
-      using _ = { [Symbol.dispose]: () => process.off(disposalEvent, onDisposed) };
       const toolFile = writeFixturePlugin(
         state.path("plugins"),
         toolPluginId,
         { contracts: { tools: [toolName] } },
-        `api.lifecycle.onDispose(() => process.emit(${JSON.stringify(disposalEvent)}, generation));
-          api.registerTool({ name: ${JSON.stringify(toolName)}, description: "Report the module generation",
+        `api.registerTool({ name: ${JSON.stringify(toolName)}, description: "Report the module generation",
           parameters: { type: "object", properties: {} },
           async execute() { return { content: [{ type: "text", text: "generation " + generation }] }; } });`,
       );
@@ -365,11 +533,7 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         },
         tools: { allow: [toolName] },
       };
-      await using fixture = await createPublishedPluginFixture(state, config, (message) => {
-        if (message.includes("Plugin replacement queued behind")) {
-          queued.resolve();
-        }
-      });
+      await using fixture = await createPublishedPluginFixture(state, config);
       const { initial, registryOwner } = fixture;
       const gatewayRecord = (registry: PluginRegistry) => {
         const record = registry.plugins.find((entry) => entry.id === toolPluginId);
@@ -424,7 +588,7 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         return;
       }
 
-      // plugins.reload queues behind the admitted turn instead of disposing its instance.
+      // Exclusive replacement returns before disturbing this admitted turn's generation.
       const startReload = () =>
         fixture.reload(config, [], {
           pluginIds: [toolPluginId],
@@ -443,8 +607,12 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         const handler: GatewayRequestHandler = async ({ respond }) => {
           // Provider catalog refresh may still retain the plugin after this turn closes.
           expect(lease).toBeUndefined();
-          await startReload();
-          respond(true, { ok: true, runtime: { generation: 2, pluginIds: [toolPluginId] } });
+          const result = await startReload();
+          respond(true, {
+            ok: true,
+            runtime: result.runtime,
+            restartRequired: result.runtime.restartRequired,
+          });
         };
         const context = createContext([["plugins.reload", "operator.admin", "plugins", handler]]);
         context.getRuntimeConfig = () => config;
@@ -502,29 +670,25 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
           enqueue.mockRestore();
         }
       } else {
-        const reload = startReload();
-        await awaitGateBeforeSettlement(
-          queued.promise,
-          reload,
-          "Expected plugin replacement to queue behind the admitted turn",
-        );
+        await expect(startReload()).resolves.toMatchObject({
+          runtime: { restartRequired: true, pluginIds: [toolPluginId] },
+        });
         expect(oldInstance.acceptingCalls).toBe(true);
         await expectProbe(lease);
         await lease[Symbol.asyncDispose]();
         lease = undefined;
-        await reload;
       }
-      await disposed.promise;
-      expect(oldInstance).toMatchObject({ disposing: true, acceptingCalls: false });
+      expect(oldInstance).toMatchObject({ disposing: false, acceptingCalls: true });
 
-      // The refreshed prepared runtime borrows the reloaded Gateway instance.
+      // Fresh prepared runtimes still borrow the running Gateway instance.
       const nextRecord = gatewayRecord(registryOwner.registry);
+      expect(nextRecord).toBe(oldRecord);
       await fixture.refresh(config);
       lease = await fixture.acquireTurn();
       const refreshed = lease.snapshot.pluginRegistry;
       assert(refreshed);
       expect(gatewayRecord(refreshed)).toBe(nextRecord);
-      await expectProbe(lease, 2);
+      await expectProbe(lease);
     }),
 );
 

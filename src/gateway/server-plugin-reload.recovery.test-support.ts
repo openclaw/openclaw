@@ -11,7 +11,6 @@ import {
   createPluginCommandRuntime,
   type PluginCommandCatalogDecision,
 } from "../plugins/plugin-command-runtime.js";
-import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { retainGatewayPluginMetadata } from "../plugins/plugin-metadata-lifecycle.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -32,16 +31,13 @@ import {
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import type { OpenClawPluginApi } from "../plugins/types.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createChannelManager } from "./server-channels.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import {
-  firstReloaded,
   rejectWith,
-  heldWork,
   pluginInstance,
   probeHttpRoute,
 } from "./server-plugin-reload.fixture-tools.test-support.js";
@@ -409,20 +405,6 @@ export function expectSiblingUnchanged(fixture: RecoveryFixture) {
   fixture.expectServices({ siblingStart: 1, siblingStop: 0 });
 }
 
-export function observeRetainedWork(instance: NonNullable<ReturnType<typeof getPluginInstance>>) {
-  const entered = createDeferredCore();
-  const wait = instance.waitForRetainedWork.bind(instance);
-  const observation = vi.spyOn(instance, "waitForRetainedWork").mockImplementation((...args) => {
-    const pending = wait(...args);
-    entered.resolve();
-    return pending;
-  });
-  return {
-    entered: entered.promise,
-    restore: () => observation.mockRestore(),
-  };
-}
-
 export function waitForChannelAbort(signal: AbortSignal, checkAborted = false) {
   return new Promise<void>((resolve) => {
     if (checkAborted && signal.aborted) {
@@ -452,36 +434,6 @@ export function createRecoveryChannelManager(fixture: Awaited<ReturnType<Recover
   });
 }
 
-export async function createCleanupChannels(
-  createFixture: RecoveryFixtureFactory,
-  firstHooks: (api: OpenClawPluginApi) => void,
-  stopAccount?: NonNullable<ChannelPlugin["gateway"]>["stopAccount"],
-) {
-  const signals: Record<"first" | "sibling", AbortSignal[]> = { first: [], sibling: [] };
-  const fixture = await createFixture({
-    abortOnCandidateStart: false,
-    register(api, owner) {
-      if (owner === "first") {
-        firstHooks(api);
-      }
-      registerReloadChannel(api, {
-        id: `cleanup-${owner}`,
-        startAccount: async ({ abortSignal }) => {
-          signals[owner].push(abortSignal);
-          await waitForChannelAbort(abortSignal, stopAccount !== undefined);
-        },
-        ...(owner === "first" && stopAccount ? { stopAccount } : {}),
-      });
-    },
-  });
-  const manager = createRecoveryChannelManager(fixture);
-  fixture.runtime.channelManager = manager;
-  await manager.startChannel("cleanup-first");
-  await manager.startChannel("cleanup-sibling");
-  await vi.waitFor(() => expect([signals.first.length, signals.sibling.length]).toEqual([1, 1]));
-  return { fixture, manager, signals };
-}
-
 export async function verifyMalformedReloadFailureReceipt(
   createRecoveryFixture: RecoveryFixtureFactory,
   boundary: "prepare" | "committed",
@@ -496,6 +448,7 @@ export async function verifyMalformedReloadFailureReceipt(
   const reject = rejectWith(failure);
   const fixture = await createRecoveryFixture({
     abortOnCandidateStart: false,
+    generationOverlap: boundary === "committed",
     ...(boundary === "prepare" ? { checkpoint: reject } : { afterPublish: reject }),
   });
   const result = await fixture.reload().catch((error: unknown) => error);
@@ -524,16 +477,6 @@ export async function verifyChannelReplacementContracts(
   let registrations = 0;
   const fixture = await createRecoveryFixture({
     abortOnCandidateStart: false,
-    beforePublish: async () => {
-      const route = fixture.previousRegistry.httpRoutes[0];
-      assert(route);
-      await probeHttpRoute(route.handler, (response, end) => {
-        expect(response.statusCode).toBe(503);
-        expect(response.getHeader("Retry-After")).toBe("1");
-        expect(end).toHaveBeenCalledWith("plugin route is restarting; retry");
-        expect({ starts, stops }).toEqual({ starts: [1], stops: [1] });
-      });
-    },
     registerFirst(api) {
       const generation = ++registrations;
       const handler = vi.fn(async () => ({ text: `generation ${generation}` }));
@@ -579,29 +522,33 @@ export async function verifyChannelReplacementContracts(
     await manager.startChannel(channelId);
     expect(starts).toEqual([1]);
     expect(fixture.previousRegistry.httpRoutes).toHaveLength(1);
-    await fixture.reload();
-    expect(starts).toEqual([1, 2]);
-    expect(stops).toEqual([1]);
-    expect(fixture.registryOwner.registry.httpRoutes).toHaveLength(1);
-    expect(fixture.registryOwner.registry.httpRoutes[0]?.handoff).not.toBe(true);
-    const [stale, current] = dispatches;
-    assert(stale?.kind === "plugin" && current?.kind === "plugin");
-    const context = {
-      channel: channelId,
-      isAuthorizedSender: true,
-      commandBody: "/refresh",
-      config: {},
-    };
-    await expect(stale.execute(context)).resolves.toMatchObject({
-      text: expect.stringContaining("registry changed"),
+    await expect(fixture.reload()).resolves.toMatchObject({
+      runtime: { restartRequired: true, pluginIds: ["first"] },
     });
-    await expect(current.execute(context)).resolves.toEqual({ text: "generation 2" });
-    expect(commands[0]).not.toHaveBeenCalled();
-    expect(commands[1]).toHaveBeenCalledOnce();
+    expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+    expect(starts).toEqual([1]);
+    expect(stops).toEqual([]);
+    const route = fixture.previousRegistry.httpRoutes[0];
+    assert(route);
+    await probeHttpRoute(route.handler, (_response, end) => {
+      expect(end).toHaveBeenCalledWith("generation 1");
+    });
+    const current = dispatches[0];
+    assert(current?.kind === "plugin");
+    await expect(
+      current.execute({
+        channel: channelId,
+        isAuthorizedSender: true,
+        commandBody: "/refresh",
+        config: {},
+      }),
+    ).resolves.toEqual({ text: "generation 1" });
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toHaveBeenCalledOnce();
   } finally {
     await manager.stopChannel(channelId);
   }
-  expect(stops).toEqual([1, 2]);
+  expect(stops).toEqual([1]);
   expect(fixture.registryOwner.registry.httpRoutes).toEqual([]);
 }
 
@@ -636,11 +583,10 @@ export async function verifyColdAccountReplacement(createRecoveryFixture: Recove
   ]);
   try {
     await manager.startChannel(channelId, "healthy");
-    await expect(fixture.reload()).resolves.toMatchObject(firstReloaded);
-    expect(starts).toEqual(["healthy", "healthy"]);
+    await expect(fixture.reload()).resolves.toMatchObject({ runtime: { restartRequired: true } });
+    expect(starts).toEqual(["healthy"]);
     expect(manager.getRuntimeSnapshot().channelAccounts[channelId]).toMatchObject({
       healthy: { running: true },
-      cold: { running: false, lastError: expect.stringContaining("configured but unavailable") },
     });
     await expect(manager.startChannel(channelId, "cold", { manual: true })).rejects.toMatchObject({
       code: "SECRET_SURFACE_UNAVAILABLE",
@@ -649,69 +595,5 @@ export async function verifyColdAccountReplacement(createRecoveryFixture: Recove
   } finally {
     setActiveDegradedSecretOwners([]);
     await manager.stopChannel(channelId);
-  }
-}
-
-export async function verifyChannelCleanupFailureFence(
-  createRecoveryFixture: RecoveryFixtureFactory,
-  failure: "rejection" | "timeout",
-) {
-  const stopGate = heldWork();
-  const gatewayStart = vi.fn();
-  let cleanupAllowed = false;
-  const stopAccount = vi.fn(async () => {
-    stopGate.enter();
-    if (!cleanupAllowed) {
-      if (failure === "rejection") {
-        throw new Error("channel cleanup refused");
-      }
-      await stopGate.wait;
-    }
-  });
-  const { fixture, manager, signals } = await createCleanupChannels(
-    createRecoveryFixture,
-    (api) => api.on("gateway_start", gatewayStart),
-    stopAccount,
-  );
-  const first = getPluginInstance(fixture.previousRegistry.plugins[0]!);
-  const sibling = getPluginInstance(fixture.previousRegistry.plugins[1]!);
-  assert(first && sibling);
-  vi.useFakeTimers();
-  const reloading = fixture.reload().catch((error: unknown) => error);
-  try {
-    await stopGate.entered;
-    await vi.advanceTimersByTimeAsync(5_000);
-    if (failure === "timeout") {
-      // A timed-out stop still owns its resources. Let it finish while automatic
-      // recovery waits, before the fresh old registration can acquire them.
-      cleanupAllowed = true;
-      stopGate.release();
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expect(await reloading).toMatchObject({
-      details: { phase: "drain", committed: false, pluginIds: ["first"] },
-    });
-    expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
-    expect(() => first.run(() => "must remain fenced")).toThrow("reloaded or disabled");
-    expect(fixture.firstStart).toHaveBeenCalledOnce();
-    expect(fixture.candidates).toHaveLength(0);
-    expect(stopAccount).toHaveBeenCalledOnce();
-    expect(signals.first[0]?.aborted).toBe(true);
-    expect(sibling.run(() => "still live")).toBe("still live");
-
-    cleanupAllowed = true;
-    stopGate.release();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(signals.first).toHaveLength(1);
-    expect(gatewayStart).not.toHaveBeenCalled();
-    expect(signals.sibling).toMatchObject([{ aborted: false }]);
-    expect(() => first.run(() => "still retired")).toThrow("reloaded or disabled");
-  } finally {
-    cleanupAllowed = true;
-    stopGate.release();
-    await reloading;
-    await manager.stopChannel("cleanup-first");
-    await manager.stopChannel("cleanup-sibling");
-    vi.useRealTimers();
   }
 }

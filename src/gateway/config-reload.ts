@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { runOutsideSetupCredentialAccess } from "../agents/auth-profiles/setup-access.js";
 import type { ConfigRuntimeEnvPublication } from "../config/config-env-vars.js";
 import {
@@ -9,12 +8,7 @@ import {
   readLatestConfigSnapshotAuditRecordAsync,
   upsertConfigSnapshotAuditRecordAsync,
 } from "../config/config-journal-snapshot.js";
-import {
-  appendConfigAuditRecord,
-  capConfigAuditIssues,
-  capConfigAuditPaths,
-  type ConfigExternalChangeAuditRecord,
-} from "../config/io.audit.js";
+import { capConfigAuditIssues, capConfigAuditPaths } from "../config/io.audit.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { hashRuntimeConfigValue, resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
@@ -43,7 +37,9 @@ import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-leas
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
+  appendExternalConfigReloadAudit,
   candidateApplications,
+  withConfigReloadRestartPreparation,
   createObservedCandidate,
   isConfigReloadSuperseded,
   isDeferredPluginApplication,
@@ -119,29 +115,6 @@ export function startGatewayConfigReloader(
     wakeStartup = undefined;
   };
   const lifecycle = new AbortController();
-  const withRestartPreparation = <T>(
-    ownership: GatewayConfigReloadTransactionOwnership,
-    checkpointOwned: (assertOwned: () => void) => Promise<void>,
-    run: (ownership: GatewayConfigReloadTransactionOwnership) => Promise<T>,
-  ): Promise<T> =>
-    runOutsidePluginLifecycleLease(() =>
-      withPluginLifecycleLeaseAsync(
-        { signal: lifecycle.signal, processBound: true },
-        async (lease) => {
-          // Restart preparation outlives its requesting mutation but still owns a process lease.
-          const current = {
-            ...ownership,
-            assertInvokerOwned: () => lease.assertCurrent(),
-            checkpoint: async () => {
-              await lease.assertOwned();
-              await checkpointOwned(() => lease.assertCurrent());
-            },
-          };
-          await current.checkpoint();
-          return run(current);
-        },
-      ),
-    );
   let watcherReload: Promise<void> | undefined;
   const activeReloads = new Set<Promise<unknown>>();
   let pluginOperationTail: Promise<unknown> = Promise.resolve();
@@ -168,21 +141,6 @@ export function startGatewayConfigReloader(
     if (stopped) {
       throw new GatewayConfigReloadSupersededError();
     }
-  };
-  const appendExternalAudit = async (
-    record: Omit<ConfigExternalChangeAuditRecord, "ts" | "source" | "event" | "configPath">,
-  ) => {
-    await appendConfigAuditRecord({
-      env: process.env,
-      homedir,
-      record: {
-        ts: new Date().toISOString(),
-        source: "config-io",
-        event: "config.external",
-        configPath: opts.watchPath,
-        ...record,
-      },
-    });
   };
 
   // CAS token is the unfiltered slot: a slot owned by another config path must
@@ -385,7 +343,8 @@ export function startGatewayConfigReloader(
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent,
       checkpoint,
-      withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
+      withRestartPreparation: (run) =>
+        withConfigReloadRestartPreparation(lifecycle.signal, ownership, checkpointOwned, run),
       assertInvokerOwned,
       reapplyRuntimeOverlays: preparedCandidate?.reapplyRuntimeOverlays ?? ((config) => config),
       ...(preparedCandidate?.runtimeEnv ? { runtimeEnv: preparedCandidate.runtimeEnv } : {}),
@@ -653,6 +612,23 @@ export function startGatewayConfigReloader(
       throw error;
     }
     await checkpoint();
+    if (
+      !committedRuntimeConfig &&
+      typeof applicationStatus === "object" &&
+      applicationStatus.runtime.restartRequired
+    ) {
+      const reason =
+        applicationStatus.runtime.warnings?.join("\n") || "Plugin replacement needs a restart.";
+      opts.log.warn(`config reload deferred: ${reason}`);
+      ownership.rollbackRuntimeEnv();
+      await commitReloadBaseline({ runtimeApplied: false });
+      settleCandidateApplications(candidate, {
+        status: "deferred",
+        reason,
+        appliesWhen: "the next Gateway boot, including `openclaw gateway restart`",
+      });
+      return completeApplication(applicationStatus.runtime);
+    }
     await appliedRevision.apply(plan, nextConfig, nextConfigRevisionHash);
     await commitReloadBaseline();
     settleRuntimeApplication(applicationStatus ?? "applied");
@@ -694,7 +670,8 @@ export function startGatewayConfigReloader(
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent: () => !stopped && source.observation.revision === transactionEpoch,
       checkpoint: () => checkpointOwned(assertLeaseOwned),
-      withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
+      withRestartPreparation: (run) =>
+        withConfigReloadRestartPreparation(lifecycle.signal, ownership, checkpointOwned, run),
       reapplyRuntimeOverlays: sourceOnly?.reapplyRuntimeOverlays ?? currentReapplyRuntimeOverlays,
       publishRuntimeEnv: () => {},
       rollbackRuntimeEnv: () => {},
@@ -741,7 +718,10 @@ export function startGatewayConfigReloader(
       activeConfigCandidate = null;
     }
     await source.acceptPaths(snapshot.includedPaths ?? []);
-    if (applied.isCurrent()) {
+    if (
+      applied.isCurrent() &&
+      (!applied.runtime?.restartRequired || lastSourceOnly?.hash !== snapshot.hash)
+    ) {
       await promoteAcceptedConfigSnapshot(
         snapshot,
         candidate.origin === "write" ? "in-process-write" : "valid-config",
@@ -872,7 +852,7 @@ export function startGatewayConfigReloader(
       if (!snapshot.valid) {
         const issues = formatConfigIssueLines(snapshot.issues, "", { normalizeRoot: true });
         if (newObservedRawHash) {
-          await appendExternalAudit({
+          await appendExternalConfigReloadAudit(opts.watchPath, {
             detectedBy: "watch",
             previousHash: previousObservedRawHash,
             nextHash: observedRawHash,
@@ -905,7 +885,7 @@ export function startGatewayConfigReloader(
       ) {
         // Returning to accepted bytes after a rejected edit is still an observed transition.
         // A slot upsert can race awaitWriteFinish; the rare duplicate still carries exact hashes.
-        await appendExternalAudit({
+        await appendExternalConfigReloadAudit(opts.watchPath, {
           detectedBy: "watch",
           previousHash: previousObservedRawHash,
           nextHash: observedRawHash,
@@ -930,7 +910,10 @@ export function startGatewayConfigReloader(
         const applied = await applySnapshot(snapshot, undefined, transactionEpoch, {
           assertInvokerOwned: assertLeaseOwned,
         });
-        if (applied.isCurrent()) {
+        if (
+          applied.isCurrent() &&
+          (!applied.runtime?.restartRequired || lastSourceOnly?.hash !== snapshot.hash)
+        ) {
           await promoteAcceptedConfigSnapshot(snapshot, "valid-config", opts);
         }
       }, observedCandidate ?? undefined);
@@ -1154,7 +1137,7 @@ export function startGatewayConfigReloader(
           throw new Error("Plugin runtime application did not produce a completed receipt.");
         }
         await source.acceptPaths(snapshot.includedPaths ?? []);
-        if (applied.isCurrent()) {
+        if (applied.isCurrent() && (committed || !applied.runtime.restartRequired)) {
           await promoteAcceptedConfigSnapshot(snapshot, "plugin-lifecycle", opts);
         }
         return applied.runtime;
@@ -1295,7 +1278,7 @@ export function startGatewayConfigReloader(
       if (priorSnapshot && opts.initialSnapshotRawHash === null) {
         currentRawHash = priorSnapshot.rawHash;
         currentFingerprintedAuthoredConfig = priorSnapshot.fingerprintedAuthoredConfig;
-        await appendExternalAudit({
+        await appendExternalConfigReloadAudit(opts.watchPath, {
           detectedBy: "startup",
           previousHash: priorSnapshot.rawHash,
           nextHash: null,
@@ -1313,7 +1296,7 @@ export function startGatewayConfigReloader(
               currentFingerprintedAuthoredConfig,
             )
           : [];
-        await appendExternalAudit({
+        await appendExternalConfigReloadAudit(opts.watchPath, {
           detectedBy: "startup",
           previousHash: priorSnapshot.rawHash,
           nextHash: opts.initialSnapshotRawHash,

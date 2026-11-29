@@ -312,7 +312,7 @@ it("keeps capturing under the plugin after the joining operator disconnects", as
   await meeting.generations[0]!.bridge.stop(session, async () => {});
 });
 
-it("drains an admitted capture through reload, refuses new ticks, and hands the meeting to the replacement", async () => {
+it("finishes admitted captures and final cleanup on disable without starting new ticks", async () => {
   const meeting = await createMeetingReloadFixture();
   useCaptureClock();
   await meeting.join(1);
@@ -321,11 +321,7 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
   await held.entered;
   expect(meeting.labels()).toEqual(["1:capture 1", "1:capture 2"]);
 
-  // Another admitted call keeps reload in its drain after the capture finishes,
-  // so a later timed tick arrives while the instance refuses new work.
-  const otherCall = createDeferredCore();
   const old = meeting.instance();
-  const otherWork = old.run(() => otherCall.promise);
   const oldApi = meeting.generations[0]!.api;
   const oldCallBrowser = meeting.generations[0]!.callBrowser!;
   const quiesce = old.quiesce.bind(old);
@@ -334,7 +330,9 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
     meeting.notify();
     return accepting;
   });
-  const reloading = meeting.fixture.reload();
+  const reloading = meeting.fixture.reload({
+    plugins: { allow: ["first", "sibling"], entries: { first: { enabled: false } } },
+  });
   await meeting.until(() => !old.acceptingCalls);
   expect(meeting.fixture.registryOwner.registry).toBe(meeting.fixture.previousRegistry);
 
@@ -342,16 +340,6 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
   held.release();
   await vi.advanceTimersByTimeAsync(0);
   await meeting.finished(1, 2);
-  expect(meeting.labels()).toEqual(["1:capture 1", "1:capture 2", "1:capture 2 after hold"]);
-
-  // A tick that would start new capture work is refused before browser.request.
-  await vi.advanceTimersByTimeAsync(5_000);
-  await meeting.logged("Plugin first was reloaded or disabled");
-  expect(meeting.labels()).toHaveLength(3);
-
-  otherCall.resolve();
-  await otherWork;
-  await vi.advanceTimersByTimeAsync(0);
   await expect(reloading).resolves.toMatchObject({ runtime: { pluginIds: ["first"] } });
   // The service stop's final capture is admitted cleanup and reaches the browser.
   expect(meeting.labels(1)).toEqual([
@@ -361,14 +349,11 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
     "1:final",
   ]);
   expect(meeting.fixture.registryOwner.registry).not.toBe(meeting.fixture.previousRegistry);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(meeting.labels(1)).toHaveLength(4);
 
-  // The replacement instance owns the meeting; the retired instance cannot reach it.
-  await meeting.join(2);
-  for (const tick of [1, 2]) {
-    await vi.advanceTimersByTimeAsync(5_000);
-    await meeting.finished(2, tick + 1);
-  }
-  expect(meeting.labels(2)).toEqual(["2:capture 1", "2:capture 2", "2:capture 3"]);
+  // Disable retires the old instance without creating a successor or another capture.
+  expect(meeting.generations).toHaveLength(1);
   await expect(
     oldCallBrowser({
       method: "POST",
@@ -381,7 +366,6 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
     "Plugin first was reloaded or disabled",
   );
   expect(meeting.labels(1)).toHaveLength(4);
-  await meeting.generations[1]!.bridge.stop(session, async () => {});
 });
 
 it.each([

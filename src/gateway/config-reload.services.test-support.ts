@@ -261,6 +261,66 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         { ...codexRuntime(operationId), phase: "drain", committed: false },
         { cause },
       );
+    it.each(["plugin lifecycle", "watcher", "write"] as const)(
+      "accepts an exclusive replacement from %s as source-only without promoting its runtime",
+      async (origin) => {
+        const initialConfig: OpenClawConfig = {
+          plugins: { entries: { notes: { config: { mode: "old" } } } },
+        };
+        const config: OpenClawConfig = {
+          plugins: { entries: { notes: { config: { mode: "new" } } } },
+        };
+        const runtime = {
+          operationId: "exclusive-deferred",
+          generation: 9,
+          pluginIds: ["notes"],
+          restartRequired: true,
+          warnings: ["Updated plugins are installed; the next Gateway boot activates them."],
+        };
+        const promoteSnapshot = vi.fn(async () => true);
+        const harness = await createReadyReloader(async () => snapshotOf(config, "saved"), {
+          initialConfig,
+          promoteSnapshot,
+          onHotReload: async () => ({ status: "applied", runtime }),
+        });
+        const application = createRuntimeConfigWriteApplication();
+        if (origin === "plugin lifecycle") {
+          await expect(applyPluginChange(harness, config)).resolves.toBe(runtime);
+        } else if (origin === "write") {
+          harness.emitWrite(
+            attachRuntimeConfigWriteApplication(makeWrite(config, "saved"), application),
+          );
+          await flushReload(harness.reloader);
+          await expect(application.result).resolves.toMatchObject({
+            status: "deferred",
+            reason: runtime.warnings[0],
+          });
+        } else {
+          await flushWatcherChange(harness);
+        }
+        expect(harness.log.warn).toHaveBeenCalledWith(
+          `config reload deferred: ${runtime.warnings[0]}`,
+        );
+        expect(harness.onConfigAccepted.mock.lastCall?.[3]).toMatchObject({
+          runtimeApplied: false,
+        });
+        expect(harness.onConfigApplied).not.toHaveBeenCalled();
+        expect(promoteSnapshot).not.toHaveBeenCalled();
+        expect(harness.onRestart).not.toHaveBeenCalled();
+        if (origin === "plugin lifecycle") {
+          await expect(applyPluginChange(harness, config)).resolves.toBe(runtime);
+        } else {
+          await flushWatcherChange(harness);
+        }
+        expect(harness.onHotReload.mock.lastCall?.[0].changedPaths).toContain(
+          "plugins.entries.notes.config.mode",
+        );
+        expect(harness.onConfigApplied).not.toHaveBeenCalled();
+        expect(promoteSnapshot).not.toHaveBeenCalled();
+        await harness.reloader.stop();
+      },
+    );
+
     describe("plugin drain recovery", () => {
       it("hot-applies model settings without replacing the Codex generation", async () => {
         const initialConfig = pluginConfig({ codex: { enabled: true } });

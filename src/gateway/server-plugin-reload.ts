@@ -9,11 +9,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { prepareGatewayPluginMetadataSnapshotPublication } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
 import { withPluginHostCleanupTimeout } from "../plugins/host-hook-cleanup-timeout.js";
-import {
-  createPluginRuntimeApplication,
-  getPluginRuntimeGeneration,
-  PluginRuntimeApplicationError,
-} from "../plugins/lifecycle.js";
+import { getPluginRuntimeGeneration, PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { PluginLoadFailureError } from "../plugins/loader-shared.js";
 import type { prepareMemoryRuntimeReload } from "../plugins/memory-runtime.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
@@ -253,6 +249,18 @@ export async function reloadGatewayPlugins(
           !params.changedPaths.some(
             (key) => key === "transcripts" || key.startsWith("transcripts."),
           );
+        if (!overlap && resourceHandoffIds.size > 0) {
+          // Exclusive predecessors cannot be restored once arbitrary teardown has begun.
+          // Leave their calls, resources, config, and model publication untouched until boot.
+          await retirePluginCache(cache);
+          await checkpoint();
+          const result = lifecycle.application(previousRegistry, changedPluginIds, [
+            ...warnings,
+            "Plugin changes are saved on disk. The running plugin generation remains active; saved changes become active after `openclaw gateway restart` or the next Gateway boot.",
+          ]);
+          result.runtime.restartRequired = true;
+          return result;
+        }
         for (const warning of await recovery.capture(changedPluginIds)) {
           log.warn(warning);
           recordWarning(warning);
@@ -479,17 +487,12 @@ export async function reloadGatewayPlugins(
           await waitForPluginRegistryRetirement(previousRegistry, { deferConsumers: true }),
         );
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
-        return {
-          activeChannels: new Set(nextRegistry.channels.map((entry) => entry.plugin.id)),
-          runtime: createPluginRuntimeApplication({
-            operationId: lifecycle.operationId,
-            generation: getPluginRuntimeGeneration(),
-            registry: nextRegistry,
-            pluginIds: changedPluginIds,
-            reloadPluginIds: params.pluginLifecycle?.reason === "reload" ? requestedIds : undefined,
-            warnings: [...warnings],
-          }),
-        };
+        return lifecycle.application(
+          nextRegistry,
+          changedPluginIds,
+          [...warnings],
+          params.pluginLifecycle?.reason === "reload" ? requestedIds : undefined,
+        );
       } catch (error) {
         let failure = includeServiceStopFailure(error);
         const onCleanupFailure = (message: string) => (cleanupError: unknown) => {

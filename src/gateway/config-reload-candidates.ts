@@ -1,3 +1,8 @@
+import { homedir } from "node:os";
+import {
+  appendConfigAuditRecord,
+  type ConfigExternalChangeAuditRecord,
+} from "../config/io.audit.js";
 import type {
   RuntimeConfigWriteApplicationClaim,
   RuntimeConfigWriteApplicationStatus,
@@ -6,18 +11,63 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import {
+  runOutsidePluginLifecycleLease,
+  withPluginLifecycleLeaseAsync,
+} from "../plugins/plugin-lifecycle-lease.js";
+import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runOutsideGatewayRootWorkAdmission,
   runWithGatewayReloadWaitingRoot,
 } from "../process/gateway-work-admission.js";
 import type {
   GatewayConfigReloadCandidate,
+  GatewayConfigReloadTransactionOwnership,
   GatewayConfigReloaderOptions,
 } from "./config-reload.types.js";
 import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
 
 // Write-application receipts travel with config candidates until one settles them.
+
+export function withConfigReloadRestartPreparation<T>(
+  signal: AbortSignal,
+  ownership: GatewayConfigReloadTransactionOwnership,
+  checkpointOwned: (assertOwned: () => void) => Promise<void>,
+  run: (ownership: GatewayConfigReloadTransactionOwnership) => Promise<T>,
+): Promise<T> {
+  return runOutsidePluginLifecycleLease(() =>
+    withPluginLifecycleLeaseAsync({ signal, processBound: true }, async (lease) => {
+      // Restart preparation outlives its requesting mutation but still owns a process lease.
+      const current = {
+        ...ownership,
+        assertInvokerOwned: () => lease.assertCurrent(),
+        checkpoint: async () => {
+          await lease.assertOwned();
+          await checkpointOwned(() => lease.assertCurrent());
+        },
+      };
+      await current.checkpoint();
+      return run(current);
+    }),
+  );
+}
+
+export async function appendExternalConfigReloadAudit(
+  configPath: string,
+  record: Omit<ConfigExternalChangeAuditRecord, "ts" | "source" | "event" | "configPath">,
+) {
+  await appendConfigAuditRecord({
+    env: process.env,
+    homedir,
+    record: {
+      ts: new Date().toISOString(),
+      source: "config-io",
+      event: "config.external",
+      configPath,
+      ...record,
+    },
+  });
+}
 
 export function isConfigReloadSuperseded(error: unknown): boolean {
   // Only completed rollback preserves the direct cause. Cleanup failures and

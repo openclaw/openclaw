@@ -229,6 +229,9 @@ export class PluginInstallRuntimeBatch {
       for (const warning of application.warnings ?? []) {
         warn(warning);
       }
+      if (application.restartRequired) {
+        return application;
+      }
       await withPluginLifecycleLeaseAsync(this.options, async (lease) => {
         const assertOwned = () => {
           lease.assertCurrent();

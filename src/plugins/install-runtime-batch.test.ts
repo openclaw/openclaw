@@ -291,6 +291,33 @@ it.each(handoffFailures)(
   },
 );
 
+it.each([false, true])(
+  "retains replaced source while activation needs a restart (%s)",
+  async (restartRequired) => {
+    const { previousSource, env, prepare } = await sourceFixture(
+      "plugin-batch-restart-",
+      "previous",
+    );
+    const retainedFile = path.join(previousSource, "plugin.js");
+    await fs.writeFile(retainedFile, "old plugin source");
+    await withEnvAsync(env, async () => {
+      const cleanup = vi.fn(async () => fs.rm(previousSource, { recursive: true }));
+      const application = { ...applied(), restartRequired, warnings: ["activation guidance"] };
+      const batch = await prepare(cleanup, async () => application);
+      const warn = vi.fn();
+      await expect(batch.finish(warn)).resolves.toBe(application);
+      expect(warn).toHaveBeenCalledExactlyOnceWith("activation guidance");
+      if (restartRequired) {
+        expect(cleanup).not.toHaveBeenCalled();
+        await expect(readText(retainedFile)).resolves.toBe("old plugin source");
+      } else {
+        expect(cleanup).toHaveBeenCalledOnce();
+        await expect(fs.stat(previousSource)).rejects.toThrow();
+      }
+    });
+  },
+);
+
 it("prepares the final persisted index off thread even after the lease cached an older row", async () => {
   const { env, records, index, reload, batch } = await preparationFixture();
   const current = recordsAt(records.fixture.installPath, "2");

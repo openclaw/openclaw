@@ -56,7 +56,7 @@ export type PluginRuntimeApplication = {
   pluginIds: string[];
   sourceDigests?: Record<string, string>;
   selectedEntries?: Record<string, string>;
-  /** Registration applied, but process-shared code needs a Gateway restart. */
+  /** Installed code or configuration still needs a Gateway restart to become fully active. */
   restartRequired?: boolean;
   warnings?: string[];
 };

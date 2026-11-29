@@ -311,31 +311,45 @@ it("persists installs even when runtime cache invalidation fails", async () => {
   expectRuntimeLogIncludes("Plugin runtime cache invalidation failed");
 });
 
-it("removes a replaced managed install directory before refreshing the registry", async () => {
-  mockEnabledPlugin("codex");
-  const previousInstall = {
-    source: "clawhub" as const,
-    spec: "clawhub:@openclaw/codex",
-    installPath: "/tmp/openclaw/extensions/codex",
-  };
-  mockReplacedInstall("codex", previousInstall);
-  removeDirectory.mockResolvedValueOnce({
-    directoryRemoved: true,
-    warnings: [],
-  });
+it.each([false, true])(
+  "keeps replaced source only when activation needs a restart (%s)",
+  async (restartRequired) => {
+    mockEnabledPlugin("codex");
+    const previousInstall = {
+      source: "clawhub" as const,
+      spec: "clawhub:@openclaw/codex",
+      installPath: "/tmp/openclaw/extensions/codex",
+    };
+    mockReplacedInstall("codex", previousInstall);
+    removeDirectory.mockResolvedValueOnce({
+      directoryRemoved: true,
+      warnings: [],
+    });
 
-  await persistNpm("codex", {
-    install: npmInstall("@openclaw/codex", "/tmp/openclaw/npm/node_modules/@openclaw/codex"),
-  });
+    await persistNpm("codex", {
+      install: npmInstall("@openclaw/codex", "/tmp/openclaw/npm/node_modules/@openclaw/codex"),
+      applyRuntime: async () => ({
+        operationId: "install",
+        generation: 1,
+        pluginIds: ["codex"],
+        restartRequired,
+      }),
+    });
+    if (restartRequired) {
+      expect(removeDirectory).not.toHaveBeenCalled();
+      expect(refreshRegistry).toHaveBeenCalled();
+      return;
+    }
 
-  expect(removeDirectory.mock.calls.map(([removal]) => removal)).toEqual([
-    { target: "/tmp/openclaw/extensions/codex" },
-  ]);
-  expect(removeDirectory).toHaveBeenCalledBefore(refreshRegistry);
-  expectRuntimeLogIncludes(
-    "Removed previous plugin install directory: /tmp/openclaw/extensions/codex",
-  );
-});
+    expect(removeDirectory.mock.calls.map(([removal]) => removal)).toEqual([
+      { target: "/tmp/openclaw/extensions/codex" },
+    ]);
+    expect(removeDirectory).toHaveBeenCalledBefore(refreshRegistry);
+    expectRuntimeLogIncludes(
+      "Removed previous plugin install directory: /tmp/openclaw/extensions/codex",
+    );
+  },
+);
 
 it.runIf(process.platform !== "win32")(
   "keeps a reinstall recorded under another spelling of the same directory",

@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
+import {
+  createPluginRuntimeApplication,
+  getPluginRuntimeGeneration,
+  PluginRuntimeApplicationError,
+} from "../plugins/lifecycle.js";
 import type { PluginReplacementOutcome } from "../plugins/plugin-instance.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { createPluginReloadChannels } from "./server-plugin-reload-channels.js";
 import type { createPluginReloadRecovery } from "./server-plugin-reload-recovery.js";
@@ -24,6 +29,24 @@ export function createPluginReloadLifecycle(requestedOperationId?: string) {
   return {
     operationId,
     replacementOperation: { operationId, settled: outcome.promise },
+    application(
+      registry: PluginRegistry,
+      pluginIds: ReadonlySet<string>,
+      warnings: readonly string[],
+      reloadPluginIds?: ReadonlySet<string>,
+    ) {
+      return {
+        activeChannels: new Set(registry.channels.map((entry) => entry.plugin.id)),
+        runtime: createPluginRuntimeApplication({
+          operationId,
+          generation: getPluginRuntimeGeneration(),
+          registry,
+          pluginIds,
+          reloadPluginIds,
+          warnings,
+        }),
+      };
+    },
     async run<T>(
       this: void,
       ports: {

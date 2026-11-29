@@ -36,7 +36,11 @@ import {
 } from "./installed-plugin-index-records.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import { reconcileNpmPluginLoadPath, type PluginInstallUpdate } from "./installs.js";
-import { PluginInstallPersistedError, type PluginLifecycleRuntimeApply } from "./lifecycle.js";
+import {
+  PluginInstallPersistedError,
+  type PluginLifecycleRuntimeApply,
+  type PluginRuntimeApplication,
+} from "./lifecycle.js";
 import { refreshManagedPluginMetadata } from "./management-service.js";
 import {
   isPluginManifestInstallOwnerAmbiguous,
@@ -525,6 +529,7 @@ async function persistPluginInstallOwned(
       // Publish the durable install before activation can fail; keep running metadata unchanged.
       committed = true;
       const activationWarning = migration?.activationWarning;
+      let application: PluginRuntimeApplication | undefined;
       if (activationWarning) {
         warn(activationWarning, activationWarning);
       } else {
@@ -540,7 +545,7 @@ async function persistPluginInstallOwned(
         });
         // Publish and drain the previous generation before removing its source files.
         await lease.assertOwned();
-        await params.applyRuntime?.({
+        application = await params.applyRuntime?.({
           config: next,
           write: receipt.configWrite,
           pluginIds: ownedPluginIds,
@@ -548,7 +553,7 @@ async function persistPluginInstallOwned(
           assertInvokerOwned: params.beforePersistentApply,
         });
       }
-      if (replacedInstallRemoval && !activationWarning) {
+      if (replacedInstallRemoval && !activationWarning && !application?.restartRequired) {
         const cleanup = async (
           assertCleanupOwned?: () => void,
           reportWarning = (message: string) =>

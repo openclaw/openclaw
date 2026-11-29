@@ -28,6 +28,11 @@ Lost replies and failures after acceptance are reported without automatic replay
 inspect plugin status before retrying them. Older Gateways that do not provide
 the admission fact keep the explicit busy response.
 
+An accepted exclusive replacement keeps the old plugin version and the Gateway
+serving until the next Gateway boot. The command reports that a restart is needed
+to activate the saved changes; it does not request one. `--wait` does not override
+[exclusive resource ownership](/plugins/manifest#generation-overlap).
+
 If a command encounters offline database maintenance, it reports the reason
 without `OPENCLAW_DEBUG`. Wait for maintenance to finish, then retry the command.
 

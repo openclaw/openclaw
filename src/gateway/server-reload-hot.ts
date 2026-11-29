@@ -491,6 +491,10 @@ export function createGatewayReloadHandlers(
           checkpoint: publication?.checkpoint,
           assertInvokerOwned: publication?.assertInvokerOwned,
         });
+        if (!runtimeCommitted && result.runtime.restartRequired) {
+          // A saved exclusive replacement keeps the currently published config and model owners.
+          return { status: "applied", runtime: result.runtime };
+        }
         pluginReloadAborted = isPluginReloadAborted();
         if (!pluginReloadAborted) {
           pluginRuntimeApplication = result.runtime;

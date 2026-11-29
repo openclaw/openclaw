@@ -6,12 +6,10 @@ export function createInstalledReloadPackageWriter({
   stateDir,
   settings,
   usesMiddleware,
-  cleanupFault,
 }: {
   stateDir: string;
   settings: "empty" | "defaulted";
   usesMiddleware: boolean;
-  cleanupFault?: { registrationEvent: string; resourcePath: string; stopFailurePath: string };
 }) {
   return (
     id: string,
@@ -58,22 +56,6 @@ export function createInstalledReloadPackageWriter({
 const instance = require("node:crypto").randomUUID();
 let starts = 0, stops = 0;
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
-  ${
-    cleanupFault && id === "installed-probe"
-      ? `const fs = require('node:fs');
-  process.emit(${JSON.stringify(cleanupFault.registrationEvent)}, instance, __filename);
-  const resource = fs.openSync(${JSON.stringify(cleanupFault.resourcePath)}, 'wx');
-  api.lifecycle.onDispose(() => {
-    fs.closeSync(resource);
-    fs.unlinkSync(${JSON.stringify(cleanupFault.resourcePath)});
-  });
-  api.on('gateway_stop', () => {
-    if (fs.existsSync(${JSON.stringify(cleanupFault.stopFailurePath)})) {
-      throw new Error('previous stop hook refused cleanup');
-    }
-  });`
-      : ""
-  }
   ${
     middlewareOnly
       ? `api.registerAgentToolResultMiddleware((event) => ({

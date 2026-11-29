@@ -253,7 +253,7 @@ it.each([
       }
       expect(logs).toContain(
         restartRequired
-          ? 'Reloaded registrations for plugin "alpha" (generation 2). Gateway restart required to load edited code.'
+          ? 'Running plugin "alpha" (generation 2). Gateway restart required to activate saved changes.'
           : ids.length === 1
             ? 'Reloaded plugin "alpha" (generation 2).'
             : 'Reloaded plugins "alpha", "beta" (generation 2).',

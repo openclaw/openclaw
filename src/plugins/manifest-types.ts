@@ -442,7 +442,8 @@ type PluginManifestReload = {
   /**
    * A reload hands running turns to the new generation at their next model step
    * instead of waiting for them to finish. Opting in promises the plugin keeps no
-   * in-memory state that a later call in the same turn depends on.
+   * in-memory state that a later call in the same turn depends on. This does not
+   * make an exclusive predecessor replaceable without a Gateway restart.
    */
   turnHandover?: boolean;
 };
