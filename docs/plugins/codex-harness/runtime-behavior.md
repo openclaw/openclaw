@@ -185,6 +185,11 @@ reply. OpenClaw omits a generated image only when it can match confirmed deliver
 of that image to the reply destination. A partial delivery with uncertain
 attachment outcomes can leave a duplicate image rather than lose an unsent one.
 
+Images a tool returns for the model to look at, such as `view_image` results
+passed to `image()` in code mode, are not delivered on their own when replies go
+through the `message` tool. Send a selected image with `message`; generated
+images still deliver.
+
 ## Turn liveness and timeouts
 
 Codex owns provider-stream liveness and native turn completion. OpenClaw waits

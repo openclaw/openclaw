@@ -427,12 +427,16 @@ export class CodexGeneratedMediaProjection {
     >;
   }) {
     const generatedUrls = new Set<string>();
+    const toolOutputUrls = new Set<string>();
     const generatedUrlBySource = new Map<string, string>();
-    for (const { mediaUrl, savedPath } of this.mediaByItemId.values()) {
+    for (const [itemId, { mediaUrl, savedPath }] of this.mediaByItemId) {
       if (!mediaUrl) {
         continue;
       }
       generatedUrls.add(mediaUrl);
+      if (this.observedToolOutputImageIds.has(itemId)) {
+        toolOutputUrls.add(mediaUrl);
+      }
       generatedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
       if (savedPath) {
         generatedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
@@ -463,9 +467,12 @@ export class CodexGeneratedMediaProjection {
     for (const mediaUrl of generatedUrls) {
       mediaUrls.add(mediaUrl);
     }
+    // Tool-output images are model input the agent inspected. They may still attach to a visible
+    // reply, but only generated images may bypass message-tool-only source reply suppression.
+    const hostOwnedUrls = [...generatedUrls].filter((url) => !toolOutputUrls.has(url));
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
-      hostOwnedToolMediaUrls: generatedUrls.size > 0 ? [...generatedUrls] : undefined,
+      hostOwnedToolMediaUrls: hostOwnedUrls.length > 0 ? hostOwnedUrls : undefined,
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {
         const aliases = generatedUrlsByTarget.get(target);

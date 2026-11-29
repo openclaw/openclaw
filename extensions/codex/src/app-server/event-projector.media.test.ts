@@ -253,6 +253,25 @@ describe("CodexAppServerEventProjector media projection", () => {
     expectUndeliverableImage(events);
   });
 
+  it("keeps inspected code-mode images out of message-tool-only delivery", async () => {
+    const { events } = await createProjection();
+    // `image((await tools.view_image({ path })).image_url)` inside `exec`.
+    await events.raw({
+      type: "custom_tool_call_output",
+      call_id: "exec-inspect",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
+    });
+    await events.completed(codexImage("ig_selected"));
+
+    const result = events.result();
+    const images = await readImages(result.toolMediaUrls);
+    const generated = images.find((image) => image.base64 === tinyPngBase64)?.url;
+    expect(images.map(({ base64 }) => base64).toSorted()).toEqual(
+      [tinyPngBase64, SECOND_PNG_BASE64].toSorted(),
+    );
+    expect(result.hostOwnedToolMediaUrls).toEqual([generated]);
+  });
+
   it.each([true, false])(
     "materializes overlapping image events with valid raw bytes: %s",
     async (validRaw) => {
@@ -286,7 +305,7 @@ describe("CodexAppServerEventProjector media projection", () => {
     await events.complete();
     const result = events.result(bridge.telemetry);
 
-    expect(result.hostOwnedToolMediaUrls).toEqual(result.toolMediaUrls);
+    expect(result.hostOwnedToolMediaUrls).toBeUndefined();
     const generated = await readImages(result.toolMediaUrls);
     const first = generated.find((image) => image.base64 === tinyPngBase64);
     const second = generated.find((image) => image.base64 === SECOND_PNG_BASE64);
@@ -343,7 +362,7 @@ describe("CodexAppServerEventProjector media projection", () => {
       expect(result.messagingToolSentTargets).toEqual([]);
       expect(result.messagingToolSentMediaUrls).toEqual([]);
       expect(result.messagingToolSentTexts).toEqual([]);
-      expect(result.hostOwnedToolMediaUrls).toEqual(result.toolMediaUrls);
+      expect(result.hostOwnedToolMediaUrls).toBeUndefined();
       const remainingImages = (await readImages(result.toolMediaUrls)).map((image) => image.base64);
       expect(remainingImages.toSorted()).toEqual(
         (presentation === "file-url"
