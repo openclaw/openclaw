@@ -493,11 +493,14 @@ describe("tool terminal outcome observer", () => {
     expect(observe({ toolName: next, outcome: "success" }).lastToolError).toBeUndefined();
   });
 
-  it("keeps a call denied before it ran when a different tool succeeds", () => {
-    const observe = createToolTerminalObserver("run-denied");
-    observe(failed("exec", "SYSTEM_RUN_DENIED: approval required", { executionStarted: false }));
+  it.each([
+    ["exec", { command: "cat state.json" }, "SYSTEM_RUN_DENIED: approval required"],
+    ["browser", { action: "act" }, "click target not found"],
+  ] as const)("keeps a failed %s without a read-only fact after read", (tool, args, error) => {
+    const observe = createToolTerminalObserver(`run-kept-${tool}`);
+    observe(failed(tool, error, { arguments: args, executionStarted: true }));
     expect(observe({ toolName: "read", outcome: "success" }).lastToolError).toMatchObject({
-      error: "SYSTEM_RUN_DENIED: approval required",
+      error,
     });
   });
 
