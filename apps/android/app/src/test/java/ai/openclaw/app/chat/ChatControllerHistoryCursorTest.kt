@@ -231,11 +231,11 @@ class ChatControllerHistoryCursorTest {
               }
 
               "initial" -> {
-                page(positioned("reading-here", 1), """, "olderCursor":"retired"""")
+                page(listOf(positioned("reading-here", 3), positioned("middle", 4)).joinToString(","), """, "olderCursor":"retired"""")
               }
 
               "middle" -> {
-                page(positioned("middle", 3), """, "olderCursor":"last"""")
+                page(positioned("middle", 4), """, "olderCursor":"last"""")
               }
 
               "last" -> {
@@ -244,7 +244,7 @@ class ChatControllerHistoryCursorTest {
               }
 
               "start" -> {
-                page(positioned("reading-here", 1))
+                page(positioned("earlier", 2))
               }
 
               else -> {
@@ -272,7 +272,79 @@ class ChatControllerHistoryCursorTest {
       assertTrue(controller.historyPaging.value.failed)
       controller.loadHistoryPage(older = true)
       runCurrent()
-      assertEquals(listOf("reading-here", "unavailable", "middle", "tail"), controller.messages.value.map { it.entryId })
+      assertEquals(listOf("earlier", "unavailable", "middle", "tail"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
+  fun reopenedSettingsReadKeepsItsRequestedWindowSize() =
+    runTest {
+      var refreshing = false
+      var rejected = false
+
+      fun rows(
+        first: Int,
+        last: Int,
+      ) = (first..last).joinToString(",") { positioned("note-$it", it) }
+      val controller =
+        backgroundScope.createChatController { method, raw ->
+          if (method != "chat.history") {
+            emptyChatGatewayResponse(method)
+          } else {
+            val request = chatControllerTestJson.parseToJsonElement(requireNotNull(raw)).jsonObject
+            when (request["cursor"]?.jsonPrimitive?.content) {
+              null -> {
+                val end = if (refreshing) 406 else 205
+                val count = request["limit"]?.jsonPrimitive?.content?.toInt() ?: 200
+                val cursor =
+                  if (!refreshing) {
+                    "initial"
+                  } else if (rejected) {
+                    "reopened"
+                  } else {
+                    "stale"
+                  }
+                page(rows(end - count + 1, end), """, "olderCursor":"$cursor", "deltaCursor":"d"""")
+              }
+
+              "initial" -> {
+                page(rows(1, 5))
+              }
+
+              "stale" -> {
+                rejected = true
+                """{"windowReset":true}"""
+              }
+
+              "reopened" -> {
+                page(rows(1, 201))
+              }
+
+              else -> {
+                error("Unexpected history request")
+              }
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      refreshing = true
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      assertEquals(
+        "note-1",
+        controller.messages.value
+          .first()
+          .entryId,
+      )
+      assertEquals(
+        "note-406",
+        controller.messages.value
+          .last()
+          .entryId,
+      )
       assertTrue(controller.historyPaging.value.olderComplete)
     }
 

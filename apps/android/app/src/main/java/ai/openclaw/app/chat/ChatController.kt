@@ -4772,17 +4772,17 @@ class ChatController internal constructor(
                   if (previous == null) return page
                   return refreshLoadedHistory(previous, page) { olderCursor, count -> readHistory(olderCursor, count, older = true) }
                 }
+                // Keep the normal tail size for a fresh or reconnected chat. A settings
+                // refresh and its retry both request the already-loaded rows.
+                val count = previous?.messages?.size ?: 0
+                val limit = count.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES).takeIf { it > CHAT_HISTORY_DEFAULT_ENTRIES }
                 try {
-                  // Keep the normal tail size for a fresh or reconnected chat. A settings
-                  // refresh asks the Gateway to project the already-loaded rows again.
-                  val count = previous?.messages?.size ?: 0
-                  val limit = count.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES).takeIf { it > CHAT_HISTORY_DEFAULT_ENTRIES }
                   readWindow(cursor, limit)
                 } catch (err: InvalidHistoryCursor) {
                   if (cursor == null && previous == null) throw err
                   if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return HistoryRefreshResult.Superseded
                   // Reopen with fresh cursors. If it is still the same window, retry the restore once.
-                  readWindow(null)
+                  readWindow(null, limit)
                 }
               } catch (err: CancellationException) {
                 throw err
@@ -8037,13 +8037,12 @@ class ChatController internal constructor(
     val seen = mutableSetOf<String>()
     // Hidden rows before the first visible message still require current exhaustion evidence.
     val floor = if (throughBeginning) 0L else target.rawSeq
-    val rawSpan = (boundary.rawSeq - floor).coerceAtLeast(1L)
     val pages = mutableListOf<List<ChatMessage>>()
     var page = tail
     while (throughBeginning || boundary.rawSeq > floor) {
       val cursor = page.olderCursor ?: break
-      // A metadata-free placeholder can advance the cursor. Each hop must still consume a physical row.
-      if (seen.size.toLong() >= rawSpan || !seen.add(cursor)) throw InvalidHistoryCursor()
+      // Hidden rows and placeholders can advance a cursor without exposing its physical offset.
+      if (!seen.add(cursor)) throw InvalidHistoryCursor()
       val count = (boundary.rawSeq - floor).coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
       page = readOlder(cursor, count)
       if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
