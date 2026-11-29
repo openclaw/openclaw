@@ -208,8 +208,27 @@ not repeat the same update command. Replace the package manually:
    `Update safety checks ran in the candidate updater (<version>)`, not a
    dist-tag such as `latest`. Use the unit named in the refusal's
    `Gateway service <unit> runs as <account>`. The example uses version
-   `2026.12.1` and the default unit `openclaw-gateway.service`; replace both. For
-   npm:
+   `2026.12.1` and the default unit `openclaw-gateway.service`; replace both.
+
+   For npm, first check, without changing anything, that root's `npm` manages
+   the package the unit runs:
+
+   ```bash
+   sudo systemctl show -p ExecStart openclaw-gateway.service
+   sudo npm root -g
+   ```
+
+   `ExecStart` names the package directory, for example
+   `/usr/local/lib/node_modules/openclaw/dist/index.js`. `sudo npm root -g` must
+   print the directory that contains that `openclaw` directory, here
+   `/usr/local/lib/node_modules`. If it prints a different directory, or `sudo`
+   cannot find `npm`, stop: the commands below would install somewhere else or
+   not run. In that case, use the npm that belongs to the Node installation the
+   unit runs, from a root shell, and only if root owns that installation;
+   otherwise reinstall Node for root first (see
+   [manual npm, pnpm, or bun](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)).
+
+   Then replace the package:
 
    ```bash
    sudo npm install -g --allow-scripts=openclaw openclaw@2026.12.1 &&
@@ -238,17 +257,6 @@ not repeat the same update command. Replace the package manually:
      config, database, migration or plugin work.
    - If the install is interrupted, run the same install and restart commands
      again.
-   - If `sudo npm` reports `command not found`, or the backup reports that `env`
-     cannot find `openclaw`, Node is installed outside sudo's `secure_path`. Add
-     the Node directory to `PATH` in both commands, for example
-     `sudo -u openclaw env PATH=/opt/node/bin:/usr/bin:/bin HOME=/var/lib/openclaw OPENCLAW_STATE_DIR=/var/lib/openclaw/.openclaw openclaw backup create --verify --output /var/lib/openclaw`
-     and
-     `sudo env PATH=/opt/node/bin:/usr/bin:/bin npm install -g --allow-scripts=openclaw openclaw@2026.12.1`.
-     Calling `openclaw` or `npm` by its full path alone is not enough, because
-     both find `node` through `PATH`. Do this only when root owns the Node
-     installation and no other account or group can write to it or to any
-     directory above it; otherwise root runs a program another account can
-     replace.
 
 Substitute the actual account, paths, package manager, and unit name. Retain the
 verified backup until the updated service is healthy.
