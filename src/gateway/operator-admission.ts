@@ -94,7 +94,7 @@ type Facts = (
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
-) & { agentId?: string };
+) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
   context: OperatorAdmissionContext;
@@ -517,6 +517,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       sharedGeneration: capturedSharedGeneration,
       ingress: live?.ingress,
       scopes,
+      originStartGrant: facts.originStartGrant,
       gatewayAccessGrant: grant,
       recoverySnapshot: gateway ?? live?.recoverySnapshot,
       recoverySnapshotUnavailableReason: live?.recoverySnapshotUnavailableReason,

@@ -20,6 +20,8 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   /** Retained background work cannot add automatic delivery to a private run. */
   sessionEventDelivery?: false;
+  /** Scheduling provenance retained by a completion, not a cron execution grant. */
+  sessionEventScheduledOrigin?: true;
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;

@@ -40,6 +40,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
     modelPolicy?: PreparedOperatorModelPolicy;
   }>;
   scopes: readonly string[];
+  /** In-memory scheduling provenance only; never used to decide authority. */
+  originStartGrant?: "operator.cron";
   /** Command-owner decision fixed at this run's start. */
   requesterOwner?: boolean;
   /** Original access dependency; null is proven independent, undefined is unclassified. */

@@ -36,6 +36,7 @@ import {
 } from "../../gateway/operator-run-recovery.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
@@ -72,6 +73,7 @@ const targetScopes = resolveGlobalSingleton(
         operatorSource?: RestartRecoveryOperatorSource;
         ownerContinuation?: true;
         hasOriginatingCaller?: true;
+        scheduledOrigin?: true;
         /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
@@ -133,6 +135,8 @@ export async function captureSessionEventTargetForHost(
      * The identity comes from the host-owned caller, never from the producer.
      */
     retainRequesterOwner?: true;
+    /** Retain the producing run’s scheduling provenance for a detached exec completion. */
+    retainScheduledOrigin?: true;
     /**
      * The host names the work's originating requester from its own record (a scheduled
      * job's requester). The turn holds owner tools only while `assertCurrent` passes; a
@@ -155,6 +159,8 @@ export async function captureSessionEventTargetForHost(
   const generation = getAgentEventLifecycleGeneration();
   const caller = getGatewayToolCallerIdentity();
   const callerAgentMatches = caller?.agentId === agentId;
+  const callerRunId = callerAgentMatches ? caller.operationalRunInstance?.runId : undefined;
+  const callerRun = callerRunId ? getAgentRunContext(callerRunId) : undefined;
   if (callerAgentMatches) {
     // Validate producer ownership even when routing selects another session of this agent.
     resolveSessionEventKey(agentId, caller.sessionKey);
@@ -162,10 +168,14 @@ export async function captureSessionEventTargetForHost(
   // Routing can remap a completion without widening its originating delivery policy.
   const deliver =
     callerAgentMatches &&
-    (caller.sessionEventDelivery === false ||
-      (caller.operationalRunInstance &&
-        getAgentRunContext(caller.operationalRunInstance.runId)?.sessionEventDelivery === false))
+    (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
       ? false
+      : undefined;
+  const scheduledOrigin =
+    options.retainScheduledOrigin &&
+    ((callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
+      lookupCronRunExecSource(callerRunId)?.agentId === agentId)
+      ? true
       : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
@@ -281,6 +291,7 @@ export async function captureSessionEventTargetForHost(
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      scheduledOrigin,
       ...(options.requesterOwner ||
       options.operatorSource ||
       (callerAgentMatches &&
@@ -512,6 +523,12 @@ export function readSessionEventTargetEnvironment(
   return targetScopes.get(target)?.env;
 }
 
+export function readSessionEventTargetScheduledOrigin(
+  target: SessionEventTarget,
+): true | undefined {
+  return targetScopes.get(target)?.scheduledOrigin;
+}
+
 export function readSessionEventTargetOperatorAuthority(
   target: SessionEventTarget,
 ): AdmittedRunOperatorAuthority | undefined {
@@ -594,6 +611,8 @@ export function combineSessionEventTargetsForHost(
       readSessionEventTargetOwnerContinuation(target) !==
         readSessionEventTargetOwnerContinuation(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
+      readSessionEventTargetScheduledOrigin(target) !==
+        readSessionEventTargetScheduledOrigin(first) ||
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
       readSessionEventTargetRequesterOwner(target) !==
         readSessionEventTargetRequesterOwner(first) ||

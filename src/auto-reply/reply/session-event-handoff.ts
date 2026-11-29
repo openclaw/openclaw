@@ -57,6 +57,7 @@ import {
   getSessionEventRuntimeConfig,
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetScheduledOrigin,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
@@ -515,6 +516,7 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,

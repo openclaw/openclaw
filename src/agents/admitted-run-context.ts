@@ -98,6 +98,7 @@ export function createAdmittedRunOperatorAuthority(
         })
       : undefined,
     scopes: Object.freeze([...source.scopes]),
+    originStartGrant: source.originStartGrant,
     requesterOwner: source.requesterOwner,
     gatewayAccessGrant: source.gatewayAccessGrant
       ? Object.freeze({ ...source.gatewayAccessGrant })

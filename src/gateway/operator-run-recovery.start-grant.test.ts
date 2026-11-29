@@ -167,6 +167,32 @@ describe("saved requester start grant", () => {
     }),
   );
 
+  it("keeps the occurrence origin when a queued completion re-admits its requester", () =>
+    withRequester("completion@example.test", "writer", async (fixture) => {
+      const scheduled = await restoreScheduledAutomationOperator(queued(fixture));
+      try {
+        const completion = await restoreGatewayQueuedOperatorRecovery({
+          ...queued(fixture),
+          source: captureQueuedOperatorRecoverySource(scheduled.authority),
+          liveAuthority: scheduled.authority,
+        });
+        try {
+          expect(completion.authority.originStartGrant).toBe("operator.cron");
+          expect(completion.authority.scopes).toEqual(scheduled.authority.scopes);
+        } finally {
+          completion.release();
+        }
+        const chat = await restoreGatewayQueuedOperatorRecovery(queued(fixture));
+        try {
+          expect(chat.authority.originStartGrant).toBeUndefined();
+        } finally {
+          chat.release();
+        }
+      } finally {
+        scheduled.release();
+      }
+    }));
+
   it("keeps an in-run continuation of a requester made read-only", () =>
     withRequester("continuation@example.test", "writer", async (fixture, setRole) => {
       setRole("reader");

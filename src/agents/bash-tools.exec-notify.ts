@@ -69,6 +69,7 @@ export function prepareExecExitNotification(
   const caller = getGatewayToolCallerIdentity();
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority: caller?.operatorAuthority,
+    retainScheduledOrigin: true,
     // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
     // A routed notice must not continue the starting session's operator-owner decision.
