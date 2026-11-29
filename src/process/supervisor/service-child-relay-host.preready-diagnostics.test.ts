@@ -59,6 +59,37 @@ async function startPreReadinessFailure(
   return { stub, generation: start.generation, message: (error as Error).message };
 }
 
+it("carries the anchor's pre-readiness stderr reason into the missing-receipt line", async () => {
+  // The anchor's own reason is not a process/control error nor lineage EOF, so the
+  // failure line otherwise reports `observedError=none` and the cause is lost. The
+  // anchor writes it to the stderr it shares with the relay, which strips its own
+  // duplicate writers; the host captures the first pre-`ready` line and names it.
+  const { message } = await startPreReadinessFailure(undefined, (child) => {
+    child.stderr.write(
+      "openclaw: service child group anchor exiting with code 1 before ready: unspecified\n",
+    );
+    child.control.push(null);
+    child.lineage.end();
+    child.disconnectMock();
+    setImmediate(() => child.emitExit(1));
+  });
+  expect(message).toContain("observedError=none");
+  expect(message).toContain("exitCode=1");
+  expect(message).toContain(
+    'anchorStderr="openclaw: service child group anchor exiting with code 1 before ready: unspecified"',
+  );
+});
+
+it("reports anchorStderr=none when the anchor wrote no pre-readiness line", async () => {
+  const { message } = await startPreReadinessFailure(undefined, (child) => {
+    child.control.push(null);
+    child.lineage.end();
+    child.disconnectMock();
+    setImmediate(() => child.emitExit(1));
+  });
+  expect(message).toContain("anchorStderr=none");
+});
+
 it("reports readiness and ancestry when the linux anchor channel closes before its receipt", async () => {
   // Die BEFORE any `ready`: the channel closes clean EOF with no error, and the
   // anchor exits with code 1 a few ms after writing its final control byte.

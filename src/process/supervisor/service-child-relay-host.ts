@@ -25,7 +25,7 @@ import {
   type ServiceChildAnchorMessage,
 } from "./service-child-protocol.js";
 import {
-  describeMissingReceipt,
+  createPreReadyDiagnosis,
   routeControlLine,
   routeRelayMessage,
 } from "./service-child-relay-diagnostics.js";
@@ -116,6 +116,17 @@ export async function createServiceChildRelayAdapter(
           events.emitError(error, "stderr"),
         )
       : undefined;
+  // A pre-`ready` anchor death leaves `observedError=none`: the anchor's own reason is
+  // not a process error, a control error, or lineage EOF. Capture the anchor's first
+  // stderr line so the no-receipt diagnosis can carry it instead of guessing. Bounded
+  // to one line and only meaningful before readiness; a later line is ordinary command
+  // output and must not be reattributed to the anchor. Skipped when stderr is piped to a
+  // dedicated destination (the consumer there owns the stream).
+  const preReady = createPreReadyDiagnosis(
+    { child, control, lineage, generation, useLinuxSubreaper, constructionStartedAt },
+    params.stderrDestination ? undefined : stderrRelay,
+    () => state === "starting",
+  );
   if (!params.terminateOnHostLoss) {
     child.stdin?.on("error", (error) => events.emitError(error, "stdin"));
   }
@@ -375,20 +386,7 @@ export async function createServiceChildRelayAdapter(
     const missingReceiptError = () =>
       childError?.message ??
       controlError?.message ??
-      describeMissingReceipt(
-        state,
-        childExited,
-        child,
-        childError,
-        controlError,
-        control,
-        lineage,
-        useLinuxSubreaper,
-        anchorPid,
-        commandPid,
-        generation,
-        constructionStartedAt,
-      );
+      preReady.describe(state, childExited, childError, controlError, anchorPid, commandPid);
     retirement.reconcile();
     if (state === "closed" || state === "identity-lost") {
       return;

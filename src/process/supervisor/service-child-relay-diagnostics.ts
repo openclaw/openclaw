@@ -8,6 +8,34 @@ import {
 
 type AnchorChannelState = "starting" | "active" | "closing" | "closed" | "identity-lost";
 
+const ANCHOR_STDERR_CAPTURE_BYTES = 512;
+
+/**
+ * Capture the anchor's first pre-`ready` stderr line for the no-receipt diagnosis.
+ *
+ * A pre-`ready` anchor death leaves `observedError=none`: the anchor's own reason is
+ * not a process error, a control error, or lineage EOF. The captured line is bounded
+ * to one line and only meaningful before readiness; a later line is ordinary command
+ * output and must not be reattributed to the anchor. The caller owns the liveness gate
+ * so a line observed after readiness is never captured.
+ */
+export function captureAnchorStderrReason(
+  stderrRelay: { tap: (listener: (chunk: string) => void) => void },
+  isPreReady: () => boolean,
+): () => string | undefined {
+  let reason: string | undefined;
+  stderrRelay.tap((chunk) => {
+    if (!isPreReady() || reason !== undefined) {
+      return;
+    }
+    const line = chunk.split("\n").find((candidate) => candidate.trim() !== "");
+    if (line !== undefined) {
+      reason = line.trim().slice(0, ANCHOR_STDERR_CAPTURE_BYTES);
+    }
+  });
+  return () => reason;
+}
+
 /**
  * Cheap liveness read for the direct child when its exit was never observed.
  * The POSIX relay host's direct child IS the group anchor in linux-subreaper
@@ -51,6 +79,7 @@ export function describeMissingReceipt(
   commandPid: number | undefined,
   generation: string,
   constructionStartedAt: number,
+  anchorStderrReason?: string,
 ): string {
   return (
     "anchor channel closed without a matching closing receipt (" +
@@ -84,6 +113,8 @@ export function describeMissingReceipt(
     (commandPid ?? "none") +
     ", generation=" +
     generation +
+    ", anchorStderr=" +
+    (anchorStderrReason === undefined ? "none" : JSON.stringify(anchorStderrReason)) +
     ")"
   );
 }
@@ -148,6 +179,55 @@ export function routeControlLine(
   } catch {
     loseIdentity("invalid anchor message");
   }
+}
+
+/**
+ * Bind the relay host's fixed channel facts once, so the capped host only passes the
+ * facts that change (state, exit, errors, pids) when it builds the no-receipt line.
+ *
+ * `stderrRelay` is omitted when stderr is piped to a dedicated destination: the
+ * consumer there owns the stream, so the anchor's pre-`ready` line is not captured.
+ */
+export function createPreReadyDiagnosis(
+  channel: {
+    child: { exitCode: number | null; signalCode: NodeJS.Signals | null };
+    control: Duplex | null;
+    lineage: Readable | null;
+    generation: string;
+    useLinuxSubreaper: boolean;
+    constructionStartedAt: number;
+  },
+  stderrRelay: Parameters<typeof captureAnchorStderrReason>[0] | undefined,
+  isPreReady: () => boolean,
+) {
+  const anchorStderrReason = stderrRelay
+    ? captureAnchorStderrReason(stderrRelay, isPreReady)
+    : () => undefined;
+  return {
+    describe: (
+      state: AnchorChannelState,
+      childExited: boolean,
+      childError: unknown,
+      controlError: unknown,
+      anchorPid: number | undefined,
+      commandPid: number | undefined,
+    ) =>
+      describeMissingReceipt(
+        state,
+        childExited,
+        channel.child,
+        childError,
+        controlError,
+        channel.control,
+        channel.lineage,
+        channel.useLinuxSubreaper,
+        anchorPid,
+        commandPid,
+        channel.generation,
+        channel.constructionStartedAt,
+        anchorStderrReason(),
+      ),
+  };
 }
 
 export type { AnchorChannelState };
