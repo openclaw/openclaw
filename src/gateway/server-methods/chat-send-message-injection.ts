@@ -31,6 +31,7 @@ import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
 import type { InboundDocumentContext } from "../../media-understanding/file-context.js";
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
@@ -521,6 +522,12 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     finalizedCtx.MessageSidLast;
   const indeterminate =
     finalization.status === "indeterminate" ? finalization.outcome.errorMessage : undefined;
+  if (indeterminate) {
+    // The runtime's error describes its receipt transport; the chat gets only the outcome.
+    diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
+      error: indeterminate.slice(0, 512),
+    });
+  }
   const outcomeReason = indeterminate
     ? progressRefresh
       ? "progress_refresh_receipt_unconfirmed"
@@ -608,8 +615,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         runId: clientRunId,
         sessionKey,
         agentId,
-        // The runtime's error describes its receipt transport; the audit
-        // terminal above keeps it, and the chat needs only the outcome.
         errorMessage: AGENT_INPUT_UNCONFIRMED_MESSAGE,
       });
     } else {

@@ -22,6 +22,7 @@ import {
   updateSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { logMessageProcessed } from "../../logging/diagnostic.js";
 import {
   replyMessageInjectionTargetOwner,
@@ -267,7 +268,13 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
     });
     const params = makeParams();
     params.context.chatRunState.hasAbortMarker = () => false;
+    const warn = vi.spyOn(diagnosticLogger, "warn");
     await expect(finalizeAcceptedChatSendMessageInjection(params)).resolves.toBe(true);
+    // Diagnostics keep the runtime's error; the chat gets only the notice.
+    expect(warn).toHaveBeenCalledWith("steering receipt unconfirmed; input kept without replay", {
+      error: errorMessage,
+    });
+    warn.mockRestore();
     expect(broadcastChatError).toHaveBeenCalledWith(
       expect.objectContaining({ runId: "run-1", errorMessage: AGENT_INPUT_UNCONFIRMED_MESSAGE }),
     );
