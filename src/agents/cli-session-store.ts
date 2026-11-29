@@ -195,6 +195,16 @@ export function buildCliSessionForkRunParams(
   };
 }
 
+/** A native result can update continuity only for the binding it resumed. */
+function getResumedCliSessionBinding(
+  entry: SessionEntry,
+  provider: string,
+  resultBinding: CliSessionBinding | undefined,
+): CliSessionBinding | undefined {
+  const stored = getCliSessionBinding(entry, provider);
+  return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
+}
+
 /** Compaction rewrites the native transcript, not its account, cursor, or reuse fingerprints. */
 export async function persistCliCompactionCheckpoint(
   params: CliSessionStoreTarget & {
@@ -208,10 +218,9 @@ export async function persistCliCompactionCheckpoint(
     preserveActivity: true,
     skipMaintenance: true,
     update: (entry) => {
-      const current = getCliSessionBinding(entry, params.provider);
+      const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
       if (
         !current ||
-        current.sessionId !== params.binding.sessionId ||
         current.forkNextResume ||
         current.resumeCheckpointId === params.binding.resumeCheckpointId
       ) {
@@ -275,15 +284,10 @@ export async function persistCliSessionBindingResult(
         if (!params.preserveBinding) {
           return applyCliSessionBindingResult(entry, params.provider, meta);
         }
-        const binding = getCliSessionBinding(entry, params.provider);
         const resultBinding = meta?.cliSessionBinding;
+        const binding = getResumedCliSessionBinding(entry, params.provider, resultBinding);
         const transcriptCursor = resultBinding?.transcriptCursor;
-        if (
-          meta?.clearCliSessionBinding === true ||
-          !binding ||
-          binding.sessionId !== resultBinding?.sessionId ||
-          !transcriptCursor
-        ) {
+        if (meta?.clearCliSessionBinding === true || !binding || !transcriptCursor) {
           return false;
         }
         // Preserved completions acknowledge input only in the native session they resumed.
