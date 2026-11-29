@@ -9,10 +9,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  isCompletionCheckRequest,
-  writeOpenAiResponsesText,
-} from "../../test/helpers/openai-responses-sse.js";
+import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -151,11 +148,6 @@ function expectRoleDenial(scenario: Scenario, body: string) {
 
 /** Finite script: spawn -> yield -> scoped requester -> two scoped hidden nudges -> complete. */
 async function answer(scenario: Scenario, body: string, response: ServerResponse) {
-  // A completion check after a final reply is not a script step; nothing advances.
-  if (isCompletionCheckRequest(body)) {
-    textReply(response, "NO_REPLY");
-    return;
-  }
   scenario.requests++;
   if (!body.includes(scenario.prompt) && body.includes(scenario.childTask)) {
     scenario.childCalls++;
