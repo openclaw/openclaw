@@ -1,5 +1,5 @@
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { i18n } from "../../i18n/index.ts";
-import type { ChatDetailsProps } from "./components/chat-details-types.ts";
 import type { ChatDetailsSnapshot } from "./session-details-snapshot-schema.ts";
 import {
   cacheChatSessionSnapshot,
@@ -66,7 +66,11 @@ export function projectDetailsSubagents(rows: readonly DetailsSubagent[], mobile
   };
 }
 
-export function resolveDetailsSession(details: ChatDetailsProps | undefined) {
+export function resolveDetailsSession(details?: {
+  selectedSession?: GatewaySessionRow;
+  sessionFactsReady?: boolean;
+  cachedDetails?: ChatDetailsSnapshot;
+}) {
   const selected = details?.selectedSession;
   const cached = !details?.sessionFactsReady && details?.cachedDetails?.session;
   return selected && cached
