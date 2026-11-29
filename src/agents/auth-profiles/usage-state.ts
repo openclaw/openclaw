@@ -267,6 +267,36 @@ export function getSoonestCooldownExpiry(
   return Math.min(soonest, latestMatchingModelCooldown);
 }
 
+/** Returns the next usable deadline only when its account recorded a rate limit for this model. */
+export function getStoredRateLimitResetAt(
+  store: AuthProfileStore,
+  profileIds: string[],
+  model: string,
+): number | undefined {
+  const now = Date.now();
+  const resetAt = getSoonestCooldownExpiry(store, profileIds, { now, forModel: model });
+  if (resetAt === null || resetAt <= now) {
+    return undefined;
+  }
+  for (const id of profileIds) {
+    const stats = readAuthProfileUsageStats(store, id);
+    if (!stats || resolveProfileUnusableUntil(stats, model) !== resetAt) {
+      continue;
+    }
+    if (
+      (stats.blockedUntil === resetAt &&
+        stats.blockedReason === "subscription_limit" &&
+        isBlockedWindowActiveForModel(stats, now, model)) ||
+      (stats.cooldownUntil === resetAt &&
+        stats.cooldownReason === "rate_limit" &&
+        !isCooldownScopedToDifferentModel(stats, model))
+    ) {
+      return resetAt;
+    }
+  }
+  return undefined;
+}
+
 /** Clear each expired window in memory; the next store write persists it. */
 export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): boolean {
   const usageStats = store.usageStats;
