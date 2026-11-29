@@ -418,6 +418,7 @@ it.each(
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
     vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     if (outcome === "consent-failed") {
+      capabilities.push(false, true);
       runsGet.push(() => ({ run: { status: "succeeded" } }));
     }
     if (outcome === "local-failed") {
