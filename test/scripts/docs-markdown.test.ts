@@ -26,6 +26,21 @@ function expectVisible(document: ReturnType<typeof parseDocsDocument>, line?: nu
 }
 
 describe("docs Markdown rendering", () => {
+  it("makes preserved source fragments real targets without replacing localized IDs", () => {
+    const outline =
+      '---\nx-i18n:\n  source_headings: ["## Modes", "## Modes", "### Search"]\n---\n';
+    const { html, document } = render(
+      outline + '## 模式\n\n## 设置\n\n### 查找\n\n<a id="search" />',
+    );
+    expect(html).toMatch(
+      /<h2 [^>]*id="%E6%A8%A1%E5%BC%8F"[^>]*>[^]*?<span id="modes"[^>]*><\/span>[^]*?模式<\/h2>/,
+    );
+    expect(html).toContain('<span id="modes-1"');
+    expect(document.ids.filter((id: string) => id === "search")).toHaveLength(1);
+    expect(html).not.toContain('<span id="search"');
+    expect(render(outline + "## 模式").document.ids).not.toContain("modes");
+  });
+
   it("preserves nested fence indentation with CRLF", () => {
     const body = '{\n  "features": {\n    "example": "<Tab title=\\"literal\\">"\n  }\n}';
     const yaml = "app:\n  scopes:\n    - chat:write\n  description: |\n    Nested content";

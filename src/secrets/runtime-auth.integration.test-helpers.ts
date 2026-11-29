@@ -22,10 +22,10 @@ const secretsRuntimePluginMocks = vi.hoisted(() => ({
   resolvePluginWebSearchProvidersMock: vi.fn(() => []),
 }));
 
-// Mock plugin-provided auth/web surfaces so auth integration tests only cover
-// the configured stores and fixtures they explicitly install.
+// mock-isolation: Auth integration tests use only their configured stores and fixture providers.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
-  resolvePluginWebSearchProviders: secretsRuntimePluginMocks.resolvePluginWebSearchProvidersMock,
+  resolvePluginWebSearchProvidersAsync: async () =>
+    secretsRuntimePluginMocks.resolvePluginWebSearchProvidersMock(),
 }));
 
 /** Start an isolated secrets runtime test with plugin auth/web discovery disabled. */

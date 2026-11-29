@@ -232,10 +232,13 @@ export function createWorkboardPage(
       ) {
         if (redirectedBoard !== boardId) {
           redirectedBoard = boardId;
-          host.navigation.openPage(workboardPageTarget(), {
-            replace: true,
-            preserveSearch: true,
-          });
+          host.navigation.openPage(
+            workboardPageTarget(state.boards.find((board) => !board.archivedAt)?.id),
+            {
+              replace: true,
+              preserveSearch: true,
+            },
+          );
         }
       } else {
         redirectedBoard = "";
@@ -435,7 +438,7 @@ export function createWorkboardPage(
           }}
         >
           <div class="page-title workboard-page-title">
-            <Show when={board()}>
+            <Show when={board()?.icon ? board() : undefined}>
               {(selected) => (
                 <WorkboardBoardGlyph board={selected()} class="workboard-board-glyph--header" />
               )}
@@ -554,16 +557,10 @@ export function createWorkboardPage(
                   scopeControl={<ScopeControl />}
                   pageError={current().workboardProps.pageError ?? undefined}
                   overlayOpen={Boolean(current().boardDraft)}
-                  onNewBoard={() => {
-                    boardDraft = createNewBoardDraft();
-                    publishPresentation();
-                  }}
+                  onNewBoard={() => current().workboardProps.onNewBoard?.()}
                   onEditBoard={() => editBoard(current().selectedBoard!, true)}
                   onBoardChange={(boardFilter) =>
-                    host.navigation.openPage(workboardPageTarget(boardFilter), {
-                      replace: true,
-                      preserveSearch: true,
-                    })
+                    current().workboardProps.onBoardFilterChange?.(boardFilter)
                   }
                 />
               </Show>

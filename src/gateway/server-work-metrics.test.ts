@@ -189,10 +189,16 @@ it("bounds live projection over idle history through admission, progress, drain,
       setDiagnosticsEnabledForProcess(true);
       notifyGatewayWorkMetricsChanged();
       const liveWork = { agentRuns: 1, chatRuns: 1, queuedTurns: 1 };
+      // The controller-owned native operation has no registered RPC source.
+      await read(2, 0, liveWork);
+      reply.markWaitingForGlobalLane();
+      notifyGatewayWorkMetricsChanged();
       await read(1, 1, liveWork);
+      reply.markGlobalLaneWaitEnded();
+      notifyGatewayWorkMetricsChanged();
+      await read(2, 0, liveWork);
       releaseWait?.();
       markReplyOperationExecutionStarted(reply);
-      await read(2, 0, liveWork);
       requestRpcSourceCancellation(queued, new Error("queued turn stopped"));
       await queued.input.settlement.promise;
       await read(2, 0, { ...liveWork, queuedTurns: 0 });

@@ -164,6 +164,8 @@ export async function prepareTelegramOutbound(params: {
     directMessagesTopicId?: number;
     replyToMessageId?: number;
     replyQuoteText?: string;
+    replyQuotePosition?: number;
+    replyQuoteEntities?: unknown[];
     useReplyIdAsQuoteSource?: boolean;
   };
   useApiErrorLogging?: boolean;
@@ -188,10 +190,8 @@ export async function prepareTelegramOutbound(params: {
     gatewayClientScopes: params.opts.gatewayClientScopes,
   });
   const threadParams = buildTelegramThreadReplyParams({
+    ...params.thread,
     thread: threadSpec,
-    replyToMessageId: params.thread?.replyToMessageId,
-    replyQuoteText: params.thread?.replyQuoteText,
-    useReplyIdAsQuoteSource: params.thread?.useReplyIdAsQuoteSource,
   });
   const requestWithDiag = createTelegramNonIdempotentRequestWithDiag({
     cfg,

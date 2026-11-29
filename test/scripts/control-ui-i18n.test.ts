@@ -334,6 +334,7 @@ describe("control-ui-i18n generated ownership", () => {
       ["chat.workspaceConflict", "showCommands", "morePaths"],
       ["chat.sessionSharing", "closeSearch", "noPeopleFound"],
       ["chat.subagentsPanel", "nativeStatus.interrupted", "title"],
+      ["chat.subagentsPanel", "title", "desktopFilter.all"],
       ["chat.sessionHeader.continueInTerminal", "action", "title"],
       ["chat.sessionDetails", "contextTools", "contextAgentWorkspace"],
     ] as const) {
