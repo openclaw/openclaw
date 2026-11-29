@@ -15,7 +15,7 @@ export const READING_TOOL: RealtimeVoiceTool = {
   type: "function",
   name: "openclaw_statement",
   description:
-    "Control an interrupted host-prepared statement, only in response to the caller. The host starts statements and supplies passages: read only the quoted Answer text aloud, without its label, the playback directions, or a tool call. The host retains the full unfinished statement; never ask the caller to supply it again. After an interruption, answer the caller and stay paused. Resume only on a standalone caller cue such as “go ahead” or “continue”. If unclear, keep talking normally. Stop only if the caller explicitly asks to abandon the statement. Never recite the remainder yourself. Resume repeats the last unacknowledged short passage, so no unheard words are skipped. The host handles playback after resume.",
+    "Control an interrupted host-prepared statement, only in response to the caller. The host starts statements and supplies passages: read only the quoted Answer text aloud, without its label, the playback directions, or a tool call. The host retains the full unfinished statement; never ask the caller to supply it again. After an interruption, answer the caller and stay paused. Resume only when the caller subsequently asks to pick the reading back up, in their own words and language. A question is not a request to resume. If unclear, keep talking normally. Stop only if the caller explicitly asks to abandon the statement. Never recite the remainder yourself. Resume repeats the last unacknowledged short passage, so no unheard words are skipped. The host handles playback after resume.",
   parameters: {
     type: "object",
     properties: {
@@ -63,24 +63,39 @@ export function attachRealtimeReading(params: {
   }
   const triggerGreeting = session.triggerGreeting.bind(session);
   let passages = text && text.length > PASSAGE_CHARACTERS ? splitPassages(text) : [];
-  let managed = passages.length > 0;
+  // Undefined leaves short greetings with the ordinary audio controller. A segmented
+  // opening owns the end of playback; the audio controller observes its first frame.
+  let openingPending: boolean | undefined = passages.length ? true : undefined;
   let index = 0;
   let phase: "ready" | "requested" | "generating" | "playing" | "paused" | "stopped" =
     passages.length ? "ready" : "stopped";
   let responseId: string | undefined;
   let playbackMark: string | undefined;
-  let callerTurn: { final: ReturnType<typeof createDeferred<void>>; resume: boolean } | undefined;
+  let callerTurn:
+    | {
+        final: ReturnType<typeof createDeferred<boolean>>;
+        wasPaused: boolean;
+        handled: boolean;
+      }
+    | undefined;
   const cancel = () => {
-    callerTurn?.final.resolve();
+    callerTurn?.final.resolve(false);
     callerTurn = undefined;
+    if (openingPending) {
+      openingPending = false;
+    }
     phase = "stopped";
     passages = [];
     playbackMark = undefined;
   };
-  const interrupt = () => {
-    if (phase !== "stopped") {
-      callerTurn?.final.resolve();
-      callerTurn = { final: createDeferred(), resume: false };
+  const playbackReset = (openingWasPlaying: boolean) => {
+    // A clear retires marks, not the caller's words. An AMD acknowledgement
+    // before a held opening starts does not replace that opening.
+    if (openingPending) {
+      if (openingWasPlaying) {
+        cancel();
+      }
+    } else if (phase !== "stopped") {
       phase = "paused";
       playbackMark = undefined;
     }
@@ -114,46 +129,40 @@ export function attachRealtimeReading(params: {
     });
   };
   session.triggerGreeting = (prompt) => {
-    if (prompt === params.initialGreetingInstructions && managed) {
+    if (openingPending && prompt === params.initialGreetingInstructions) {
       if (phase === "ready") {
         speak();
-      } else if (phase === "paused") {
-        triggerGreeting(
-          "The caller interrupted before the prepared statement began. The host retains the complete statement. Respond to the caller naturally; stay paused unless they explicitly ask to continue. Do not ask them to supply the text again.",
-        );
       }
     } else {
-      interrupt();
+      playbackReset(phase !== "ready");
       triggerGreeting(prompt);
     }
   };
   return {
     cancel,
-    interrupt,
-    callerTranscript(transcript: string) {
-      if (phase !== "paused" || !callerTurn) {
+    playbackReset,
+    isPacingOpening: () => openingPending && phase !== "ready",
+    callerSpeechStarted() {
+      if (openingPending || phase === "stopped") {
         return;
       }
-      // Match the whole accepted utterance, not e.g. "go ahead and tell me the weather".
-      const words = transcript
-        .trim()
-        .toLowerCase()
-        .replaceAll(",", "")
-        .replace(/[.!]+$/u, "")
-        .trim();
-      callerTurn.resume =
-        /^(?:please )?(?:go ahead|go on|carry on|keep reading|(?:continue|resume)(?: (?:reading|the (?:statement|reading)))?)(?: please)?$/u.test(
-          words,
-        );
-      callerTurn.final.resolve();
+      callerTurn?.final.resolve(false);
+      callerTurn = { final: createDeferred(), wasPaused: phase === "paused", handled: false };
+      phase = "paused";
+      playbackMark = undefined;
     },
-    // Override opening suppression only for a managed statement; ordinary short greetings retain it.
-    isInterruptible: () => managed,
+    callerTranscript(transcript: string) {
+      if (phase === "paused" && callerTurn && transcript.trim()) {
+        callerTurn.final.resolve(true);
+        return callerTurn;
+      }
+      return undefined;
+    },
     startText(value: string) {
       if (value.length <= PASSAGE_CHARACTERS) {
         return false;
       }
-      managed = true;
+      cancel();
       passages = splitPassages(value);
       index = 0;
       speak();
@@ -170,7 +179,7 @@ export function attachRealtimeReading(params: {
         return;
       }
       if (outcome.status !== "completed") {
-        interrupt();
+        playbackReset(true);
         return;
       }
       afterPlayback(() => {
@@ -187,28 +196,34 @@ export function attachRealtimeReading(params: {
         await session.submitToolResult(invocationId, { error: "Expected resume or stop." });
         return;
       }
-      if (args.action === "stop") {
-        cancel();
-        await session.submitToolResult(invocationId, { stopped: true });
-        return;
-      }
-      if (args.action !== "resume" || phase !== "paused" || !passages.length) {
+      if ((args.action !== "resume" && args.action !== "stop") || phase !== "paused") {
         await session.submitToolResult(invocationId, {
-          error:
-            "Only resume a paused host statement. The host supplies passages to read directly; this tool cannot start or replace them.",
+          error: "Only control a paused host statement. This tool cannot start or replace one.",
         });
         return;
       }
       const turn = callerTurn;
-      if (turn) {
-        await raceWithTimeout(turn.final.promise, FINAL_TRANSCRIPT_WAIT_MS, () => undefined);
-      }
-      if (!turn?.resume || callerTurn !== turn || phase !== "paused") {
+      // The interrupting turn belongs to the caller, not the reading. Only a
+      // subsequent finalized turn may resume it; the model interprets intent.
+      if (
+        !turn ||
+        (args.action === "resume" && !turn.wasPaused) ||
+        !(await raceWithTimeout(turn.final.promise, FINAL_TRANSCRIPT_WAIT_MS, () => false)) ||
+        callerTurn !== turn ||
+        phase !== "paused"
+      ) {
         await session.submitToolResult(invocationId, {
           reading: "paused",
           instruction:
-            "Answer the caller's question normally and leave the statement paused. If they want to restart the reading, ask them to say 'continue' on its own.",
+            "Answer the caller normally. Stay paused unless they ask to continue on a later turn.",
         });
+        return;
+      }
+      turn.handled = true;
+      callerTurn = undefined;
+      if (args.action === "stop") {
+        cancel();
+        await session.submitToolResult(invocationId, { stopped: true });
         return;
       }
       // Finish any answer already spoken by the model before restarting a passage.

@@ -1,10 +1,13 @@
 import { readRealtimeVoiceConsultQuestion } from "openclaw/plugin-sdk/realtime-voice";
+import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
+const CONSULT_TRANSCRIPT_SETTLE_MS = 350;
+const CONSULT_TRANSCRIPT_SETTLE_MAX_MS = 1_000;
 const MAX_PARTIAL_USER_TRANSCRIPT_CHARS = 1_200;
 
 export function limitPartialUserTranscript(text: string): string {
@@ -171,4 +174,23 @@ export function withFallbackConsultQuestion(args: unknown, fallback: string | un
     return args;
   }
   return { ...asOptionalRecord(args), question };
+}
+
+export async function waitForConsultTranscriptSettle(
+  owner: UserTranscriptState,
+  startedAt: number,
+): Promise<void> {
+  const deadline = startedAt + CONSULT_TRANSCRIPT_SETTLE_MAX_MS;
+  while (true) {
+    const updatedAt = owner.partial?.updatedAt;
+    if (!updatedAt) {
+      return;
+    }
+    const now = Date.now();
+    const quietFor = now - updatedAt;
+    if (quietFor >= CONSULT_TRANSCRIPT_SETTLE_MS || now >= deadline) {
+      return;
+    }
+    await sleep(Math.min(CONSULT_TRANSCRIPT_SETTLE_MS - quietFor, deadline - now));
+  }
 }

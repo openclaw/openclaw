@@ -24,6 +24,8 @@ import {
   startStreamSessionServer,
 } from "./realtime-handler.lifecycle.test-helpers.js";
 import {
+  callTool,
+  expectToolResult,
   closeCallHarnessTransports,
   connectWs,
   makeCallHarness,
@@ -94,41 +96,12 @@ async function openConsult(
   return { ...fixture, ...(await fixture.start()), submitToolResult, consult };
 }
 
-function callTool(
-  callbacks: RealtimeBridgeRequest | undefined,
-  callId: string,
-  name: string,
-  args: unknown = {},
-) {
-  expectDefined(callbacks, "provider callbacks").onToolCall?.({
-    itemId: callId,
-    callId,
-    name,
-    args,
-  });
-}
-
 function requestConsult(
   callbacks: RealtimeBridgeRequest | undefined,
   callId: string,
   question: string,
 ) {
   callTool(callbacks, callId, "openclaw_agent_consult", { question });
-}
-
-async function expectToolResult(
-  submit: RealtimeVoiceBridge["submitToolResult"],
-  id: string,
-  result: unknown,
-  last = false,
-) {
-  await waitFor(() => {
-    if (last) {
-      expect(submit).toHaveBeenLastCalledWith(id, result, undefined);
-    } else {
-      expect(submit).toHaveBeenCalledWith(id, result, undefined);
-    }
-  });
 }
 
 function sendMedia(ws: WebSocket, audio: Buffer) {

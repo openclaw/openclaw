@@ -280,18 +280,20 @@ export function createRealtimeCallAudioController(params: {
   isOpen: () => boolean;
   isBlocked?: () => boolean;
   isOpening?: () => boolean;
-  /** Managed statements pause/resume instead of withholding caller audio. */
-  isOpeningInterruptible?: () => boolean;
+  /** A paced opening stays protected between passages until its final carrier mark. */
+  isPacingOpening?: () => boolean | undefined;
   onAudibleOutput?: () => void;
   pendingMarkAcks: Map<string, () => void>;
   providerCallId: string;
 }) {
   let callerSpeechDetected = false;
+  let pacedOpeningHasAudio = false;
   let greetingPending = true;
   let greetingResponseDone = false;
   const isGreetingPlaying = (): boolean => {
-    if (params.isOpeningInterruptible?.()) {
-      return false;
+    const pacingOpening = params.isPacingOpening?.();
+    if (pacingOpening !== undefined) {
+      return pacingOpening && pacedOpeningHasAudio;
     }
     const playing = params.harness.talk.outputAudioActive || params.audioPacer.hasPlaybackAudio(0);
     if (greetingResponseDone && !playing) {
@@ -342,6 +344,9 @@ export function createRealtimeCallAudioController(params: {
       }
       // Retire a drained opening before admitting audio for a later response.
       isGreetingPlaying();
+      if (muLaw.length && params.isPacingOpening?.()) {
+        pacedOpeningHasAudio = true;
+      }
       // Silent model frames do not count as the assistant speaking.
       if (muLaw.length > 0 && calculateMulawRms(muLaw) >= ASSISTANT_SPEECH_RMS_THRESHOLD) {
         params.onAudibleOutput?.();

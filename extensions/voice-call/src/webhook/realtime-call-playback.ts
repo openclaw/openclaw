@@ -25,8 +25,8 @@ export function createRealtimeCallPlayback(params: {
   adapter: StreamFrameAdapter;
   harness: RealtimeVoiceSessionHarness;
   initialGreetingInstructions?: string;
-  isOpeningInterruptible?: () => boolean;
-  onPlaybackReset?: () => void;
+  isPacingOpening?: () => boolean | undefined;
+  onPlaybackReset?: (openingWasPlaying: boolean) => void;
   /** True when the host, not the bridge's ready trigger, decides when the opening is spoken. */
   hostOwnsOpening: boolean;
   holdOpeningMaxMs?: number;
@@ -60,7 +60,7 @@ export function createRealtimeCallPlayback(params: {
     // acknowledgements can never fire and must be retired with them.
     onPlaybackReset: () => {
       pendingMarkAcks.clear();
-      params.onPlaybackReset?.();
+      params.onPlaybackReset?.(audioController.isGreetingPlaying());
     },
     // Model audio can arrive long before the callee hears it; host speech and the
     // speech-idle timer follow what is actually played out on the call.
@@ -161,7 +161,7 @@ export function createRealtimeCallPlayback(params: {
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
     isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
-    isOpeningInterruptible: params.isOpeningInterruptible,
+    isPacingOpening: params.isPacingOpening,
     onAudibleOutput: outboundGreeting.claim,
     pendingMarkAcks,
     providerCallId: callSid,

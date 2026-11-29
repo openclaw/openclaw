@@ -217,13 +217,16 @@ statement in bounded passages. The shorter `say` steering route retains its exis
 finishes and the carrier acknowledges playback. This prevents the model from
 filling the audio queue faster than the listener can hear it.
 
-Statements remain interruptible. When the listener speaks, the unfinished
-statement pauses while the voice agent handles the interruption. Asking a question does not restart playback after the answer. To resume, say a
-standalone cue such as **“go ahead”**, **“continue”**, or **“keep reading”**.
-The host checks the final caller transcript before accepting the agent’s resume
-request; these cues are English even if the statement itself is not.
-Ask the agent to stop entirely to discard the remainder. Resume repeats the last unacknowledged short passage rather than
-skipping words the listener may not have heard. It is not word-exact seek/resume.
+Opening greetings stay protected from caller speech, including the gaps between
+passages. For a long opening, caller input stays live before the first greeting audio.
+Protection then lasts through the final carrier playback acknowledgment.
+
+Later statements follow the call's interruption setting. When interruptions are
+enabled, the caller can interrupt with a question and hear the answer without
+restarting the reading. On a later turn, ask in your own words to pick up where
+you left off. The voice model interprets the request; there is no fixed phrase.
+Resume repeats the last unacknowledged passage so unheard words are not skipped.
+Ask to stop entirely to discard the remainder without ending the call.
 The host supplies new prepared statements; the control tool cannot start or replace
 them. Host-supplied passages are spoken directly, not routed back through the tool.
 

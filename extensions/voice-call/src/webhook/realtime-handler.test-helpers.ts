@@ -141,3 +141,32 @@ export function resetContinuity(callbacks: RealtimeBridgeRequest | undefined) {
 export function parseWebSocketMessage(data: RawData): Record<string, unknown> {
   return JSON.parse(rawDataToString(data, "utf8")) as Record<string, unknown>;
 }
+
+export function callTool(
+  callbacks: RealtimeBridgeRequest | undefined,
+  callId: string,
+  name: string,
+  args: unknown = {},
+) {
+  expectDefined(callbacks, "provider callbacks").onToolCall?.({
+    itemId: callId,
+    callId,
+    name,
+    args,
+  });
+}
+
+export async function expectToolResult(
+  submit: RealtimeVoiceBridge["submitToolResult"],
+  id: string,
+  result: unknown,
+  last = false,
+) {
+  await waitFor(() => {
+    if (last) {
+      expect(submit).toHaveBeenLastCalledWith(id, result, undefined);
+    } else {
+      expect(submit).toHaveBeenCalledWith(id, result, undefined);
+    }
+  });
+}
