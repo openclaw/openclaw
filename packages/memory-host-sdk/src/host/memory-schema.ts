@@ -150,6 +150,7 @@ function memoryIndexSchemaAdmissionKey(
       params.ftsTable ?? MEMORY_INDEX_FTS_TABLE,
       params.ftsEnabled,
       params.ftsTokenizer ?? "unicode61",
+      "cache-eviction-indexes-v1",
     ])}`,
     schemaDependent: true,
     lifetime: "process",
@@ -532,6 +533,8 @@ export function ensureMemoryIndexSchema(params: {
       "idx_memory_index_sources_source",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
+      "idx_memory_index_chunks_updated_at",
+      "idx_memory_index_chunks_hash",
     ].every((index) => indexes?.has(index))
   ) {
     params.db.exec(`
@@ -541,6 +544,10 @@ export function ensureMemoryIndexSchema(params: {
         ON ${MEMORY_INDEX_CHUNKS_TABLE}(path, source);
       CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_source
         ON ${MEMORY_INDEX_CHUNKS_TABLE}(source);
+      CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_updated_at
+        ON ${MEMORY_INDEX_CHUNKS_TABLE}(updated_at);
+      CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_hash
+        ON ${MEMORY_INDEX_CHUNKS_TABLE}(hash);
     `);
   }
   if (!params.fresh) {

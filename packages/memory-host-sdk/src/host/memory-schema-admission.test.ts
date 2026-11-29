@@ -325,3 +325,41 @@ it("admits changed options and rejects schema drift in a replacement file", () =
   using db = openNodeSqliteDatabase(filename);
   expect(() => ensure(db, false)).toThrow("canonical memory source identity schema is invalid");
 });
+
+it("creates and repairs chunk updated_at and hash indexes for cache eviction", () => {
+  using db = openNodeSqliteDatabase(":memory:");
+  expectSchema(db);
+  expect(schemaEntry(db, "idx_memory_index_chunks_updated_at")).toEqual({
+    name: "idx_memory_index_chunks_updated_at",
+  });
+  expect(schemaEntry(db, "idx_memory_index_chunks_hash")).toEqual({
+    name: "idx_memory_index_chunks_hash",
+  });
+  const plan = db
+    .prepare(
+      `EXPLAIN QUERY PLAN
+       SELECT rowid FROM memory_embedding_cache
+       WHERE CAST(provider AS TEXT) = ?
+         AND CAST(model AS TEXT) = ?
+         AND CAST(provider_key AS TEXT) = ?
+         AND updated_at < (SELECT MIN(updated_at) FROM memory_index_chunks)
+         AND hash NOT IN (SELECT hash FROM memory_index_chunks)
+       ORDER BY updated_at ASC, rowid ASC
+       LIMIT 100`,
+    )
+    .all("openai", "text-embedding-3-small", "default") as Array<{ detail: string }>;
+  const details = plan.map((row) => row.detail).join("\n");
+  expect(details).toContain("idx_memory_index_chunks_updated_at");
+  expect(details).toContain("idx_memory_index_chunks_hash");
+  db.exec(`
+    DROP INDEX idx_memory_index_chunks_updated_at;
+    DROP INDEX idx_memory_index_chunks_hash;
+  `);
+  expectSchema(db);
+  expect(schemaEntry(db, "idx_memory_index_chunks_updated_at")).toEqual({
+    name: "idx_memory_index_chunks_updated_at",
+  });
+  expect(schemaEntry(db, "idx_memory_index_chunks_hash")).toEqual({
+    name: "idx_memory_index_chunks_hash",
+  });
+});
