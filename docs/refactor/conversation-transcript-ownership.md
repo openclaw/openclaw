@@ -50,6 +50,25 @@ Allowed exceptions, each recorded as a `warn` run diagnostic:
 - A recovered receipt cannot prove the final delivered content.
 - Route discovery lost its live lookup authority after delivery was accepted.
 
+Some channel code sends directly through its platform client, outside core
+delivery, so the writer never sees the send. Accepted classes:
+
+- **A reply of the turn running in that chat.** The turn owns its own history:
+  native command replies (Discord interaction replies, Telegram native command
+  replies) and approval outcomes sent back to the requesting chat.
+- **Access control before a conversation exists.** Pairing codes, "not
+  allowed" and "not authorized" replies, and provider login device codes. These
+  carry codes that must never enter a transcript.
+- **Last-resort failure notices.** Telegram's "Something went wrong" after
+  dispatch itself threw, and the unavailable ACP binding notice. They bypass
+  core delivery so they still arrive when delivery is the failing part.
+
+Approval prompts are not an exception. Telegram and Signal send them through
+core delivery, so a prompt for another conversation's approval enters the
+approver chat's history once. Approval prompts on Discord, Slack, Matrix,
+WhatsApp, iMessage, Microsoft Teams and Google Chat, and Matrix's shared DM
+notice, still send directly and are not yet recorded.
+
 ### Rule 2: a job runs in a chat, or in the background
 
 | Mode           | User intent                     | Run lives in                         | Result shown in      |
