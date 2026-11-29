@@ -6,6 +6,10 @@ import {
   readStringArrayParam,
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
+import {
+  buildOutboundSessionContext,
+  sendDurableMessageBatch,
+} from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isDiscordThreadChannelType } from "../channel-type.js";
@@ -18,6 +22,7 @@ import { sendDiscordComponentMessage } from "../send.components.js";
 import { DiscordThreadInitialMessageError } from "../send.js";
 import * as discordMessagingActionRuntime from "../send.js";
 import type { DiscordSendComponents, DiscordSendEmbeds } from "../send.shared.js";
+import type { DiscordSendResult } from "../send.types.js";
 import { resolveDiscordChannelId } from "../target-parsing.js";
 import type { DiscordMessagingActionContext } from "./runtime.messaging.shared.js";
 import { readDiscordAutoArchiveDurationParam } from "./runtime.shared.js";
@@ -100,45 +105,46 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         mediaLocalRoots: ctx.options?.mediaLocalRoots,
         mediaReadFile: ctx.options?.mediaReadFile,
       };
-      let result;
-      if (componentSpec) {
+      const sendNative = async (deliveredText: string) => {
+        if (componentSpec) {
+          if (asVoice) {
+            throw new Error("Discord components cannot be sent as voice messages.");
+          }
+          if (embeds?.length) {
+            throw new Error("Discord components cannot include embeds.");
+          }
+          const normalizedContent = deliveredText.trim() ? deliveredText : undefined;
+          const payload = componentSpec.text
+            ? componentSpec
+            : { ...componentSpec, text: normalizedContent };
+          return await sendDiscordComponentMessage(to, payload, {
+            ...sendOptions,
+            sessionKey,
+            agentId,
+            mediaUrl,
+            filename,
+            ...(suppressEmbeds === undefined ? {} : { suppressEmbeds }),
+          });
+        }
         if (asVoice) {
-          throw new Error("Discord components cannot be sent as voice messages.");
-        }
-        if (embeds?.length) {
-          throw new Error("Discord components cannot include embeds.");
-        }
-        const normalizedContent = content?.trim() ? content : undefined;
-        const payload = componentSpec.text
-          ? componentSpec
-          : { ...componentSpec, text: normalizedContent };
-        result = await sendDiscordComponentMessage(to, payload, {
-          ...sendOptions,
-          sessionKey,
-          agentId,
-          mediaUrl,
-          filename,
-          ...(suppressEmbeds === undefined ? {} : { suppressEmbeds }),
-        });
-      } else if (asVoice) {
-        if (!mediaUrl) {
-          throw new Error(
-            "Voice messages require a media file reference (mediaUrl, path, or filePath).",
+          if (!mediaUrl) {
+            throw new Error(
+              "Voice messages require a media file reference (mediaUrl, path, or filePath).",
+            );
+          }
+          if (deliveredText.trim()) {
+            throw new Error(
+              "Voice messages cannot include text content (Discord limitation). Remove the content parameter.",
+            );
+          }
+          assertMediaNotDataUrl(mediaUrl);
+          return await discordMessagingActionRuntime.sendVoiceMessageDiscord(
+            to,
+            mediaUrl,
+            sendOptions,
           );
         }
-        if (content && content.trim()) {
-          throw new Error(
-            "Voice messages cannot include text content (Discord limitation). Remove the content parameter.",
-          );
-        }
-        assertMediaNotDataUrl(mediaUrl);
-        result = await discordMessagingActionRuntime.sendVoiceMessageDiscord(
-          to,
-          mediaUrl,
-          sendOptions,
-        );
-      } else {
-        result = await discordMessagingActionRuntime.sendMessageDiscord(to, content ?? "", {
+        return await discordMessagingActionRuntime.sendMessageDiscord(to, deliveredText, {
           ...sendOptions,
           mediaUrl,
           filename,
@@ -146,6 +152,46 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
           embeds,
           ...(suppressEmbeds === undefined ? {} : { suppressEmbeds }),
         });
+      };
+      let result: DiscordSendResult;
+      const native: { send?: Promise<DiscordSendResult>; text: string } = { text: content ?? "" };
+      if (content?.trim() || mediaUrl) {
+        // Keep native component factories and chunk semantics inside their transport.
+        // The existing durable owner, not the action caller, settles destination history.
+        const delivered = await sendDurableMessageBatch({
+          cfg: ctx.cfg,
+          channel: "discord",
+          to,
+          accountId: ctx.accountId,
+          payloads: [{ text: content ?? "", ...(mediaUrl ? { mediaUrl } : {}) }],
+          session: buildOutboundSessionContext({ cfg: ctx.cfg, sessionKey, agentId }),
+          onPayload: (payload) => {
+            native.text = payload.text;
+          },
+          reply: ctx.options?.reply,
+          mediaAccess: ctx.options?.mediaAccess,
+          skipQueue: true,
+          deps: {
+            discord: async () => {
+              // The native sender already owns chunking and component factories.
+              // Adapter fanout consumes that one complete receipt, never sends again.
+              return await (native.send ??= sendNative(native.text));
+            },
+          },
+        });
+        if (delivered.status === "failed" || delivered.status === "partial_failed") {
+          throw delivered.error;
+        }
+        if (!native.send) {
+          return jsonResult({
+            status: "suppressed",
+            reason: delivered.status === "suppressed" ? delivered.reason : "no_visible_result",
+          });
+        }
+        result = await native.send;
+      } else {
+        // Native-only output has no honest text/media representation for history.
+        result = await sendNative(content ?? "");
       }
       const payload = {
         ok: true,

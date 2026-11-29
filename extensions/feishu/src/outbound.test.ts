@@ -1071,18 +1071,16 @@ describe("Feishu chunked delivery and media receipts", () => {
     expect(sendMediaFeishuMock).toHaveBeenCalledOnce();
   });
 
-  it("propagates upload failure through payload fallback without claiming delivery", async () => {
+  it("preserves a direct-send caption and reports its receipt when the attachment upload fails", async () => {
     sendMediaFeishuMock.mockRejectedValueOnce(new Error("upload failed"));
-    const error = await sendPayload({
-      text: "see attachment",
-      mediaUrl: imageUrl,
-      channelData: propagation,
-    })?.catch((cause: unknown) => cause);
-    expect(isChannelPartialDeliveryError(error)).toBe(false);
-    expect(error).toBeInstanceOf(Error);
-    expect(String(error)).toContain("Feishu send could not deliver the requested media attachment");
+    await expect(
+      sendPayload({ text: "see attachment", mediaUrl: imageUrl, channelData: propagation }),
+    ).rejects.toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      deliveryResult: { visibleReplySent: true, messageIds: ["text_msg"] },
+    });
     expect(sendMediaFeishuMock).toHaveBeenCalledOnce();
-    expect(sendMessageFeishuMock).not.toHaveBeenCalled();
+    expect(sendMessageFeishuMock.mock.calls.map(([ctx]) => ctx.text)).toEqual(["see attachment"]);
   });
 });
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

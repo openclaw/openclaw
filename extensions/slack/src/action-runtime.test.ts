@@ -1,4 +1,5 @@
 import { WebClient } from "@slack/web-api";
+import * as channelOutbound from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -11,6 +12,27 @@ import { registerSlackInstallationState } from "./installation-identity-state.js
 import type { SlackSendResult } from "./send.js";
 import { buildSlackThreadingToolContext } from "./threading-tool-context.js";
 
+// Native-option unit tests stay independent from session storage. Real
+// destination rows are covered by outbound-send-service.integration.test.ts.
+beforeEach(() => {
+  vi.spyOn(channelOutbound, "sendDurableMessageBatch").mockImplementation(
+    async ({ deps, to, payloads }) => {
+      const send = channelOutbound.resolveOutboundSendDep<
+        (to: string, text: string) => Promise<SlackSendResult>
+      >(deps, "slack");
+      if (!send) {
+        throw new Error("Expected the native Slack transport");
+      }
+      const result = await send(to, payloads[0]?.text ?? "");
+      const results = [{ channel: "slack", messageId: result.messageId }];
+      return {
+        status: "sent",
+        results,
+        receipt: channelOutbound.createMessageReceiptFromOutboundResults({ results }),
+      };
+    },
+  );
+});
 const originalSlackActionRuntime = { ...slackActionRuntime };
 const deleteSlackMessage = vi.fn(async (..._args: unknown[]) => ({}));
 const downloadSlackFile = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);

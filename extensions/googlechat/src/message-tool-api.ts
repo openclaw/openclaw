@@ -20,5 +20,6 @@ export const googlechatMessageActions = {
   },
   supportsAction: ({ action }) => action === "send",
   extractToolSend: ({ args }) => extractToolSend(args, "sendMessage"),
+  prepareSendPayload: ({ payload }) => payload,
   handleAction: async (ctx) => (await import("./actions.js")).handleGoogleChatAction(ctx),
 } satisfies ChannelMessageActionAdapter;

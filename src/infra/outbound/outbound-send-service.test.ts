@@ -15,9 +15,6 @@ const mocks = vi.hoisted(() => ({
   access: { localRoots: ["/agent"], readFile: async () => Buffer.from("capability") },
   resolveAccess:
     vi.fn<typeof import("../../media/read-capability.js").resolveAgentScopedOutboundMediaAccess>(),
-  commit: vi.fn<
-    typeof import("../../sessions/confirmed-visible-message.js").commitConfirmedVisibleMessage
-  >(async () => ({ ok: true })),
 }));
 // mock-isolation: Exercise send-service routing without invoking real channel actions.
 vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
@@ -29,10 +26,6 @@ vi.mock("./message.js", () => ({ sendMessage: mocks.send, sendPoll: mocks.poll }
 vi.mock("../../media/read-capability.js", () => ({
   createAgentScopedHostMediaReadFile: () => mocks.access.readFile,
   resolveAgentScopedOutboundMediaAccess: mocks.resolveAccess,
-}));
-// mock-isolation: Capture destination history without a session store.
-vi.mock("../../sessions/confirmed-visible-message.js", () => ({
-  commitConfirmedVisibleMessage: mocks.commit,
 }));
 
 type Send = Parameters<typeof executeSendAction>[0];
@@ -280,9 +273,6 @@ it.each([
     }),
   });
   expect(mocks.send).not.toHaveBeenCalled();
-  expectCall(mocks.commit, {
-    payload: expect.objectContaining({ text: "Summary\n\nPortable", presentation }),
-  });
 });
 
 it.each([
@@ -310,29 +300,6 @@ it("preserves explicitly supplied media access", async () => {
     mediaLocalRoots: mediaAccess.localRoots,
     mediaReadFile: mediaAccess.readFile,
   });
-});
-
-it("records plain plugin sends with fallback media under their delivery identity", async () => {
-  const mediaUrls = ["https://example.com/a.png", "https://example.com/b.png"];
-  const result = await send(
-    { transcriptRoute, idempotencyKey: "idem-plugin-send-1" },
-    { mediaUrls },
-  );
-  expect(result.handledBy).toBe("plugin");
-  expect(result.deliveredText).toBeUndefined();
-  expect(mocks.send).not.toHaveBeenCalled();
-  expectCall(mocks.commit, {
-    route: transcriptRoute,
-    payload: expect.objectContaining({ text: "hello", mediaUrls }),
-    deliveryId: "idem-plugin-send-1",
-    payloadIndex: 0,
-  });
-});
-
-it("keeps a confirmed plugin send when its history write fails", async () => {
-  mocks.commit.mockRejectedValueOnce(new Error("transcript unavailable"));
-  await expect(send()).resolves.toMatchObject({ handledBy: "plugin" });
-  expect(mocks.send).not.toHaveBeenCalled();
 });
 
 it("bypasses plugin sends during dry runs", async () => {

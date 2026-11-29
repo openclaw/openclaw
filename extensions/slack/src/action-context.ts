@@ -28,6 +28,8 @@ export type SlackActionContext = Pick<
   | "hasRepliedRef"
   | "sameChannelThreadRequired"
 > & {
+  /** Host-owned producing conversation, never read from action arguments. */
+  sessionKey?: string;
   conversationReadOrigin?: ChannelMessageActionContext["conversationReadOrigin"];
   requesterAccountId?: string;
   requesterSenderId?: string;

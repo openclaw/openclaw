@@ -118,6 +118,7 @@ function resolveSlackActionContext(
     !ctx.mediaAccess &&
     !ctx.mediaLocalRoots &&
     !ctx.mediaReadFile &&
+    !ctx.sessionKey &&
     !ctx.conversationReadOrigin &&
     !ctx.requesterAccountId &&
     !ctx.requesterSenderId &&
@@ -136,6 +137,7 @@ function resolveSlackActionContext(
     requesterAccountId: ctx.requesterAccountId ?? undefined,
     requesterSenderId: ctx.requesterSenderId ?? undefined,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+    sessionKey: ctx.sessionKey ?? undefined,
   };
 }
 

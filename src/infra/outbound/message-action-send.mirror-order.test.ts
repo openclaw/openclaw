@@ -3,8 +3,11 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
-import { jsonResult } from "../../agents/tools/common.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import { jsonResult, readToolStringParam } from "../../agents/tools/common.js";
+import type {
+  ChannelMessageActionContext,
+  ChannelPlugin,
+} from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   loadExactSessionEntry,
@@ -13,6 +16,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { isCanonicalSessionTranscriptEntry } from "../../config/sessions/transcript-tree.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import { sendDurableMessageBatch } from "../../plugin-sdk/channel-outbound.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   captureGatewayRootWorkReleaseObserver,
@@ -130,9 +134,38 @@ describe("confirmed outbound route and transcript ownership", () => {
     "records each confirmed %s media send once in its destination",
     async (handledBy) => {
       cfg = { ...cfg, session: { ...cfg.session, dmScope: "per-channel-peer" } };
-      handleAction.mockResolvedValue(
-        handledBy === "plugin" ? jsonResult({ ok: true, messageId: "media-send" }) : null,
-      );
+      handleAction.mockImplementation(async (context: ChannelMessageActionContext) => {
+        if (handledBy === "core") {
+          return null;
+        }
+        const result = await sendDurableMessageBatch({
+          cfg: context.cfg,
+          channel: "testchat",
+          to: "12345",
+          accountId: context.accountId ?? undefined,
+          payloads: [
+            {
+              text: readToolStringParam(context.params, "message", { trim: false }) ?? "",
+              ...(typeof context.params.media === "string"
+                ? { mediaUrl: context.params.media }
+                : {}),
+            },
+          ],
+          transcriptRoute: {
+            sessionKey: "agent:main:testchat:direct:12345",
+            baseSessionKey: "agent:main:testchat:direct:12345",
+            peer: { kind: "direct", id: "12345" },
+            chatType: "direct",
+            from: "testchat:12345",
+            to: "12345",
+          },
+          skipQueue: true,
+        });
+        if (result.status === "failed" || result.status === "partial_failed") {
+          throw result.error;
+        }
+        return jsonResult(result);
+      });
       sendMedia.mockResolvedValue({ channel: "testchat", messageId: "media-send" });
       const mediaUrls = ["https://example.com/one/chart.png", "https://example.com/two/chart.png"];
       for (const media of [...mediaUrls, mediaUrls[1]]) {
@@ -169,7 +202,10 @@ describe("confirmed outbound route and transcript ownership", () => {
           (event) => isCanonicalSessionTranscriptEntry(event) && event.type === "message",
         ),
       ).toEqual([]);
-      expect(handledBy === "plugin" ? handleAction : sendMedia).toHaveBeenCalledTimes(3);
+      expect(sendMedia).toHaveBeenCalledTimes(3);
+      if (handledBy === "plugin") {
+        expect(handleAction).toHaveBeenCalledTimes(3);
+      }
     },
   );
 

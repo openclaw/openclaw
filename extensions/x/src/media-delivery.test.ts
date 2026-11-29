@@ -12,7 +12,7 @@ import {
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { xPlugin } from "./channel.js";
 import { createXTestApi } from "./test-support/api-client.js";
 import { completedMonitor } from "./test-support/completed-monitor.js";
@@ -110,12 +110,13 @@ it.each([
   const text = kind === "empty" ? "" : kind === "video" ? "Video proof." : "Proof.";
   const ctx = { ...test.context, text, mediaUrl: test.urls[0] };
   if (route === "action") {
-    await xPlugin.actions!.handleAction!({
-      channel: "x",
-      action: "send",
-      ...ctx,
-      params: { to: ctx.to, ...(text ? { message: text } : {}), media: ctx.mediaUrl },
+    const payload = await xPlugin.actions!.prepareSendPayload!({
+      ctx: { channel: "x", action: "send", cfg: config, params: {} },
+      to: ctx.to,
+      payload: { text, mediaUrl: ctx.mediaUrl },
     });
+    assert(payload);
+    await sendThroughCore(test, payload);
   } else if (route === "message") {
     await xPlugin.message!.send!.media!(ctx);
   } else if (route === "monitor-mediaUrl" || route === "monitor-mediaUrls") {
@@ -170,7 +171,7 @@ const images = async (test: MediaFixture, count: number) =>
   ].slice(0, count);
 const sendThroughCore = (
   test: MediaFixture,
-  payload: { text: string; mediaUrls?: string[] },
+  payload: { text?: string; mediaUrl?: string; mediaUrls?: string[] },
   onPlatformSendDispatch?: () => Promise<void>,
 ) => {
   setActivePluginRegistry(createTestRegistry([{ pluginId: "x", plugin: xPlugin, source: "test" }]));

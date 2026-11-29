@@ -1,4 +1,3 @@
-import path from "node:path";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createMessageReceiptFromOutboundResults,
@@ -16,12 +15,7 @@ import {
   sendPayloadMediaSequenceAndFinalize,
   sendTextMediaPayload,
 } from "openclaw/plugin-sdk/reply-payload";
-import { statRegularFileSync } from "openclaw/plugin-sdk/security-runtime";
-import {
-  isRecord,
-  normalizeLowercaseStringOrEmpty,
-  normalizeStringEntries,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { convertMarkdownTables } from "openclaw/plugin-sdk/text-chunking";
 import type { ChannelOutboundAdapter } from "../runtime-api.js";
 import { resolveFeishuAccount } from "./accounts.js";
@@ -34,7 +28,7 @@ import {
   chunkFeishuPostMarkdown,
   materializeFeishuPostMarkdownSoftBreaks,
 } from "./markdown.js";
-import { buildFeishuMediaFallbackText } from "./media-fallback.js";
+import { buildFeishuMediaFallbackText, normalizePossibleLocalImagePath } from "./media-fallback.js";
 import {
   sendMediaFeishu,
   shouldSuppressFeishuTextForVoiceMedia,
@@ -72,56 +66,6 @@ import {
 // Preserve direct-send upload failures through the shared payload fallback contract.
 export const FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER = "__openclawPropagateMediaUploadFailure";
 const FEISHU_TEXT_CHUNK_LIMIT = 4000;
-
-function normalizePossibleLocalImagePath(text: string | undefined): string | null {
-  const raw = text?.trim();
-  if (!raw) {
-    return null;
-  }
-
-  // Only auto-convert when the message is a pure path-like payload.
-  // Avoid converting regular sentences that merely contain a path.
-  const hasWhitespace = /\s/.test(raw);
-  if (hasWhitespace) {
-    return null;
-  }
-
-  // Ignore links/data URLs; those should stay in normal mediaUrl/text paths.
-  if (/^(https?:\/\/|data:|file:\/\/)/i.test(raw)) {
-    return null;
-  }
-
-  const ext = normalizeLowercaseStringOrEmpty(path.extname(raw));
-  const isImageExt = [
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".gif",
-    ".webp",
-    ".bmp",
-    ".ico",
-    ".heic",
-    ".tif",
-    ".tiff",
-  ].includes(ext);
-  if (!isImageExt) {
-    return null;
-  }
-
-  if (!path.isAbsolute(raw)) {
-    return null;
-  }
-  try {
-    const stat = statRegularFileSync(raw);
-    if (stat.missing) {
-      return null;
-    }
-  } catch {
-    return null;
-  }
-
-  return raw;
-}
 
 type FeishuOutboundPayload = Parameters<
   NonNullable<ChannelOutboundAdapter["sendPayload"]>
@@ -309,6 +253,21 @@ async function sendFeishuFallbackPayload(params: {
   const mediaUrls = normalizeStringEntries(resolvePayloadMediaUrls(params.payload));
   const text = params.payload.text ?? "";
   const textChunks = text ? chunkFeishuMarkdown(text, FEISHU_TEXT_CHUNK_LIMIT) : [];
+  if (
+    propagateMediaUploadFailure &&
+    params.separateMediaAndText !== true &&
+    mediaUrls.length === 1
+  ) {
+    const sendMedia: FeishuOutboundSendMedia | undefined = feishuOutbound.sendMedia;
+    if (!sendMedia) {
+      throw new Error("Feishu media sending is not available.");
+    }
+    return await sendMedia({
+      ...ctx,
+      mediaUrl: mediaUrls[0]!,
+      propagateMediaUploadFailure: true,
+    });
+  }
   const shouldSeparate =
     mediaUrls.length > 0 &&
     (propagateMediaUploadFailure || params.separateMediaAndText === true || textChunks.length > 1);
@@ -787,4 +746,3 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
     },
   }),
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

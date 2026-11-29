@@ -246,7 +246,7 @@ async function dispatchDiscordMessageAction(
     const replyTo = readStringParam(params, "replyTo");
     const silent = readBooleanParam(params, "silent") === true;
     const suppressEmbeds = readBooleanParam(params, "suppressEmbeds");
-    const sessionKey = readStringParam(params, "__sessionKey");
+    const sessionKey = ctx.sessionKey ?? readStringParam(params, "__sessionKey");
     const agentId = readStringParam(params, "__agentId");
     const threadName = action === "send" ? readStringParam(params, "threadName") : undefined;
     const result = await runAction({

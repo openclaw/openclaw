@@ -1,8 +1,4 @@
-import { randomUUID } from "node:crypto";
-import {
-  projectPluginMessageDeliveryFact,
-  type EmbeddedMessageDeliveryFact,
-} from "../../agents/embedded-agent-message-delivery.js";
+import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChatType } from "../../channels/chat-type.js";
@@ -21,7 +17,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
-import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import type { NormalizedOutboundPayload } from "./deliver.js";
@@ -33,7 +28,6 @@ import { collectActionMediaSourceHints } from "./message-action-params.js";
 import type { MessagePollResult, MessageSendResult } from "./message.js";
 import { sendMessage, sendPoll } from "./message.js";
 import type { OutboundSessionRoute } from "./outbound-session.js";
-import { buildOutboundSessionContext } from "./session-context.js";
 
 const log = createSubsystemLogger("outbound/send-service");
 
@@ -104,7 +98,7 @@ async function tryHandleWithPluginAction(params: {
   ctx: OutboundSendContext;
   action: "send" | "poll";
   reply?: OutboundReplyFacts;
-  onHandled?: (deliveryFact: EmbeddedMessageDeliveryFact | undefined) => Promise<void> | void;
+  onHandled?: () => Promise<void> | void;
 }): Promise<PluginHandledResult | null> {
   if (params.ctx.dryRun) {
     return null;
@@ -142,7 +136,7 @@ async function tryHandleWithPluginAction(params: {
   }
   const deliveryFact = projectPluginMessageDeliveryFact(handled);
   if (!deliveryFact || deliveryFact.status === "settled") {
-    await params.onHandled?.(deliveryFact);
+    await params.onHandled?.();
   }
   return {
     handledBy: "plugin",
@@ -219,47 +213,11 @@ export async function executeSendAction(params: SendActionParams): Promise<{
         ctx: pluginCtx,
         action: "send",
         reply: params.reply,
-        onHandled: async (deliveryFact) => {
+        onHandled: async () => {
           try {
             await params.ctx.onSendAccepted?.();
-            if (!deliveryFact || deliveryFact.partialDelivery) {
-              return;
-            }
-            if (deliveryFact.createdThreadIds.length > 1) {
-              log.warn("Confirmed plugin outbound transcript skipped: multiple delivery threads");
-              return;
-            }
-            const threadId = deliveryFact.createdThreadIds[0] ?? params.threadId;
-            const threadChanged =
-              threadId != null &&
-              String(threadId) !== String(params.ctx.transcriptRoute?.threadId ?? params.threadId);
-            const result = await commitConfirmedVisibleMessage({
-              config: params.ctx.cfg,
-              channel: params.ctx.channel,
-              to: params.to,
-              accountId: params.ctx.accountId ?? undefined,
-              threadId,
-              route: threadChanged ? undefined : params.ctx.transcriptRoute,
-              producer: buildOutboundSessionContext({
-                cfg: params.ctx.cfg,
-                sessionKey: params.ctx.input.sessionKey,
-                agentId: params.ctx.agentId,
-              }),
-              payload: { ...defaultPayload, text: pluginMessage },
-              deliveryId:
-                params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
-              payloadIndex: 0,
-              signal: params.ctx.abortSignal,
-              assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
-            });
-            const diagnostic = result.ok ? result.diagnostics : result.reason;
-            if (diagnostic) {
-              log.warn(`Confirmed plugin outbound transcript: ${diagnostic}`);
-            }
           } catch (error) {
-            log.warn(
-              `Confirmed plugin outbound transcript commit failed: ${formatErrorMessage(error)}`,
-            );
+            log.warn(`Confirmed plugin outbound route commit failed: ${formatErrorMessage(error)}`);
           }
         },
       });

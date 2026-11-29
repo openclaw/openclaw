@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { text as readText } from "node:stream/consumers";
+import { ComponentType, MessageFlags } from "discord-api-types/v10";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { DiscordConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -11,6 +12,7 @@ import { clearGateways, registerGateway } from "../monitor/gateway-registry.js";
 import { sendPollDiscord } from "../send.outbound.js";
 import { handleDiscordMessageAction } from "./handle-action.js";
 import { handleDiscordAction } from "./runtime.js";
+import { installNativeDiscordSendFixture } from "./runtime.test-support.js";
 
 const channelId = "123456789012345678";
 const messageId = "223456789012345678";
@@ -101,6 +103,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  installNativeDiscordSendFixture();
   vi.stubEnv("DISCORD_API_URL", `${baseUrl}/v10`);
   lookupStarted = lookupResume = undefined;
   requests = [];
@@ -319,6 +322,48 @@ describe("Discord action message bodies", () => {
       presentation: { blocks: [{ type: "context", text: "Summary" }] },
     });
     expectPost({ components: [{ type: 17, components: [{ type: 10, content: "-# Summary" }] }] });
+  });
+
+  it("delivers stringified components through the full messaging action to REST", async () => {
+    await handleDiscordMessageAction({
+      action: "send",
+      cfg,
+      toolContext: { currentChannelProvider: "discord", currentChannelId: `channel:${channelId}` },
+      params: {
+        to: `channel:${channelId}`,
+        message: "fallback text",
+        components: JSON.stringify({
+          blocks: [
+            { type: "text", text: "Gateway proof" },
+            {
+              type: "actions",
+              select: { type: "string", options: [{ label: "One", value: "one" }] },
+            },
+            { type: "actions", select: { type: "user" } },
+            { type: "actions", select: { type: "role" } },
+            { type: "actions", select: { type: "mentionable" } },
+            { type: "actions", select: { type: "channel" } },
+          ],
+        }),
+      },
+    });
+    const body = writes().find((request) => request.method === "POST")?.body;
+    expect(body?.flags).toBe(MessageFlags.IsComponentsV2);
+    expect(body?.components).toMatchObject([
+      {
+        components: [
+          { type: ComponentType.TextDisplay, content: "fallback text" },
+          { type: ComponentType.TextDisplay, content: "Gateway proof" },
+          ...[
+            ComponentType.StringSelect,
+            ComponentType.UserSelect,
+            ComponentType.RoleSelect,
+            ComponentType.MentionableSelect,
+            ComponentType.ChannelSelect,
+          ].map((type) => ({ components: [{ type }] })),
+        ],
+      },
+    ]);
   });
 
   it.each([

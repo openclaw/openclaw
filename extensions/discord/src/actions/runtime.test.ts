@@ -1,8 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   ChannelType,
-  ComponentType,
-  MessageFlags,
   PermissionFlagsBits,
   type RESTGetAPIGuildEmojisResult,
 } from "discord-api-types/v10";
@@ -12,11 +10,14 @@ import { clearPresences, setPresence } from "../monitor/presence-cache.js";
 import { DiscordThreadInitialMessageError } from "../send.js";
 import * as discordGuildActionRuntime from "../send.js";
 import { resolveDiscordTargetChannelId } from "../send.shared.js";
-import { createDiscordLoopbackRest } from "../send.test-harness.js";
 import { handleDiscordMessageAction } from "./handle-action.js";
 import { handleDiscordGuildAction } from "./runtime.guild.js";
 import { handleDiscordAction } from "./runtime.js";
-import type { DiscordChannelInfoTest, DiscordSearchResult } from "./runtime.test-support.js";
+import {
+  installNativeDiscordSendFixture,
+  type DiscordChannelInfoTest,
+  type DiscordSearchResult,
+} from "./runtime.test-support.js";
 
 const {
   discordSendMocks,
@@ -243,6 +244,7 @@ const rolesEnabled = (key: keyof DiscordActionConfig) => key === "roles";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installNativeDiscordSendFixture();
   fetchChannelInfoDiscord.mockImplementation(defaultFetchChannelInfoDiscord);
   clearPresences();
   vi.mocked(resolveDiscordTargetChannelId).mockReset();
@@ -1089,61 +1091,6 @@ describe("handleDiscordAction messaging", () => {
       suppressEmbeds: false,
       reply: { messageId: "custom-1", scope: "all" },
     });
-  });
-
-  it("delivers stringified components through the full messaging action to REST", async () => {
-    const { sendDiscordComponentMessage: realSendDiscordComponentMessage } =
-      await vi.importActual<typeof import("../send.components.js")>("../send.components.js");
-    const loopback = await createDiscordLoopbackRest();
-    sendDiscordComponentMessage.mockImplementation((recipient, spec, options) =>
-      realSendDiscordComponentMessage(recipient, spec, { ...options, rest: loopback.rest }),
-    );
-    try {
-      await handleDiscordMessageAction({
-        action: "send",
-        cfg: DISCORD_TEST_CFG,
-        toolContext: { currentChannelProvider: "discord", currentChannelId: "channel:123" },
-        params: {
-          message: "fallback text",
-          components: JSON.stringify({
-            blocks: [
-              { type: "text", text: "Gateway proof" },
-              {
-                type: "actions",
-                select: { type: "string", options: [{ label: "One", value: "one" }] },
-              },
-              { type: "actions", select: { type: "user" } },
-              { type: "actions", select: { type: "role" } },
-              { type: "actions", select: { type: "mentionable" } },
-              { type: "actions", select: { type: "channel" } },
-            ],
-          }),
-        },
-      });
-
-      const post = loopback.requests.find((request) => request.method === "POST");
-      expect(post).toBeDefined();
-      const body = JSON.parse(post?.body ?? "{}") as Record<string, unknown>;
-      expect(body.flags).toBe(MessageFlags.IsComponentsV2);
-      const container = (body.components as Array<{ components?: unknown[] }>)[0];
-      expect(container?.components?.slice(0, 2)).toEqual([
-        { type: ComponentType.TextDisplay, content: "fallback text" },
-        { type: ComponentType.TextDisplay, content: "Gateway proof" },
-      ]);
-      expect(
-        container?.components
-          ?.slice(2)
-          .map((row) => (row as { components?: Array<{ type?: number }> }).components?.[0]?.type),
-      ).toEqual([
-        ComponentType.StringSelect,
-        ComponentType.UserSelect,
-        ComponentType.RoleSelect,
-        ComponentType.MentionableSelect,
-        ComponentType.ChannelSelect,
-      ]);
-    } finally {
-      await loopback.close();
-    }
   });
 
   it.each([

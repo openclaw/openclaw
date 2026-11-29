@@ -28,16 +28,13 @@ import {
   resolveSlackChannelReadPolicy,
   resolveSlackDmReadAllowed,
 } from "./action-read-policy.js";
-import {
-  resolveSlackThreadTsFromContext,
-  SLACK_PRIVATE_ACTION_DELIVERY_RESULT,
-} from "./action-threading.js";
+import { resolveSlackThreadTsFromContext } from "./action-threading.js";
 import { hasSlackNativeDataBlock } from "./blocks-fallback.js";
 import { parseSlackBlocksInput } from "./blocks-input.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
-import { mergeSlackSendResults } from "./send-results.js";
+import { mergeSlackSendResults, sendNativeSlackActionMessage } from "./send-results.js";
 import type { SlackSendResult } from "./send.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { parseSlackTarget, resolveSlackChannelId, slackContextTargetsMatch } from "./targets.js";
@@ -413,24 +410,16 @@ export async function handleSlackAction(
       content: string,
       options: Parameters<typeof slackActionRuntime.sendSlackMessage>[2],
     ) => {
-      const replyReference =
-        context?.hasRepliedRef && slackContextTargetsMatch(target, context)
-          ? context.hasRepliedRef
-          : undefined;
-      const result = await slackActionRuntime.sendSlackMessage(target, content, {
-        ...options,
-        ...(replyReference
-          ? {
-              [SLACK_PRIVATE_ACTION_DELIVERY_RESULT]: () => {
-                replyReference.value = true;
-              },
-            }
-          : {}),
+      const result = await sendNativeSlackActionMessage({
+        action,
+        cfg,
+        accountId: account.accountId,
+        context,
+        to: target,
+        text: content,
+        options,
+        send: slackActionRuntime.sendSlackMessage,
       });
-      // Injected adapters may expose only their complete delivery result.
-      if (replyReference) {
-        replyReference.value = true;
-      }
       sentResults.push(result);
       return result;
     };

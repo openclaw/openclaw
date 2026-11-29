@@ -147,6 +147,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
     }
     return null;
   },
+  prepareSendPayload: ({ ctx, payload }) => (ctx.action === "send" ? payload : null),
   handleAction: async (context) => {
     const { action, cfg, accountId, params } = context;
     const account = resolveQaChannelAccount({ cfg: cfg as CoreConfig, accountId });

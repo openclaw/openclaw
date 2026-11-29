@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { feishuPlugin } from "../channel-plugin-api.js";
+import { FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER } from "./outbound.js";
 
 const renderPresentation = vi.hoisted(() => vi.fn());
 const sendPayload = vi.hoisted(() => vi.fn());
@@ -44,5 +45,24 @@ describe("Feishu public outbound presentation hooks", () => {
     const sendContext = { ...ctx, payload: rendered };
     await expect(feishuPlugin.outbound?.sendPayload?.(sendContext)).resolves.toBe(receipt);
     expect(sendPayload).toHaveBeenCalledExactlyOnceWith(sendContext);
+  });
+
+  it("prepares action attachments for core settlement without losing upload failures", async () => {
+    const prepared = await feishuPlugin.actions?.prepareSendPayload?.({
+      ctx: {
+        channel: "feishu",
+        action: "send",
+        cfg: {},
+        params: { filePath: "/tmp/report.pdf", message: "Report" },
+      },
+      to: "chat:oc_group",
+      payload: { text: "Report" },
+    });
+    expect(prepared).toMatchObject({
+      text: "Report",
+      mediaUrl: "/tmp/report.pdf",
+      mediaUrls: ["/tmp/report.pdf"],
+      channelData: { feishu: { [FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER]: true } },
+    });
   });
 });

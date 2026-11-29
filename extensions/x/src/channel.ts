@@ -134,6 +134,13 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         : null,
     supportsAction: ({ action }) => action === "send",
     extractToolSend: ({ args }) => extractToolSend(args, "sendMessage"),
+    prepareSendPayload: ({ payload }) => {
+      const reply = readXReplyOutcome(payload.text ?? "");
+      if (reply.outcome === "failure") {
+        throw new Error("X does not post failure replies; report the failure in this session.");
+      }
+      return { ...payload, text: reply.text };
+    },
     handleAction: async ({
       action,
       params,

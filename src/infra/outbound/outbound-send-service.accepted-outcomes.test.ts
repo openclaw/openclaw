@@ -4,18 +4,12 @@ import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js
 import { executeSendAction } from "./outbound-send-service.js";
 
 const mocks = vi.hoisted(() => ({
-  commitConfirmedVisibleMessage: vi.fn(),
   dispatchChannelMessageAction: vi.fn(),
   sendMessage: vi.fn(),
 }));
 
 vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
   dispatchChannelMessageAction: mocks.dispatchChannelMessageAction,
-}));
-
-// mock-isolation: Capture destination history without a session store.
-vi.mock("../../sessions/confirmed-visible-message.js", () => ({
-  commitConfirmedVisibleMessage: mocks.commitConfirmedVisibleMessage,
 }));
 
 vi.mock("./message.js", () => ({ sendMessage: mocks.sendMessage }));
@@ -42,7 +36,7 @@ function send() {
 
 beforeEach(() => vi.clearAllMocks());
 it.each(["thrown", "returned"])(
-  "commits %s partial plugin delivery without recording unproven content",
+  "accepts %s partial plugin delivery without attempting a second send",
   async (mode) => {
     if (mode === "thrown") {
       mocks.dispatchChannelMessageAction.mockRejectedValueOnce(
@@ -68,7 +62,6 @@ it.each(["thrown", "returned"])(
       });
     }
     expect(onSendAccepted).toHaveBeenCalledOnce();
-    expect(mocks.commitConfirmedVisibleMessage).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   },
 );
