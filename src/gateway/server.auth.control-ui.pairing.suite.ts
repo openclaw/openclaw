@@ -600,18 +600,16 @@ export function registerControlUiPairingSuite(): void {
     }
   });
 
-  test.each([
-    {
-      name: "allows gateway backend loopback shared-auth connections without device pairing",
-      client: BACKEND_GATEWAY_CLIENT,
-      hosts: [undefined, "gateway.example", "172.17.0.2:18789"],
-    },
-  ])("$name", async ({ client, hosts }) => {
+  test("allows gateway backend loopback shared-auth connections without device pairing", async () => {
+    const hosts = [undefined, "gateway.example", "172.17.0.2:18789"];
     await withControlUiServer(async ({ port }) => {
       for (const host of hosts) {
         const socket = await openWs(port, host ? { host } : undefined);
         try {
-          const result = await connectReq(socket, { token: "secret", client });
+          const result = await connectReq(socket, {
+            token: "secret",
+            client: BACKEND_GATEWAY_CLIENT,
+          });
           expect(result.ok, host ?? "default host").toBe(true);
         } finally {
           socket.close();

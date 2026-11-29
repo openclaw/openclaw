@@ -826,57 +826,50 @@ export function registerControlUiMobileBootstrapSuite(): void {
     }
   });
 
-  test.each([
-    {
-      name: "Android",
-      identityPrefix: "openclaw-bootstrap-android-node-",
-      client: {
-        id: "openclaw-android",
-        version: "2026.6.2",
-        platform: "Android 16",
-        mode: "node" as const,
-        deviceFamily: "Android",
-      },
-    },
-  ])(
-    "qr setup code auto-approves $name clients when mobile metadata matches",
-    async ({ client, identityPrefix }) => {
-      const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
-      const { identity, initial } = await connectSetupCodeBootstrapNode({
-        identityPrefix,
-        client,
-      });
-      expect(initial.ok).toBe(true);
-      const approvedPayload = initial.payload as
-        | {
-            type?: string;
-            auth?: {
-              deviceToken?: string;
-              role?: string;
-              scopes?: string[];
-              deviceTokens?: Array<{ deviceToken?: string; role?: string; scopes?: string[] }>;
-            };
-          }
-        | undefined;
-      expect(approvedPayload?.type).toBe("hello-ok");
-      expect(approvedPayload?.auth?.deviceToken).toBeTruthy();
-      expect(approvedPayload?.auth?.role).toBe("node");
-      expect(approvedPayload?.auth?.scopes ?? []).toEqual([]);
-      const operatorHandoff = approvedPayload?.auth?.deviceTokens?.find(
-        (entry) => entry.role === "operator",
-      );
-      expect(operatorHandoff?.deviceToken).toBeTruthy();
-      expect(operatorHandoff?.scopes).toEqual(FULL_OPERATOR_SCOPES);
+  test("qr setup code auto-approves Android clients when mobile metadata matches", async () => {
+    const identityPrefix = "openclaw-bootstrap-android-node-";
+    const client = {
+      id: "openclaw-android",
+      version: "2026.6.2",
+      platform: "Android 16",
+      mode: "node" as const,
+      deviceFamily: "Android",
+    };
+    const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
+    const { identity, initial } = await connectSetupCodeBootstrapNode({
+      identityPrefix,
+      client,
+    });
+    expect(initial.ok).toBe(true);
+    const approvedPayload = initial.payload as
+      | {
+          type?: string;
+          auth?: {
+            deviceToken?: string;
+            role?: string;
+            scopes?: string[];
+            deviceTokens?: Array<{ deviceToken?: string; role?: string; scopes?: string[] }>;
+          };
+        }
+      | undefined;
+    expect(approvedPayload?.type).toBe("hello-ok");
+    expect(approvedPayload?.auth?.deviceToken).toBeTruthy();
+    expect(approvedPayload?.auth?.role).toBe("node");
+    expect(approvedPayload?.auth?.scopes ?? []).toEqual([]);
+    const operatorHandoff = approvedPayload?.auth?.deviceTokens?.find(
+      (entry) => entry.role === "operator",
+    );
+    expect(operatorHandoff?.deviceToken).toBeTruthy();
+    expect(operatorHandoff?.scopes).toEqual(FULL_OPERATOR_SCOPES);
 
-      const pendingAfterInitial = await listDevicePairing();
-      expect(
-        pendingAfterInitial.pending.filter((entry) => entry.deviceId === identity.deviceId),
-      ).toEqual([]);
-      const paired = await getPairedDevice(identity.deviceId);
-      expect(paired?.roles).toEqual(["node", "operator"]);
-      expect(paired?.approvedScopes).toEqual(FULL_OPERATOR_SCOPES);
-    },
-  );
+    const pendingAfterInitial = await listDevicePairing();
+    expect(
+      pendingAfterInitial.pending.filter((entry) => entry.deviceId === identity.deviceId),
+    ).toEqual([]);
+    const paired = await getPairedDevice(identity.deviceId);
+    expect(paired?.roles).toEqual(["node", "operator"]);
+    expect(paired?.approvedScopes).toEqual(FULL_OPERATOR_SCOPES);
+  });
 
   test("limited qr setup keeps the previous bounded operator handoff", async () => {
     const { identity, initial } = await connectSetupCodeBootstrapNode({
