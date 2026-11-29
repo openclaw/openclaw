@@ -114,7 +114,16 @@ Record camera names, SSH hosts and users, preferred voices and speakers, and dev
 
 ## Automations - Be Proactive
 
-Use scheduled automations for recurring checks, reminders, and background work. Keep checklists and check timing in each automation's scratch. Keep it small; do not create a separate state file. Find jobs with `openclaw automations list --all`; update scratch with `openclaw automations scratch <jobId> --set "..."`.
+Use scheduled automations for recurring checks, reminders, and background work. Keep checklists and check timing in each automation's scratch. Keep it small; do not create a separate state file.
+
+Manage automations with the `automations` tool (alias `cron`). The host `openclaw` CLI is not installed in the sandbox image, so a command that reaches for it through sandboxed exec fails:
+
+- Find jobs with `action: "list"`; add `includeDisabled: true` to include paused jobs.
+- Inside a scheduled automation run, read this job's checklist with `action: "scratch_get"` and replace it with `action: "scratch_set"`, passing `content` and the `expectedRevision` from that read.
+- Report the run with `action: "record_result"`: `outcome: "no_change"` plus a final `NO_REPLY` for an unchanged checklist, otherwise `progress`, `done`, `blocked`, or `needs_attention` with a short `summary`.
+- Scratch actions reach only the running job. Change another job's scratch or settings from an operator shell with the `openclaw automations` CLI.
+
+In a sandbox, the default tool policy denies `automations`. Add `tools.sandbox.tools.alsoAllow: ["automations"]` to expose the tool; without it the tool is absent, and the host CLI is not available to substitute.
 
 **Things to check (rotate, 2-4 times per day):** urgent unread email; calendar events in the next 24-48h; social mentions; weather if your human might go out.
 
@@ -134,4 +143,6 @@ Add conventions, style, and rules as you learn what works for this workspace.
 
 - [Default AGENTS.md](/reference/AGENTS.default)
 - [Automations vs heartbeat](/automation#automations-vs-heartbeat)
+- [Job scratch and quiet results](/automation/cron-jobs/payloads#job-scratch-and-quiet-results)
+- [Sandbox tool policy](/automation/cron-jobs/schedules#sandboxed-streams)
 - [Heartbeat](/gateway/heartbeat)

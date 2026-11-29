@@ -58,3 +58,29 @@ describe("resolveWorkspaceTemplateSearchDirs", () => {
     await expect(fs.access(heartbeatTemplate)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
+
+describe("seeded AGENTS.md automation instructions", () => {
+  it("directs a sandboxed agent to the in-turn automations tool, not the host CLI", async () => {
+    const { loadWorkspaceTemplate } = await import("./workspace-template-load.js");
+    const body = await loadWorkspaceTemplate("AGENTS.md");
+
+    // The sandbox image has no `openclaw` binary, so a workspace that follows the
+    // template through sandboxed exec fails with `openclaw: not found`. The
+    // in-turn tool is the only supported path there.
+    expect(body).not.toContain("openclaw automations list");
+    expect(body).not.toContain("openclaw automations scratch <jobId>");
+    expect(body).toContain("`automations` tool");
+    expect(body).toContain('action: "list"');
+    expect(body).toContain("includeDisabled");
+    expect(body).toContain("scratch_get");
+    expect(body).toContain("scratch_set");
+    expect(body).toContain("record_result");
+    // The tool is denied by the default sandbox policy, so the template has to
+    // name the gate that exposes it.
+    expect(body).toContain('tools.sandbox.tools.alsoAllow: ["automations"]');
+
+    // The proactive guidance the section exists for is unchanged.
+    expect(body).toContain("Things to check");
+    expect(body).toContain("Stay quiet (`NO_REPLY`)");
+  });
+});
