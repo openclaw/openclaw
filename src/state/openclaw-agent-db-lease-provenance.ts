@@ -9,11 +9,22 @@ import {
 import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { VERSION } from "../version.js";
 
-let boot: string | null | undefined;
+type LeaseBoot = { scope: string; identity: string };
+let boot: LeaseBoot | null | undefined;
 let windowsBootProbe: Promise<void> | undefined;
 
-function bootFingerprint(identity: string, namespace: string): string {
-  return [hostname(), identity, namespace, VERSION].join("\0");
+function bootFingerprint(identity: string, namespace: string): LeaseBoot {
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  return { scope: hash(`${hostname()}\0${namespace}`), identity: hash(identity) };
+}
+
+function leaseBootIdentity(
+  currentBoot: ReturnType<ReturnType<typeof createManagedHandoffBootIdentityReader>>,
+): LeaseBoot {
+  // A different PID namespace may still have a live owner of the same database.
+  const namespace =
+    currentBoot.platform === "linux" ? fs.readlinkSync("/proc/self/ns/pid") : currentBoot.platform;
+  return bootFingerprint(currentBoot.identity, namespace);
 }
 
 /** Resolve the optional Windows proof outside listener publication and SQLite. */
@@ -57,26 +68,56 @@ export function createAgentDatabaseLeaseStaleReasonReader() {
     | ReturnType<ReturnType<typeof createManagedHandoffBootIdentityReader>>
     | null
     | undefined;
+  let observedBoot: LeaseBoot | null | undefined;
+  const readCurrentBoot = () => {
+    if (currentBoot === undefined) {
+      try {
+        currentBoot = createManagedHandoffBootIdentityReader(process.env)();
+      } catch {
+        currentBoot = null;
+      }
+    }
+    return currentBoot;
+  };
   return (row: {
     owner_pid: number;
     owner_start_time: number | null;
     opened_at: number;
+    provenance?: string | null;
   }): AgentDatabaseLeaseStaleReason | undefined => {
+    const recordedBoot = row.provenance?.match(
+      /^process-v2:([a-f0-9]{64}):([a-f0-9]{64}):[a-f0-9]{64}$/,
+    );
+    if (recordedBoot) {
+      if (observedBoot === undefined) {
+        try {
+          // Windows preparation must not fall back to PowerShell inside a write transaction.
+          const identity = windowsBootProbe ? undefined : readCurrentBoot();
+          observedBoot = windowsBootProbe
+            ? (boot ?? null)
+            : identity
+              ? leaseBootIdentity(identity)
+              : null;
+        } catch {
+          observedBoot = null;
+        }
+      }
+      // Local PID observations cannot establish death in an unknown or foreign scope.
+      if (!observedBoot || observedBoot.scope !== recordedBoot[1]) {
+        return undefined;
+      }
+      if (observedBoot.identity !== recordedBoot[2]) {
+        return "owner-prior-boot";
+      }
+    }
     if (isPidDefinitelyDead(row.owner_pid)) {
       return "owner-pid-dead";
     }
     if (row.owner_start_time === null) {
-      if (row.opened_at <= 0) {
+      if (recordedBoot || row.opened_at <= 0) {
         return undefined;
       }
-      if (currentBoot === undefined) {
-        try {
-          currentBoot = createManagedHandoffBootIdentityReader(process.env)();
-        } catch {
-          currentBoot = null;
-        }
-      }
-      return predatesCurrentBoot(row.opened_at, currentBoot ?? undefined)
+      return predatesCurrentBoot(row.opened_at, readCurrentBoot() ?? undefined)
         ? "owner-prior-boot"
         : undefined;
     }
@@ -94,12 +135,7 @@ export function readAgentDatabaseLeaseProvenance(pathname: string): string | nul
       boot = null;
       if (["linux", "darwin", "win32"].includes(process.platform)) {
         const currentBoot = createManagedHandoffBootIdentityReader(process.env)();
-        // Linux PID death is only evidence inside the same procfs namespace.
-        const namespace =
-          currentBoot.platform === "linux"
-            ? fs.readlinkSync("/proc/self/ns/pid")
-            : currentBoot.platform;
-        boot = bootFingerprint(currentBoot.identity, namespace);
+        boot = leaseBootIdentity(currentBoot);
       }
     }
     if (!boot) {
@@ -107,7 +143,9 @@ export function readAgentDatabaseLeaseProvenance(pathname: string): string | nul
     }
     const file = fs.statSync(pathname, { bigint: true });
     return file.isFile()
-      ? `process-v1:${createHash("sha256").update(`${boot}\0${file.dev}:${file.ino}`).digest("hex")}`
+      ? `process-v2:${boot.scope}:${boot.identity}:${createHash("sha256")
+          .update(`${boot.scope}\0${boot.identity}\0${VERSION}\0${file.dev}:${file.ino}`)
+          .digest("hex")}`
       : null;
   } catch {
     return null;

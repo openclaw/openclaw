@@ -53,7 +53,7 @@ it.each([
     const { readAgentDatabaseLeaseProvenance } =
       await import("./openclaw-agent-db-lease-provenance.js");
     const provenance = readAgentDatabaseLeaseProvenance(pathname);
-    expect(provenance).toMatch(/^process-v1:[a-f0-9]{64}$/);
+    expect(provenance).toMatch(/^process-v2:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/);
     expect(readBoot).toHaveBeenCalledOnce();
 
     // Unavailable boot identity cannot lend a live peer's admission.
@@ -92,6 +92,23 @@ it.each(["success", "timeout"] as const)(
     complete(outcome === "timeout" ? new Error("ETIMEDOUT") : null, identity);
     await pending;
     const prepared = readAgentDatabaseLeaseProvenance(pathname);
+    const { createAgentDatabaseLeaseStaleReasonReader } =
+      await import("./openclaw-agent-db-lease-provenance.js");
+    const observed = createAgentDatabaseLeaseStaleReasonReader()({
+      owner_pid: -1,
+      owner_start_time: null,
+      opened_at: 0,
+      provenance: prepared ?? `process-v2:${"0".repeat(64)}:${"1".repeat(64)}:${"2".repeat(64)}`,
+    });
+    expect(observed).toBe(outcome === "success" ? "owner-pid-dead" : undefined);
+    expect(
+      createAgentDatabaseLeaseStaleReasonReader()({
+        owner_pid: process.pid,
+        owner_start_time: null,
+        opened_at: Date.now(),
+        provenance: prepared ?? `process-v2:${"0".repeat(64)}:${"1".repeat(64)}:${"2".repeat(64)}`,
+      }),
+    ).toBeUndefined();
     expect(spawnSync).not.toHaveBeenCalled();
     expect(prepareAgentDatabaseLeaseProvenance()).toBeUndefined();
     if (outcome === "timeout") {
@@ -107,7 +124,7 @@ it.each(["success", "timeout"] as const)(
       });
       vi.resetModules();
       const synchronous = await import("./openclaw-agent-db-lease-provenance.js");
-      expect(prepared).toMatch(/^process-v1:[a-f0-9]{64}$/);
+      expect(prepared).toMatch(/^process-v2:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/);
       expect(prepared).toBe(synchronous.readAgentDatabaseLeaseProvenance(pathname));
     }
   },

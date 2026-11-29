@@ -93,6 +93,12 @@ A cold open without a matching seal uses bounded header/schema admission and
 leaves full verification to Gateway startup or explicit Doctor verification.
 Missing or mismatched dead-owner provenance does not establish corruption.
 
+New agent leases keep a separately comparable boot identity in their provenance.
+Doctor and lease cleanup discard a proven previous-boot lease even when the PID
+and boot-relative process start time have been reused. The host and PID namespace
+must match; unknown boot identity and legacy opaque provenance do not prove that
+an owner exited. No wall-clock or uptime estimate substitutes for boot identity.
+
 Native worker loss still revokes its generation and authority. Reopening or
 refreshing a retained connection after lifecycle revocation uses
 bounded admission for a current schema. It does not run a whole-file quick or
