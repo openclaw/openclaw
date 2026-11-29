@@ -22,7 +22,7 @@ export function prepareHistoryStream(
     state: ChatHistoryHost,
     inFlightRunId: string,
     live: SessionProjectionRun | undefined,
-    preferSnapshot: boolean,
+    usesSnapshotText: boolean,
     observedRunActivity?: boolean,
   ) => {
     const snapshotStartedAt = asFiniteNumber(run.startedAt);
@@ -31,14 +31,6 @@ export function prepareHistoryStream(
       ? source.map((index) => extractText(messages?.[index])).join("\n\n")
       : source != null && extractText(messages?.[source]);
     const bufferedText = (persisted || "") + (run.text ?? "");
-    const liveSeq = live?.seq;
-    // A delta received during the read wins unless this same run's transcript
-    // retirement already covered it. Newer output can be identical prose.
-    const usesSnapshotText =
-      preferSnapshot ||
-      (liveSeq !== undefined &&
-        run.retiredThroughSeq !== undefined &&
-        liveSeq <= run.retiredThroughSeq);
     const text = usesSnapshotText ? bufferedText : extractText(live?.message);
     const visible = text && !isHiddenAssistantStreamText(text) ? text : null;
     if (usesSnapshotText) {

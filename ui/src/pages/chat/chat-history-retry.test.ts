@@ -92,6 +92,33 @@ const requestError = (code: string, message: string, retryable: boolean, retryAf
   new GatewayRequestError({ code, message, retryable, retryAfterMs });
 
 describe("shared chat history transient recovery", () => {
+  it("reads past an older pending request when rechecking live text", async () => {
+    const held = Promise.withResolvers<{ messages: string[] }>();
+    const client = createTestGatewayClient(
+      vi
+        .fn()
+        .mockReturnValueOnce(held.promise)
+        .mockResolvedValue({ messages: ["current"] }),
+    );
+    const earlier = readHistory(client, "same-cursor");
+    const fresh = requestSharedHistory(
+      null,
+      client,
+      "same-cursor",
+      "chat.history",
+      "main",
+      undefined,
+      {},
+      {
+        isCurrent: () => true,
+        fresh: true,
+      },
+    );
+    held.resolve({ messages: ["earlier"] });
+    await expect(earlier).resolves.toMatchObject({ messages: ["earlier"] });
+    await expect(fresh).resolves.toMatchObject({ messages: ["current"] });
+  });
+
   it.each([
     ["older", "recover"],
     ["older", "retire"],

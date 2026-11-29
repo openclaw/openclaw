@@ -576,14 +576,20 @@ it("preserves independent unkeyed preamble occurrences through steer then histor
   expect(renderedText(state)).toEqual([...expected, "Steer prompt", text]);
 });
 
-it.each([6, 8])(
+it.each([1, 6, 8])(
   "retires only live text covered by a concurrent history commit (seq %s)",
   async (seq) => {
     const runId = "active-run";
     const saved = message("assistant", "Same answer.", { id: "saved", seq: 2, runId });
     const result = activeSnapshot(runId, "", [saved]);
     result.inFlightRun!.retiredThroughSeq = 7;
-    const { state, response } = delayed(result);
+    const { state, response, request } = delayed(result);
+    if (seq === 1) {
+      // The old receipt precedes a replacement execution with a restarted sequence.
+      request
+        .mockReturnValueOnce(response.promise)
+        .mockResolvedValue(activeSnapshot(runId, "Same answer.", [saved]));
+    }
     state.chatRunId = runId;
     const loading = loadChatHistory(state);
     assistant(state, runId, "Same answer.", { seq, replace: true });
@@ -596,6 +602,34 @@ it.each([6, 8])(
     expect(renderedText(state)).toEqual(["Same answer.", "New reply."]);
   },
 );
+
+it("preserves a replacement execution whose first delta arrives after history returns", async () => {
+  const runId = "reused-source";
+  const text = "Same answer.";
+  const result = activeSnapshot(runId, "", [
+    message("assistant", text, { id: "saved", seq: 2, runId }),
+  ]);
+  result.inFlightRun!.retiredThroughSeq = 7;
+  const { state, response } = delayed(result);
+  state.chatRunId = runId;
+  const preparing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const progress = await import("./chat-history-progress.ts");
+  const restore = progress.prepareHistoryStream;
+  using held = vi.spyOn(progress, "prepareHistoryStream");
+  held.mockImplementationOnce(async (...args) => {
+    preparing.resolve();
+    await resume.promise;
+    return restore(...args);
+  });
+  const pending = loadChatHistory(state);
+  response.resolve(result);
+  await preparing.promise;
+  assistant(state, runId, text, { seq: 1, replace: true });
+  resume.resolve();
+  await pending;
+  expect(renderedText(state)).toEqual([text, text]);
+});
 
 it.each([
   ["missed replacement", "", "Saved.", "New.", true],

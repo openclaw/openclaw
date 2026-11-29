@@ -86,10 +86,16 @@ export function applyHistoryRun(
     sessionInfo,
     observation: { run: historyRun },
   }: Pick<ObservedChatHistoryResult, "inFlightRun" | "sessionInfo" | "observation">,
-  [previousRunProjections, runProjectionsBeforeApply, currentRunProjections]: [
+  [
+    previousRunProjections,
+    runProjectionsBeforeApply,
+    currentRunProjections,
+    textAtRead = previousRunProjections,
+  ]: [
     atRead: ReturnType<typeof readRunProjections>,
     beforeApply: ReturnType<typeof readRunProjections>,
     afterMerge: ReturnType<typeof readRunProjections>,
+    afterLiveDelta?: ReturnType<typeof readRunProjections>,
   ],
   resetStream: boolean,
   applyStream?: ReturnType<typeof prepareHistoryStream>,
@@ -241,7 +247,7 @@ export function applyHistoryRun(
     state,
     inFlightRunId,
     live,
-    replacesOwnedRun || previousRunProjections[inFlightRunId]?.message === live?.message,
+    replacesOwnedRun || textAtRead[inFlightRunId]?.message === live?.message,
     observedRunActivity,
   );
 }

@@ -118,8 +118,11 @@ Live text uses append deltas after an initial recipient snapshot. The
 `chat.history` field `inFlightRun.text` restores only the current run's unpersisted
 assistant tail. When a transcript commit retires live text, an optional
 snapshot field `retiredThroughSeq` identifies the run-local sequence covered
-by that handoff. A client can adopt the tail instead of replaying an older
-live delta. A newer delta still wins, even if it repeats the saved text.
+by that handoff. A replacement execution can restart its sequence under the
+same run ID. If a concurrent delta falls within the reported range, the
+Control UI reads history once more after that delta to establish the live
+tail. Output arriving during the fresh read keeps its place, even if it
+repeats the saved text.
 Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
 When durable history or a keyed
 commentary item takes ownership of live text, the Gateway sends an existing
