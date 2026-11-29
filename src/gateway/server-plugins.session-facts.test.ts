@@ -584,7 +584,9 @@ describe("trusted plugin session facts", () => {
     withFixture(async (fixture, { inScope, read }) => {
       const overlength = `agent:main:${"x".repeat(600)}`;
       const missing = "agent:main:absent-reference";
-      const foreign = "agent:retired:shared-reference";
+      const foreign = "agent:main:shared-reference";
+      const retired = "agent:retired:reference";
+      await fixture.seed(retired, fixture.other.id, { visibility: "shared" });
       const draft = "agent:main:private-reference";
       await fixture.seed(foreign, fixture.other.id, { visibility: "shared" });
       await fixture.seed(draft, fixture.other.id, { visibility: "draft" });
@@ -594,12 +596,12 @@ describe("trusted plugin session facts", () => {
       setRuntimeConfigSnapshot(cfg);
       const confirm = () =>
         runtime.gateway.readSessionFacts({
-          sessionKeys: [overlength, missing, "agent:", foreign, draft],
+          sessionKeys: [overlength, missing, "agent:", foreign, draft, retired],
           confirmAbsence: true,
         });
       expect(await inScope(confirm, fixture.client)).toEqual({ sessions: [] });
       const unrestricted = await inScope(confirm, undefined);
-      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([foreign]);
+      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([foreign, retired]);
       expect(unrestricted.confirmedAbsentSessionKeys?.toSorted()).toEqual(
         [overlength, missing].toSorted(),
       );
