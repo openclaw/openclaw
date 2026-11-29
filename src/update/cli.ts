@@ -370,21 +370,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
-    if (
-      request &&
-      !request.supportsConsent &&
-      opts.acceptCapabilities &&
-      (record?.status === "succeeded" || record?.status === "skipped")
-    ) {
-      // Shipped Gateways reject unknown fields. Update once with the old request, then
-      // apply consent through the now-new Gateway's existing already-current/plugin path.
-      const retry = await requestGatewayUpdate(target, opts, deadline, record);
-      if (retry) {
-        // Consent starts another run; failed observation must not report the old ID.
-        request = retry;
-        record = await followRun(retry.runId, retry.connection, opts.json, deadline);
-      }
-    }
     if (opts.tag && opts.restart && record && isPendingActivation(record)) {
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
         // Publication already succeeded; its pending trial remains valid for the
@@ -403,12 +388,28 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         }
       }
     }
+    // A later consent failure does not undo a successful core update.
+    if (channel && (record?.status === "failed" || record?.status === "rolled-back")) {
+      await writeUpdateChannel(opts.storedChannel);
+    }
+    if (
+      request &&
+      !request.supportsConsent &&
+      opts.acceptCapabilities &&
+      (record?.status === "succeeded" || record?.status === "skipped")
+    ) {
+      // Shipped Gateways reject unknown fields. Update once with the old request, then
+      // apply consent through the now-new Gateway's existing already-current/plugin path.
+      const retry = await requestGatewayUpdate(target, opts, deadline, record);
+      if (retry) {
+        // Consent starts another run; failed observation must not report the old ID.
+        request = retry;
+        record = await followRun(retry.runId, retry.connection, opts.json, deadline);
+      }
+    }
   } catch (error) {
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
-  }
-  if (channel && (record?.status === "failed" || record?.status === "rolled-back")) {
-    await writeUpdateChannel(opts.storedChannel);
   }
   report(record, opts.json, request?.runId);
   process.exitCode =
