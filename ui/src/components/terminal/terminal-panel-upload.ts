@@ -26,21 +26,6 @@ type TerminalUploadTab = {
   controller: GhosttyTerminalController;
 };
 
-type TerminalPanelUploadHost = {
-  config?: () => ApplicationConfigCapability | undefined;
-  activeTab: () => TerminalUploadTab | undefined;
-  client: () => TerminalGatewayClient | null;
-  isCurrent: (tab: TerminalUploadTab) => boolean;
-  fileInput: () => HTMLInputElement | null;
-  setError: (message: string | null) => void;
-  /** An embedded composer may retain editable arguments; never submit them here. */
-  stagePaths?: (
-    tab: TerminalUploadTab,
-    paths: readonly string[],
-    files: readonly File[],
-  ) => boolean;
-};
-
 type TerminalUploadBatch = {
   tab: TerminalUploadTab;
   files: File[];
@@ -64,7 +49,20 @@ function isRetryableUploadError(error: unknown): boolean {
   return true;
 }
 
-export function createTerminalPanelUpload(host: TerminalPanelUploadHost) {
+export function createTerminalPanelUpload(host: {
+  config?: () => ApplicationConfigCapability | undefined;
+  activeTab: () => TerminalUploadTab | undefined;
+  client: () => TerminalGatewayClient | null;
+  isCurrent: (tab: TerminalUploadTab) => boolean;
+  fileInput: () => HTMLInputElement | null;
+  setError: (message: string | null) => void;
+  /** An embedded composer may retain editable arguments; never submit them here. */
+  stagePaths?: (
+    tab: TerminalUploadTab,
+    paths: readonly string[],
+    files: readonly File[],
+  ) => boolean;
+}) {
   const [dragActive, setDragActive] = createSignal(false);
   let activeBatch: TerminalUploadBatch | null = null;
   let dragDepth = 0;
@@ -375,6 +373,17 @@ export function createTerminalPanelUpload(host: TerminalPanelUploadHost) {
         return;
       }
       uploadFiles(Array.from(event.dataTransfer?.files ?? []));
+    },
+    handlePaste(event: ClipboardEvent): void {
+      // WebKit exposes pasted screenshots only through items; text stays native paste.
+      const files = Array.from(event.clipboardData?.items ?? [])
+        .filter((item) => item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null);
+      if (files.length) {
+        event.preventDefault();
+        uploadFiles(files);
+      }
     },
     insertCompleted(this: void): void {
       const batch = activeBatch;

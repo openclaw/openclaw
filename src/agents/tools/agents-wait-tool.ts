@@ -12,10 +12,10 @@ import { createAbortError } from "../../infra/abort-signal.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { retireAcceptedSessionSpawnCollectionForRun } from "../accepted-session-spawn.js";
 import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
 import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
 import { subscribeSubagentRunChanges } from "../subagents/registry/subagent-registry-publication.js";
-import { matchesSubagentRequesterSession } from "../subagents/registry/subagent-registry-queries.js";
 import { prepareSubagentRunsByRunIds } from "../subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import { markCollectorReaderTool } from "../subagents/swarm/swarm-collector-capability.js";
@@ -23,6 +23,7 @@ import { resolveSwarmConfig } from "../subagents/swarm/swarm-config.js";
 import { describeAgentsWaitTool } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const MAX_WAIT_IDS = 1_000;
 
@@ -49,6 +50,7 @@ const CollectorCompletionSchema = Type.Object(
     status: Type.Union([
       Type.Literal("done"),
       Type.Literal("failed"),
+      Type.Literal("interrupted"),
       Type.Literal("killed"),
       Type.Literal("timeout"),
     ]),
@@ -99,7 +101,6 @@ type CollectorOwnerScope = {
   currentSessionKeys: ReadonlySet<string>;
   currentAgentId?: string;
   config?: OpenClawConfig;
-  expectedRequester?: { sessionId: string; lifecycleRevision?: string };
 };
 
 // Hooks see the call ID and may invoke other tools with it. The per-tool marker
@@ -143,11 +144,8 @@ export function readNativeSubagentCollection(details: unknown) {
 
 function ownsRun(
   entry: SubagentRunRecord,
-  { currentSessionKeys, currentAgentId, config, expectedRequester }: CollectorOwnerScope,
+  { currentSessionKeys, currentAgentId, config }: CollectorOwnerScope,
 ): boolean {
-  if (expectedRequester && !matchesSubagentRequesterSession(entry, expectedRequester)) {
-    return false;
-  }
   const owner = entry.swarmRequesterSessionKey?.trim();
   if (!owner) {
     return false;
@@ -279,9 +277,18 @@ function readWaitState(
     inputIndex: number;
   }> = [];
   const pending: string[] = [];
+  const announcing: string[] = [];
   for (const [inputIndex, runId] of ids.entries()) {
     const entry = entries.get(runId);
     if (!entry?.collect) {
+      // Session-mode children may deliver to a bound thread instead of the requester.
+      if (
+        entry?.expectsCompletionMessage &&
+        entry.spawnMode !== "session" &&
+        owner.currentSessionKeys.has(entry.requesterSessionKey)
+      ) {
+        announcing.push(runId);
+      }
       errors.push({ runId, error: "not_found" });
       continue;
     }
@@ -301,6 +308,12 @@ function readWaitState(
     } else {
       pending.push(runId);
     }
+  }
+  if (announcing.length === ids.length) {
+    // Mixed batches keep per-ID results; an announcing-only wait gets delivery guidance instead.
+    throw new ToolInputError(
+      `agents_wait only collects runs started with collect=true. ${announcing.join(", ")} will report back to this session as a completion message; continue other work or end the turn instead of waiting.`,
+    );
   }
   completed.sort(
     (left, right) => left.completedAt - right.completedAt || left.inputIndex - right.inputIndex,
@@ -335,11 +348,13 @@ async function waitForCollector(params: CollectorWaitParams) {
 }
 
 async function waitForCollectorState(params: CollectorWaitParams) {
+  const watchdogAttempt = getGatewayToolCallerIdentity()?.watchdogAttempt;
   const deadline =
     params.timeoutMs === undefined ? undefined : performance.now() + params.timeoutMs;
   let changed: boolean;
   let resume: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let watchdogWait: ReturnType<NonNullable<typeof watchdogAttempt>["beginWait"]> | undefined;
   const wake = () => {
     changed = true;
     resume?.();
@@ -397,15 +412,30 @@ async function waitForCollectorState(params: CollectorWaitParams) {
       }
       await new Promise<void>((resolve) => {
         resume = resolve;
+        // Protect only the authorized parked wait; publications end protection
+        // before any registry or transcript reread. Execution deadlines still apply.
+        watchdogWait = watchdogAttempt?.beginWait({
+          kind: "runtime_owned",
+          isCurrent: () => {
+            if (resume === undefined || changed || params.signal?.aborted) {
+              return false;
+            }
+            params.assertCurrent?.();
+            return true;
+          },
+        });
         if (deadline !== undefined) {
           timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
         }
       });
+      watchdogWait?.close();
+      watchdogWait = undefined;
       clearTimeout(timer);
       timer = undefined;
       resume = undefined;
     }
   } finally {
+    watchdogWait?.close();
     clearTimeout(timer);
     unsubscribe();
     params.signal?.removeEventListener("abort", wake);
@@ -424,6 +454,7 @@ export function createAgentsWaitTool(opts: {
     label: "Wait for Agents",
     name: "agents_wait",
     displaySummary: "Wait for collector children.",
+    repeatable: true,
     description: describeAgentsWaitTool(false),
     parameters: AgentsWaitToolSchema,
     outputSchema: AgentsWaitOutputSchema,
@@ -492,9 +523,16 @@ async function collectNativeSubagentResults(
     waitForAll: params.awaitResults,
     signal: params.signal,
     assertCurrent: params.assertCurrent,
-    expectedRequester: params.expectedRequester,
     abortError: () => createAbortError("agents_wait aborted."),
   });
+  // Every harness runs tools under its admitted run, so collection settles that run's receipts.
+  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
+  if (run) {
+    retireAcceptedSessionSpawnCollectionForRun(
+      run,
+      result.completed.flatMap((entry) => (entry.status === "done" ? [entry.runId] : [])),
+    );
+  }
   const noAuthorizedTargets =
     result.completed.length === 0 && result.pending.length === 0 && Boolean(result.errors?.length);
   return noAuthorizedTargets ? { ...result, success: false as const } : result;

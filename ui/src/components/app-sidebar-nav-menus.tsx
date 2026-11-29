@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { Show } from "solid-js";
 import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
 import {
   isPluginsHubRoute,
@@ -31,7 +32,7 @@ export function isSidebarRouteActive(
 export function sidebarPluginTabs(
   tabs: readonly GatewayControlUiPluginTab[] | undefined,
 ): GatewayControlUiPluginTab[] {
-  const known = tabs ?? [];
+  const known = (tabs ?? []).filter((tab) => tab.placement !== "settings");
   return ["chat", "control", "agent", "settings"].flatMap((group) =>
     known.filter((tab) => (tab.group ?? "control") === group),
   );
@@ -43,9 +44,8 @@ export function renderSidebarNavLink(params: {
   active: boolean;
   icon: JSX.Element;
   label: string;
+  indicator?: string;
   onNavigate: () => void;
-  onPreload?: (event: Event, immediate?: boolean) => void;
-  onCancelPreload?: (event: Event) => void;
 }): JSX.Element {
   return (
     <a
@@ -54,17 +54,20 @@ export function renderSidebarNavLink(params: {
       href={params.href}
       class={["nav-item", { "nav-item--active": params.active }]}
       aria-current={params.active ? "page" : undefined}
-      onFocus={(event) => params.onPreload?.(event)}
-      onBlur={(event) => params.onCancelPreload?.(event)}
-      onPointerEnter={(event) => params.onPreload?.(event)}
-      onPointerLeave={(event) => params.onCancelPreload?.(event)}
-      onTouchStart={(event) => params.onPreload?.(event, true)}
+      aria-description={params.indicator}
       onClick={(event: MouseEvent) => handleNavigationClick(event, () => params.onNavigate())}
     >
       <span class="nav-item__icon" aria-hidden="true">
         {params.icon}
       </span>
       <span class="nav-item__text">{params.label}</span>
+      <Show when={params.indicator}>
+        <span
+          class="sidebar-automations__failed"
+          style="position:absolute;inset-block-start:5px;inset-inline-end:5px;margin:0"
+          aria-hidden="true"
+        />
+      </Show>
     </a>
   );
 }

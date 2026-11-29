@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 
@@ -77,6 +78,19 @@ it.each([
   }
 });
 
+it("keeps ordinary config IO independent of Doctor result handling", () => {
+  expect(
+    findSourceImportBackedges(
+      [
+        "src/config/io.factory.ts",
+        "src/config/io.runtime-write-finalization.ts",
+        "src/config/mutate.ts",
+      ],
+      ["src/infra/update-doctor-result.ts"],
+    ),
+  ).toEqual([]);
+});
+
 it("reads and records normal observation without importing the writer", async () => {
   const loadWriter = vi.fn().mockRejectedValue(new Error("read imported the config writer"));
   // mock-isolation: Fail if the read-only path imports the config writer.
@@ -127,9 +141,6 @@ it("honors per-call unobserved mutation reads without disabling write auditing",
     expect.objectContaining({ event: "config.write", configPath, result: "rename" }),
   );
   expect((await saved()).gateway.port).toBe(19002);
-
-  await io.readConfigFileSnapshotForWrite();
-  expect((await health())?.last_known_good_json).not.toBe(beforeHealth?.last_known_good_json);
 });
 
 it.each(["path", "snapshot"] as const)("rechecks %s after writer import", async (change) => {

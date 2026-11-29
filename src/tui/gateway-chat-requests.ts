@@ -1,3 +1,4 @@
+import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import {
   GatewayClientRequestError,
   GatewayClientRequestTimeoutError,
@@ -7,6 +8,7 @@ import type { GatewayClient } from "../gateway/client.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sleep } from "../utils/sleep.js";
 import type { TuiRequestScope } from "./tui-backend.js";
+import { loadFullTextForCappedHistory } from "./tui-history-full-text.js";
 
 type WriteRequest = <T>(method: string, params: unknown) => Promise<T>;
 
@@ -78,12 +80,12 @@ export class GatewayChatRequests {
       controller: new AbortController(),
     };
     const signal = AbortSignal.any([this.signal, pending.controller.signal]);
-    const deadline = Date.now() + GATEWAY_STARTUP_ADMISSION_WAIT_MS;
+    const deadline = performance.now() + GATEWAY_STARTUP_ADMISSION_WAIT_MS;
     this.pendingWrites.add(pending);
     try {
       return await operation(<R>(method: string, params: unknown) => {
         signal.throwIfAborted();
-        const timeoutMs = deadline - Date.now();
+        const timeoutMs = deadline - performance.now();
         if (timeoutMs <= 0) {
           throw new GatewayClientRequestTimeoutError({
             method,
@@ -129,7 +131,23 @@ export class GatewayChatRequests {
   }
 
   async loadHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
-    const deadline = Date.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
+    const history = await this.requestHistory(opts);
+    const sessionId = readStringField(asOptionalRecord(history), "sessionId");
+    return await loadFullTextForCappedHistory(
+      history,
+      async (messageId) =>
+        await this.client.request("chat.message.get", {
+          sessionKey: opts.sessionKey,
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          ...(sessionId ? { sessionId } : {}),
+          messageId,
+        }),
+      this.signal,
+    );
+  }
+
+  private async requestHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
+    const deadline = performance.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
     for (;;) {
       this.signal.throwIfAborted();
       try {
@@ -139,7 +157,7 @@ export class GatewayChatRequests {
           limit: opts.limit,
         });
       } catch (err) {
-        if (Date.now() >= deadline || !isRetryableStartupUnavailable(err)) {
+        if (performance.now() >= deadline || !isRetryableStartupUnavailable(err)) {
           throw err;
         }
         await sleep(resolveStartupRetryDelayMs(err), this.signal);

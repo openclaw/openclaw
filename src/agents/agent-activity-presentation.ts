@@ -1,13 +1,17 @@
 import { asOptionalObjectRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type { AgentActivityDelegation } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import {
   groupToolCalls,
   type ToolCallGroup,
   type ToolCallIdentity,
 } from "../chat/tool-call-grouping.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
-import { projectAgentActivityDelegation } from "./agent-activity-delegation.js";
+
+/** Display cue only: suffixes can collide and never replace the full routing or lifecycle identity. */
+export function formatSubagentProgressReference(id: string | undefined): string | undefined {
+  const uuid = id?.match(/(?:^|:)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1];
+  return uuid ? `…${uuid.slice(-4)}` : undefined;
+}
 
 /**
  * A successfully completed wrapper is replaced only by a recorded call beneath it
@@ -65,16 +69,11 @@ export function projectAgentActivityItem<
 >(
   item: Item,
   facts: { args?: unknown; result?: unknown; nativeOperation?: "wait" | "process.poll" } = {},
-): Item & { hideFromChannelProgress?: boolean; delegation?: AgentActivityDelegation[] } {
+): Item & { hideFromChannelProgress?: boolean } {
   if (item.kind === "analysis") {
     return { ...item, hideFromChannelProgress: true };
   }
   const name = normalizeLowercaseStringOrEmpty(item.name);
-  const delegation =
-    item.phase === "end" && item.status !== "failed" && item.status !== "blocked"
-      ? projectAgentActivityDelegation(name, facts.result)
-      : undefined;
-  const prepared = delegation ? { ...item, delegation } : item;
   const details = asRecord(asRecord(facts.result)?.details);
   // Tool completion is not command success. Preserve the execution contract and
   // expose a normal nonzero exit only in the prepared activity outcome.
@@ -88,18 +87,27 @@ export function projectAgentActivityItem<
     Number.isFinite(details.exitCode) &&
     details.exitCode !== 0
   ) {
-    return { ...prepared, status: "failed" };
+    return { ...item, status: "failed" };
   }
+  const args = asRecord(facts.args);
+  // The internal source sink reports sent only after delivery; an intended destination
+  // or a dry-run sourceReply payload does not mean there is a visible duplicate.
+  const sourceReply =
+    name === "message" &&
+    item.status === "completed" &&
+    details?.sourceReplySink === "internal-ui" &&
+    details.deliveryStatus === "sent";
   const routine =
     facts.nativeOperation === "wait" ||
     facts.nativeOperation === "process.poll" ||
     isAgentPlanProgressToolName(name) ||
     name === "sessions_yield" ||
-    (name === "process" && asRecord(facts.args)?.action === "poll") ||
-    (name === "message" && asRecord(facts.args)?.action === "react");
+    (name === "process" && args?.action === "poll") ||
+    (name === "message" && args?.action === "react") ||
+    sourceReply;
   return routine && (item.status === "running" || item.status === "completed")
-    ? { ...prepared, hideFromChannelProgress: true }
-    : prepared;
+    ? { ...item, hideFromChannelProgress: true }
+    : item;
 }
 
 export function isCompleteAgentPreamble(item: { phase?: string; progressText?: string }): boolean {
@@ -123,6 +131,7 @@ export function summarizeAgentActivity(
     status?: string;
     hideFromChannelProgress?: boolean;
     suppressChannelProgress?: boolean;
+    unpairedCall?: boolean;
   }[],
   opts: { ownSessionLaunches?: ReadonlySet<string> } = {},
 ) {
@@ -166,7 +175,7 @@ export function summarizeAgentActivity(
     total += 1;
     if (outcome) {
       outcomes[outcome] += 1;
-    } else if (!item.status) {
+    } else if (!item.status && !item.unpairedCall) {
       outcomes.unknown += 1;
     }
   }

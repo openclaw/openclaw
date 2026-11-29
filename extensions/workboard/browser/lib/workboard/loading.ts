@@ -1,4 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
 import { formatError } from "./normalization-utils.ts";
@@ -6,6 +7,7 @@ import { normalizeCardsPayload } from "./normalization.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
+  notifyWorkboard,
   workboardHasActiveWrites,
   type WorkboardClientContext,
 } from "./runtime.ts";
@@ -16,6 +18,7 @@ type LoadWorkboardParams = WorkboardClientContext & {
   more?: boolean;
   refreshDiagnostics?: boolean;
   preserveError?: boolean;
+  publishRefreshStatus?: (refreshed: boolean) => void;
 };
 
 export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolean> {
@@ -51,7 +54,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
     state.error = null;
   }
   state.lastRefreshError = null;
-  params.requestUpdate?.();
+  notifyWorkboard(params.host);
   const loadPromise: Promise<boolean> = Promise.resolve().then(async () => {
     try {
       if (params.refreshDiagnostics) {
@@ -120,6 +123,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       // save payload after canonical state may have changed.
       state.mutationReadiness = state.editingCardId ? "stale_edit_draft" : "ready";
       state.loaded = true;
+      params.publishRefreshStatus?.(true);
       return true;
     } catch (error) {
       if (runtime.loadPromise === loadPromise) {
@@ -130,6 +134,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
           runtime.loadError = formattedError;
           state.error = formattedError;
         }
+        params.publishRefreshStatus?.(false);
       }
       return false;
     } finally {
@@ -139,7 +144,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
         }
         delete runtime.loadPromise;
       }
-      params.requestUpdate?.();
+      notifyWorkboard(params.host);
     }
   });
   runtime.loadPromise = loadPromise;
@@ -158,27 +163,26 @@ export async function refreshWorkboard(
     return false;
   }
   state.lastRefreshError = null;
-  params.requestUpdate?.();
+  notifyWorkboard(params.host);
   if (!params.client) {
-    state.lastRefreshError = "Gateway client unavailable";
-    params.requestUpdate?.();
+    state.lastRefreshError = t("workboard.gatewayUnavailable");
+    notifyWorkboard(params.host);
     return false;
   }
-  const refreshed = await loadWorkboard({
+  return await loadWorkboard({
     host: params.host,
     client: params.client,
-    requestUpdate: params.requestUpdate,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
     preserveError: passive,
+    publishRefreshStatus(refreshed) {
+      if (!passive && state.error) {
+        state.lastRefreshError = state.error;
+      } else if (refreshed) {
+        state.lastRefreshAt = Date.now();
+      }
+    },
   });
-  if (!passive && state.error) {
-    state.lastRefreshError = state.error;
-  } else if (refreshed) {
-    state.lastRefreshAt = Date.now();
-  }
-  params.requestUpdate?.();
-  return refreshed;
 }
 
 export function shouldDeferWorkboardLiveRefresh(state: WorkboardUiState): boolean {

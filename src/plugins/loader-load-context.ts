@@ -10,6 +10,7 @@ import {
   applyTestPluginDefaults,
   createPluginActivationSource,
   normalizePluginsConfig,
+  resolvePreparedPluginRegistrationConfigKey,
   resolveEligibleContextEngineDeclaredOwners,
   resolveEligibleContextEngineOwnerIds,
   withContextEngineOwner,
@@ -20,12 +21,12 @@ import {
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-records.js";
-import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
 import type { PluginLoadOptions, PluginRuntimeSubagentMode } from "./loader-types.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { resolvePluginDiscoveryContext } from "./plugin-control-plane-context.js";
 import { resolvePluginRuntimeArtifactPreference } from "./plugin-runtime-artifact-selection.js";
 import { normalizePluginIdScope } from "./plugin-scope.js";
+import { inheritPreparedSyntheticAuthScope } from "./provider-synthetic-auth.js";
 import { getPluginLoaderCacheState } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import { getActivePluginRegistry, getPluginRegistryForContext } from "./runtime.js";
@@ -215,13 +216,11 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
           : undefined))
       : undefined);
   // Manifest projections select plugins; the prepared inventory still owns their install ledger.
-  const preparedInstallRecords = currentMetadataSnapshot
-    ? extractPluginInstallRecordsFromInstalledPluginIndex(currentMetadataSnapshot.index)
-    : undefined;
   const installRecords = {
     ...(options.installRecords ??
-      preparedInstallRecords ??
-      loadInstalledPluginIndexInstallRecordsSync({ env })),
+      (currentMetadataSnapshot
+        ? extractPluginInstallRecordsFromInstalledPluginIndex(currentMetadataSnapshot.index)
+        : loadInstalledPluginIndexInstallRecordsSync({ env }))),
     ...runtimeConfig.plugins?.installs,
   };
   const discoveryContext = resolvePluginDiscoveryContext({
@@ -229,9 +228,9 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     loadPaths: trustNormalized.loadPaths,
     env,
   });
-  const registrationConfigKey = resolvePluginRegistrationConfigKey({
-    runtimeEntries: normalized.entries,
-    sourceEntries: activationSource.plugins.entries,
+  const registrationConfigKey = resolvePreparedPluginRegistrationConfigKey({
+    runtimeConfig: runtimeConfig.plugins,
+    sourceConfig: activationConfig.plugins,
   });
   const shouldActivate = options.mode !== "cli-metadata" && options.activate !== false;
   // Staged runtime registration is independent of publishing the process registry.
@@ -374,6 +373,10 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
   const capture = () => {
     if (!captured) {
       const cfg = captureRuntimeConfig(runtimeConfig);
+      // Raw substitution changes auth inputs; only policy/capture views inherit closed facts.
+      if (!shouldResolveRawConfigEnvVars) {
+        inheritPreparedSyntheticAuthScope(rawConfig, cfg);
+      }
       if (registrationGeneration !== undefined && cfg !== runtimeConfig) {
         // api.config reentry belongs to the load already registering this generation.
         runtimeBindingCacheIds.set(cfg, registrationGeneration);
@@ -418,11 +421,7 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     selectContextEngineOwner(
       manifestPlugins: readonly ContextEngineOwnerMetadata[],
     ): PluginRuntimeLoadContextState["selectedContextEngine"] {
-      const records =
-        currentMetadataSnapshot?.registryIndex.plugins.map((plugin) => ({
-          id: plugin.pluginId,
-          contextEngineIds: plugin.contextEngineIds,
-        })) ?? manifestPlugins;
+      const records = currentMetadataSnapshot?.registryIndex.plugins ?? manifestPlugins;
       const current = capture();
       const engineId = current.normalized.slots.contextEngine;
       const eligibleOwners = resolveEligibleContextEngineOwnerIds(

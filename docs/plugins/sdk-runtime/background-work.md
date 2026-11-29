@@ -41,6 +41,36 @@ Both calls recheck the invoking plugin's full-runtime lifetime and request autho
 
 A handler owns its calls only until it settles or times out. Accepted children transfer to native execution custody and do not automatically send a chat reply. A controller can await results while its handler remains active, or retain accepted IDs in its existing plugin store and collect during a later eligible invocation for the same parent incarnation. Persist controller decisions in the plugin's own store; this facade does not add a task engine, scheduler, or model-memory protocol. Existing `subagent.run`, `complete`, and `waitForRun` behavior is unchanged.
 
+## Blind native children
+
+Hosts advertising `native-subagent-blind-v1` in `api.runtime.capabilities` accept optional `blind: true` on `spawn`; the model-facing `sessions_spawn` tool accepts the same field. Use it for evaluation trials whose instructions must not tell the child which model runs it or where it runs.
+
+A blind child's prompt omits:
+
+- the current model identity line;
+- the Runtime line's `model`, `default_model`, `agent`, `name`, `session`, `sessionUrl`, and `repo` fields;
+- the agent workspace path, which appears as `<workspace>` everywhere it would be printed, including workspace file headings;
+- the requester and child session keys in the task's session context.
+
+Nothing else changes: model selection, tools, working directory and file containment, acceptance and collection `selection` receipts, and the parent's session list still use and report the real model. The setting is stored on the child session, so its later turns and the hidden native children it spawns stay blind. It grants no authority.
+
+`blind` requires `context: "isolated"`: a forked transcript carries the requester's conversation, so `context: "fork"` is refused, including for any child a blind child spawns. `sessions_spawn` also refuses it with `runtime: "acp"` or `visible: true`. A tool hook that removes it from a native spawn is rejected like any other incompatible rewrite.
+
+Blinding covers prompts OpenClaw renders: the built-in runtime, CLI backends, and compaction. It does not change a CLI's own built-in instructions or a plugin agent harness that writes its own instructions. A child can still learn its model from tools that report it, such as `session_status`. Host, OS, Node, and shell facts remain, and provider-specific prompt guidance or tool schemas can still hint at a model family.
+
+```typescript
+if (!api.runtime.capabilities?.includes("native-subagent-blind-v1")) {
+  // Report blinding as unavailable rather than claiming a blind trial.
+}
+const trial = await native.spawn({
+  requestId: "trial-a",
+  task: "Apply the frozen rubric to the attached change.",
+  model: "anthropic/claude-opus-5-5",
+  context: "isolated",
+  blind: true,
+});
+```
+
 ## Plugin-local subagent profiles
 
 A profile adds package-owned instructions and can **only remove tools** from a
@@ -191,7 +221,7 @@ services, and timers cannot obtain the capability. Before exposing it, the host
 adopts and commits the actual command text as a user turn and admits its current
 requester under `auto-reply.plugin-command`. Children inherit that requester’s
 lineage and effective tool ceiling. No new hook is registered, so Goal
-start/resume and restart-safe chat admission keep their existing rules.
+start/resume and ordinary chat admission keep their existing rules.
 
 Gateway chat and channel text commands are both eligible. Messages without explicit
 provenance use the ingress's ordinary sender authorization. On Gateway chat, an
@@ -549,6 +579,18 @@ to the exact native assignment and its current parent. Requester identity and
 admission are rechecked after awaited routing and before new effects.
 Native runtime history, cancellation, and submission receipts remain owned by
 the harness; there is no generic task registry or managed-flow API.
+
+Use `registerAgentHarnessCompletion` once per native assignment to report its
+completion and consumed receipt. Keep native protocol parsing in the harness.
+The returned handle's `complete`, `consume`, and `release` operations
+delegate deduplication, retries, consumption, and retirement to the shared
+completion obligation owner. `waitForDelivery` waits for an accepted attempt; `isConsumed`
+and `isRetiring` expose that owner's recorded facts. Readiness and persistence
+callbacks adapt native execution and storage; they do not choose retry policy.
+Registration grants no authority: its delivery callback must still use
+`deliverAgentHarnessCompletion` with the admitting scope and custody.
+Native assignments keep their existing six retry delays. Persisted registry
+completions retain their separate expiry policy under the same policy owner.
 
 For detached native work, await `captureAgentHarnessCompletionCustody(scope)`
 during the admitting parent registration, before publishing the registration or

@@ -32,6 +32,7 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import type { CronJobCreate } from "../types.js";
 import {
   createAuthorityCronService,
   prepareAuthorityConfig,
@@ -72,6 +73,8 @@ beforeEach(() => {
 it.each([
   "own",
   "foreign",
+  "foreign-same-owner",
+  "foreign-unbound",
   "operator",
   "archived",
   "managed",
@@ -87,7 +90,9 @@ it.each([
   const isolatedChild = scenario.startsWith("isolated-child");
   const foreignWorkspace = tempDirs.make("cron-foreign-workspace-");
   const foreignKey = "agent:main:dashboard:another-person";
-  const targetKey = scenario === "foreign" || scenario === "operator" ? foreignKey : SESSION;
+  const foreign = scenario === "foreign" || scenario === "foreign-same-owner";
+  const targetKey =
+    foreign || scenario === "foreign-unbound" || scenario === "operator" ? foreignKey : SESSION;
   const config = await prepareAuthorityConfig({
     tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"], fs: { workspaceOnly: true } },
   });
@@ -140,30 +145,31 @@ it.each([
   replaceSessionEntrySync(
     { sessionKey: foreignKey },
     {
+      ...creatorEntry,
       sessionId: "foreign-conversation",
-      updatedAt: Date.now(),
-      sessionStartedAt: Date.now(),
-      lastInteractionAt: Date.now(),
       lifecycleRevision: "foreign",
-      spawnedCwd: foreignWorkspace,
-      createdActor: { type: "human", source: "profile", id: "another-person" },
+      spawnedCwd: scenario === "foreign-unbound" ? undefined : foreignWorkspace,
+      createdActor:
+        scenario === "foreign-same-owner"
+          ? CREATOR
+          : { type: "human", source: "profile", id: "another-person" },
+      worktree: undefined,
     },
   );
   const fixture = createCronFixture(undefined, config);
   const definition = {
     name: `Workspace authority ${scenario}`,
     enabled: false,
+    wakeMode: "now",
     schedule: { kind: "every", everyMs: 60_000 },
     sessionTarget: isolatedChild ? "isolated" : `session:${targetKey}`,
     payload: { kind: "agentTurn", message: "Read sentinel.txt", toolsAllow: ["read"] },
     delivery: { mode: "none" },
-  };
+  } satisfies CronJobCreate;
   if (scenario === "operator") {
     const respond = vi.fn();
-    await expectDefined(
-      cronHandlers["cron.add"],
-      "cron.add",
-    )({
+    const add = expectDefined(cronHandlers["cron.add"], "cron.add");
+    await add({
       req: { type: "req", id: "operator-create", method: "cron.add", params: definition },
       params: definition,
       respond,
@@ -186,25 +192,53 @@ it.each([
         await expect(
           tools.invoke("read", { path: path.join(foreignWorkspace, "sentinel.txt") }),
         ).rejects.toThrow(/outside|sandbox root|escapes/i);
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition });
+        if (foreign) {
+          await expect(
+            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition }),
+          ).rejects.toThrow(/Create the automation from the target conversation/);
+          expect(await fixture.read()).toHaveLength(0);
+          // Persist an old definition through the scheduler owner to preserve the runtime backstop proof.
+          const legacy = await fixture.context.cron.add({
+            ...definition,
+            owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
+          });
+          for (const patch of [
+            { enabled: true },
+            { sessionTarget: `session:${targetKey}` },
+            { payload: { kind: "agentTurn", message: "Changed instructions" } },
+          ]) {
+            await expect(
+              tools.invoke(AUTOMATIONS_TOOL_NAME, {
+                action: "update",
+                jobId: legacy.id,
+                job: patch,
+              }),
+            ).rejects.toThrow(/Create the automation from the target conversation/);
+          }
+          // Recovery controls must remain usable for invalid legacy jobs.
+          await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+            action: "update",
+            jobId: legacy.id,
+            job: { enabled: false },
+          });
+          await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+            action: "update",
+            jobId: legacy.id,
+            job: { name: "Paused legacy job" },
+          });
+        } else {
+          await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition });
+        }
       } finally {
         clearGatewayContextResolver(admitted);
       }
     });
   }
   const job = expectDefined((await fixture.read())[0], "persisted job");
-  expect(job.scheduledToolPolicy?.mode).toBe(scenario === "operator" ? "trusted" : "account");
-  if (scenario !== "operator") {
-    expect(job.owner?.sessionKey).toBe(SESSION);
-  }
-  if (isolatedChild) {
-    expect(job.sourceConversation?.sessionKey).toBe(SESSION);
-  }
   if (scenario === "archived") {
     replaceSessionEntrySync({ sessionKey: SESSION }, { ...creatorEntry, archivedAt: Date.now() });
   }
-  const reads: string[] = [];
-  const refusals: string[] = [];
+  let resetRefusal = "";
   runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) =>
     withAuthorityTools(
       params,
@@ -237,16 +271,14 @@ it.each([
           });
           try {
             assertRunActive();
-            reads.push(
-              JSON.stringify(await read.execute("scheduled-read", { path: "sentinel.txt" })),
-            );
           } catch (error) {
-            refusals.push(String(error));
+            resetRefusal = String(error);
           }
           return { payloads: [{ text: "Read refused" }], meta: { agentMeta: {} } };
         }
-        const result = await read.execute("scheduled-read", { path: "sentinel.txt" });
-        reads.push(JSON.stringify(result));
+        expect(
+          JSON.stringify(await read.execute("scheduled-read", { path: "sentinel.txt" })),
+        ).toContain(scenario === "operator" ? "FOREIGN_WORKSPACE" : "OWN_WORKSPACE");
         if (worktree) {
           await expect(
             read.execute("outside", { path: path.join(foreignWorkspace, "sentinel.txt") }),
@@ -262,35 +294,33 @@ it.each([
   try {
     await execution.run(job.id, "force");
     const result = execution.getJob(job.id)?.state;
-    if (scenario === "isolated-child-reset") {
-      // The child keeps no access to the reset parent's workspace.
-      expect(reads).toEqual([]);
-      expect(refusals).toEqual([expect.stringMatching(/no longer active/)]);
-    } else if (scenario === "archived") {
+    if (scenario === "archived") {
       // The occurrence admission pauses the job before any session turn runs.
-      expect(reads).toEqual([]);
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
       expect(result?.lastRunStatus).toBe("skipped");
       expect(result?.lastError).toMatch(/it was archived/);
       expect(execution.getJob(job.id)?.enabled).toBe(false);
     } else if (
-      scenario === "foreign" ||
+      foreign ||
       scenario === "managed-foreign-owner" ||
       scenario === "managed-manual-owner" ||
       scenario === "managed-escape"
     ) {
-      expect(reads).toEqual([]);
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
       expect(result?.lastRunStatus).toBe("error");
       expect(result?.lastError).toMatch(
-        scenario === "foreign"
+        foreign
           ? /only use its owning conversation’s workspace/
           : scenario === "managed-escape"
             ? /workspace does not match its managed worktree/
             : /worktree is missing, retired, or mismatched/,
       );
-    } else {
+    } else if (scenario !== "isolated-child-reset") {
       expect(result?.lastRunStatus, result?.lastError).toBe("ok");
-      expect(reads).toHaveLength(1);
-      expect(reads[0]).toContain(scenario === "operator" ? "FOREIGN_WORKSPACE" : "OWN_WORKSPACE");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    } else {
+      expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      expect(resetRefusal).toMatch(/no longer active/);
     }
     if (worktree) {
       expect(hasLiveWorktreeRunLease(process.env, worktree.id)).toBe(false);

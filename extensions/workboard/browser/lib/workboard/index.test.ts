@@ -1,5 +1,6 @@
 // @vitest-environment node
 import "../../test/host.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { expect, it } from "vitest";
 import { getWorkboardDependencyState } from "./card-state.ts";
@@ -45,6 +46,52 @@ it("loads another bounded page on demand and refreshes the held window", async (
   expect(state.nextCursor).toBeNull();
 });
 
+it("shares dependency lookup work without mixing interleaved card arrays", () => {
+  const reads = { first: 0, second: 0 };
+  const children = ["first-child", "second-child"].map((id) =>
+    createWorkboardCard({
+      id,
+      metadata: {
+        links: [{ id: `${id}-parent`, type: "parent", targetCardId: "parent", createdAt: 1 }],
+      },
+    }),
+  );
+  const source = (side: "first" | "second", title: string, status: "todo" | "done") =>
+    Object.freeze(
+      [createWorkboardCard({ id: "parent", title, status }), ...children].map((card) =>
+        Object.defineProperty(Object.assign({}, card), "id", {
+          get() {
+            reads[side]++;
+            return card.id;
+          },
+        }),
+      ),
+    );
+  const first = source("first", "First parent", "todo");
+  const second = source("second", "Second parent", "done");
+  expect(getWorkboardDependencyState(first[0]!, first).parents).toEqual([]);
+  expect(reads).toEqual({ first: 0, second: 0 });
+  const results = [
+    getWorkboardDependencyState(first[1]!, first),
+    getWorkboardDependencyState(second[1]!, second),
+    getWorkboardDependencyState(first[2]!, first),
+    getWorkboardDependencyState(second[2]!, second),
+  ];
+  expect(
+    results.map(({ parents, blockedParents }) => [
+      parents[0]?.title,
+      parents[0]?.status,
+      blockedParents.length,
+    ]),
+  ).toEqual([
+    ["First parent", "todo", 1],
+    ["Second parent", "done", 0],
+    ["First parent", "todo", 1],
+    ["Second parent", "done", 0],
+  ]);
+  expect(reads).toEqual({ first: 3, second: 3 });
+});
+
 it("does not mark a dependency outside the loaded page missing or block its card", () => {
   const card = createWorkboardCard({
     metadata: {
@@ -71,6 +118,40 @@ it("requires a canonical reload after disconnect before writes", () => {
   expect(state).toMatchObject({ loaded: false, mutationReadiness: "canonical_reload_required" });
   expect(state.cards).toHaveLength(1);
 });
+
+it.each(["success", "conflict"])(
+  "keeps a newer card when an inline %s arrives late",
+  async (outcome) => {
+    const pending = createDeferred<unknown>();
+    const { ctx, state } = setup(() => pending.promise);
+    const card = createWorkboardCard();
+    const peer = createWorkboardCard({ id: "peer" });
+    state.cards = [card, peer];
+    const saving = updateWorkboardCardProperties({
+      ...ctx,
+      card,
+      patch: { priority: "high" },
+      previewInline: true,
+    });
+    expect(state.cards).toEqual([card, peer]);
+    const newer = { ...card, labels: ["reviewed"], updatedAt: 3 };
+    state.cards = [newer, peer];
+    const receipt = { ...card, priority: "high", updatedAt: 2 };
+    if (outcome === "success") {
+      pending.resolve({ card: receipt });
+    } else {
+      pending.reject(
+        new GatewayProtocolRequestError({
+          code: "workboard_conflict",
+          message: "Card changed",
+          details: { type: "workboard_card_conflict", card: receipt },
+        }),
+      );
+    }
+    expect(await saving).toBe(outcome === "success");
+    expect(state.cards).toEqual([newer, peer]);
+  },
+);
 
 it("reserves every reordered card until the ordered move settles", async () => {
   const moving = createWorkboardCard({ id: "moving", position: 2000 });

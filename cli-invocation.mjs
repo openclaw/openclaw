@@ -3,6 +3,22 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLI_PARENT_BOUND_PRELOAD, CLI_RESPAWN_PARENT_ENV } from "./cli-parent-lifetime.mjs";
+import { hasNodeStartupHooks } from "./node-runtime-env.mjs";
+
+// The raw CLI loads this before dotenv; bundled copies must reuse that capture.
+const windowsNativeRedirectStartupKey = Symbol.for("openclaw.windowsNativeRedirectStartup");
+const windowsNativeRedirectStartup =
+  process.platform === "win32" && !process.versions.bun
+    ? (globalThis[windowsNativeRedirectStartupKey] ??= Object.freeze({
+        execArgv: Object.freeze([...process.execArgv]),
+        appRoot: process.env.OPENCLAW_NATIVE_APP_ROOT,
+        stagedRoot: process.env.OPENCLAW_NATIVE_STAGED_ROOT,
+      }))
+    : undefined;
+
+export function getWindowsNativeRedirectStartup() {
+  return windowsNativeRedirectStartup;
+}
 
 /** Packaging owns hashes; launch planning consumes only the artifact identity. */
 export function readStandaloneRuntimeManifest(executable = process.execPath) {
@@ -182,7 +198,14 @@ export function getEmbeddedStandaloneRuntimeRoot() {
   return typeof rootUrl === "string" ? fileURLToPath(rootUrl) : undefined;
 }
 
-function resolveStandaloneSidecarRoot(executable) {
+/** Image membership comes from the compiler's module inventory, never disk contents. */
+export function isEmbeddedStandaloneModule(modulePath) {
+  const filename = modulePath.startsWith("file:") ? fileURLToPath(modulePath) : modulePath;
+  // eslint-disable-next-line no-underscore-dangle -- Compiler bootstrap contract.
+  return globalThis.__openclawStandaloneIsEmbeddedModule?.(filename) === true;
+}
+
+export function resolveStandaloneSidecarRoot(executable = process.execPath) {
   if (executable === process.execPath) {
     const embeddedRoot = getEmbeddedStandaloneRuntimeRoot();
     if (embeddedRoot !== undefined) {
@@ -195,6 +218,15 @@ function resolveStandaloneSidecarRoot(executable) {
 
 export function isStandaloneRuntimeExecutable(executable = process.execPath) {
   return resolveStandaloneSidecarRoot(executable) !== undefined;
+}
+
+/** Startup hooks can own a separate compiler/reaper; source filenames cannot prove that. */
+export function runtimeHasSourceLoader() {
+  // BUN_BE_BUN executes disk programs, even when the executable has a manifest.
+  if (process.env.BUN_BE_BUN !== "1" && isStandaloneRuntimeExecutable()) {
+    return false;
+  }
+  return hasNodeStartupHooks(process.execArgv, process.env.NODE_OPTIONS);
 }
 
 /** Disk-executed package-manager programs belong to the standalone sidecar. */

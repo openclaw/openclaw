@@ -432,114 +432,27 @@ type LlamaServerInstallOptions = {
   onProgress?: LlamaDownloadProgress;
 };
 
-async function stageLlamaServerDependency(params: {
-  dependency: LlamaServerDependency;
-  index: number;
-  extractDir: string;
-  extractedRoot: string;
-  options: LlamaServerInstallOptions;
-}): Promise<void> {
-  const { dependency, extractDir, extractedRoot, index, options } = params;
-  options.signal?.throwIfAborted();
-  const dependencyArchive = path.join(extractDir, dependency.name);
-  await downloadVerifiedFile({
-    url: assetUrl(dependency),
-    destination: dependencyArchive,
-    expectedSha256: dependency.sha256,
-    expectedSize: dependency.archive === "vc-redist" ? dependency.size : undefined,
-    signal: options.signal,
-    onProgress: options.onProgress,
-  });
-  const dependencyExtractDir = path.join(extractDir, `dependency-${index}`);
-  await fsp.mkdir(dependencyExtractDir);
-  let dependencyRoot: string;
-  if (dependency.archive === "vc-redist") {
-    const { nestedCabinet, files } = dependency;
-    const systemRoot = process.env.SystemRoot;
-    if (!systemRoot || !path.win32.isAbsolute(systemRoot)) {
-      throw new Error("SystemRoot is unavailable; cannot extract the Visual C++ runtime");
-    }
-    const expandCommand = path.win32.join(systemRoot, "System32", "expand.exe");
-    const containerPath = path.join(dependencyExtractDir, "bundle.cab");
-    const nestedDir = path.join(dependencyExtractDir, "nested");
-    const filesDir = path.join(dependencyExtractDir, "files");
-    await Promise.all([
-      fsp.mkdir(nestedDir, { recursive: true }),
-      fsp.mkdir(filesDir, { recursive: true }),
-    ]);
-    const source = await fsp.open(dependencyArchive, "r");
-    try {
-      const stat = await source.stat();
-      if (!stat.isFile() || stat.size !== dependency.size) {
-        throw new Error(
-          `Visual C++ runtime bundle size mismatch: expected ${dependency.size}, got ${stat.size}`,
-        );
-      }
-      if (
-        dependency.containerOffset < 0 ||
-        dependency.containerSize < CAB_HEADER_SIZE ||
-        dependency.containerOffset + dependency.containerSize > stat.size
-      ) {
-        throw new Error("invalid Visual C++ runtime container bounds");
-      }
-      const header = Buffer.alloc(CAB_HEADER_SIZE);
-      const headerRead = await source.read(header, 0, header.length, dependency.containerOffset);
-      if (
-        headerRead.bytesRead !== header.length ||
-        header.subarray(0, 4).toString("ascii") !== "MSCF" ||
-        header.readUInt32LE(8) !== dependency.containerSize
-      ) {
-        throw new Error("Visual C++ runtime bundle does not contain the pinned cabinet");
-      }
-
-      await pipeline(
-        source.createReadStream({
-          start: dependency.containerOffset,
-          end: dependency.containerOffset + dependency.containerSize - 1,
-          autoClose: false,
-        }),
-        createWriteStream(containerPath, { flags: "wx", mode: 0o600 }),
-        { signal: options.signal },
-      );
-    } finally {
-      await source.close();
-    }
-    await runExpand(
-      expandCommand,
-      [`-F:${nestedCabinet}`, containerPath, nestedDir],
-      options.signal,
-    );
-    const nestedPath = path.join(nestedDir, nestedCabinet);
-    await assertRegularFile(nestedPath, `file ${nestedCabinet}`, "Visual C++ runtime");
-    for (const file of files) {
-      options.signal?.throwIfAborted();
-      await runExpand(expandCommand, [`-F:${file.source}`, nestedPath, filesDir], options.signal);
-      const sourcePath = path.join(filesDir, file.source);
-      await assertRegularFile(sourcePath, `file ${file.source}`, "Visual C++ runtime");
-      await fsp.copyFile(
-        sourcePath,
-        path.join(dependencyExtractDir, file.target),
-        fs.constants.COPYFILE_EXCL,
-      );
-    }
-    dependencyRoot = dependencyExtractDir;
-  } else {
-    dependencyRoot = await extractVerifiedArchive(
-      dependencyArchive,
-      dependencyExtractDir,
-      dependency,
-      dependency.files,
-    );
-  }
-  const files =
-    dependency.archive === "vc-redist"
-      ? dependency.files.map((file) => file.target)
-      : dependency.files;
-  for (const file of files) {
-    await fsp.copyFile(
-      path.join(dependencyRoot, file),
-      path.join(extractedRoot, file),
-      fs.constants.COPYFILE_EXCL,
+async function downloadLlamaServerArchive(
+  archive: LlamaServerArchive | LlamaServerDependency,
+  destination: string,
+  options: LlamaServerInstallOptions,
+): Promise<void> {
+  const url = assetUrl(archive);
+  try {
+    await downloadVerifiedFile({
+      url,
+      destination,
+      expectedSha256: archive.sha256,
+      expectedSize: archive.archive === "vc-redist" ? archive.size : undefined,
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Cannot download verified llama.cpp runtime artifact ${archive.name} from ${new URL(url).hostname}. If this source is unreachable, check the Gateway host's network/proxy access to this source and its download redirects, then retry setup; or install a compatible llama-server manually and set models.providers.llama-cpp.localService.command to its absolute path. Detail: ${detail}`,
+      { cause: error },
     );
   }
 }
@@ -582,13 +495,7 @@ async function installLlamaServer(
   const extractDir = path.join(dataDir, `.extract-${randomUUID()}`);
   await fsp.mkdir(dataDir, { recursive: true });
   try {
-    await downloadVerifiedFile({
-      url: assetUrl(asset),
-      destination: archivePath,
-      expectedSha256: asset.sha256,
-      signal: options.signal,
-      onProgress: options.onProgress,
-    });
+    await downloadLlamaServerArchive(asset, archivePath, options);
     const serverExtractDir = path.join(extractDir, "server");
     await fsp.mkdir(serverExtractDir, { recursive: true });
     const extractedCommand = path.join(
@@ -596,14 +503,115 @@ async function installLlamaServer(
       asset.executable,
     );
     const extractedRoot = path.dirname(extractedCommand);
-    const stageDependency = (dependency: LlamaServerDependency, index: number) =>
-      stageLlamaServerDependency({
-        dependency,
-        index,
-        extractDir,
-        extractedRoot,
-        options,
-      });
+    const stageDependency = async (
+      dependency: LlamaServerDependency,
+      index: number,
+    ): Promise<void> => {
+      options.signal?.throwIfAborted();
+      const dependencyArchive = path.join(extractDir, dependency.name);
+      await downloadLlamaServerArchive(dependency, dependencyArchive, options);
+      const dependencyExtractDir = path.join(extractDir, `dependency-${index}`);
+      await fsp.mkdir(dependencyExtractDir);
+      let dependencyRoot: string;
+      if (dependency.archive === "vc-redist") {
+        const { nestedCabinet, files } = dependency;
+        const systemRoot = process.env.SystemRoot;
+        if (!systemRoot || !path.win32.isAbsolute(systemRoot)) {
+          throw new Error("SystemRoot is unavailable; cannot extract the Visual C++ runtime");
+        }
+        const expandCommand = path.win32.join(systemRoot, "System32", "expand.exe");
+        const containerPath = path.join(dependencyExtractDir, "bundle.cab");
+        const nestedDir = path.join(dependencyExtractDir, "nested");
+        const filesDir = path.join(dependencyExtractDir, "files");
+        await Promise.all([
+          fsp.mkdir(nestedDir, { recursive: true }),
+          fsp.mkdir(filesDir, { recursive: true }),
+        ]);
+        const source = await fsp.open(dependencyArchive, "r");
+        try {
+          const stat = await source.stat();
+          if (!stat.isFile() || stat.size !== dependency.size) {
+            throw new Error(
+              `Visual C++ runtime bundle size mismatch: expected ${dependency.size}, got ${stat.size}`,
+            );
+          }
+          if (
+            dependency.containerOffset < 0 ||
+            dependency.containerSize < CAB_HEADER_SIZE ||
+            dependency.containerOffset + dependency.containerSize > stat.size
+          ) {
+            throw new Error("invalid Visual C++ runtime container bounds");
+          }
+          const header = Buffer.alloc(CAB_HEADER_SIZE);
+          const headerRead = await source.read(
+            header,
+            0,
+            header.length,
+            dependency.containerOffset,
+          );
+          if (
+            headerRead.bytesRead !== header.length ||
+            header.subarray(0, 4).toString("ascii") !== "MSCF" ||
+            header.readUInt32LE(8) !== dependency.containerSize
+          ) {
+            throw new Error("Visual C++ runtime bundle does not contain the pinned cabinet");
+          }
+
+          await pipeline(
+            source.createReadStream({
+              start: dependency.containerOffset,
+              end: dependency.containerOffset + dependency.containerSize - 1,
+              autoClose: false,
+            }),
+            createWriteStream(containerPath, { flags: "wx", mode: 0o600 }),
+            { signal: options.signal },
+          );
+        } finally {
+          await source.close();
+        }
+        await runExpand(
+          expandCommand,
+          [`-F:${nestedCabinet}`, containerPath, nestedDir],
+          options.signal,
+        );
+        const nestedPath = path.join(nestedDir, nestedCabinet);
+        await assertRegularFile(nestedPath, `file ${nestedCabinet}`, "Visual C++ runtime");
+        for (const file of files) {
+          options.signal?.throwIfAborted();
+          await runExpand(
+            expandCommand,
+            [`-F:${file.source}`, nestedPath, filesDir],
+            options.signal,
+          );
+          const sourcePath = path.join(filesDir, file.source);
+          await assertRegularFile(sourcePath, `file ${file.source}`, "Visual C++ runtime");
+          await fsp.copyFile(
+            sourcePath,
+            path.join(dependencyExtractDir, file.target),
+            fs.constants.COPYFILE_EXCL,
+          );
+        }
+        dependencyRoot = dependencyExtractDir;
+      } else {
+        dependencyRoot = await extractVerifiedArchive(
+          dependencyArchive,
+          dependencyExtractDir,
+          dependency,
+          dependency.files,
+        );
+      }
+      const files =
+        dependency.archive === "vc-redist"
+          ? dependency.files.map((file) => file.target)
+          : dependency.files;
+      for (const file of files) {
+        await fsp.copyFile(
+          path.join(dependencyRoot, file),
+          path.join(extractedRoot, file),
+          fs.constants.COPYFILE_EXCL,
+        );
+      }
+    };
     const dependencies = asset.dependencies ?? [];
     const windowsRuntimeDependencies: Array<{
       dependency: LlamaServerDependency;

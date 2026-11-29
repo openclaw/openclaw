@@ -34,9 +34,13 @@ export type GatewayAssistantInjection = {
   sessionKey: string;
   agentId?: string;
   message: string;
+  /** Trusted in-process display content; never accepted from chat.inject wire params. */
+  content?: Array<Record<string, unknown>>;
   label?: string;
   idempotencyKey?: string;
   humanMentions?: readonly HumanMention[];
+  /** Keep host-authored text as written instead of parsing model delivery directives. */
+  literal?: true;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
 };
 
@@ -129,9 +133,13 @@ export async function injectGatewayAssistantMessage(
         return await appendInjectedAssistantMessageToTranscript({
           sessionKey,
           message: params.message,
+          content: params.content,
           label: params.label,
           idempotencyKey: params.idempotencyKey,
           humanMentions: params.humanMentions,
+          ...(params.literal ? { literal: true as const } : {}),
+          // Authority can end while the write waits for its target or queue.
+          ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: params.onMessageCommitted,
           sessionId,
           storePath,
@@ -151,7 +159,7 @@ export async function injectGatewayAssistantMessage(
     return err(
       errorShape(
         ErrorCodes.UNAVAILABLE,
-        `failed to write transcript: ${appended.error ?? "unknown error"}`,
+        `failed to write chat history: ${appended.error ?? "unknown error"}`,
       ),
     );
   }

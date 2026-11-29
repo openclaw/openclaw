@@ -49,6 +49,14 @@ The provider exposes seven Runway models split across three modes. The same mode
 
 Local image and video references are supported via data URIs.
 
+For `veo3.1` and `veo3.1_fast`, OpenClaw defaults to 4 seconds and accepts
+4, 6, or 8 seconds. It rounds fractional durations before checking them, so a
+request for 5.9 seconds becomes 6 seconds.
+
+OpenClaw also recognizes the legacy `veo3` setting, which defaults to 8 seconds
+and accepts only 8. For new requests, use a model in
+[Runway's current catalog](https://docs.dev.runwayml.com/guides/models/).
+
 | Aspect ratios         | Allowed values                              |
 | --------------------- | ------------------------------------------- |
 | Text-to-video         | `16:9`, `9:16`                              |
@@ -83,7 +91,8 @@ Local image and video references are supported via data URIs.
 Task submission and polling honor `models.providers.runway.request`, including
 custom headers, proxy settings, and private-network policy. Polling enforces
 private-network restrictions even without a proxy override. Generated video
-downloads do not inherit task credentials or private-network trust.
+downloads do not inherit task credentials or private-network trust. Their URLs
+and redirects are checked for private-network targets before connecting.
 
 <AccordionGroup>
   <Accordion title="Environment variable aliases">

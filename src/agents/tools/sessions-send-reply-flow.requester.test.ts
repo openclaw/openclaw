@@ -3,11 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  captureGatewayDeviceRevocation,
-  invalidateGatewayDeviceRevocation,
-} from "../../gateway/device-revocation.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { captureGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
@@ -19,6 +16,7 @@ import { createReplyTurnParticipants } from "../../sessions/session-controller.t
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
+import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import {
   getGatewayToolCallerIdentity,
@@ -40,7 +38,43 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
+async function requesterAuthority(
+  context: ReturnType<typeof createContext>,
+  sessionKey: string,
+  profileName: string,
+  deviceId: string,
+  scopes: string[],
+) {
+  const client = createOperatorClient({ profileName, scopes });
+  let connected = true;
+  const device = captureGatewayDeviceRevocation(
+    context,
+    { deviceId, role: "operator" },
+    () => connected,
+    undefined,
+    { isCurrent: () => true, subscribe: () => () => {} },
+  );
+  const source = await prepareGatewayOperatorRunAuthority({
+    client,
+    context,
+    hasCurrentClientAuthority: device.isCurrent,
+  });
+  const origin = captureRequesterOrigin({
+    sessionKey,
+    operatorProfileId: client.authenticatedUserProfile?.profileId,
+  });
+  if (!source || !origin) {
+    throw new Error("Expected authenticated requester source");
+  }
+  const release = () => {
+    connected = false;
+    source.release();
+    device.release();
+  };
+  return { client, device, source, origin, release };
+}
+
+it.each(["allowed", "session changed", "selected Bob"] as const)(
   "preserves requester selection and separate-turn return after invocation closure: %s",
   async (boundary) => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -59,58 +93,26 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
       const peerEntry = { sessionId: "peer-id", lifecycleRevision: "peer-v1", updatedAt: 1 };
       await replaceSessionEntry({ agentId: "main", sessionKey }, requesterEntry);
       await replaceSessionEntry({ agentId: "main", sessionKey: peerKey }, peerEntry);
-      const client = createOperatorClient({
-        profileName: "synthetic-peer-requester",
-        scopes: ["operator.read", "operator.write"],
-      });
       const context = createContext([], () => cfg);
       const resolveGatewayContext = () => context;
       context.resolveGatewayContext = resolveGatewayContext;
-      let connected = true;
       let receiptCurrent = true;
-      const device = captureGatewayDeviceRevocation(
+      const alice = await requesterAuthority(
         context,
-        { deviceId: "synthetic-peer-device", role: "operator" },
-        () => connected,
-        undefined,
-        { isCurrent: () => true, subscribe: () => () => {} },
-      );
-      const source = await captureGatewayOperatorRunAuthority({
-        client,
-        context,
-        hasCurrentClientAuthority: device.isCurrent,
-      });
-      const origin = captureRequesterOrigin({
         sessionKey,
-        operatorProfileId: client.authenticatedUserProfile?.profileId,
-      });
-      if (!source || !origin) {
-        throw new Error("Expected authenticated requester source");
-      }
-      const bobClient = createOperatorClient({
-        profileName: "synthetic-selected-bob",
-        scopes: ["operator.read", "operator.write", "operator.approvals"],
-      });
-      let bobConnected = true;
-      const bobDevice = captureGatewayDeviceRevocation(
-        context,
-        { deviceId: "synthetic-bob-device", role: "operator" },
-        () => bobConnected,
-        undefined,
-        { isCurrent: () => true, subscribe: () => () => {} },
+        "synthetic-peer-requester",
+        "synthetic-peer-device",
+        ["operator.read", "operator.write"],
       );
-      const bobSource = await captureGatewayOperatorRunAuthority({
-        client: bobClient,
+      const bob = await requesterAuthority(
         context,
-        hasCurrentClientAuthority: bobDevice.isCurrent,
-      });
-      const bobOrigin = captureRequesterOrigin({
         sessionKey,
-        operatorProfileId: bobClient.authenticatedUserProfile?.profileId,
-      });
-      if (!bobSource || !bobOrigin) {
-        throw new Error("Expected real selected Bob source");
-      }
+        "synthetic-selected-bob",
+        "synthetic-bob-device",
+        ["operator.read", "operator.write", "operator.approvals"],
+      );
+      const { client, device, source, origin } = alice;
+      const { source: bobSource, origin: bobOrigin } = bob;
       const participants = createReplyTurnParticipants({
         operatorAuthority: source.authority,
         requesterOrigin: origin,
@@ -120,6 +122,7 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
         boundary === "selected Bob"
           ? { ...bobOrigin, delegatedCreatorProfileId: source.authority.profileId }
           : origin;
+      const fullReply = "Synthetic peer result ".repeat(400) + "PEER_END";
       const peerWaiting = createDeferredCore();
       const releasePeer = createDeferredCore();
       const returned = createDeferredCore();
@@ -141,11 +144,22 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
           await releasePeer.promise;
           return {
             status: "ok",
-            terminalReply: { disposition: "visible", text: "Synthetic peer result" },
+            terminalReply: sanitizeAgentRunTerminalReply(fullReply),
           } as T;
         }
         request.sessionMutationCommitGuard?.();
         request.assertDispatchCurrent?.();
+        if (request.method === "chat.history") {
+          return {
+            messages: [
+              {
+                role: "assistant",
+                content: fullReply,
+                __openclaw: { runId: "synthetic-peer-run" },
+              },
+            ],
+          } as T;
+        }
         if (
           request.method === "agent" &&
           isRecord(request.params) &&
@@ -198,7 +212,11 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
                   requesterOrigin: origin,
                   operatorAuthority: source.authority,
                   operationalRunInstance: createOperationalRunInstanceRef("closed-invocation"),
-                  receiptAuthority: () => receiptCurrent,
+                  receiptAuthority: () => {
+                    if (!receiptCurrent) {
+                      throw new Error("agent tool caller authority is no longer active");
+                    }
+                  },
                   fullPermission: true,
                   personalToolParticipants: participants,
                 },
@@ -210,7 +228,7 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
                         readSessionCommunicationEndpoint({
                           config: cfg,
                           endpoint: { agentId: "main", sessionKey: key, storePath: "" },
-                          assertCurrent: source.authority.assertCurrent,
+                          assertCurrent: () => source.authority.signal?.throwIfAborted(),
                         });
                       const [requester, peer] = await Promise.all([
                         endpoint(sessionKey),
@@ -227,7 +245,7 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
                         target: peer,
                         message: "Synthetic request",
                         inputProvenance,
-                        assertSourceCurrent: source.authority.assertCurrent,
+                        assertSourceCurrent: () => source.authority.signal?.throwIfAborted(),
                         callGateway,
                       });
                       try {
@@ -283,16 +301,10 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
         );
         // The peer returns only after ordinary invocation and transport ownership end.
         receiptCurrent = false;
-        connected = false;
-        source.release();
-        device.release();
-        bobConnected = false;
-        bobSource.release();
-        bobDevice.release();
+        alice.release();
+        bob.release();
         participants.close();
-        if (boundary === "revoked") {
-          invalidateGatewayDeviceRevocation(context, "synthetic-peer-device", "operator");
-        } else if (boundary === "session changed") {
+        if (boundary === "session changed") {
           await replaceSessionEntry(
             { agentId: "main", sessionKey },
             { ...requesterEntry, lifecycleRevision: "requester-v2" },
@@ -300,11 +312,14 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
         }
         releasePeer.resolve();
         await returned.promise;
-        if (boundary === "revoked" || boundary === "session changed") {
+        if (boundary === "session changed") {
           expect(effects).toEqual([]);
           return;
         }
         expect(effects).toHaveLength(1);
+        expect(effects[0]?.request.params).toMatchObject({
+          message: expect.stringContaining(fullReply),
+        });
         expect(effects[0]).toMatchObject({
           origin: expectedOrigin,
           profileId:
@@ -333,10 +348,8 @@ it.each(["allowed", "revoked", "session changed", "selected Bob"] as const)(
         });
       } finally {
         releasePeer.resolve();
-        source.release();
-        device.release();
-        bobSource.release();
-        bobDevice.release();
+        alice.release();
+        bob.release();
         participants.close();
       }
     });

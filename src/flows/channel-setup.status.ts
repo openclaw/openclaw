@@ -27,11 +27,6 @@ import {
 import { t, wizardT } from "../wizard/i18n/index.js";
 import type { WizardPrompter, WizardSelectOption } from "../wizard/prompts.js";
 
-type ChannelStatusSummary = {
-  statusByChannel: Map<ChannelChoice, ChannelSetupStatus>;
-  statusLines: string[];
-};
-
 type ChannelSetupSelectionEntry = {
   id: ChannelChoice;
   meta: {
@@ -262,7 +257,7 @@ export async function collectChannelStatus(params: {
   accountOverrides: Partial<Record<ChannelChoice, string>>;
   installedPlugins: ChannelSetupPlugin[];
   resolveAdapter: (channel: ChannelChoice) => ChannelSetupWizardAdapter | undefined;
-}): Promise<ChannelStatusSummary> {
+}) {
   const { installedPlugins, resolveAdapter } = params;
   const workspaceDir = params.workspaceDir ?? resolveChannelSetupWorkspaceDir(params.cfg);
   const { installedCatalogEntries, installableCatalogEntries } = resolveChannelSetupEntries({
@@ -380,6 +375,8 @@ export async function noteChannelPrimer(
   );
   await prompter.note(
     [
+      t("wizard.channelsPrimer.credentialStorage"),
+      "",
       t("wizard.channelsPrimer.inboundSafety"),
       t("wizard.channelsPrimer.approveWith", {
         command: formatCliCommand("openclaw pairing approve <channel> <code>"),

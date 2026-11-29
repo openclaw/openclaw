@@ -2,9 +2,15 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { MAX_WORKSPACE_MANIFEST_BYTES } from "../gateway/worker-environments/workspace-inventory-limits.js";
 import type { WorkerWorkspaceManifestEntry } from "../gateway/worker-environments/workspace-manifest.js";
-import { WorkerWorkspaceGitHistorySchema } from "../gateway/worker-environments/workspace-result-inventory.js";
+import {
+  WorkerWorkspaceGitHistorySchema,
+  type WorkerWorkspaceGitHistory,
+} from "../gateway/worker-environments/workspace-result-inventory.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import { openCommandStdinFile } from "../process/command-stdin-file.js";
 import { runExec } from "../process/exec.js";
-import { NODE_WORKSPACE_GIT_HISTORY_SCRIPT } from "../worker/node-workspace-transfer-protocol.js";
+import type { NodeWorkerCommandIsolation } from "./node-worker-command-filesystem.js";
 import {
   runWorkspaceCommand,
   TRANSFER_TIMEOUT_MS,
@@ -36,19 +42,17 @@ export async function initializeNodeWorkerGitWorkspace(params: {
     await git(["config", "--local", "core.longpaths", "true"]);
   }
   if (params.packPath) {
-    const pack = await fsp.open(params.packPath, "r");
-    try {
+    {
+      await using pack = await openCommandStdinFile(params.packPath);
       await runExec("git", [...gitPrefix, "-C", params.workspaceDir, "index-pack", "--stdin"], {
         cwd: params.workspaceDir,
         baseEnv: workspaceCommandEnv(params.manifestHome),
-        stdinFileDescriptor: pack.fd,
+        stdinFile: pack.stdinFile,
         signal: params.signal,
         timeoutMs: TRANSFER_TIMEOUT_MS,
         maxBuffer: 256 * 1024,
         logOutput: false,
       });
-    } finally {
-      await pack.close();
     }
     await fsp.rm(params.packPath, { force: true });
   }
@@ -100,31 +104,50 @@ export async function prepareNodeWorkerGitResult(params: {
   baseCommit: string | null;
   packPath: string;
   signal?: AbortSignal;
+  isolation?: NodeWorkerCommandIsolation;
 }) {
   if (params.resultVersion !== 2) {
     return undefined;
   }
-  const history = params.baseCommit
-    ? WorkerWorkspaceGitHistorySchema.parse(
-        JSON.parse(
-          await runWorkspaceCommand({
-            workspaceDir: params.workspaceDir,
-            homeDir: params.manifestHome,
-            argv: [
-              "node",
-              "-e",
-              NODE_WORKSPACE_GIT_HISTORY_SCRIPT,
-              params.workspaceDir,
-              params.baseCommit,
-              params.packPath,
-            ],
-            signal: params.signal,
-          }),
-        ),
-      )
-    : undefined;
+  let history: WorkerWorkspaceGitHistory | undefined;
+  try {
+    history = params.baseCommit
+      ? WorkerWorkspaceGitHistorySchema.parse(
+          JSON.parse(
+            await runWorkspaceCommand({
+              workspaceDir: params.workspaceDir,
+              homeDir: params.manifestHome,
+              isolation: params.isolation,
+              outputDirectories: [path.dirname(params.packPath)],
+              argv: [
+                process.execPath,
+                ...resolveRuntimeWorkerArgv(
+                  resolveRuntimeProcessEntrypointUrl("nodeWorkspaceGitHistory"),
+                ),
+                params.workspaceDir,
+                params.baseCommit,
+                params.packPath,
+              ],
+              signal: params.signal,
+            }),
+          ),
+        )
+      : undefined;
+  } catch {
+    params.signal?.throwIfAborted();
+    if (params.baseCommit) {
+      history = {
+        baseCommit: params.baseCommit,
+        headCommit: params.baseCommit,
+        descendsFromBase: false,
+        unavailableReason: "worker Git history is unavailable",
+      };
+    }
+  }
   const packBytes =
-    history?.descendsFromBase && history.headCommit !== history.baseCommit
+    history?.descendsFromBase &&
+    !history.unavailableReason &&
+    history.headCommit !== history.baseCommit
       ? (await fsp.stat(params.packPath)).size
       : 0;
   const metadata = Buffer.from(JSON.stringify(history ?? null));

@@ -1,12 +1,14 @@
 import type { TranscriptsStatusResult } from "@openclaw/gateway-protocol";
+import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { TRANSCRIPT_SOURCE_LOCATOR_FIELDS } from "../../../../src/plugins/manifest-contract-keys.js";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
+import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   SettingsEmpty,
   SettingsNavRow,
@@ -16,6 +18,7 @@ import {
   SettingsStatus,
   SettingsToggleRow,
   SettingsValue,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { registerTranscriptsEnglish } from "../../i18n/locales/en-transcripts.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -165,7 +168,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       return;
     }
     const updatedSources = [...sources()];
-    if (index !== "new" && updatedSources[index] !== editedSource) {
+    if (index !== "new" && !jsonSchemaValuesEqual(updatedSources[index], editedSource)) {
       setEditError(t("meetingCapture.sourceChanged"));
       return;
     }
@@ -247,7 +250,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       return available;
     });
     const selectedProvider = () =>
-      captureStatus()?.providers.find((item) => item.providerId === editedProviderId());
+      knownCaptureStatus()?.providers.find((item) => item.providerId === editedProviderId());
     const fields = () =>
       [
         "title",
@@ -267,28 +270,24 @@ export function MeetingCaptureSettings(props: SettingsProps) {
             <SettingsRow
               title={t("meetingCapture.fields.providerId")}
               control={
-                <select
-                  class="settings-select"
+                <SettingsSelect
                   name="providerId"
                   aria-label={t("meetingCapture.fields.providerId")}
                   required
                   disabled={disabled()}
                   value={editedProviderId()}
                   onChange={(event) => selectProvider(event.currentTarget.value)}
-                >
-                  <option value="">{t("meetingCapture.chooseProvider")}</option>
-                  <For each={options()} keyed={(option) => option.id}>
-                    {(option) => (
-                      <option value={option().id} selected={option().id === editedProviderId()}>
-                        {option().label}
-                      </option>
-                    )}
-                  </For>
-                </select>
+                  options={[
+                    { value: "", label: t("meetingCapture.chooseProvider") },
+                    ...options().map((option) => ({ value: option.id, label: option.label })),
+                  ]}
+                />
               }
             />
-            {editedProviderId() && !supportsAutoStartSetup(selectedProvider()) ? (
-              <SettingsEmpty message={t("meetingCapture.autoStartUnavailable")} />
+            {editedProviderId() &&
+            knownCaptureStatus() &&
+            !supportsAutoStartSetup(selectedProvider()) ? (
+              <SettingsUnavailable message={t("meetingCapture.autoStartUnavailable")} />
             ) : undefined}
             <For each={fields()}>
               {(key) => (
@@ -534,7 +533,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                 </Loading>
               </Errored>
               {!hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null) ? (
-                <SettingsEmpty message={t("configView.adminRequired")} />
+                <SettingsUnavailable message={t("configView.adminRequired")} />
               ) : undefined}
               {rawDraftPending() ? (
                 <SettingsEmpty message={t("meetingCapture.rawDraftPending")} />
@@ -616,14 +615,15 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           <p class="settings-page__intro">{t("meetingCapture.sttHint")}</p>
         </div>
       </SettingsPage>
-      <ShellLayoutBoundary traits={{ settingsPage: true }}>
-        <details class="settings-page" open={props.advancedExpanded}>
-          <summary class="settings-section__heading">
-            {t("meetingCapture.advancedSettings")}
-          </summary>
+      <div class="settings-page">
+        <SettingsDisclosure
+          sections
+          title={t("meetingCapture.advancedSettings")}
+          open={props.advancedExpanded}
+        >
           {props.buildEditor?.()}
-        </details>
-      </ShellLayoutBoundary>
+        </SettingsDisclosure>
+      </div>
     </openclaw-meeting-capture-settings>
   );
 }

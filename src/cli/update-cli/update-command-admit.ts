@@ -15,6 +15,8 @@ import { resolveStateDir } from "../../config/paths.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { compareOpenClawVersions, normalizeOpenClawVersionBase } from "../../config/version.js";
 import { resolveCronJobsStorePathFromConfig } from "../../cron/store/paths.js";
+import { resolveDatabaseEngineSelection } from "../../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { readDeferredPluginMigrationsAsync } from "../../infra/deferred-plugin-migrations.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
@@ -62,6 +64,7 @@ import {
   hasSchemaRefusal,
 } from "./schema-preflight.js";
 import { resolveUpdateRoot, UpdatePreMutationError } from "./shared.js";
+import { inspectSystemServiceAccountForAdmission } from "./update-command-admit-service-account.js";
 import { preflightConfiguredNpmPluginTargets } from "./update-command-plugin-preflight.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 
@@ -119,6 +122,26 @@ async function inspectUpdateAdmission(
       throw new Error("Candidate package schema declarations are unavailable.");
     }
     const installedVersion = await readPackageVersion(root, { maxBytes: 1024 * 1024 });
+    // Checks below would read this process's state, not the selected service's.
+    const serviceAccount = await inspectSystemServiceAccountForAdmission({
+      env: process.env,
+      root,
+    });
+    if (serviceAccount) {
+      return {
+        protocol: UPDATE_ADMISSION_PROTOCOL,
+        verdict: "refuse",
+        reasons: [{ code: "service-account-mismatch", ...serviceAccount }],
+        warnings: [],
+        facts: {
+          candidateVersion,
+          installedVersion,
+          checks: [
+            { name: "managed-service-account", status: "refuse", detail: serviceAccount.message },
+          ],
+        },
+      };
+    }
     const env = cloneEnvWithPlatformSemantics(process.env);
     env.OPENCLAW_VERSION = candidateVersion;
     env.OPENCLAW_DEV_SOURCE_ROOT = candidateRoot;
@@ -315,11 +338,18 @@ async function inspectUpdateAdmission(
         }
       }
       if (databaseContext && schemasAccepted) {
+        const admittedContext = databaseContext;
         try {
-          const snapshot = databaseContext.configSnapshot;
-          await assertHeartbeatScratchMigrationUnambiguous(
-            snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
-            databaseContext.env,
+          const snapshot = admittedContext.configSnapshot;
+          const selection = await resolveDatabaseEngineSelection(
+            admittedContext.config,
+            admittedContext.env,
+          );
+          await withDatabaseEngineSelection(selection, () =>
+            assertHeartbeatScratchMigrationUnambiguous(
+              snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
+              admittedContext.env,
+            ),
           );
         } catch (error) {
           // A valid refusal keeps shipped drivers from falling back to their older admission.

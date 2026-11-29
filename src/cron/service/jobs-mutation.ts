@@ -114,6 +114,7 @@ export function finalizeUpdatedJob(params: {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
     // the old one and looks perpetually stale against the new slots (#91944).
+    delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
     // A paced timestamp is owned by the exact schedule, pacing bounds, and
@@ -138,6 +139,13 @@ export function finalizeUpdatedJob(params: {
         Object.assign(nextJob.state, { runningAtMs: undefined, runningReceiptId: undefined });
         delete nextJob.state.runningScheduleChangeId;
       }
+    }
+    if (
+      !isDeepStrictEqual(job.schedule, nextJob.schedule) ||
+      nextJob.state.nextRunAtMs !== undefined ||
+      (isJobEnabled(nextJob) && nextJob.schedule.kind === "on-exit")
+    ) {
+      delete nextJob.state.oneShotEnded;
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);

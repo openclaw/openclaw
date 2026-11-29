@@ -151,9 +151,7 @@ export function createNodeWorkspaceTransferService(options: {
   };
 
   const closeContext = async (context: TransferContext) => {
-    if (!context.signal.aborted) {
-      context.abortController.abort(new Error("Node workspace transfer context closed"));
-    }
+    context.abortController.abort(new Error("Node workspace transfer context closed"));
     // Readers and pack processes must release scratch before its parent is removed.
     const settled = await Promise.allSettled([
       context.pack?.catch(() => undefined),
@@ -434,6 +432,7 @@ export function createNodeWorkspaceTransferService(options: {
       environmentId: string,
       snapshot: NodeWorkspaceTransferSnapshot,
       authorize?: () => void,
+      advanceWorkspace = true,
     ): string {
       authorize?.();
       const context = contexts.get(environmentId);
@@ -441,9 +440,14 @@ export function createNodeWorkspaceTransferService(options: {
         throw new Error("Node workspace transfer context is unavailable");
       }
       context.snapshots.set(snapshot.manifestRef, snapshot);
-      context.currentManifestRef = snapshot.manifestRef;
+      if (advanceWorkspace) {
+        context.currentManifestRef = snapshot.manifestRef;
+      }
+      const token = mintDownload(context, snapshot.manifestRef, () =>
+        isOperationAuthorized(authorize),
+      );
       pruneSnapshots(context);
-      return mintDownload(context, snapshot.manifestRef, () => isOperationAuthorized(authorize));
+      return token;
     },
 
     async revoke(environmentId: string, token: string): Promise<void> {
@@ -526,6 +530,9 @@ export function createNodeWorkspaceTransferService(options: {
       }
       const { context, route } = authorization;
       const snapshot = context.snapshots.get(route.manifestRef);
+      if (snapshot?.gitPackPath) {
+        return snapshot.gitPackPath;
+      }
       const { baseCommit } = context;
       if (!context.localPath || !baseCommit || snapshot?.manifest.baseCommit !== baseCommit) {
         return undefined;
@@ -654,7 +661,7 @@ export function createNodeWorkspaceTransferService(options: {
       const context = contexts.get(environmentId);
       // Abort synchronously so every in-flight response and capability for this owner is
       // fenced at once; cleanup (scratch removal, map entry) settles behind the queue.
-      if (context && !context.signal.aborted) {
+      if (context) {
         context.abortController.abort(reason ?? new Error("Worker environment credential revoked"));
       }
       void closeEnvironment(environmentId).catch(() => undefined);

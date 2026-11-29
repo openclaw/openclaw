@@ -9,11 +9,13 @@ import {
 } from "../cron/proactive-job-receipt.js";
 import { cloneCronJobForMutation, finalizeUpdatedJob } from "../cron/service/jobs-mutation.js";
 import { publishCronJobsStoreMutation, resolveCronJobsStorePathFromConfig } from "../cron/store.js";
-import { cronStoreKey } from "../cron/store/key.js";
+import { resolveCronStoreKeyInDatabase } from "../cron/store/paths.js";
 import { loadCronRows, upsertCronJobRow } from "../cron/store/row-codec.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   collectHeartbeatCadenceMigrationFindings,
   ensureHeartbeatMonitorJobs,
@@ -41,6 +43,8 @@ import {
   maybeMigrateHeartbeatTasksToCron,
   migrateStoredHeartbeatTaskJobs,
 } from "./doctor-heartbeat-task-migration.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { migrateHeartbeatVisibility } from "./doctor/shared/channel-legacy-config-migrate.js";
 
@@ -53,6 +57,7 @@ export async function retireHeartbeatWithDoctor(
   const cfg = inheritLegacyDefaultAgentId(sourceConfig, structuredClone(sourceConfig));
   migrateHeartbeatVisibility(cfg, []);
   validateLegacyHeartbeatConfig(cfg);
+  await prepareProviderModelPolicySurfaces();
   const heartbeatSources = new Map(
     listAgentIds(cfg).map((agentId) => [agentId, resolveLegacyHeartbeatConfig(cfg, agentId)]),
   );
@@ -95,11 +100,12 @@ export async function retireHeartbeatWithDoctor(
     recoveryWarnings: cutoverWarnings,
   } = runOpenClawStateWriteTransaction(
     ({ db }) => {
+      const storeKey = resolveCronStoreKeyInDatabase(db, storePath, env);
       let completed = false;
       let repairedPrompts = 0;
       const warnings: string[] = [];
       const recoveryWarnings: string[] = [];
-      const rows = loadCronRows(db, cronStoreKey(storePath));
+      const rows = loadCronRows(db, storeKey);
       const jobs = decodeDoctorHeartbeatJobRows(rows);
       if (jobs.some((job) => job.payload.kind === "heartbeat" || isHeartbeatTaskCronJob(job))) {
         throw new Error(
@@ -107,7 +113,7 @@ export async function retireHeartbeatWithDoctor(
         );
       }
       for (const agentId of new Set([...listAgentIds(cfg), ...monitors.keys()])) {
-        const receipt = readDefaultProactiveJobReceiptInDatabase(db, storePath, agentId);
+        const receipt = readDefaultProactiveJobReceiptInDatabase(db, storeKey, agentId);
         for (const job of jobs) {
           const row = rows.find((candidate) => candidate.job_id === job.id)!;
           const message =
@@ -120,7 +126,7 @@ export async function retireHeartbeatWithDoctor(
           const nextJob = cloneCronJobForMutation({ ...job, payload: job.payload });
           nextJob.payload = { ...job.payload, message };
           nextJob.updatedAtMs = Date.now();
-          upsertCronJobRow(db, cronStoreKey(storePath), nextJob, row.sort_order, {
+          upsertCronJobRow(db, storeKey, nextJob, row.sort_order, {
             preserveRuntimeState: true,
           });
           repairedPrompts += 1;
@@ -149,9 +155,18 @@ export async function retireHeartbeatWithDoctor(
             schedulingInputsRequested: true,
             scheduleChanged: false,
           });
+          if (job.state.runningAtMs !== undefined) {
+            // A resumed cutover can disable an already converted job whose
+            // interrupted run still belongs to Gateway startup recovery.
+            Object.assign(nextJob.state, {
+              runningAtMs: job.state.runningAtMs,
+              runningReceiptId: job.state.runningReceiptId,
+              runningScheduleChangeId: job.state.runningScheduleChangeId,
+            });
+          }
           upsertCronJobRow(
             db,
-            cronStoreKey(storePath),
+            storeKey,
             nextJob,
             rows.find((row) => row.job_id === job.id)!.sort_order,
           );
@@ -179,10 +194,10 @@ export async function retireHeartbeatWithDoctor(
             }
           }
         }
-        recordDefaultProactiveJobInDatabase(db, storePath, agentId, receipt.jobId, Date.now());
+        recordDefaultProactiveJobInDatabase(db, storeKey, agentId, receipt.jobId, Date.now());
         completed = true;
       }
-      publishCronJobsStoreMutation(storePath, db);
+      publishCronJobsStoreMutation(storeKey, db);
       return {
         completedCutover: completed,
         repairedPrompts,
@@ -230,17 +245,44 @@ export async function retireHeartbeatWithDoctor(
   return next;
 }
 
+/** Retirement runs exactly when these report a finding. */
+async function collectHeartbeatRetirementFindings(cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) {
+  return (
+    await Promise.all([
+      collectHeartbeatCadenceMigrationFindings(cfg, env),
+      collectHeartbeatScratchMigrationFindings(cfg, env),
+    ])
+  ).flat();
+}
+
+/**
+ * Read-only: whether {@link maybeMigrateHeartbeatCadenceToCron} would retire heartbeats.
+ * Its findings read the cron rows in the state database and the workspace HEARTBEAT.md
+ * files, so the reads use the live state database (see {@link decideDoctorPendingFromLiveStores}).
+ */
+export async function checkHeartbeatRetirementPending(params: {
+  cfg: OpenClawConfig;
+  shouldRepair: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<DoctorMaintenancePending> {
+  if (!params.shouldRepair) {
+    return "none";
+  }
+  return decideDoctorPendingFromLiveStores(
+    [resolveOpenClawStateSqlitePath(params.env ?? process.env)],
+    async () =>
+      (await collectHeartbeatRetirementFindings(params.cfg, params.env)).length > 0
+        ? "work"
+        : "none",
+  );
+}
+
 export async function maybeMigrateHeartbeatCadenceToCron(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
-  const findings = (
-    await Promise.all([
-      collectHeartbeatCadenceMigrationFindings(params.cfg, params.env),
-      collectHeartbeatScratchMigrationFindings(params.cfg, params.env),
-    ])
-  ).flat();
+  const findings = await collectHeartbeatRetirementFindings(params.cfg, params.env);
   if (!params.shouldRepair || !findings.length) {
     return { changes: [], warnings: findings.map((finding) => finding.message) };
   }
