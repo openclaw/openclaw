@@ -254,6 +254,12 @@ suite.define(() => {
         await expectDraft(textarea, body);
         await expect.poll(() => textarea.isEditable()).toBe(true);
         await expect.poll(() => isFocused(textarea)).toBe(true);
+        expect(
+          await textarea.evaluate((element: HTMLTextAreaElement) => [
+            element.selectionStart,
+            element.selectionEnd,
+          ]),
+        ).toEqual([body.length, body.length]);
         const draftFrame = await takeControlUiScreenshotFrame(
           page,
           page.locator(".agent-chat__composer-shell"),
@@ -264,6 +270,8 @@ suite.define(() => {
           path.join(suite.artifactDir, "voice-snippets-draft-after-clean.png"),
           draftFrame.png,
         );
+        await page.keyboard.press("x");
+        await expectDraft(textarea, body + "x");
         expect(
           await gateway.getRequests("users.prefs.get", catalogRead, { exactParams: true }),
         ).toEqual([admission]);
