@@ -259,62 +259,72 @@ describe("native hook relay bridge client disconnect", () => {
     expect(newFailure).not.toHaveBeenCalled();
   });
 
-  it("warns, counts, and projects a failure when the client socket dies mid-invocation", async () => {
-    const onPreToolUseFailure = vi.fn();
-    const relayId = `codex-disconnect-${randomUUID()}`;
-    const { relay, hookEntered } = await registerRelayWithHangingBeforeToolCall({
-      relayId,
-      onPreToolUseFailure,
-    });
-    let record: Awaited<ReturnType<typeof readNativeHookRelayBridgeRecord>>;
-    // The default 1s budget can race the shared-state broker's cold start when
-    // this is the first bridge-record read in the process.
-    await vi.waitFor(
-      async () => {
-        record = await readNativeHookRelayBridgeRecord({ relayId });
-        expect(record?.relayId).toBe(relayId);
-      },
-      { timeout: 5_000 },
-    );
-    if (!record) {
-      throw new Error(`Expected a bridge record for ${relayId}`);
-    }
-
-    const request = openNativeHookRelayBridgeRequest(record, {
-      provider: "codex",
-      relayId,
-      generation: relay.generation,
-      event: "pre_tool_use",
-      rawPayload: preToolUsePayload("native-disconnect-1"),
-    });
-    // Only destroy once the parent is genuinely inside the invocation; a socket
-    // killed before that would prove nothing about an in-flight abort.
-    await hookEntered;
-    request.destroy();
-    await request.failed;
-
-    await vi.waitFor(() => {
-      expect(loggedMessages(subsystemLogger.warn)).toContain(
-        "native hook relay bridge client disconnected",
-      );
-    });
-    expect(
-      loggedMeta(subsystemLogger.warn, "native hook relay bridge client disconnected"),
-    ).toMatchObject({
-      relayId,
-      event: "pre_tool_use",
-      elapsedMs: expect.any(Number),
-    });
-    expect(readTransportFailureCount(relayId)).toBe(1);
-    await vi.waitFor(() => {
-      expect(onPreToolUseFailure).toHaveBeenCalledWith({
-        toolName: "exec",
-        toolCallId: "native-disconnect-1",
-        disposition: "timed_out",
-        durationMs: expect.any(Number),
+  it.each([undefined, "report"] as const)(
+    "counts mid-invocation disconnects but only projects execution failures (approvalMode=%s)",
+    async (approvalMode) => {
+      const onPreToolUseFailure = vi.fn();
+      const relayId = `codex-disconnect-${randomUUID()}`;
+      const { relay, hookEntered } = await registerRelayWithHangingBeforeToolCall({
+        relayId,
+        onPreToolUseFailure,
       });
-    });
-  });
+      let record: Awaited<ReturnType<typeof readNativeHookRelayBridgeRecord>>;
+      // The default 1s budget can race the shared-state broker's cold start when
+      // this is the first bridge-record read in the process.
+      await vi.waitFor(
+        async () => {
+          record = await readNativeHookRelayBridgeRecord({ relayId });
+          expect(record?.relayId).toBe(relayId);
+        },
+        { timeout: 5_000 },
+      );
+      if (!record) {
+        throw new Error(`Expected a bridge record for ${relayId}`);
+      }
+
+      const request = openNativeHookRelayBridgeRequest(record, {
+        provider: "codex",
+        relayId,
+        generation: relay.generation,
+        event: "pre_tool_use",
+        rawPayload: {
+          ...preToolUsePayload("native-disconnect-1"),
+          ...(approvalMode ? { openclaw_approval_mode: approvalMode } : {}),
+        },
+      });
+      // Only destroy once the parent is genuinely inside the invocation; a socket
+      // killed before that would prove nothing about an in-flight abort.
+      await hookEntered;
+      request.destroy();
+      await request.failed;
+
+      await vi.waitFor(() => {
+        expect(loggedMessages(subsystemLogger.warn)).toContain(
+          "native hook relay bridge client disconnected",
+        );
+      });
+      expect(
+        loggedMeta(subsystemLogger.warn, "native hook relay bridge client disconnected"),
+      ).toMatchObject({
+        relayId,
+        event: "pre_tool_use",
+        elapsedMs: expect.any(Number),
+      });
+      expect(readTransportFailureCount(relayId)).toBe(1);
+      if (approvalMode === "report") {
+        expect(onPreToolUseFailure).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => {
+          expect(onPreToolUseFailure).toHaveBeenCalledWith({
+            toolName: "exec",
+            toolCallId: "native-disconnect-1",
+            disposition: "timed_out",
+            durationMs: expect.any(Number),
+          });
+        });
+      }
+    },
+  );
 
   it("does not charge disconnects the invocation owner never admitted", async () => {
     const onPreToolUseFailure = vi.fn();

@@ -17,6 +17,7 @@ import {
 import {
   normalizeCodexHookMetadata,
   normalizeNativeHookToolName,
+  readNativeHookRelayApprovalMode,
 } from "./native-hook-relay-codec.js";
 import type {
   ActiveNativeHookRelayRegistration,
@@ -406,7 +407,12 @@ function trackNativeHookRelayBridgeRequest(
       }
       try {
         const metadata = normalizeCodexHookMetadata(payload.rawPayload);
-        toolCallId = metadata.toolUseId;
+        // Report-mode callbacks observe policy without deciding execution. Keep
+        // transport health accounting, but do not fabricate a failed tool call.
+        toolCallId =
+          readNativeHookRelayApprovalMode(payload.rawPayload) === "report"
+            ? undefined
+            : metadata.toolUseId;
         toolName = normalizeNativeHookToolName(metadata.toolName);
       } catch {
         // Metadata is only used to attribute the failure to a tool call.
