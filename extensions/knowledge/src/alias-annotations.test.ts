@@ -53,7 +53,7 @@ it("adds and removes aliases without touching the body or the other aliases", as
   ]);
   expect(after.body).toBe(before.body);
   expect(after.revision).toBe(before.revision + 1);
-  expect((after.metadata as any).annotation_change.reason).toBe(input.reason);
+  expect(after.metadata).toMatchObject({ annotation_change: { reason: input.reason } });
   expect((await f.lookup("email:jason@example.com")).hits[0]!.record.id).toBe(jason.id);
   expect((await f.service.annotate(input, f.owner)).revision, "Replay keeps the receipt").toBe(
     result.revision,
