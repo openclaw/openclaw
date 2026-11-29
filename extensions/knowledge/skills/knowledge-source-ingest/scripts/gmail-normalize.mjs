@@ -271,38 +271,49 @@ function parse(message, threadId, account) {
 }
 
 // The threads in the inputs, by thread ID; a message read more than once keeps the later read.
+// A thread that cannot be read whole — an unsupported charset or invalid body bytes — becomes a
+// failure naming it, so one bad thread does not hide the readable threads beside it in a batch.
 async function readThreads(inputs, account) {
   const threads = new Map();
+  const failures = [];
   for (const file of inputs) {
-    const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file)));
-    const { body, messages } = messagesOf(data, file);
-    const threadId = String(body.id ?? body.threadId ?? messages[0]?.threadId ?? "");
-    if (!/^[0-9a-f]{6,32}$/i.test(threadId)) {
-      throw new Error(file + " names no Gmail thread ID");
-    }
-    const thread = threads.get(threadId) ?? {
-      id: threadId,
-      historyId: undefined,
-      messages: new Map(),
-    };
-    if (body.historyId !== undefined) {
-      thread.historyId = String(body.historyId);
-    }
-    for (const raw of messages) {
-      if (raw.threadId !== undefined && String(raw.threadId) !== threadId) {
-        throw new Error(file + " mixes messages of threads " + threadId + " and " + raw.threadId);
+    let threadId = "";
+    try {
+      const data = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file)),
+      );
+      const { body, messages } = messagesOf(data, file);
+      threadId = String(body.id ?? body.threadId ?? messages[0]?.threadId ?? "");
+      if (!/^[0-9a-f]{6,32}$/i.test(threadId)) {
+        throw new Error(file + " names no Gmail thread ID");
       }
-      const message = parse(raw, threadId, account);
-      thread.messages.set(message.id, message);
+      const thread = threads.get(threadId) ?? {
+        id: threadId,
+        historyId: undefined,
+        messages: new Map(),
+      };
+      if (body.historyId !== undefined) {
+        thread.historyId = String(body.historyId);
+      }
+      for (const raw of messages) {
+        if (raw.threadId !== undefined && String(raw.threadId) !== threadId) {
+          throw new Error(file + " mixes messages of threads " + threadId + " and " + raw.threadId);
+        }
+        const message = parse(raw, threadId, account);
+        thread.messages.set(message.id, message);
+      }
+      threads.set(threadId, thread);
+    } catch (error) {
+      failures.push({ thread_id: threadId || file, error: error.message });
     }
-    threads.set(threadId, thread);
   }
-  return [...threads.values()].map((thread) => {
+  const parsed = [...threads.values()].map((thread) => {
     const messages = [...thread.messages.values()]
       .filter((message) => !message.draft)
       .toSorted((a, b) => a.at - b.at || a.id.localeCompare(b.id));
     return { id: thread.id, historyId: thread.historyId, messages };
   });
+  return { threads: parsed, failures };
 }
 
 const link = (account, threadId) =>
@@ -496,13 +507,35 @@ async function run(argv) {
   if (!inputs.length) {
     throw new Error("--input is required");
   }
-  const threads = await readThreads(inputs, account);
+  const { threads, failures } = await readThreads(inputs, account);
   let lines;
   if (command === "triage") {
-    lines = threads
-      .map((thread) => triage(thread, account))
-      .toSorted((a, b) => a.thread_id.localeCompare(b.thread_id));
+    // Readable threads triage as usual; a thread that could not be decoded gets an error row
+    // naming it, so the scribe leaves it for a later run instead of marking it complete. A
+    // failed input to a thread that an earlier input read still counts as a failure: the
+    // earlier read may hold only part of the thread, so the error row replaces its success row.
+    const failed = new Set(failures.map((failure) => failure.thread_id));
+    lines = [
+      ...threads
+        .filter((thread) => !failed.has(thread.id))
+        .map((thread) => triage(thread, account)),
+      ...failures.map((failure) => ({ thread_id: failure.thread_id, error: failure.error })),
+    ].toSorted((a, b) => a.thread_id.localeCompare(b.thread_id));
+    if (failures.length) {
+      process.exitCode = 1;
+    }
   } else if (command === "messages") {
+    // A failed input can leave the one thread merged only halfway; publishing an incomplete
+    // export would make a complete manifest reconcile the missing messages as deletions.
+    if (failures.length) {
+      if (!threads.length && failures.length === 1) {
+        throw new Error(failures[0].error);
+      }
+      throw new Error(
+        "messages normalizes one thread; the inputs failed: " +
+          failures.map((failure) => failure.thread_id).join(", "),
+      );
+    }
     if (threads.length !== 1) {
       throw new Error("messages normalizes one thread; the inputs hold " + threads.length);
     }
