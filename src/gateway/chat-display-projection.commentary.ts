@@ -7,6 +7,7 @@ import {
 import { isToolHistoryBlockType } from "./chat-display-projection.canvas.js";
 import {
   isAssistantTextContentType,
+  markChatHistoryDisplayTruncated,
   truncateChatHistoryText,
 } from "./chat-display-projection.helpers.js";
 
@@ -96,12 +97,7 @@ export function projectAssistantCommentaryFallbacks(
     }
     const projected = truncateChatHistoryText(text.join("\n"), maxChars);
     const projectedMeta = projected.truncated
-      ? {
-          ...transcriptMeta,
-          truncated: true,
-          reason:
-            typeof transcriptMeta?.reason === "string" ? transcriptMeta.reason : "display-cap",
-        }
+      ? markChatHistoryDisplayTruncated(transcriptMeta)
       : transcriptMeta
         ? { ...transcriptMeta }
         : undefined;

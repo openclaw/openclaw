@@ -31,7 +31,7 @@ const sessionList = (sessions: ReturnType<typeof recent>[], ts = Date.now()) => 
 });
 
 suite.define(() => {
-  it.each([1, 2])("keeps phone setup compact with %s agents", async (agentCount) => {
+  it.each([1, 2])("keeps phone pickers aligned with %s agents", async (agentCount) => {
     const page = await openPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
     await installMockGateway(page, {
       workspace: "/workspace/openclaw",
@@ -100,11 +100,42 @@ suite.define(() => {
       await page.mouse.move(0, 0);
       await waitForLayoutSettled(page, ".new-session-page__triggers button");
 
+      const nameOffset = await page
+        .locator(".agent-chat__welcome-identity")
+        .evaluate((identity) => {
+          const name = identity
+            .querySelector(".agent-select__label, h2:not(.sr-only)")!
+            .getBoundingClientRect();
+          const portrait = identity
+            .querySelector(".agent-chat__welcome-avatar")!
+            .getBoundingClientRect();
+          return name.left + name.width / 2 - (portrait.left + portrait.width / 2);
+        });
+      // The chevron must not pull the displayed name off the avatar’s centerline.
+      expect(Math.abs(nameOffset)).toBeLessThan(1);
+
       if (captureUiProofEnabled && width === 390 && agentCount === 2) {
         await evaluateControlUiContext(page, (context) => context.theme.setMode("dark"));
         await pollAttribute(page.locator("html"), "data-theme-mode").toBe("dark");
 
         await evaluateControlUiContext(page, (context) => context.theme.setMode("light"));
+      }
+      if (width <= 768) {
+        for (const trigger of await triggerRow.locator(".new-session-page__trigger").all()) {
+          const label = trigger.locator(".new-session-page__trigger-label");
+          const textRight = await label.evaluate((element) => {
+            const text = document.createRange();
+            text.selectNodeContents(element);
+            return Math.min(
+              text.getBoundingClientRect().right,
+              element.getBoundingClientRect().right,
+            );
+          });
+          const chevron = trigger.locator(".new-session-page__picker-chevron");
+          const gap = (await chevron.boundingBox())!.x - textRight;
+          expect(gap).toBeGreaterThanOrEqual(0);
+          expect(gap).toBeLessThanOrEqual(8);
+        }
       }
       const layout = await triggerRow.locator(".new-session-page__trigger").evaluateAll((buttons) =>
         buttons.map((button) => {

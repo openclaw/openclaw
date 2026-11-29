@@ -5,7 +5,10 @@ import { Type } from "typebox";
 import type { ImageGenerationSourceImage } from "../../image-generation/asset-types.js";
 import { sniffImageMimeType } from "../../image-generation/image-assets.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
-import { generateImage } from "../../image-generation/runtime.js";
+import {
+  generateImage,
+  resolveImageGenerationModelCapabilities,
+} from "../../image-generation/runtime.js";
 import type {
   ImageGenerationOpenAIOptions,
   ImageGenerationProviderOptions,
@@ -15,11 +18,8 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseImageGenerationModelRef } from "../../media-generation/model-ref.js";
 import { withImageGenerationProviders } from "../../media-generation/registry.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
-import {
-  encodeImageWithinBytes,
-  getImageMetadata,
-  readImageMetadataFromHeader,
-} from "../../media/media-services.js";
+import { readImageMetadataFromHeader } from "../../media/image-header-metadata.js";
+import { encodeImageWithinBytes, getImageMetadata } from "../../media/media-services.js";
 import { formatMediaSize } from "../../media/store.shared.js";
 import { readSnakeCaseParamRaw } from "../../param-key.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
@@ -34,6 +34,7 @@ import {
   type AnyAgentTool,
 } from "./common.js";
 import { persistGeneratedMediaBuffers } from "./generated-media-batch-persistence.js";
+import { createImageGenerateReviewActionResult } from "./image-generate-review-actions.js";
 import {
   createImageGenerateDuplicateGuardResult,
   createImageGenerateListActionResult,
@@ -99,8 +100,29 @@ const SUPPORTED_ASPECT_RATIOS = [
 const log = createSubsystemLogger("agents/tools/image-generate");
 
 const ImageGenerateToolSchema = Type.Object({
-  action: Type.Optional(Type.String({ description: MEDIA_GENERATE_DESCRIPTIONS.action })),
+  action: Type.Optional(
+    Type.String({
+      description:
+        "generate (default), list, status, review (list held candidates), deliver (approve exact taskId), supersede (suppress exact taskId).",
+    }),
+  ),
   prompt: Type.Optional(Type.String({ description: "Image prompt." })),
+  deliveryMode: optionalStringEnum(["review"], {
+    description:
+      "Opt in to agent review before visible delivery. Saved candidates remain held until action=deliver for their exact taskId; default sends automatically.",
+  }),
+  taskId: Type.Optional(
+    Type.String({
+      description:
+        "Exact task for action=review|deliver|supersede. Supersede preserves accepted paid generation and suppresses only that task delivery.",
+    }),
+  ),
+  cursor: Type.Optional(
+    Type.String({
+      description:
+        "For action=review without taskId: pass nextCursor from the previous candidate page.",
+    }),
+  ),
   image: Type.Optional(
     Type.String({
       description: "Reference image path/URL for edit.",
@@ -319,9 +341,24 @@ export function createImageGenerateTool(
     label: "Image Generation",
     name: "image_generate",
     description:
-      'Create/edit images. Batch via count; aspectRatio and resolution up to 4K. Session chat runs in background: call once/request; the result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5. action=list providers/models/readiness/auth; status active task.',
+      'Create/edit images. Batch via count; aspectRatio and resolution up to 4K. Session chat runs in background: call once/request; the result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5. action=list providers/models/readiness/auth; status active task. Opt in with deliveryMode="review" to hold candidates privately; inspect using available image/file tools, then action=deliver + taskId. action=review lists held candidates; action=supersede + taskId suppresses only that task without cancelling accepted generation.',
     parameters: ImageGenerateToolSchema,
     execute: createMediaGenerateExecute({
+      customAction: (args, signal) => {
+        const action = readToolStringParam(args, "action")?.toLowerCase();
+        if (action === "review" || action === "deliver" || action === "supersede") {
+          signal?.throwIfAborted();
+          return createImageGenerateReviewActionResult({
+            action,
+            taskId: readToolStringParam(args, "taskId"),
+            cursor: readToolStringParam(args, "cursor"),
+            sessionKey: options?.agentSessionKey,
+            requesterRunSessionKey: options?.requesterRunSessionKey,
+            agentId: options?.requesterAgentId,
+          });
+        }
+        return undefined;
+      },
       options,
       list: (auth) =>
         withImageGenerationProviders(cfg, (providers) =>
@@ -330,6 +367,10 @@ export function createImageGenerateTool(
       status: createImageGenerateStatusActionResult,
       generate: (params, signal) => {
         const model = readToolStringParam(params, "model");
+        const deliveryMode = readToolStringParam(params, "deliveryMode");
+        if (deliveryMode !== undefined && deliveryMode !== "review") {
+          throw new ToolInputError('deliveryMode must be "review" when provided.');
+        }
         return prepareMediaGenerationTask({
           generationLabel: "image",
           cfg,
@@ -418,15 +459,16 @@ export function createImageGenerateTool(
               }) ?? DEFAULT_COUNT;
             signal?.throwIfAborted();
             acquired.assertOpen();
-            if (selectedProvider) {
+            const selectedCapabilities =
+              selectedProvider &&
+              resolveImageGenerationModelCapabilities(selectedProvider, selectedModelId);
+            if (selectedCapabilities) {
               const isEdit = imageInputs.length > 0;
-              const modeCaps = isEdit
-                ? selectedProvider.capabilities.edit
-                : selectedProvider.capabilities.generate;
+              const modeCaps = isEdit ? selectedCapabilities.edit : selectedCapabilities.generate;
               const maxCount = modeCaps.maxCount ?? MAX_COUNT;
               if (count > maxCount) {
                 throw new ToolInputError(
-                  `${selectedProvider.id} ${isEdit ? "edit" : "generate"} supports at most ${maxCount} output image${maxCount === 1 ? "" : "s"}.`,
+                  `${selectedProviderId} ${isEdit ? "edit" : "generate"} supports at most ${maxCount} output image${maxCount === 1 ? "" : "s"}.`,
                 );
               }
             }
@@ -458,9 +500,7 @@ export function createImageGenerateTool(
               mimeType,
             }));
             const modeCaps =
-              inputImages.length > 0
-                ? selectedProvider?.capabilities.edit
-                : selectedProvider?.capabilities.generate;
+              inputImages.length > 0 ? selectedCapabilities?.edit : selectedCapabilities?.generate;
             const inferredResolution =
               size || explicitResolution
                 ? undefined
@@ -471,12 +511,12 @@ export function createImageGenerateTool(
               explicitResolution ??
               (modeCaps?.supportsResolution === false ||
               (selectedModelId &&
-                selectedProvider?.capabilities.geometry?.resolutionsByModel?.[selectedModelId]
-                  ?.length === 0)
+                selectedCapabilities?.geometry?.resolutionsByModel?.[selectedModelId]?.length === 0)
                 ? undefined
                 : inferredResolution);
             const requestKey = buildMediaGenerationRequestKey({
               tool: "image_generate",
+              deliveryMode,
               prompt,
               provider:
                 selectedProvider?.id ?? explicitModelRef?.provider ?? primaryModelRef?.provider,
@@ -522,6 +562,7 @@ export function createImageGenerateTool(
               kind: "task" as const,
               params: {
                 lifecycle: imageGenerationTaskLifecycle,
+                deliveryMode,
                 ...taskOptions(),
                 prompt,
                 requestKey,

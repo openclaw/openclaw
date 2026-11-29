@@ -1,9 +1,5 @@
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
-import {
-  formatRawProviderLabel,
-  providerDisplayLabel,
-} from "../../../components/provider-icon-data.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { formatContextTokenCapacity } from "../../../lib/format.ts";
@@ -12,6 +8,10 @@ import type { ChatContextWindowControlParams } from "./chat-context-window-contr
 registerModelControlsEnglish();
 
 export type ChatModelPickerOption = {
+  /** Admitted from the scoped catalog, not synthesized to show or clear a saved model. */
+  catalogBacked?: true;
+  /** Unabridged name for exact search, regardless of the display label. */
+  catalogName?: string;
   /** Configured provider branding from the admitted catalog row. */
   presentation?: ProviderPresentation;
   agentRuntimeId?: string;
@@ -46,6 +46,10 @@ export function modelCooldownDeadline(
 export function modelPickerOptionKey(option: ChatModelPickerOption): string {
   return JSON.stringify([option.value, option.agentRuntime ?? null]);
 }
+
+export const FAVORITES_GROUP = "$favorites";
+export const modelRowKey = (option: ChatModelPickerOption, provider: string) =>
+  `${provider === FAVORITES_GROUP ? "favorite:" : ""}${modelPickerOptionKey(option)}`;
 
 export function isModelPickerOptionSelected(
   option: ChatModelPickerOption,
@@ -85,28 +89,40 @@ export type ChatModelPickerTargetGroup = {
   completion: { promise: Promise<ChatModelPickerTargetGroup["options"]> };
 };
 
-export function formatModelLabel(
-  option: Pick<ChatModelPickerOption, "label" | "provider" | "presentation">,
-): string {
-  const prefixes = [
-    formatRawProviderLabel(option.provider),
-    providerDisplayLabel(option.provider, option.presentation),
-  ].toSorted((left, right) => right.length - left.length);
-  for (const prefix of prefixes) {
-    if (option.label.toLowerCase().startsWith(`${prefix.toLowerCase()} `)) {
-      return option.label.slice(prefix.length + 1);
-    }
-    // Grouped rows already carry the provider as the section heading, so a
-    // catalog name that repeats it as a trailing "(Provider)" reads twice.
-    const suffix = ` (${prefix.toLowerCase()})`;
-    if (option.label.toLowerCase().endsWith(suffix)) {
-      return option.label.slice(0, option.label.length - suffix.length);
-    }
+/**
+ * A row drops the provider name only when its group heading already shows that exact
+ * name; otherwise the model keeps its full display name.
+ */
+export function formatModelLabel(label: string, groupLabel: string | undefined): string {
+  if (!groupLabel) {
+    return label;
   }
-  return option.label;
+  const lowerLabel = label.toLowerCase();
+  const heading = groupLabel.toLowerCase();
+  if (lowerLabel.startsWith(`${heading} `)) {
+    return label.slice(heading.length + 1);
+  }
+  // A catalog name that repeats the heading as a trailing "(Provider)" reads twice.
+  const suffix = ` (${heading})`;
+  return lowerLabel.endsWith(suffix) ? label.slice(0, label.length - suffix.length) : label;
 }
 
 export type ChatModelPickerOptionProps = {
+  rowKey?: string;
+  /** Heading of the provider group that shows this row; Favorites shows none. */
+  groupLabel?: string;
+  favorite?: { selected: boolean; disabled: boolean; onToggle: (event: MouseEvent) => void };
+  reorder?: {
+    disabled: boolean;
+    dragging: boolean;
+    indicator?: "before" | "after";
+    onDragStart: (event: DragEvent) => void;
+    onDragEnd: () => void;
+    onDragOver: (event: DragEvent & { currentTarget: HTMLElement }) => void;
+    onDragLeave: (event: DragEvent) => void;
+    onDrop: (event: DragEvent & { currentTarget: HTMLElement }) => void;
+    onMove: (offset: number) => void;
+  };
   contextWindow?: ChatContextWindowControlParams;
   hideCooldown?: boolean;
   sessionKey?: string;
@@ -131,12 +147,18 @@ export type ChatModelPickerTargetOptionProps = {
 export const modelProviderId = (option: ChatModelPickerOption) =>
   option.provider === "claude-cli" ? "anthropic" : option.provider;
 
-export function prepareChatModelPickerPanel(params: {
-  modelOptions: ChatModelPickerOption[];
-  selectedModelValue: string;
-  selectedAgentRuntime?: string;
-  targetGroups?: readonly ChatModelPickerTargetGroup[];
-}) {
+export function prepareChatModelPickerPanel(
+  params: {
+    modelOptions: ChatModelPickerOption[];
+    selectedModelValue: string;
+    selectedAgentRuntime?: string;
+    targetGroups?: readonly ChatModelPickerTargetGroup[];
+  },
+  favorites?: {
+    keys: readonly string[];
+    opening: { keys: readonly string[]; selected: string; favoritesTab?: boolean };
+  },
+) {
   const defaultModelOption = params.modelOptions.find((option) => option.isDefault);
   const activeModelOption = params.modelOptions.find((option) =>
     isModelPickerOptionSelected(option, params.selectedModelValue, params.selectedAgentRuntime),
@@ -166,19 +188,52 @@ export function prepareChatModelPickerPanel(params: {
     }
     providerGroups.set(provider, group);
   }
-  // Unranked catalogs can contain hundreds of models; browse the rest through All models.
+  // Small provider lists need no disclosure, whether ranked or not.
   for (const [provider, group] of providerGroups) {
-    if (!recommendingProviders.has(provider)) {
+    if (group.lead.length + group.more.length < 10) {
+      group.lead.push(...group.more);
+      group.more = [];
+    } else if (!recommendingProviders.has(provider)) {
       group.more = group.lead.splice(9);
     }
+  }
+  const byModel = new Map(params.modelOptions.map((option) => [option.value, option]));
+  const favoriteOptions = (favorites?.keys ?? [])
+    .map((key) => byModel.get(key))
+    .filter((option) => option !== undefined);
+  // Keep provider rows steady under the pointer; the Favorites group stays live.
+  const openingFavorites = (favorites?.opening.keys ?? [])
+    .map((key) => byModel.get(key))
+    .filter((option) => option !== undefined);
+  for (const [provider, group] of providerGroups) {
+    const first = [...group.lead, ...group.more].filter(
+      (option) => option.isDefault || option.value === favorites?.opening.selected,
+    );
+    const promoted = new Set([
+      ...first,
+      ...openingFavorites.filter((option) => groupProvider(option) === provider),
+    ]);
+    group.lead = [...promoted, ...group.lead.filter((option) => !promoted.has(option))];
+    group.more = group.more.filter((option) => !promoted.has(option));
   }
   const orderedProviderGroups = [...providerGroups];
   const leadingProvider = leadingModelOption && groupProvider(leadingModelOption);
   const activeProvider = activeModelOption && groupProvider(activeModelOption);
+  let openingProvider = activeProvider;
 
+  if (favoriteOptions.length && orderedProviderGroups.length > 1) {
+    orderedProviderGroups.unshift([FAVORITES_GROUP, { lead: favoriteOptions, more: [] }]);
+    if (favorites?.opening.favoritesTab) {
+      openingProvider = FAVORITES_GROUP;
+    }
+  }
   const orderedOptions = orderedProviderGroups.flatMap(([, { lead, more }]) => [...lead, ...more]);
   const optionIndex = new Map(
-    orderedOptions.map((option, index) => [modelPickerOptionKey(option), index]),
+    orderedProviderGroups
+      .flatMap(([provider, group]) =>
+        [...group.lead, ...group.more].map((option) => modelRowKey(option, provider)),
+      )
+      .map((key, index) => [key, index]),
   );
   const targetGroups = params.targetGroups ?? [];
   const targetOptionCount = targetGroups.reduce((count, group) => count + group.options.length, 0);
@@ -187,6 +242,7 @@ export function prepareChatModelPickerPanel(params: {
   return {
     orderedProviderGroups,
     activeProvider: activeProvider ?? leadingProvider ?? orderedProviderGroups[0]?.[0],
+    openingProvider: openingProvider ?? leadingProvider ?? orderedProviderGroups[0]?.[0],
     orderedOptions,
     optionIndex,
     targetGroups,

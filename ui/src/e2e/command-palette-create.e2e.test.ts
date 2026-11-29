@@ -2,10 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { captureUiProof } from "./chat-flow.test-support.ts";
-import {
-  expectPaletteChipsAligned,
-  expectPaletteProjectGrouping,
-} from "./command-palette-settings.test-support.ts";
+import { expectPaletteProjectGrouping } from "./command-palette-settings.test-support.ts";
 import {
   foregroundDraft,
   scenario,
@@ -167,7 +164,7 @@ suite.define(() => {
     { mode: "dark", width: 1280 },
     { mode: "light", width: 390 },
   ] as const)(
-    "aligns the chips and preserves keyboard focus in $mode at $width",
+    "preserves settings navigation and keyboard focus in $mode at $width",
     async ({ mode, width }) => {
       await suite.withPage(
         {
@@ -180,27 +177,40 @@ suite.define(() => {
           await installMockGateway(page, scenario());
           const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
           await input.press("Tab");
-          await expectPaletteChipsAligned(palette);
-          const popup = palette.locator(".oc-popover.palette-session-settings");
-          const folder = palette.locator(".palette-session-settings__trigger");
-          await changePicker(popup, "overlay-after-show", () => folder.click());
+          const popup = palette.getByRole("dialog", {
+            name: "New session settings",
+            includeHidden: true,
+            exact: true,
+          });
+          await changePicker(popup, "overlay-after-show", () =>
+            palette.getByRole("button", { name: "New session settings", exact: true }).click(),
+          );
           const remember = popup.getByRole("checkbox", { name: /Remember settings for/ });
           expect(await remember.isVisible()).toBe(true);
-          const search = popup.getByRole("searchbox", { name: "Search", exact: true });
-          await search.waitFor({ state: "visible" });
-          await expectPaletteProjectGrouping(popup);
-          await changePicker(popup, "overlay-after-hide", () => page.keyboard.press("Escape"));
-          expect(await folder.evaluate((element) => document.activeElement === element)).toBe(true);
-          await changePicker(popup, "overlay-after-show", () => folder.press("Enter"));
-          // Keyboard entry opens in the search field.
-          expect(await search.evaluate((element) => document.activeElement === element)).toBe(true);
-          await page.keyboard.type("no-such-workspace");
-          expect(await popup.locator("[data-machine]").count()).toBe(0);
-          await search.fill("");
-          await changePicker(popup, "overlay-after-hide", () =>
-            popup.locator('[data-machine="local"][data-project=""]').click(),
+          expect(await popup.getByRole("switch", { name: "New worktree" }).count()).toBe(0);
+          const workspaceButton = palette.locator(".palette-session-settings__workspace");
+          const projects = palette.locator(".palette-session-project");
+          await changePicker(projects, "overlay-after-show", () => workspaceButton.click());
+          const search = projects.getByRole("searchbox", { name: "Search", exact: true });
+          await expectPaletteProjectGrouping(projects);
+          expect(await remember.isVisible()).toBe(false);
+          expect(await projects.getByRole("checkbox", { name: /Remember/ }).count()).toBe(0);
+          await search.fill("no-such-workspace");
+          expect(await projects.locator("[data-machine]").count()).toBe(0);
+          await search.press("Escape");
+          expect(await search.inputValue()).toBe("");
+          await changePicker(projects, "overlay-after-hide", () => page.keyboard.press("Escape"));
+          expect(await workspaceButton.evaluate((el) => el === document.activeElement)).toBe(true);
+          await changePicker(projects, "overlay-after-show", () => workspaceButton.press("Enter"));
+          expect(await search.inputValue()).toBe("");
+          expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
+          const worktree = projects.getByRole("switch", { name: "New worktree" });
+          await worktree.check();
+          expect(await workspaceButton.getAttribute("aria-label")).toContain("New worktree");
+          await changePicker(projects, "overlay-after-hide", () =>
+            projects.locator('[data-machine="local"][data-project=""]').click(),
           );
-          expect(await folder.evaluate((element) => document.activeElement === element)).toBe(true);
+          expect(await workspaceButton.evaluate((el) => el === document.activeElement)).toBe(true);
         },
       );
     },
@@ -270,7 +280,14 @@ suite.define(() => {
             ),
           ).toEqual([]);
 
-          const settings = palette.locator(".oc-popover.palette-session-settings");
+          const settings = palette.getByRole("dialog", {
+            name: "New session settings",
+            includeHidden: true,
+            exact: true,
+          });
+          await changePicker(settings, "overlay-after-show", () =>
+            palette.getByRole("button", { name: "New session settings", exact: true }).click(),
+          );
           const agent = palette.locator("openclaw-agent-select");
           await changePicker(agent.locator(".agent-select__menu"), "overlay-after-show", () =>
             agent.getByRole("button", { name: /^Agent:/ }).click(),
@@ -293,33 +310,27 @@ suite.define(() => {
           expect(await input.isVisible()).toBe(true);
           expect(page.url()).toBe(url);
 
+          const project = palette.locator(".palette-session-settings__workspace");
+          const projects = palette.locator(".palette-session-project");
+          await changePicker(projects, "overlay-after-show", () => project.click());
           if (destination === "local") {
-            const worktree = palette.getByRole("switch", { name: "New worktree", exact: true });
+            const worktree = projects.getByRole("switch", { name: "New worktree", exact: true });
             if ((await worktree.getAttribute("aria-checked")) !== "true") {
               await worktree.click();
             }
+            await changePicker(projects, "overlay-after-hide", () => worktree.press("Escape"));
           }
           if (destination === "device") {
             await gateway.waitForRequest("environments.list");
-            const workspaceChoice = palette.locator(".palette-session-settings__trigger");
-            await changePicker(settings, "overlay-after-show", () => workspaceChoice.click());
-            const search = settings.getByRole("searchbox");
+            const search = projects.getByRole("searchbox");
             await search.fill("Palette runner");
-            await search.press("Escape");
-            await changePicker(settings, "overlay-after-hide", () => page.keyboard.press("Escape"));
-            expect(await input.isVisible()).toBe(true);
-            await changePicker(settings, "overlay-after-show", () =>
-              workspaceChoice.press("Enter"),
-            );
-            const runner = settings.locator(
+            const runner = projects.locator(
               '[data-machine="device:palette-runner"][data-project=""]',
             );
             await runner.waitFor();
             await runner.focus();
             await runner.press("Enter");
-            await expect
-              .poll(() => workspaceChoice.getAttribute("aria-label"))
-              .toContain("Palette runner");
+            await expect.poll(() => project.getAttribute("aria-label")).toContain("Palette runner");
           }
           const start = palette.getByRole("button", {
             name: "Start new session in background",

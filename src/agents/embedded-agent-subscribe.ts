@@ -86,7 +86,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const toolMetaById = state.toolMetaById;
   const toolSummaryById = state.toolSummaryById;
   const messagingToolSentTexts = state.messagingToolSentTexts;
-  const messagingToolSentTextsNormalized = state.messagingToolSentTextsNormalized;
   const messagingToolSentTargets = state.messagingToolSentTargets;
   const messagingToolSentMediaUrls = state.messagingToolSentMediaUrls;
   const messagingToolSourceReplyPayloads = state.messagingToolSourceReplyPayloads;
@@ -113,7 +112,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     if (messagingToolSentTexts.length > MAX_MESSAGING_HISTORY_ENTRIES) {
       const overflow = messagingToolSentTexts.length - MAX_MESSAGING_HISTORY_ENTRIES;
       messagingToolSentTexts.splice(0, overflow);
-      messagingToolSentTextsNormalized.splice(0, overflow);
     }
     for (const history of [
       state.currentSourceMessagingToolSentTextsNormalized,
@@ -294,7 +292,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.lastToolError = undefined;
     }
     messagingToolSentTexts.length = 0;
-    messagingToolSentTextsNormalized.length = 0;
     state.currentSourceMessagingToolSentTextsNormalized.length = 0;
     messagingToolSentTargets.length = 0;
     messagingToolSentMediaUrls.length = 0;

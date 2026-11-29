@@ -57,6 +57,8 @@ materialized copies, not the original host paths.
 After a Gateway restart, sandbox skill synchronization compares existing copies
 with the current source content. Unchanged files are retained; changed or removed
 instructions and supporting files are reconciled before the turn uses them.
+Filesystem admission and mutations for the sandbox copy run on the skills worker,
+with live mutation authority retained by the Gateway.
 
 Managed worktree sessions keep their recorded source workspace as the skill
 source. That source is read and watched on the Gateway, even when a File Transfer
@@ -295,7 +297,12 @@ See [Plugins](/tools/plugin) and [Tools](/tools) for the full plugin system.
 
 Type `$` in the Control UI composer to search the skills available to the
 current agent. Selecting a result inserts its stable command name, for example
-`$release_notes`, without replacing the rest of your message. A prompt can
+`$release_notes`, without replacing the rest of your message. Chat and New session
+show the selected skill as a highlighted display name without the `$`. The whole
+name acts as one unit when moving the caret or deleting. Chat also highlights
+recognized skill references in sent messages. The original `$release_notes`
+reference is preserved when sending or using **Copy message**. In chat search,
+either the displayed name or the original reference finds the message. A prompt can
 reference more than one skill:
 
 ```text
