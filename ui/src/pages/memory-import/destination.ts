@@ -27,7 +27,7 @@ export function memoryImportDestination(context: ApplicationContext) {
         ? null
         : ((agents.find((agent) => agent.id === list.defaultId) ?? agents[0])?.id ?? null);
     },
-    select(agentId: string) {
+    select(this: void, agentId: string) {
       if (routeAgent() !== null) {
         context.replace("memory-import", { search: memoryImportSearch(agentId) });
       } else {
