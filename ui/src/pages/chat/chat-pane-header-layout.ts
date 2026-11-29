@@ -326,7 +326,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             sharing: selectedSession
               ? this.collaboration.sharingStates.get(
                   this.sessionSharingCacheKey(selectedSession.key),
-                )?.result
+                )
               : undefined,
             cachedDetails: cached?.details,
             displayPullRequests: this.visibleDetailsPullRequests,

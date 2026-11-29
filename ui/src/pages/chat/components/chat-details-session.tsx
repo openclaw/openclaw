@@ -23,7 +23,7 @@ import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
 import { ChatDetailsDesktopLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
 import "../../../styles/chat/details-desktop.css";
-import { hasDesktopDetailsPeople } from "./chat-details-people-data.ts";
+import { currentDetailsSharing, desktopDetailsPeopleState } from "./chat-details-people-data.ts";
 import { ChatDetailsPeopleSummary } from "./chat-details-people.tsx";
 import { ChatDetailsProcesses } from "./chat-details-processes.tsx";
 import { ChatDetailsProgress } from "./chat-details-progress.tsx";
@@ -234,16 +234,14 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
           );
           const participants = () =>
             session()?.expandedParticipants ?? session()?.participants ?? [];
-          const people = () =>
-            projectSessionPeople({ participants: participants() }, props.props?.sharing);
+          const sharing = () => currentDetailsSharing(props.props)?.result;
+          const people = () => projectSessionPeople({ participants: participants() }, sharing());
           const count = () =>
             (session()?.participantCount ?? participants().length) +
             people().length -
             participants().length;
           const partialPeople = () => (session()?.participantCount ?? 0) > participants().length;
-          const desktopPeople = createMemo(() =>
-            projectSessionPeople(session(), props.props?.sharing),
-          );
+          const desktopPeople = createMemo(() => projectSessionPeople(session(), sharing()));
           const outputs = createMemo<ChatDetailsOutputs | null>(() => {
             const snapshot = props.props?.outputs;
             if (!snapshot) {
@@ -437,12 +435,14 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                   {(presentation) => (
                     <>
                       <Show
-                        when={hasDesktopDetailsPeople(
-                          props.props,
-                          gateway?.read().snapshot.selfUser?.identity,
-                          session(),
-                          desktopPeople(),
-                        )}
+                        when={
+                          desktopDetailsPeopleState(
+                            props.props,
+                            gateway?.read().snapshot.selfUser,
+                            session(),
+                            desktopPeople(),
+                          ) === "shown"
+                        }
                       >
                         <ChatDetailsDesktopSection
                           section="people"
