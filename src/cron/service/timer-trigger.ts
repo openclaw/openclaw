@@ -7,6 +7,7 @@ import {
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
 import type {
+  CronCompletionStatus,
   CronJob,
   CronDeliveryTrace,
   CronFailureNotificationDetail,
@@ -73,24 +74,25 @@ export function applyTriggerEvaluationState(
 /** Persists fired/error trigger metadata and disarms successful once triggers. */
 export function applyTriggerRunResult(
   job: CronJob,
-  result: { status: CronRunStatus; endedAt: number; triggerEval?: CronTriggerEvalOutcome },
+  result: {
+    status: CronRunStatus;
+    completionStatus: CronCompletionStatus;
+    endedAt: number;
+    triggerEval?: CronTriggerEvalOutcome;
+  },
   opts?: { scheduleOwnership?: "current" | "stale"; triggerOwnership?: "current" | "stale" },
 ): void {
   if (!result.triggerEval || opts?.triggerOwnership === "stale") {
     return;
   }
+  const once = job.trigger?.once === true;
+  const succeeded = once ? result.completionStatus === "succeeded" : result.status === "ok";
   // Failed payloads keep the old state so the next evaluation re-detects the event.
-  const persistedEval =
-    result.status === "ok"
-      ? result.triggerEval
-      : { ...result.triggerEval, stateChanged: false, state: undefined };
+  const persistedEval = succeeded
+    ? result.triggerEval
+    : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (
-    opts?.scheduleOwnership !== "stale" &&
-    result.triggerEval.fired &&
-    job.trigger?.once === true &&
-    result.status === "ok"
-  ) {
+  if (opts?.scheduleOwnership !== "stale" && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }

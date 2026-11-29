@@ -414,6 +414,41 @@ describe("cron trigger evaluation", () => {
     }
   });
 
+  it("keeps a once watcher armed until required delivery succeeds", async () => {
+    const sendCronWebhook = vi
+      .fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>()
+      .mockResolvedValueOnce({ status: "not-delivered", error: "HTTP 503" })
+      .mockResolvedValueOnce({ status: "delivered" });
+    const h = await createHarness({
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true, state: "seen" }),
+      runIsolatedAgentJob: async () => ({ status: "ok", summary: "new event" }),
+      sendCronWebhook,
+    });
+    try {
+      const job = await h.cron.add(
+        watcher({
+          trigger: { script: "fire", once: true },
+          state: { triggerState: "unseen" },
+          delivery: { mode: "webhook", to: "https://example.invalid/hook" },
+        }),
+      );
+      await runWhenDue(h.cron, job.id);
+      expect(h.cron.getJob(job.id)).toMatchObject({
+        enabled: true,
+        state: { triggerState: "unseen" },
+      });
+      await runWhenDue(h.cron, job.id);
+      expect(h.cron.getJob(job.id)).toMatchObject({
+        enabled: false,
+        state: { triggerState: "seen" },
+      });
+      expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+      expect(sendCronWebhook).toHaveBeenCalledTimes(2);
+    } finally {
+      h.cron.stop();
+    }
+  });
+
   it("backs off evaluator errors without reporting webhook delivery or publishing private failure details", async () => {
     const sendCronWebhook = vi.fn();
     const harness = await createHarness({
