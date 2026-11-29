@@ -481,12 +481,16 @@ export async function deliverFollowupDecision(params: {
     if (enqueued) {
       return { kind: "source-retry" as const };
     }
-    payloads = resolveFollowupDeliveryPayloads({
-      ...resolveFollowupPayloadContext(turn),
-      payloads: [createMissingReplyNotice()],
-    });
+    payloads = [createMissingReplyNotice()];
   } else {
     payloads = decision.payloads;
+  }
+  // Neither progress blocks nor a failed retry's notice went through terminal preparation.
+  if (params.kind === "block" || decision.kind === "retry-source-delivery") {
+    payloads = resolveFollowupDeliveryPayloads({
+      ...resolveFollowupPayloadContext(turn),
+      payloads,
+    });
   }
   const runId = params.runId;
   const kind = params.kind ?? "final";
