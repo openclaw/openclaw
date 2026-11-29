@@ -19,6 +19,7 @@ export function devicePolicyViewProps(
     savedConfig:
       connectedWithRead &&
       config.configSnapshot?.valid &&
+      !config.configReadFailed &&
       !config.configRecoveryError &&
       !config.configNeedsApply
         ? currentSavedConfig(config)

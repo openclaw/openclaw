@@ -41,6 +41,7 @@ export function createInitialConfigState(
     connected: snapshot?.phase === "connected",
     applySessionKey: snapshot?.sessionKey ?? "main",
     configLoading: false,
+    configReadFailed: false,
     configRaw: "{\n}\n",
     configRawOriginal: "",
     configRawOriginalParsed: initialConfigValue<Record<string, unknown> | null>(null),
