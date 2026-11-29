@@ -202,6 +202,7 @@ export function restoreFinalizedStartupRun(params: {
       job,
       {
         status: entry.status,
+        completionStatus,
         endedAt,
         triggerEval: params.triggerEval,
       },
