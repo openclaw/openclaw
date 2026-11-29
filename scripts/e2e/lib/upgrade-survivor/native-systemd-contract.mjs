@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 
@@ -10,6 +10,26 @@ export function prepareNativeRuntimePath(runtime) {
   copyFileSync(process.execPath, node);
   chmodSync(node, 0o755);
   return `${runtime}:${path.dirname(process.execPath)}:${process.env.PATH}`;
+}
+
+export function observeNativeAdmissionGuidance(directory, printedOutput) {
+  // Candidate admission emits reasons[].nextAction, not top-level guidance.
+  const candidateNextActions = readdirSync(directory)
+    .filter((name) => /^admission-\d+\.stdout$/u.test(name))
+    .flatMap((name) => JSON.parse(readFileSync(path.join(directory, name), "utf8")).reasons)
+    .map((reason) => reason.nextAction)
+    .filter((nextAction) => typeof nextAction === "string");
+  return {
+    candidateNextActions,
+    candidateNextActionPrinted:
+      candidateNextActions.length > 0
+        ? candidateNextActions.every(
+            (nextAction) =>
+              printedOutput.includes(nextAction) ||
+              printedOutput.includes(JSON.stringify(nextAction)),
+          )
+        : null,
+  };
 }
 
 // Native cells run sequentially on one disposable Linux guest. Container flows

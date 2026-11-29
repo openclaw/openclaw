@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertNativeSystemRefusal,
   assertNativeUnit,
   assertNativeUpdate,
+  observeNativeAdmissionGuidance,
   planNativeUpgradeSurvivor,
   prepareNativeRuntimePath,
 } from "../../scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
@@ -40,6 +41,34 @@ describe("native upgrade survivor", () => {
     });
     expect(() => planNativeUpgradeSurvivor({ flow: "manual" })).toThrow("Unknown native");
     expect(() => planNativeUpgradeSurvivor({ baselines: ["latest"] })).toThrow("exact published");
+  });
+
+  it("records nested service-account admission guidance omitted by the published driver", () => {
+    const directory = tempDirs.make("survivor-native-admission-");
+    const nextAction =
+      "This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account.";
+    writeFileSync(
+      path.join(directory, "admission-7310.stdout"),
+      JSON.stringify({
+        protocol: 1,
+        verdict: "refuse",
+        reasons: [{ code: "service-account-mismatch", nextAction }],
+        warnings: [],
+      }),
+    );
+    const receipt = observeNativeAdmissionGuidance(
+      directory,
+      '{"reason":"service-account-mismatch"}',
+    );
+    expect(receipt.candidateNextActions).toHaveLength(1);
+    expect(receipt.candidateNextActions[0]).toContain(
+      "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
+    );
+    expect(receipt.candidateNextActionPrinted).toBe(false);
+    expect(
+      observeNativeAdmissionGuidance(directory, JSON.stringify({ nextAction }))
+        .candidateNextActionPrinted,
+    ).toBe(true);
   });
 
   it("requires a cross-account refusal to preserve the published package service", () => {

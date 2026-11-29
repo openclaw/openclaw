@@ -11,6 +11,7 @@ import {
   assertNativeSystemRefusal,
   assertNativeUnit,
   assertNativeUpdate,
+  observeNativeAdmissionGuidance,
   planNativeUpgradeSurvivor,
   prepareNativeRuntimePath,
 } from "./native-systemd-contract.mjs";
@@ -91,12 +92,17 @@ assert(candidate.version && candidate.buildId, "Candidate build identity missing
 summary.candidate = candidate;
 save(path.join(artifacts, "plan.json"), plan);
 try {
+  if (system) {
+    run("user-create", "useradd", ["--create-home", "--shell", "/bin/bash", "openclaw"]);
+  }
   for (const row of plan) {
     cellDir = path.join(artifacts, row.version);
     fs.mkdirSync(cellDir);
     const user = system ? "openclaw" : `ocsurv${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const home = `/home/${user}`;
-    run("user-create", "useradd", ["--create-home", "--shell", "/bin/bash", user]);
+    if (!system) {
+      run("user-create", "useradd", ["--create-home", "--shell", "/bin/bash", user]);
+    }
     const uid = run("uid", "id", ["-u", user]).stdout.trim();
     const state = `${home}/.openclaw`;
     const workspace = `${home}/workspace`;
@@ -476,21 +482,7 @@ try {
           record.candidateNextActionPrinted = null;
           try {
             const printedOutput = `${update.stdout}\n${fs.readFileSync(path.join(cellDir, "update.stderr"), "utf8")}`;
-            const nextActions = fs
-              .readdirSync(cellDir)
-              .filter((name) => /^admission-\d+\.stdout$/u.test(name))
-              .map(
-                (name) => JSON.parse(fs.readFileSync(path.join(cellDir, name), "utf8")).nextAction,
-              )
-              .filter((nextAction) => typeof nextAction === "string");
-            record.candidateNextActions = nextActions;
-            if (nextActions.length > 0) {
-              record.candidateNextActionPrinted = nextActions.every(
-                (nextAction) =>
-                  printedOutput.includes(nextAction) ||
-                  printedOutput.includes(JSON.stringify(nextAction)),
-              );
-            }
+            Object.assign(record, observeNativeAdmissionGuidance(cellDir, printedOutput));
           } catch (error) {
             record.nextActionObservationError = String(error);
           }
@@ -565,6 +557,11 @@ try {
       assert.equal(stopped.MainPID, "0", "Owned native service did not stop");
       if (linger) {
         run("disable-linger", "loginctl", ["disable-linger", user]);
+      }
+      if (system) {
+        for (const directory of [state, workspace, prefix, "/root/.openclaw"]) {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
       }
     }
     record.status = "passed";
