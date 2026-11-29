@@ -20,8 +20,9 @@ count the same way.
 
 - **3rd identical call in a row:** the call runs. OpenClaw adds a system note to
   its result that names the tool and tells the model to change its approach.
-- **20th identical call in a row:** the call does not run. OpenClaw ends the
-  turn with the typed reason `tool_repeat_limit` and shows this message:
+- **20th identical call in a row:** the repeated call is blocked. Different calls in the same
+  batch still run. If all calls are blocked, OpenClaw ends the turn with
+  `tool_repeat_limit`:
   `OpenClaw stopped this turn: the model called <tool> with the same arguments 20 times in a row. Send a new message to continue.`
 
 A different call resets the count. New user input also resets it.
