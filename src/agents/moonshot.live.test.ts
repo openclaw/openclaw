@@ -1,8 +1,8 @@
 // Live smoke test for Moonshot OpenAI-compatible completions behavior.
 import { type Model, streamSimple } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { describe, expect, it } from "vitest";
-import { buildMoonshotProvider, MOONSHOT_DEFAULT_MODEL_ID } from "../../extensions/moonshot/api.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createSingleUserPromptMessage,
@@ -12,18 +12,22 @@ import {
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY ?? "";
-const MOONSHOT_MODEL = process.env.MOONSHOT_MODEL?.trim() || MOONSHOT_DEFAULT_MODEL_ID;
 const LIVE = isLiveTestEnabled(["MOONSHOT_LIVE_TEST"]);
 
 const describeLive = LIVE && MOONSHOT_KEY ? describe : describe.skip;
 
 describeLive("moonshot live", () => {
   it("returns assistant text", async () => {
+    const { buildMoonshotProvider, MOONSHOT_DEFAULT_MODEL_ID } = await loadBundledPluginFacade<{
+      buildMoonshotProvider(): ModelProviderConfig;
+      MOONSHOT_DEFAULT_MODEL_ID: string;
+    }>({ pluginId: "moonshot", artifactBasename: "api.js" });
+    const modelId = process.env.MOONSHOT_MODEL?.trim() || MOONSHOT_DEFAULT_MODEL_ID;
     const provider = buildMoonshotProvider();
-    const catalogModel = provider.models.find((entry) => entry.id === MOONSHOT_MODEL);
+    const catalogModel = provider.models.find((entry) => entry.id === modelId);
     const model: Model<"openai-completions"> = makeProviderModelFixture({
-      id: MOONSHOT_MODEL,
-      name: catalogModel?.name ?? `Moonshot ${MOONSHOT_MODEL}`,
+      id: modelId,
+      name: catalogModel?.name ?? `Moonshot ${modelId}`,
       api: "openai-completions",
       provider: "moonshot",
       baseUrl: process.env.MOONSHOT_BASE_URL?.trim() || provider.baseUrl,
