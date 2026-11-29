@@ -137,7 +137,8 @@ it.each([
 ] as const)(
   "refreshes $time at the bucket end or next midnight and leaves current work unaggregated",
   async ({ time, month, day, hour }) => {
-    vi.setSystemTime(new Date(2026, month, day, hour, 59));
+    const start = dayAt(month, day, hour, 59);
+    vi.setSystemTime(start);
     const filters = { personId: null, time, query: "" };
     await controller.load(client, filters);
     const { activityPulseBoundaries: initial } = pulse(0);
@@ -149,9 +150,22 @@ it.each([
     const { activityPulseBoundaries: refreshed } = pulse(1);
     if (time === "all") {
       expect(refreshed).toEqual(initial);
-    } else {
+    } else if (time === "24h") {
       expect(refreshed.slice(0, -1)).toEqual(initial.slice(1));
       expect(refreshed.at(-1)).toBeGreaterThan(initial.at(-1)!);
+    } else {
+      const windowMs = (time === "7d" ? 7 : 30) * 86_400_000;
+      for (const [boundaries, now] of [
+        [initial, start],
+        [refreshed, new Date()],
+      ] as const) {
+        const cutoff = now.getTime() - windowMs;
+        const expected = [dayAt(now.getMonth(), now.getDate() + 1).getTime()];
+        for (let date = now.getDate(); expected[0]! > cutoff; date--) {
+          expected.unshift(dayAt(now.getMonth(), date).getTime());
+        }
+        expect(boundaries).toEqual(expected);
+      }
     }
 
     await controller.load(client, "current");
