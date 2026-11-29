@@ -1,5 +1,5 @@
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
-import { composerInputFocusElement } from "../../../lib/composer-input.ts";
+import { focusComposerInput } from "../../../lib/composer-input.ts";
 
 export class TranscriptSearchState {
   private value = { open: false, query: "" };
@@ -40,12 +40,12 @@ export class TranscriptSearchState {
     const restoreFocus = this.restoreFocus;
     this.reset();
     queueMicrotask(() => {
-      if (target?.isConnected) {
-        const focusTarget =
-          target instanceof HTMLTextAreaElement ? composerInputFocusElement(target) : target;
-        focusTarget.focus({ preventScroll: true });
-      } else {
+      if (!target?.isConnected) {
         restoreFocus?.();
+      } else if (target instanceof HTMLTextAreaElement) {
+        focusComposerInput(target, { preventScroll: true });
+      } else {
+        target.focus({ preventScroll: true });
       }
     });
   }
