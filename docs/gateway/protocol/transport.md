@@ -124,6 +124,8 @@ frames for that run to the requesting connection before recording the
 sequence. Later frames keep their text
 even if an execution reuses the run ID, restarts its own sequence, and repeats
 the same words.
+If a pending send would exceed the connection's buffer budget, history omits
+the sequence and the queued text waits for its normal delivery.
 Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
 When durable history or a keyed
 commentary item takes ownership of live text, the Gateway sends an existing
