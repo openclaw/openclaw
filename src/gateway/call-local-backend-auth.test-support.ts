@@ -54,7 +54,7 @@ export function registerGatewayCallLocalBackendAuthTests(fixture: {
     },
   );
 
-  const nodeList = (options: Partial<Parameters<typeof fixture.callGateway>[0]> = {}) =>
+  const nodeList = (options: Partial<Parameters<typeof fixture.callGateway>[0]>) =>
     fixture.callGateway({
       method: "node.list",
       scopes: backend.scopes,
