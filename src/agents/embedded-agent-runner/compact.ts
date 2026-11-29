@@ -113,10 +113,13 @@ export async function compactNativeCliSession(params: {
   // or the native session is compacted on the metered key instead of the backend's own login.
   const config = params.compactParams.config ?? {};
   const agentDir = params.compactParams.agentDir ?? resolveAgentDir(config, sessionAgentId);
-  const claudeFork = backend.id === "claude-cli" && cliSessionBinding?.forkNextResume === true;
-  const explicitForkAccount = claudeFork && params.compactParams.authProfileIdSource === "user";
+  const claudeBinding = backend.id === "claude-cli" ? cliSessionBinding : undefined;
+  const explicitClaudePin =
+    claudeBinding && params.compactParams.authProfileIdSource !== "auto"
+      ? params.compactParams.authProfileId
+      : undefined;
   let forwardedAuthProfileId = cliSessionBinding?.authProfileId;
-  if ((!forwardedAuthProfileId || explicitForkAccount) && params.compactParams.authProfileId) {
+  if ((!forwardedAuthProfileId || explicitClaudePin) && params.compactParams.authProfileId) {
     if (
       cliBackendAcceptsAuthProfileForwarding({
         provider: runtime,
@@ -154,7 +157,8 @@ export async function compactNativeCliSession(params: {
       forwardedAuthProfileId = params.compactParams.authProfileId;
     }
   }
-  if (claudeFork) {
+  // The successor ID can be durable before settlement replaces the parent's account.
+  if (claudeBinding && (claudeBinding.forkNextResume || explicitClaudePin)) {
     const authEpoch = await resolveCliAuthEpoch({
       provider: runtime,
       agentDir,
@@ -162,14 +166,16 @@ export async function compactNativeCliSession(params: {
     });
     if (
       resolveCliSessionAuthMismatch({
-        binding: cliSessionBinding,
+        binding: claudeBinding,
         authProfileId: forwardedAuthProfileId,
         authEpoch,
         authEpochVersion: CLI_AUTH_EPOCH_VERSION,
       })
     ) {
       return buildCompactionFailureResult(
-        "This fork uses a different Claude account from its parent. Send a message in this fork first, then run /compact again.",
+        claudeBinding.forkNextResume
+          ? "This fork uses a different Claude account from its parent. Send a message in this fork first, then run /compact again."
+          : "This Claude session belongs to a different account. Send a message with the selected account first, then run /compact again.",
       );
     }
   }
