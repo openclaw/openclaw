@@ -54,7 +54,8 @@ struct AutomationDetail: View {
                 if self.gateway.canManage {
                     Section {
                         Button(role: .destructive) { self.deletion = job } label: {
-                            Text("Delete automation").font(OpenClawType.body)
+                            // The screen's neutral tint must not reach the one destructive action.
+                            Text("Delete automation").font(OpenClawType.body).foregroundStyle(OpenClawBrand.danger)
                         }
                         .disabled(self.busy || job.configRevision == nil)
                     }
