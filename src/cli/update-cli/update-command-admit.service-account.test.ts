@@ -21,7 +21,6 @@ import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 import { stopHeldServiceUnit } from "./update-command-restart-hold.js";
-import { updateCommand } from "./update-command.js";
 
 // Unit selection, the bus read, NSS, runuser and procfs have their own owner tests; these
 // fakes answer as those natives would, and the admission entry point is real.
@@ -468,7 +467,7 @@ describe("candidate admission for a system unit run by another account", () => {
   });
 });
 
-describe("Doctor and post-core children of a held run", () => {
+describe("Doctor child of a held run", () => {
   it("stops the held unit before the installed updater verifies the new package", async () => {
     native.existingHold = true;
     expect(await stopHeldServiceUnit(context.run.id)).toBe("stopped");
@@ -482,25 +481,6 @@ describe("Doctor and post-core children of a held run", () => {
     native.existingHold = false;
     expect(await stopHeldServiceUnit(context.run.id)).toBe("not-held");
     expect(native.calls.map((call) => call[1])).toEqual(["is-active"]);
-  });
-
-  it("reports skipped plugin convergence without opening root's state", async () => {
-    const resultPath = path.join(home, "post-core", "result.json");
-    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", "1");
-    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", context.run.id);
-    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_RESULT_PATH", resultPath);
-    native.existingHold = true;
-    const before = snapshotUpdateFixtureFiles(stateDir);
-    await updateCommand({ yes: true });
-
-    expect(JSON.parse(fs.readFileSync(resultPath, "utf8"))).toMatchObject({
-      status: "skipped",
-      changed: false,
-    });
-    expect(native.calls).toEqual([
-      ["systemctl", "is-active", "--quiet", `openclaw-update-hold-${context.run.id}.service`],
-    ]);
-    expect(snapshotUpdateFixtureFiles(stateDir)).toEqual(before);
   });
 });
 

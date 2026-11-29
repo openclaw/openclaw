@@ -328,27 +328,29 @@ it("installs the one-shot database role before delegated Doctor maintenance", as
   expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
 });
 
-it.each(["stopped", "stop-failed"] as const)(
-  "leaves a held system service's state to its own boot instead of running root's Doctor (%s)",
+it.each(["not-held", "stopped", "stop-failed"] as const)(
+  "stops a held system service before Doctor, and fails when it cannot (%s)",
   async (held) => {
     fixture.held.mockResolvedValue(held);
-    const doctor = vi.fn();
-    await runDoctorWorker(doctor, { databaseGenerations: { "/root/state.sqlite": "g1" } });
-
-    expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
-    expect(doctor).not.toHaveBeenCalled();
-    expect(fixture.stopService).not.toHaveBeenCalled();
-    expect(fixture.createCapture).not.toHaveBeenCalled();
-    expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
-      resultPath: "/synthetic/doctor.json",
-      // Unchanged generations keep the driver's rollback evidence complete.
-      result: {
-        status: held === "stopped" ? "ok" : "error",
-        databaseWrites: { unchanged: true, generations: { "/root/state.sqlite": "g1" } },
-      },
+    const doctor = vi.fn(() => {
+      // Root's own state is still migrated: the installed updater checks its schema.
+      expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
     });
-    // A Gateway that may still serve the replaced package must fail the step so the updater rolls back.
-    expect(process.exitCode, stderr.join("")).toBe(held === "stopped" ? originalExitCode : 1);
+    await runDoctorWorker(doctor, {});
+
+    if (held === "stop-failed") {
+      // A Gateway that may still serve the replaced package fails the step so the updater rolls back.
+      expect(doctor).not.toHaveBeenCalled();
+      expect(fixture.stopService).not.toHaveBeenCalled();
+      expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
+        resultPath: "/synthetic/doctor.json",
+        result: { status: "error" },
+      });
+      expect(process.exitCode).toBe(1);
+    } else {
+      expect(doctor).toHaveBeenCalledOnce();
+      expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
+    }
   },
 );
 

@@ -63,12 +63,6 @@ export async function updateCommand(
       if (!executorOptions && (await tryRunSystemServicePackageUpdate(inputOpts))) {
         return;
       }
-      if (
-        process.env.OPENCLAW_UPDATE_POST_CORE === "1" &&
-        (await (await import("./update-command-restart-hold.js")).skipHeldPostCoreUpdate())
-      ) {
-        return;
-      }
       const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
       await preparePostgresPoolForUpdate("openclaw update repair");
       const { withRetainedUpdateRuntime } = await import("../../infra/update-retained-runtime.js");

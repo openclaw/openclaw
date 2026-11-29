@@ -190,7 +190,9 @@ the new release holds the unit instead:
   it is stopped. If the package and the
   running unit are both unchanged (the update failed before the replacement),
   it only removes the drop-in. The unit's boot as `User=` migrates its state.
-- The update's own Doctor and plugin steps do nothing as root.
+- The update's own Doctor and plugin steps still run as root, but only on
+  root's own state, which the older updater checks afterwards; they never open the
+  service's state.
 - The command exits without waiting for that restart and does not verify it;
   its warning names the `systemctl status` and `journalctl -u` commands. Ignore
   the older updater's own lines about skipped service restarts or

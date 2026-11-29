@@ -14,8 +14,6 @@ import {
 import { readSystemdServiceExecStartAsRoot } from "../../daemon/systemd-service-files.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSupportedBunVersion } from "../../infra/runtime-guard.js";
-import { UPDATE_RUN_ID_ENV } from "../../infra/update-control-plane-sentinel.js";
-import { POST_CORE_UPDATE_RESULT_PATH_ENV } from "../../infra/update-post-core-context.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { readLinuxProcessStat } from "../../shared/pid-alive.js";
 
@@ -251,7 +249,7 @@ export async function holdServiceRestartForShippedUpdater(params: {
   );
 }
 
-/** Doctor and post-core steps of a held run leave state to the service's own boot. */
+/** Only root can create the run's transient unit, so an active one marks a held run. */
 export async function isServiceRestartHeld(runId: string | undefined): Promise<boolean> {
   if (process.platform !== "linux" || !runId || !RUN_ID.test(runId)) {
     return false;
@@ -283,24 +281,4 @@ export async function stopHeldServiceUnit(
   }
   const stopped = await execSystemctl(["stop", unit], undefined, 120_000);
   return stopped.code === 0 ? "stopped" : "stop-failed";
-}
-
-/** A held run's post-core child leaves plugin convergence to the service's own boot. */
-export async function skipHeldPostCoreUpdate(): Promise<boolean> {
-  if (!(await isServiceRestartHeld(process.env[UPDATE_RUN_ID_ENV]))) {
-    return false;
-  }
-  const [{ writePostCorePluginUpdateResultFile }, { createPostCorePluginUpdateResult }] =
-    await Promise.all([
-      import("./update-command-post-core.js"),
-      import("./update-command-plugins-internals.js"),
-    ]);
-  await writePostCorePluginUpdateResultFile(
-    process.env[POST_CORE_UPDATE_RESULT_PATH_ENV],
-    createPostCorePluginUpdateResult({
-      status: "skipped",
-      reason: "The held system service converges its plugins when it starts as its account.",
-    }),
-  );
-  return true;
 }
