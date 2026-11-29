@@ -186,7 +186,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   const processDefinition =
     params.patch.schedule !== undefined &&
     (params.job.schedule.kind === "stream" || params.patch.schedule.kind === "stream");
+  // Script copies reach fresh capture only for effective executable changes.
   const controlOnly =
+    !params.job.requiresOperatorSource &&
     !processDefinition &&
     Object.keys(params.patch).every((key) =>
       ["schedule", "enabled", "description", "displayName"].includes(key),

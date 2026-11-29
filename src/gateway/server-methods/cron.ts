@@ -15,7 +15,10 @@ import {
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import {
+  resolveCronOperatorExecutionRevision,
+  resolveCronScriptCopyEditRevision,
+} from "../../cron/service/jobs-tool-policy.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -299,7 +302,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       const nextJob = await validateUpdate(currentJob);
-      const nextSourceRevision = resolveCronOperatorExecutionRevision(nextJob);
+      operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sealed = currentJob.operatorSource;
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||
@@ -309,9 +312,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.streamOperatorSource,
       );
       const captureSource = currentJob.requiresOperatorSource
-        ? Object.keys(definitionPatch).some(
-            (key) => !["enabled", "description", "displayName", "ownerProfileId"].includes(key),
-          )
+        ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+          resolveCronOperatorExecutionRevision(currentJob)
         : creatorScope ||
           // Explicit UI enable also reauthorizes historical jobs that predate source capture.
           // The capture owner still validates the live direct-device authority.
@@ -321,10 +323,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           (sourceBound &&
             (requiresStreamExec ||
               patch.enabled === true ||
-              sealed?.executionRevision !== nextSourceRevision ||
+              sealed?.executionRevision !== operatorSourceExecutionRevision ||
               accountOnly));
       if (captureSource) {
-        operatorSourceExecutionRevision = nextSourceRevision;
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,

@@ -127,13 +127,17 @@ it("runs a script copy only with the cloner’s authority across another operato
         timeoutSeconds: 41,
         toolBudget: 2,
       };
-      const definition = {
-        name: "Original",
+      const settings = {
         enabled: false,
         agentId: "main",
         sessionTarget: "isolated",
-        schedule: { kind: "every", everyMs: 3_600_000 },
+        wakeMode: "now",
         delivery: { mode: "none" },
+      };
+      const definition = {
+        ...settings,
+        name: "Original",
+        schedule: { kind: "every", everyMs: 3_600_000 },
         payload,
       };
       const original = await rpc<{ id: string }>(manager, "cron.add", definition);
@@ -189,17 +193,16 @@ it("runs a script copy only with the cloner’s authority across another operato
             patch: { payload: { kind: "script", script: `${payload.script} // edited` } },
           });
           expectedSource = (await cron.readJob(id))?.operatorSource;
-          expect(expectedSource?.source.snapshot.profileId).toBe(clonerId);
-          expect(expectedSource?.source.snapshot.scopes).not.toContain("operator.admin");
-          expect(expectedSource?.executionRevision).not.toBe(source?.executionRevision);
           const resavedScopes = expectedSource?.source.snapshot.scopes;
+          expect(resavedScopes).toEqual(["operator.write"]);
+          // Settings resends the unchanged target, wake mode and delivery with an edit.
           for (const [caller, everyMs] of [
             [manager, 90_000],
             [cloner, 120_000],
           ] as const) {
             await rpc(caller, "cron.update", {
               id,
-              patch: { schedule: { kind: "every", everyMs } },
+              patch: { ...settings, name: "Renamed copy", schedule: { kind: "every", everyMs } },
             });
             expectedSource = (await cron.readJob(id))?.operatorSource;
             expect(expectedSource?.source.snapshot.profileId).toBe(clonerId);

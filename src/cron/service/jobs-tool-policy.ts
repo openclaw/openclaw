@@ -25,6 +25,7 @@ import type {
   CronToolsAllowExecTargetRequirement,
   CronToolsAllowProvenance,
 } from "../types.js";
+import { isTimeScheduledJob } from "./jobs-scheduling.js";
 import type { CronAddOptions, CronUpdateOptions } from "./state.js";
 
 function resolveCronJobScheduledMessagePolicy(job: CronStoredJob) {
@@ -96,6 +97,29 @@ export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
+/**
+ * Compare executable inputs using the copy's previous label and timing. The stored revision
+ * still binds the actual name and schedule.
+ */
+export function resolveCronScriptCopyEditRevision(
+  previous: CronStoredJob,
+  next: CronStoredJob,
+): string {
+  return resolveCronOperatorExecutionRevision({
+    ...next,
+    name: previous.name,
+    ...(isTimeScheduledJob(previous) && isTimeScheduledJob(next)
+      ? {
+          schedule: previous.schedule,
+          deleteAfterRun: previous.deleteAfterRun,
+          pacing: previous.pacing,
+          activeHours: previous.activeHours,
+          idleOnly: previous.idleOnly,
+        }
+      : {}),
+  });
+}
+
 /** Executable edits cannot borrow the previous creator's authenticated source. */
 export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;
@@ -143,7 +167,12 @@ export function reconcileCronOperatorSource(params: {
     );
   }
   if (source?.kind === "gateway") {
-    if (!captured && previous?.executionRevision !== executionRevision) {
+    if (
+      !captured &&
+      previous?.executionRevision !== executionRevision &&
+      (!previousJob?.requiresOperatorSource ||
+        previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
+    ) {
       throw new TypeError(
         "This automation needs current authenticated source authority for an executable edit.",
       );
