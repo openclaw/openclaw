@@ -36,10 +36,18 @@ suite.define(() => {
         const third = sessionPerson("profile-morgan", "Morgan");
         const ownedRow = (id: string, label: string, actor: typeof self, updatedAt: number) =>
           createControlUiSessionRow(`agent:main:${id}`, label, updatedAt, { owner: { actor } });
-        const planning = ownedRow("planning", "Release planning", self, 100);
+        const planningKey = "agent:main:planning";
+        const followUp = {
+          ...ownedRow("follow-up", "Sidebar follow-up", other, 97),
+          parentSessionKey: planningKey,
+          spawnedBy: planningKey,
+        };
+        const planning = {
+          ...ownedRow("planning", "Release planning", self, 100),
+          childSessions: [followUp.key],
+        };
         const notes = ownedRow("notes", "Story notes", self, 99);
         const review = ownedRow("review", "Model picker review", other, 98);
-        const followUp = ownedRow("follow-up", "Sidebar follow-up", other, 97);
         const backlog = ownedRow("backlog", "Review backlog", third, 96);
         const rows = [planning, notes, review, followUp, backlog];
         const owners = [self, other, third];
@@ -79,6 +87,9 @@ suite.define(() => {
           "Release planning",
           "Model picker review",
         ]);
+        await expectBrowser(
+          pinned.locator(`[data-child-session-toggle="${planning.key}"]`),
+        ).toBeVisible();
         const draft = "Check this with the release team.";
         await composer(page).fill(draft);
         const chatUrl = page.url();

@@ -2,10 +2,7 @@ import { SESSION_AGENT_ATTENTION_ICON_IDS } from "../../../packages/gateway-prot
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import { SIDEBAR_NAVIGATION_VIEWS } from "../app-navigation.ts";
 import type { SidebarSessionSection } from "../lib/sessions/grouping.ts";
-import {
-  bootRosterSchema,
-  bootSessionOwnerSchema,
-} from "../lib/sessions/session-boot-roster-schema.ts";
+import { bootRosterSchema } from "../lib/sessions/session-boot-roster-schema.ts";
 import * as json from "../lib/snapshot-json.ts";
 import { resolveChatSnapshotSessionKey } from "../pages/chat/session-snapshot-key.ts";
 
@@ -62,13 +59,12 @@ const sessionFields = {
   key: sessionKey,
   label: text,
   agentId: optionalText,
-  owner: bootSessionOwnerSchema,
   subtitle: optionalText,
   snapshotSubtitle: json.optional(
     json.object({ subtitle: optionalText, narration: optionalText, toolName: optionalText }),
   ),
   childrenDisplayMode: json.optional(
-    json.enumeration(["collapsed-by-user", "expanded", "expanded-fully"]),
+    json.enumeration(["collapsed-by-user", "expanded", "expanded-by-user", "expanded-fully"]),
   ),
   childLoadParentKeys: json.optional(json.array(sessionKey)),
   icon: optionalText,
@@ -107,6 +103,7 @@ export const sidebarSnapshotSchema = json.object({
   grouping: json.optional(json.enumeration(["none", "category", "person", "project"])),
   navigationView: json.enumeration(SIDEBAR_NAVIGATION_VIEWS),
   pinnedSessions: json.array(session),
+  ownerScopedPinKeys: json.optional(json.array(sessionKey)),
   entries: json.array(
     json.refine(
       text,
@@ -209,7 +206,17 @@ export const sidebarSnapshotSchema = json.object({
 export type SidebarSnapshotModel = json.SnapshotValue<typeof sidebarSnapshotSchema>;
 
 export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | null {
-  return json.parseSnapshot(sidebarSnapshotSchema, value);
+  const model = json.parseSnapshot(sidebarSnapshotSchema, value);
+  // Older owner-scoped snapshots cannot identify which sidebar pins match.
+  // Leave other cached views usable and let the live roster recapture this one.
+  if (
+    model?.ownerId &&
+    !model.ownerScopedPinKeys &&
+    model.entries.some((entry) => entry.startsWith("session:"))
+  ) {
+    return null;
+  }
+  return model;
 }
 
 export function removeSidebarSnapshotSession(
@@ -245,6 +252,9 @@ export function removeSidebarSnapshotSession(
     ...model,
     windowKeys: model.windowKeys.filter((value) => retain({ key: value })),
     pinnedSessions: prune(model.pinnedSessions),
+    ...(model.ownerScopedPinKeys && {
+      ownerScopedPinKeys: model.ownerScopedPinKeys.filter((value) => retain({ key: value })),
+    }),
     entries: model.entries.filter(
       (entry) => !entry.startsWith("session:") || retain({ key: entry.slice(8) }),
     ),

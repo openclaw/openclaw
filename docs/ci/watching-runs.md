@@ -72,7 +72,7 @@ verdict and `github_rollup` is GitHub's raw aggregate. Superseded checks can lea
 still waits for the attached CI run to succeed. Terminal `GREEN` exits 0,
 `FAILING` exits 15, and `TIMEOUT` exits 16. Rollup timeouts include the last raw
 aggregate and pending count; `ci-run` timeouts identify that completion mode
-because it does not inspect the rollup.
+because it does not inspect the rollup. By default, a fresh pending check or queued/running workflow keeps the same watcher alive. Use `--timeout` for a fixed deadline or `--once` for one observation.
 
 Ordinary active CI polls fetch the aggregate and global counts without loading
 check nodes or older-run metadata. `github_pending` reports those raw pending

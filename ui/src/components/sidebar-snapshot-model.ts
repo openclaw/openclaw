@@ -109,7 +109,6 @@ export function snapshotSessions(
         key: row.key,
         label: row.label,
         agentId: row.agentId,
-        owner: row.owner && { actor: row.owner.actor },
         subtitle: row.subtitle,
         icon: row.icon,
         color: row.color,
@@ -168,6 +167,7 @@ export function restoreSnapshotSession(
   selected: string,
 ): SidebarRecentSession {
   const state = row.state;
+  const children = row.children.map((child) => restoreSnapshotSession(child, selected));
   return {
     ...row,
     ...state,
@@ -196,9 +196,11 @@ export function restoreSnapshotSession(
     },
     childSessionKeys: row.children.map((child) => child.key),
     childLoadParentKeys: row.childLoadParentKeys ?? [],
-    children: row.children.map((child) => restoreSnapshotSession(child, selected)),
+    children,
     loadingChildren: false,
-    containsActiveDescendant: false,
+    containsActiveDescendant: children.some(
+      (child) => child.visuallyActive || child.containsActiveDescendant,
+    ),
     runningChildCount: state?.runningChildCount ?? 0,
   };
 }
