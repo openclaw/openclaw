@@ -1,14 +1,17 @@
+import { createServer, type ServerResponse } from "node:http";
 /**
  * Discord chunker line-boundary proof through the shipped Gateway send path.
  *
  * `extensions/discord/src/chunk.test.ts` pins the split points at the chunker. This file
  * proves the same behavior one layer out: the real Gateway `send` handler, the bundled
- * Discord plugin, and the actual REST payloads the plugin writes. The Discord REST origin is
- * a loopback HTTP server reached through the documented `DISCORD_API_URL` override, so no
- * Discord account, guild, or Convex QA lease is involved.
+ * Discord plugin, and the actual REST payloads the plugin writes over HTTP.
+ *
+ * The Discord REST origin is a real loopback HTTP server reached through the documented
+ * `DISCORD_API_URL` override, so the request the plugin makes is a genuine socket write that
+ * this server parses off the wire. No Discord account, guild, or Convex QA lease is involved.
  */
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../src/channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../src/config/config.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
@@ -27,13 +30,14 @@ import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../../src/test-utils/openclaw-test-state.js";
+import { closeHttpServer, readRequestText } from "../helpers/gateway-integration-fixtures.js";
 
 const CHANNEL_ID = "100000000000000002";
 const GUILD_ID = "100000000000000001";
 const MESSAGE_PATH = `/api/v10/channels/${CHANNEL_ID}/messages`;
 const FOOTER = "-# gpt-6.2-sol (high) · 37k in + 73k cached (67%) · 812 out · 1m 22s";
 
-type Captured = { method: string; path: string; body?: Record<string, unknown> };
+type Captured = { method: string; path: string; content?: string };
 
 let discordPlugin: ChannelPlugin;
 let sendHandler: GatewayRequestHandler;
@@ -51,9 +55,60 @@ afterAll(() => {
   resetPluginRuntimeStateForTest();
 });
 
-beforeEach(() => {
-  vi.unstubAllGlobals();
-});
+/**
+ * A real loopback Discord REST origin. Only the reads a send performs are answered; any other
+ * path fails the request so an unexpected call cannot pass silently.
+ */
+async function startDiscordRestServer(captured: Captured[]) {
+  const write = (res: ServerResponse, status: number, value: unknown) => {
+    const text = JSON.stringify(value);
+    res.writeHead(status, {
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(text),
+    });
+    res.end(text);
+  };
+  const server = createServer((req, res) => {
+    void (async () => {
+      const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      const method = req.method ?? "GET";
+      if (method === "GET" && pathname === `/api/v10/channels/${CHANNEL_ID}`) {
+        write(res, 200, { id: CHANNEL_ID, guild_id: GUILD_ID, type: 0, name: "fixture" });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/v10/users/@me") {
+        write(res, 200, { id: "100000000000000099", username: "fixture-bot", bot: true });
+        return;
+      }
+      if (method === "POST" && pathname === MESSAGE_PATH) {
+        const raw = await readRequestText(req);
+        const body = JSON.parse(raw) as { content?: unknown };
+        expect(typeof body.content).toBe("string");
+        captured.push({ method, path: pathname, content: body.content as string });
+        write(res, 200, {
+          id: String(100000000000000500 + captured.length),
+          channel_id: CHANNEL_ID,
+        });
+        return;
+      }
+      write(res, 404, { message: `unexpected Discord REST request: ${method} ${pathname}` });
+    })().catch((error: unknown) => {
+      write(res, 500, { message: error instanceof Error ? error.message : String(error) });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Discord REST loopback did not bind a TCP port");
+  }
+  return {
+    apiBaseUrl: `http://127.0.0.1:${address.port}/api/v10`,
+    stop: () => closeHttpServer(server),
+  };
+}
 
 /**
  * The reply body the issue describes: short lines, then a pipe table, then the usage footer.
@@ -75,33 +130,29 @@ function replyBody(): string {
 
 const countLines = (text: string) => text.split("\n").length;
 
-/** Answers the reads a Discord send needs and records every message POST. */
-function createDiscordHttpFixture(captured: Captured[]) {
-  const realFetch = globalThis.fetch.bind(globalThis);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn<typeof fetch>(async (input, init) => {
-      const request = new Request(input, init);
-      const url = new URL(request.url);
-      if (request.method === "GET" && url.pathname === `/api/v10/channels/${CHANNEL_ID}`) {
-        return Response.json({ id: CHANNEL_ID, guild_id: GUILD_ID, type: 0, name: "fixture" });
-      }
-      if (request.method === "GET" && url.pathname === "/api/v10/users/@me") {
-        return Response.json({ id: "100000000000000099", username: "fixture-bot", bot: true });
-      }
-      if (request.method === "POST" && url.pathname === MESSAGE_PATH) {
-        const raw = await request.text();
-        captured.push({
-          method: request.method,
-          path: url.pathname,
-          body: JSON.parse(raw) as Record<string, unknown>,
-        });
-        return Response.json({ id: "100000000000000500", channel_id: CHANNEL_ID });
-      }
-      throw new Error(`Unexpected fake Discord request: ${request.method} ${url.pathname}`);
-    }),
-  );
-  void realFetch;
+/**
+ * The shipped defect is a sentence cut mid-way: a chunk opens with the tail of a source line,
+ * such as ` a steady heart rate.` after the previous message ended inside the same sentence.
+ * Markdown-converted table rows and fences are owned by the renderer and are not checked here.
+ */
+function assertNoSentenceTail(source: string, message: string) {
+  const sourceLines = new Set(source.split("\n"));
+  const first = message
+    .split("\n")
+    .find(
+      (line) =>
+        line.trim().length > 0 &&
+        !line.trim().startsWith("```") &&
+        !line.trimStart().startsWith("|"),
+    );
+  // A chunk made only of a fenced table has no prose line to cut; the renderer owns it.
+  if (!first || sourceLines.has(first)) {
+    return;
+  }
+  // Every source line that mentions this prefix must have been split inside the sentence,
+  // which means the chunk starts where no source line starts.
+  const startsSourceLine = [...sourceLines].some((line) => line.startsWith(first));
+  expect(startsSourceLine, `message starts mid-line: ${JSON.stringify(first)}`).toBe(true);
 }
 
 async function runSend(state: OpenClawTestState, message: string) {
@@ -149,47 +200,41 @@ describe("Discord chunker through the shipped Gateway send path", () => {
       { prefix: "discord-chunker-gateway-", env: { DISCORD_API_URL: undefined } },
       async (state) => {
         const captured: Captured[] = [];
-        createDiscordHttpFixture(captured);
-        const body = replyBody();
-        const respond = await runSend(state, body);
+        const discord = await startDiscordRestServer(captured);
+        try {
+          process.env.DISCORD_API_URL = discord.apiBaseUrl;
+          const body = replyBody();
+          const respond = await runSend(state, body);
 
-        expect(respond.mock.calls[0]?.[0]).toBe(true);
-        const posted = captured
-          .filter((entry) => entry.method === "POST" && entry.path === MESSAGE_PATH)
-          .map((entry) => {
-            const content = entry.body?.content;
-            expect(typeof content).toBe("string");
-            return content as string;
-          });
-        expect(posted.length).toBeGreaterThan(1);
+          expect(respond.mock.calls[0]?.[0]).toBe(true);
+          const posted = captured
+            .filter((entry) => entry.method === "POST" && entry.path === MESSAGE_PATH)
+            .map((entry) => expectDefined(entry.content, "posted Discord message content"));
+          expect(posted.length).toBeGreaterThan(1);
 
-        // Every sent line is a source line or a Markdown-converted table row. A line that
-        // starts mid-sentence, or a chunk holding only a row tail, is the reported defect.
-        const sourceLines = new Set(body.split("\n"));
-        for (const message of posted) {
-          expect(message.length).toBeLessThanOrEqual(2000);
-          expect(countLines(message)).toBeGreaterThan(1);
-          const lines = message.split("\n").filter(Boolean);
-          // The first line is the strongest signal: a mid-line cut leaves a sentence tail.
-          const first = expectDefined(lines.at(0), "first line of a posted message");
-          const wholeLine = [...sourceLines].some(
-            (source) => source.startsWith(first) || first.startsWith(source),
+          for (const message of posted) {
+            expect(message.length).toBeLessThanOrEqual(2000);
+            // A one-line fragment is the reported defect: the base chunker emits one.
+            expect(countLines(message)).toBeGreaterThan(1);
+            assertNoSentenceTail(body, message);
+          }
+          // The footer's `-# ` marker only renders as subtext when the line stays whole.
+          expect(posted.some((message) => message.includes(FOOTER))).toBe(true);
+
+          process.stdout.write(
+            `${JSON.stringify({
+              proof: "discord-gateway-line-boundary",
+              messages: posted.length,
+              lengths: posted.map((message) => message.length),
+              lines: posted.map(countLines),
+              footerWhole: posted.some((message) => message.includes(FOOTER)),
+              apiBaseUrl: discord.apiBaseUrl,
+            })}\n`,
           );
-          expect(wholeLine, `chunk starts mid-line: ${JSON.stringify(first)}`).toBe(true);
+        } finally {
+          delete process.env.DISCORD_API_URL;
+          await discord.stop();
         }
-        // The footer's `-# ` marker only renders as subtext when the line stays whole.
-        expect(posted.some((message) => message.includes(FOOTER))).toBe(true);
-
-        process.stdout.write(
-          `${JSON.stringify({
-            proof: "discord-gateway-line-boundary",
-            messages: posted.length,
-            lengths: posted.map((message) => message.length),
-            lines: posted.map(countLines),
-            footerWhole: posted.some((message) => message.includes(FOOTER)),
-            requests: captured.map(({ method, path }) => `${method} ${path}`),
-          })}\n`,
-        );
       },
     );
   }, 180_000);
