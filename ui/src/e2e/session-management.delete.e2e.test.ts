@@ -1,7 +1,11 @@
 import { it, expect } from "vitest";
 import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
-import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
+import {
+  defaultControlUiFeatureMethods,
+  type MockGatewayWindow,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import { expectRequestCountStable } from "./chat-flow.test-support.ts";
 import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import * as ui from "./session-management.compact.test-support.ts";
@@ -424,4 +428,92 @@ suite.define(() => {
         await modules.dispose();
       }
     }));
+
+  it.each(["succeeds", "fails"] as const)(
+    "keeps an unrelated confirmed deletion when a held cloud stop %s",
+    (outcome) =>
+      suite.withPage(desktopOptions, async ({ page }) => {
+        const main = sessionRow("agent:main:main", "Home", 100);
+        const cloud = sessionRow("agent:main:dashboard:cloud-analysis", "Release analysis", 99, {
+          placement: createActiveSessionPlacement({ environmentId: "synthetic-worker-a" }),
+        });
+        const draft = sessionRow("agent:main:dashboard:old-draft", "Old release draft", 98);
+        const notes = sessionRow("agent:main:dashboard:review-notes", "Review notes", 97);
+        const rows = [main, cloud, draft, notes];
+        const gateway = await ui.installSessionRows(page, rows, { sessionKey: main.key });
+        await page.goto(suite.server.baseUrl + "sessions");
+        const table = page.locator(".sessions-table");
+        const select = (key: string) =>
+          table.getByRole("checkbox", { name: "Select session: " + key, exact: true });
+        const bulk = ui.button(page.locator(".data-table-bulk-bar"), "Delete");
+        const openStop = async () => {
+          await ui
+            .button(
+              table.getByRole("row").filter({ hasText: cloud.label }),
+              "Open session menu",
+              false,
+            )
+            .click();
+          await ui.menuItem(page, "Advanced").click();
+          await ui.menuItem(page, "Stop cloud device…").click();
+        };
+        // The fixture persists only the exact incarnation requested by the product.
+        await page.evaluate((seed) => {
+          const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
+          mock.setRequestHandler("sessions.delete", ({ params, respond }) => {
+            const target = params as { key: string; expectedSessionId: string };
+            const index = seed.findIndex(
+              (row) => row.key === target.key && row.sessionId === target.expectedSessionId,
+            );
+            if (index !== -1) {
+              seed.splice(index, 1);
+              mock.setSessionsListResponse({ sessions: seed });
+            }
+            respond({ ok: true, key: target.key, deleted: index !== -1 });
+          });
+        }, rows);
+        await openStop();
+        await gateway.deferNext("sessions.reclaim", { key: cloud.key });
+        await ui.button(await support.waitForConfirmModal(page), "Stop").click();
+        await gateway.waitForRequest("sessions.reclaim", { match: { key: cloud.key } });
+        await openStop();
+        expect(await page.locator("dialog[open]").count()).toBe(0);
+        await select(draft.key).check();
+        await select(cloud.key).check();
+        await bulk.click();
+        expect(await page.locator("dialog[open]").count()).toBe(0);
+        expect(await gateway.getRequests("sessions.delete")).toEqual([]);
+        await select(cloud.key).uncheck();
+        await bulk.click();
+        const confirmation = await support.waitForConfirmModal(page);
+        await ui.expectText(confirmation, draft.label);
+        if (outcome === "succeeds") {
+          await support.captureUiProof(suite, page, "separate-row-after-clean.png", confirmation);
+        }
+        await ui.button(confirmation, "Delete").click();
+        expect(await gateway.waitForRequest("sessions.delete")).toMatchObject({
+          params: { key: draft.key, expectedSessionId: draft.sessionId },
+        });
+        await select(draft.key).waitFor({ state: "detached" });
+        await select(notes.key).check();
+        await expect.poll(() => select(notes.key).isChecked()).toBe(true);
+        if (outcome === "succeeds") {
+          await gateway.resolveDeferred("sessions.reclaim", { ok: true });
+        } else {
+          await gateway.rejectDeferred("sessions.reclaim", {
+            code: "UNAVAILABLE",
+            message: "Device stop failed.",
+          });
+          await ui.expectText(page.locator(".sessions-error"), "Device stop failed.");
+        }
+        await page.getByText("Working", { exact: true }).waitFor({ state: "detached" });
+        expect(await select(notes.key).isChecked()).toBe(true);
+        expect(await gateway.getRequests("sessions.reclaim")).toHaveLength(1);
+        expect(await gateway.getRequests("sessions.delete")).toHaveLength(1);
+        await page.reload();
+        await select(notes.key).waitFor();
+        expect(await select(draft.key).count()).toBe(0);
+        expect(await select(cloud.key).count()).toBe(1);
+      }),
+  );
 });

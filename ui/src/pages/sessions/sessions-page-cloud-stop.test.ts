@@ -79,4 +79,42 @@ describe("sessions page cloud stop", () => {
       expect(page.result?.sessions[0]?.label).toBe("Updated while stopping");
     },
   );
+
+  it.each(["parent", "child", "alias"])(
+    "retains the delete guard for a worker's %s",
+    async (relationship) => {
+      const stopped = createDeferred<{ ok: true }>();
+      const request = vi.fn(() => stopped.promise);
+      const managed = createManagedSessions();
+      const context = createContext(
+        createGateway({ request } as unknown as GatewayBrowserClient).gateway,
+        managed.sessions,
+      );
+      const worker = sessionRow("dashboard:worker", { placement: createActiveSessionPlacement() });
+      const related = sessionRow("dashboard:notes");
+      if (relationship === "parent") {
+        worker.parentSessionKey = related.key;
+      }
+      if (relationship === "child") {
+        related.spawnedBy = worker.key;
+      }
+      if (relationship === "alias") {
+        related.sessionId = worker.sessionId;
+      }
+      const page = await createRenderedPage(context, sessionsResult([worker, related], 1));
+      vi.spyOn(confirmDialog, "showConfirmDialog").mockResolvedValue(true);
+      const stopping = page.stopCloudWorker(worker);
+      try {
+        await waitForFast(() => expect(request).toHaveBeenCalledOnce());
+        page.onSelectPage([related.key]);
+        await page.deleteSelected();
+        expect(managed.sessions.deleteMany).not.toHaveBeenCalled();
+      } finally {
+        stopped.resolve({ ok: true });
+        await stopping;
+      }
+      await page.deleteSelected();
+      expect(managed.sessions.deleteMany).toHaveBeenCalledOnce();
+    },
+  );
 });

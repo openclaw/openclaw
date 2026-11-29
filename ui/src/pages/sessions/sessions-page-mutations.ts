@@ -30,7 +30,10 @@ import type {
   SessionListOptions,
 } from "../../lib/sessions/session-capability.ts";
 import { sessionDeleteConfirmationMessage } from "../../lib/sessions/session-delete-confirmation.ts";
-import { resolveUiSessionRowAgentId } from "../../lib/sessions/session-key.ts";
+import {
+  isDashboardSessionKey,
+  resolveUiSessionRowAgentId,
+} from "../../lib/sessions/session-key.ts";
 import { formatPreservedWorktreesNotice } from "../../lib/sessions/worktree-preservation.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import { sessionAgentId, sessionPathAgentId } from "./agent-scope.ts";
@@ -68,20 +71,73 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     refresh: refreshSessionList,
     listOptions: sessionListOptions,
   } = host;
-  let pending = false;
+  // Delete drains child runtimes and may reclaim a placement or preserve a worktree.
+  // Overlap only a worker stop and a plain, unrelated top-level conversation.
+  const isStandalone = (row: GatewaySessionRow) =>
+    isDashboardSessionKey(row.key) &&
+    Boolean(row.sessionId) &&
+    !row.spawnedBy &&
+    !row.parentSessionKey &&
+    !row.parentSessionId &&
+    !row.controlOwnerSessionKey &&
+    !row.childOwnerSessionKeys?.length &&
+    !row.childSessions?.length &&
+    !row.hasActiveSubagentRun &&
+    !row.spawnDepth &&
+    !row.hasAutomation;
+  const currentRow = (target: SessionDeleteRow, roster = state.result) =>
+    roster?.sessions.find((row) => row.key === target.key && row.sessionId === target.sessionId);
+  type Operation =
+    | { stop: GatewaySessionRow }
+    | { deleting: SessionDeleteRow[]; roster: SessionsPageState["result"] }
+    | { assigning: true };
+  const pending = new Set<Operation>();
+  function independent(
+    stop: GatewaySessionRow,
+    targets: readonly SessionDeleteRow[],
+    roster = state.result,
+  ) {
+    const current = currentRow(stop);
+    return (
+      current &&
+      isStandalone(current) &&
+      isStandalone(stop) &&
+      targets.every((target) => {
+        const row = currentRow(target, roster);
+        return (
+          row &&
+          isStandalone(row) &&
+          !row.hasActiveRun &&
+          !row.worktree &&
+          (!row.placement || row.placement.state === "local") &&
+          row.key !== stop.key &&
+          row.sessionId !== stop.sessionId
+        );
+      })
+    );
+  }
+  const blocksDelete = (targets: readonly SessionDeleteRow[]) =>
+    [...pending].some((op) => !("stop" in op) || !independent(op.stop, targets));
+  const blocksStop = (row: GatewaySessionRow) =>
+    [...pending].some((op) =>
+      "stop" in op
+        ? op.stop.key === row.key || op.stop.sessionId === row.sessionId
+        : "deleting" in op && !independent(row, op.deleting, op.roster),
+    );
   const sessionMutations = {
     get pending() {
-      return pending;
+      return pending.size > 0;
     },
     retire() {
-      pending = false;
+      pending.clear();
     },
     async run(
       scope: SessionsPageRequestScope,
+      operation: Operation,
       mutate: () => Promise<SessionsPageMutationResult | void>,
     ): Promise<SessionsPageMutationResult | void> {
       state.error = null;
-      pending = true;
+      pending.add(operation);
       let outcome: SessionsPageMutationResult | void = undefined;
       try {
         outcome = await mutate();
@@ -89,7 +145,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         outcome = { status: "failed", error };
       } finally {
         if (isRequestScopeCurrent(scope)) {
-          pending = false;
+          pending.delete(operation);
           host.reconcile();
           if (outcome && typeof outcome === "object") {
             state.error = outcome.error;
@@ -147,7 +203,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
 
   async function deleteSelected() {
     const rows = [...state.selectedSessions.values()];
-    if (rows.length === 0 || state.loading || sessionMutations.pending) {
+    if (rows.length === 0 || state.loading || blocksDelete(rows)) {
       return;
     }
     const scope = captureRequestScope({ allowDeferred: true });
@@ -229,7 +285,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     rows: SessionDeleteRow[],
     options: { deleteTranscript?: boolean } = {},
   ) {
-    if (rows.length === 0 || state.loading || sessionMutations.pending) {
+    if (rows.length === 0 || state.loading || blocksDelete(rows)) {
       return;
     }
     const scope = captureRequestScope({ allowDeferred: true });
@@ -248,7 +304,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         return;
       }
     }
-    return sessionMutations.run(scope, async () => {
+    return sessionMutations.run(scope, { deleting: rows, roster: state.result }, async () => {
       const request = async () => {
         const result = await scope.sessions.deleteMany(requests);
         if (rows.length === 1 && result.errors.length > 0) {
@@ -336,7 +392,8 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         message: sessionDeleteConfirmationMessage(archivedRows),
         signal: scope.signal,
       })) ||
-      !isRequestScopeCurrent(scope)
+      !isRequestScopeCurrent(scope) ||
+      sessionMutations.pending
     ) {
       return;
     }
@@ -365,7 +422,11 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
 
   async function stopCloudWorker(row: GatewaySessionRow) {
     const stopAction = resolveCloudWorkerStopAction(row.placement);
-    if (!stopAction || (stopAction.blocksActiveRun && row.hasActiveRun === true)) {
+    if (
+      !stopAction ||
+      (stopAction.blocksActiveRun && row.hasActiveRun === true) ||
+      blocksStop(row)
+    ) {
       return;
     }
     const scope = captureRequestScope();
@@ -383,11 +444,12 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         signal: scope.signal,
       })) ||
       !isRequestScopeCurrent(scope) ||
+      blocksStop(row) ||
       mutationAccessError(scope, stopAction)
     ) {
       return;
     }
-    return sessionMutations.run(scope, async () => {
+    return sessionMutations.run(scope, { stop: row }, async () => {
       const agentId = resolveUiSessionRowAgentId(row, sessionPathAgentId(row.key, scope.context));
       await requestCloudWorkerStop(
         scope.client,
@@ -579,7 +641,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     ) {
       return;
     }
-    return sessionMutations.run(scope, async () => {
+    return sessionMutations.run(scope, { assigning: true }, async () => {
       const assigned = await scope.sessions.assignOwner(row.key, owner);
       return assigned ? "completed" : "stale";
     });
