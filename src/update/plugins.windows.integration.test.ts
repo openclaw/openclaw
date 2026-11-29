@@ -47,9 +47,12 @@ await runRespawnedChild({ command: process.execPath, args: ${JSON.stringify(args
           }),
           "maintenance did not start its worker",
         );
+        const installer = Number(await fs.readFile(state.path("installer.pid"), "utf8"));
+        expect(isPidAlive(installer)).toBe(true);
         expect(isPidAlive(worker)).toBe(true);
         stop.abort();
         await maintenance;
+        expect(isPidAlive(installer)).toBe(false);
         expect(isPidAlive(worker)).toBe(false);
         await expect(fs.readFile(state.path("unwound"), "utf8")).resolves.toBe("stopped");
         await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async () => {});

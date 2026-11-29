@@ -16,7 +16,7 @@ export type CommandInputOptions = {
 export function resolveCommandStdin(
   { input, stdinFile, stdinFileDescriptor }: CommandInputOptions,
   { guardedInput, stopOnEof }: { guardedInput: boolean; stopOnEof: boolean },
-): "pipe" | "inherit" | 0 | undefined {
+): "pipe" | "overlapped" | "inherit" | 0 | undefined {
   const hasInput = input !== undefined;
   if (stopOnEof && (hasInput || stdinFile || stdinFileDescriptor !== undefined)) {
     throw new Error("A Windows EOF stop requires its own stdin pipe");
@@ -35,10 +35,14 @@ export function resolveCommandStdin(
   if (stdinFile && hasInput) {
     throw new Error("Command stdin file cannot be combined with input");
   }
+  if (stopOnEof) {
+    // A synchronous Windows pipe blocks a descendant opening its inherited stdin until EOF.
+    return "overlapped";
+  }
   // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
   return (
     (stdinFileDescriptor as 0 | undefined) ??
-    (stdinFile ? undefined : hasInput || stopOnEof ? "pipe" : "inherit")
+    (stdinFile ? undefined : hasInput ? "pipe" : "inherit")
   );
 }
 

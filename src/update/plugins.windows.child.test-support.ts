@@ -7,9 +7,17 @@ if (plan) {
   await runCliRespawnPlan(plan);
 } else {
   const exec = new URL("../process/exec.ts", import.meta.url).href;
+  const worker = [
+    "process.stdin.destroy();",
+    "const { writeFileSync } = require('node:fs');",
+    "writeFileSync('installer.pid', String(process.ppid));",
+    "writeFileSync('worker.pid', String(process.pid));",
+    "setTimeout(() => {}, 90_000);",
+  ].join("\n");
+  const installer = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: 'inherit' });`;
   const convergence = `import { runCommandWithTimeout } from ${JSON.stringify(exec)};
     export async function runPostCorePluginConvergence() {
-      await runCommandWithTimeout([process.execPath, "-e", "require('node:fs').writeFileSync('worker.pid', String(process.pid)); setInterval(() => {}, 60000);"], { killProcessTree: true, timeoutMs: 90000 });
+      await runCommandWithTimeout([process.execPath, "-e", ${JSON.stringify(installer)}], { killProcessTree: true, timeoutMs: 90000 });
       throw new Error("fixture worker stopped");
     }`;
   registerHooks({
