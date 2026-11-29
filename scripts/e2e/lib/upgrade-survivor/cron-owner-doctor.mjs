@@ -511,19 +511,20 @@ function assertUpdated(p, observations, packageRoot) {
   const added = current.backups.filter(
     (entry) => !fixture.before.backups.some((before) => before.name === entry.name),
   );
-  assert.equal(
-    added.length,
-    2,
-    "Ownership and delivery normalization must each retain a verified backup",
-  );
-  const backedUp = added.map((backup) => {
+  const backedUp = [];
+  for (const backup of added) {
     const backupPath = path.join(path.dirname(p.databasePath), backup.name);
     readDatabase(backupPath, (db) => {
       assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     });
-    return { backup, rows: inspectRows(backupPath, fixture.storePath) };
-  });
+    const rows = inspectRows(backupPath, fixture.storePath);
+    // A repair in another partition can back up the same owner and delivery rows again.
+    if (!backedUp.some((entry) => isDeepStrictEqual(entry.rows, rows))) {
+      backedUp.push({ backup, rows });
+    }
+  }
+  assert.equal(backedUp.length, 2, "Expected the original and pre-normalization job rows");
   const beforeOwnership = backedUp.filter(({ rows }) =>
     isDeepStrictEqual(rows.map(persistedFields), fixture.before.rows.map(persistedFields)),
   );
