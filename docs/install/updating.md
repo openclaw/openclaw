@@ -191,72 +191,33 @@ not repeat the same update command. Replace the package manually:
    ```
 
 2. Create a verified backup as the service account, preserving the unit's home,
-   state, config and profile selectors. Start it from a directory that account
-   can read, such as its home; from root's home the backup fails with
-   `spawn ... EACCES`. Continue only after it prints
-   `Archive verification: passed`:
+   state, config and profile selectors:
 
    ```bash
-   cd /var/lib/openclaw
    sudo -u openclaw env HOME=/var/lib/openclaw OPENCLAW_STATE_DIR=/var/lib/openclaw/.openclaw \
      openclaw backup create --verify --output /var/lib/openclaw
    ```
 
-3. Replace the package with its owning package manager, then clear the unit's
-   failed state, restart it and inspect it. Install the exact version the
-   refused update was installing, shown in its line
-   `Update safety checks ran in the candidate updater (<version>)`, not a
-   dist-tag such as `latest`. Use the unit named in the refusal's
-   `Gateway service <unit> runs as <account>`. The example uses version
-   `2026.12.1` and the default unit `openclaw-gateway.service`; replace both.
-
-   For npm, first check, without changing anything, that root's `npm` manages
-   the package the unit runs:
+3. Replace the package with its owning package manager, then restart and inspect
+   the existing unit. For npm (omit `--allow-scripts=openclaw` on npm 11.15 and earlier):
 
    ```bash
-   sudo systemctl show -p ExecStart openclaw-gateway.service
-   sudo npm root -g
-   ```
-
-   `ExecStart` names the package directory, for example
-   `/usr/local/lib/node_modules/openclaw/dist/index.js`. `sudo npm root -g` must
-   print the directory that contains that `openclaw` directory, here
-   `/usr/local/lib/node_modules`. If it prints a different directory, or `sudo`
-   cannot find `npm`, stop: the commands below would install somewhere else or
-   not run. In that case, use the npm that belongs to the Node installation the
-   unit runs, from a root shell, and only if root owns that installation;
-   otherwise reinstall Node for root first (see
-   [manual npm, pnpm, or bun](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)).
-
-   Then replace the package:
-
-   ```bash
-   sudo npm install -g --allow-scripts=openclaw openclaw@2026.12.1 &&
+   sudo npm install -g openclaw@latest --allow-scripts=openclaw &&
      sudo systemctl reset-failed openclaw-gateway.service &&
      sudo systemctl restart openclaw-gateway.service
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
 
-   The unit is reset and restarted only if the install succeeds. If npm fails
-   before it changes any files, the previous Gateway keeps running; if it fails
-   partway, check the unit with `systemctl status` and run the same commands
-   again. If the refused update installed a tarball or another explicit package
-   spec instead of a registry version, install that same spec.
-
-   - npm 12 needs `--allow-scripts=openclaw`: without it npm exits 0 but leaves
-     the install incomplete. npm 11.15 and earlier do not know the option; they
-     warn and install normally, so you can omit it there.
-   - While npm replaces the package, the running Gateway can notice the change and
-     restart into the partly written package, which fails to start until npm
-     finishes. On a slow install the unit can reach systemd's start limit, and a
-     plain `restart` is then refused; `reset-failed` clears that.
-   - The Gateway may be unavailable for part of the install. In test runs this
-     lasted 9 to 30 seconds with a fast install and up to about 2 minutes with a
-     4-minute install, and no failed start in the partly written package reached
-     config, database, migration or plugin work.
-   - If the install is interrupted, run the same install and restart commands
-     again.
+   npm 12 requires `--allow-scripts=openclaw`: without it, npm exits 0 but
+   leaves the install incomplete. While npm replaces the package, the running
+   Gateway can notice the change and restart into the partly written package,
+   which fails to start until npm finishes. On a slow install the unit can reach
+   systemd's start limit, and a plain `restart` is then refused;
+   `reset-failed` clears that. Expect the Gateway to be unavailable for part of
+   the install: in test runs about 9 to 10 seconds with a fast install and up to
+   about 2 minutes with a 4-minute install. If the install is interrupted, run
+   the same commands again.
 
 Substitute the actual account, paths, package manager, and unit name. Retain the
 verified backup until the updated service is healthy.
