@@ -220,14 +220,15 @@ export function structuredInputInteger(
 export function readStructuredInputText(
   value: unknown,
   maximum: number,
-  multiline = false,
+  display?: "plain-form" | "rich-form",
 ): string | undefined {
   if (typeof value !== "string" || value.length > maximum) {
     return undefined;
   }
-  // Ignore only paragraph whitespace for display validation; preserve the original text.
-  const visibleText = multiline ? value.replace(/[\t\n\r]/gu, "") : value;
-  return hasUnsafeVisibleCharacters(visibleText) ? undefined : value;
+  // Plain forms stay single-line; only negotiated rich forms retain paragraph formatting.
+  const text = display === "plain-form" ? value.replace(/(?:\r?\n)+/gu, " ") : value;
+  const visibleText = display === "rich-form" ? text.replace(/[\t\n\r]/gu, "") : text;
+  return hasUnsafeVisibleCharacters(visibleText) ? undefined : text;
 }
 
 export function hasUnsafeVisibleCharacters(value: string): boolean {

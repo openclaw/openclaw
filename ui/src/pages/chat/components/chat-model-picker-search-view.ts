@@ -17,7 +17,7 @@ const preferenceRanks = { favorite: 0, recommended: 1, ordinary: 2, snapshot: 3 
 const preferenceCount = Object.keys(preferenceRanks).length;
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
-function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
+function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
   const reference = normalizeSearch(row.reference);
   // A provider-local ID can itself contain a slash, as with routed models.
   if (row.modelId !== undefined && reference === query && reference.includes("/")) {
@@ -38,7 +38,8 @@ function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
   if (name.includes(query)) {
     return 3;
   }
-  if (row.keywords && normalizeSearch(row.keywords).includes(query)) {
+  const keywords = normalizeSearch(row.keywords ?? "");
+  if (keywords.includes(query)) {
     return 4;
   }
   const providerLabel = normalizeSearch(row.providerLabel);
@@ -48,7 +49,17 @@ function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
   if (providerLabel.includes(query)) {
     return 6;
   }
-  return reference.includes(query) ? 7 : null;
+  if (reference.includes(query)) {
+    return 7;
+  }
+  // Keep literal phrases ahead of matches spread across fields of the same row.
+  if (terms.length > 1) {
+    const text = [name, keywords, providerLabel, reference].join(" ");
+    if (terms.every((term) => text.includes(term))) {
+      return 8;
+    }
+  }
+  return null;
 }
 
 /** The retained lazy panel owns ranking, disclosure, row focus, and shortcuts. */
@@ -90,10 +101,11 @@ export function createChatModelSearchView(
   const matches = createMemo(
     () => {
       const term = normalizeSearch(query().trim());
+      const terms = term.split(/\s+/u);
       const buckets: ChatModelSearchRow[][] = [];
       for (const row of read().rows) {
         const score = term
-          ? modelMatchRank(row, term)
+          ? modelMatchRank(row, term, terms)
           : (
                 row.provider
                   ? providerOpen(row.provider) &&

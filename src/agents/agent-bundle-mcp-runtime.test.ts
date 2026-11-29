@@ -38,7 +38,10 @@ import {
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { startCatalogRecoveryMcpServer } from "./agent-bundle-mcp-catalog-recovery.test-support.js";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
-import { createConnectionInvalidationMcpFixture } from "./agent-bundle-mcp-invalidation.test-support.js";
+import {
+  createConnectionInvalidationMcpFixture,
+  useMcpHandshakeClock,
+} from "./agent-bundle-mcp-invalidation.test-support.js";
 import { startMcpHttpFixture } from "./agent-bundle-mcp-lifecycle.test-support.js";
 import { disposeAllSessionMcpRuntimes } from "./agent-bundle-mcp-manager-api.js";
 import { completeDeferredSessionMcpRuntimeRetirement } from "./agent-bundle-mcp-manager-cleanup.js";
@@ -2277,23 +2280,18 @@ describe("disposeSession timeout", () => {
       const { invalidatingServer, slowConnectServer, invalidatingRuntime, runtime } =
         await createConnectionInvalidationMcpFixture(tempDir, receipts.endpoint);
       try {
+        useMcpHandshakeClock();
         const firstCatalog = runtime.getCatalog();
         // Hold the sibling handshake, not a startup-dependent delay, across invalidation.
-        await withinTest(
-          Promise.all([
-            fixtureEventBeforeSettlement(
-              invalidatingServer.logPath,
-              "recv notifications/initialized",
-              firstCatalog,
-            ),
-            fixtureEventBeforeSettlement(
-              slowConnectServer.logPath,
-              "recv initialize",
-              firstCatalog,
-            ),
-          ]),
-          signal,
-        );
+        await Promise.all([
+          waitForFixture(
+            signal,
+            invalidatingServer.logPath,
+            "recv notifications/initialized",
+            firstCatalog,
+          ),
+          waitForFixture(signal, slowConnectServer.logPath, "recv initialize", firstCatalog),
+        ]);
         await waitForRuntimeState(
           () => invalidatingRuntime.peekCatalog() !== null,
           "invalidating server's initial catalog published",
@@ -2350,16 +2348,21 @@ describe("disposeSession timeout", () => {
       const runtime = await getSessionRuntime(
         sessionParams("session-timeout-retire-test", mcpConfig(servers)),
       );
+      useMcpHandshakeClock();
       const firstCatalog = runtime.getCatalog();
-      await waitForFixture(signal, slow.logPath, "first initialize pid", firstCatalog);
+      await waitForFixture(signal, slow.logPath, "slow first initialize", firstCatalog);
       await waitForFixture(signal, trigger.logPath, "notify tools/list_changed", firstCatalog);
       const secondCatalogPromise = runtime.getCatalog();
-      const [firstCatalogResult, secondCatalog] = await Promise.all([
-        firstCatalog,
-        secondCatalogPromise,
-      ]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const failure = expectDefined((await firstCatalog).diagnostics?.[0], "slow diagnostic");
+      const secondCatalog = await secondCatalogPromise;
       // A sibling notification cannot restart this failed server before its own retry.
-      expect(firstCatalogResult.diagnostics?.[0]?.serverName).toBe("slow");
+      expect(failure).toMatchObject({
+        serverName: "slow",
+        message: expect.stringContaining("timed out"),
+      });
+      const pid = await readPid(marker);
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       expect(secondCatalog.servers.trigger).toBeDefined();
       expect(secondCatalog.servers.slow).toBeUndefined();
       await expect(runtime.callTool("trigger", "poke", {})).resolves.toMatchObject({
@@ -2370,20 +2373,17 @@ describe("disposeSession timeout", () => {
         "notify tools/list_changed during tools/call",
       );
       await waitForInvalidation(runtime, signal);
-      const realNow = performance.now.bind(performance);
-      const clock = vi.spyOn(performance, "now").mockImplementation(() => realNow() + 5_001);
-      let retriedCatalog;
-      try {
-        await runtime.getCatalog();
-        await waitForRuntimeState(
-          () => runtime.peekCatalog()?.servers.slow !== undefined,
-          "the timed-out server's own catalog retry",
-          signal,
-        );
-        retriedCatalog = await runtime.getCatalog();
-      } finally {
-        clock.mockRestore();
-      }
+      await vi.advanceTimersByTimeAsync(5_001);
+      await runtime.getCatalog();
+      await waitForRuntimeState(
+        () => {
+          const current = runtime.peekCatalog();
+          return current !== null && !current.diagnostics?.includes(failure);
+        },
+        "the timed-out server's own catalog retry",
+        signal,
+      );
+      const retriedCatalog = await runtime.getCatalog();
       expect(retriedCatalog.diagnostics ?? []).toEqual([]);
       expect(retriedCatalog.servers.slow).toBeDefined();
       expectToolNames(retriedCatalog, ["poke", "slow_tool"], true);

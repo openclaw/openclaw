@@ -725,7 +725,6 @@ export function createSessionsPage(
       pluginActionLifetime.abort();
       clearSearchTimer();
       inputDialog.abort();
-      menu.dispose();
       gatewayLifecycle.dispose();
     };
   });
