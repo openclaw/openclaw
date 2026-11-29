@@ -276,7 +276,7 @@ const enCron = {
       toPlaceholder: "+1555… or chat ID",
       toHelp: "A chat ID, phone number, or user ID. Leave blank to use the channel’s default.",
       recipientSuggestionsUnavailable:
-        "Couldn’t load recipient suggestions. You can enter the recipient in the editor under {advanced} → {results}. Details: {details}",
+        "Couldn’t load recipient suggestions. In the editor, fill in {recipient} next to {sendResults}. Details: {details}",
       advanced: "Advanced",
       advancedTask: "Task",
       advancedConditions: "Conditions",
