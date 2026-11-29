@@ -34,6 +34,7 @@ import {
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
+import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 type AgentSessionRowsHost = {
   readonly sessionDataContext:
@@ -275,6 +276,43 @@ export type SidebarHomeSession = SidebarRecentSession & {
   metadataVisible: boolean;
 };
 
+type ReferenceHost = Pick<
+  AgentSessionRowsHost,
+  | "sessionDataContext"
+  | "sessionData"
+  | "gatewayTimeForSavedPin"
+  | "sessionsStatusFilter"
+  | "sessionsShowSystem"
+  | "selectedAgentMainSessionKey"
+>;
+
+function prepareReferenceScope(
+  host: ReferenceHost,
+  agentId: string,
+  result: SessionsListResult | null,
+  involvingMe: boolean,
+  involvedChildren?: readonly GatewaySessionRow[],
+) {
+  const sourceRows = result?.sessions ?? [];
+  const visibility = projectSidebarArchiveVisibility({
+    sessionData: host.sessionData,
+    sourceRows: involvingMe
+      ? [...sourceRows, ...(involvedChildren ?? [])].filter((row) => !row.hiddenFromInvolvingMe)
+      : sourceRows,
+    selectedAgentId: agentId,
+    statusFilter: host.sessionsStatusFilter,
+    showSystem: host.sessionsShowSystem,
+    now: Date.now(),
+    gatewayTimeForSavedPin: host.gatewayTimeForSavedPin,
+    deletionState: (key, owner) => host.sessionDataContext?.sessions.deletionState(key, owner),
+    archiveVisibility: (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
+  });
+  const involvedKeys = involvingMe ? new Set(visibility.rows.map((row) => row.key)) : null;
+  return { visibility, involvedKeys };
+}
+
+export type SidebarReferenceMemo = SidebarProjectionMemo<ReturnType<typeof prepareReferenceScope>>;
+
 /** Explicit references use the same tree and lifecycle visibility as Home. */
 export function projectSidebarSessionReference({
   host,
@@ -286,17 +324,10 @@ export function projectSidebarSessionReference({
   mainSessionKeys,
   involvingMe = false,
   involvedChildren,
+  referenceMemo,
   ownerId,
 }: {
-  host: Pick<
-    AgentSessionRowsHost,
-    | "sessionDataContext"
-    | "sessionData"
-    | "gatewayTimeForSavedPin"
-    | "sessionsStatusFilter"
-    | "sessionsShowSystem"
-    | "selectedAgentMainSessionKey"
-  >;
+  host: ReferenceHost;
   row: GatewaySessionRow;
   agentId: string;
   result?: SessionsListResult | null;
@@ -305,25 +336,16 @@ export function projectSidebarSessionReference({
   mainSessionKeys?: ReadonlySet<string>;
   involvingMe?: boolean;
   involvedChildren?: readonly GatewaySessionRow[];
+  referenceMemo?: SidebarReferenceMemo;
   ownerId?: string | null;
 }) {
-  const sourceRows =
-    (result !== undefined ? result : host.sessionData.resultForAgent(agentId))?.sessions ?? [];
-  const visibility = projectSidebarArchiveVisibility({
-    sessionData: host.sessionData,
-    sourceRows: involvingMe
-      ? [...sourceRows, ...(involvedChildren ?? [])].filter((child) => !child.hiddenFromInvolvingMe)
-      : sourceRows,
-    selectedAgentId: agentId,
-    statusFilter: host.sessionsStatusFilter,
-    showSystem: host.sessionsShowSystem,
-    now: Date.now(),
-    gatewayTimeForSavedPin: host.gatewayTimeForSavedPin,
-    deletionState: (key, owner) => host.sessionDataContext?.sessions.deletionState(key, owner),
-    archiveVisibility: (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
-  });
+  const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
+  const children = involvedChildren?.length ? involvedChildren : undefined;
+  const prepare = () => prepareReferenceScope(host, agentId, roster, involvingMe, children);
+  const { visibility, involvedKeys } = referenceMemo
+    ? referenceMemo.read(() => [agentId, roster, involvingMe, children], prepare)
+    : prepare();
   const { rows, childSessionRowsByParent, isChildSessionVisible } = visibility;
-  const involvedKeys = involvingMe ? new Set(rows.map((entry) => entry.key)) : null;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
   const own = navigationState.toSidebarSession(scopedRow);
   const projected = projectSessionTree({
