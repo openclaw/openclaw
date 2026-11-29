@@ -122,7 +122,7 @@ test("delivers a count-path session update when the store topology changes", asy
     { sessionKey: target.sessionKey },
     signal,
   );
-  // The count read prepares store discovery itself, then selects a row whose entry is unread.
+  // Pending store discovery must not cost the sequence-less update its live delivery.
   sessionChanges.emit({ all: true, scope: "stores" });
   emitSessionTranscriptUpdate({ target, message });
 
