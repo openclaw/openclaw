@@ -150,6 +150,7 @@ export function createAgentViewTestProps(
       onDisableAll: () => false,
     },
     tools: {
+      rawDraftPending: false,
       readCatalog: () => null,
       readEffective: () => null,
       effectivePreview: null,
