@@ -29,14 +29,10 @@ function hasExplicitSchema(
 
 /** Keep the published session result contract when SDK callTool adds transport headers. */
 export class SessionMcpClient extends Client {
-  // The SDK looks up an embedded input handler on every round, including after a
-  // state-only deferral. A deferral can resume, but it cannot authorize client input.
-  protected override _getRequestHandler(method: string) {
-    if (this.getProtocolEra() === "modern") {
-      throw new McpSessionInputRefusalError(method);
-    }
-    // oxlint-disable-next-line no-underscore-dangle -- Delegate legacy lookups to the SDK's documented protected accessor.
-    return super._getRequestHandler(method);
+  // Legacy wire requests use the SDK's normal dispatch. This hook is how its
+  // multi-round driver looks up embedded input handlers, including after a deferral.
+  protected override _getRequestHandler(method: string): never {
+    throw new McpSessionInputRefusalError(method);
   }
 
   override request<M extends RequestMethod>(...args: MethodArgs<M>): Promise<ResultTypeMap[M]>;
