@@ -469,14 +469,18 @@ async function handleTranscriptUpdateBroadcast(
   } else if (message !== undefined && messageSeq === undefined) {
     // Updates from raw transcript events may not carry seq; fall back to the
     // current transcript line count for cursor-compatible live history.
-    do {
-      await projection?.prepareMembership();
-    } while (projection?.needsMembershipPreparation());
-    const fallbackTarget = projection?.selectEntries({
-      agentId: routingAgentId,
-      key: sessionKey,
-      storePath: publicationStorePath,
-    })[0];
+    // Exact preparation reconciles pending row facts, including after a topology change.
+    const query = routingAgentId
+      ? { agentId: routingAgentId, key: sessionKey, storePath: publicationStorePath }
+      : undefined;
+    const fallbackTarget =
+      projection && query
+        ? await projection.withPreparedExactRows(
+            () => [query],
+            (read) => read.selectEntries(query)[0],
+            { metadataOnly: true },
+          )
+        : undefined;
     const entry = fallbackTarget?.entry;
     const messageSessionId =
       compatibleLegacyMarker?.sessionId ??
