@@ -301,20 +301,36 @@ function doctorConfigFlowPendingInputs(
         if (!discovery) {
           return "undecidable";
         }
-        const { planAgentDatabaseMigration } =
-          await import("../infra/state-migrations.agent-database-plan.js");
-        return decideLive(
-          agentDatabases(),
-          async () =>
-            (
-              await planAgentDatabaseMigration({
-                env,
-                configuredAgentDatabaseTargets: discovery.configuredAgentDatabaseTargets,
-                preparedDiscovery: discovery,
-                integrityCheck: params.integrityCheck,
-              })
-            ).pending,
-        );
+        const [
+          { planAgentDatabaseMigration },
+          { prepareAgentDatabaseMigrationDiscovery },
+          { decideDoctorPendingFromLiveStores },
+        ] = await Promise.all([
+          import("../infra/state-migrations.agent-database-plan.js"),
+          import("../infra/state-migrations.media-persistence-targets.js"),
+          import("./doctor-live-store-pending.js"),
+        ]);
+        // The plan opens the databases the registry lists now, which a serving Gateway may
+        // have changed since the preflight; guard exactly those, read inside the state guard.
+        return decideLive([], () => {
+          const current = prepareAgentDatabaseMigrationDiscovery({
+            env,
+            configuredAgentDatabaseTargets: discovery.configuredAgentDatabaseTargets,
+            preparedDiscovery: discovery,
+          });
+          return decideDoctorPendingFromLiveStores(
+            current.discovery.targets.map((target) => target.realPath),
+            async () =>
+              (
+                await planAgentDatabaseMigration({
+                  env,
+                  configuredAgentDatabaseTargets: discovery.configuredAgentDatabaseTargets,
+                  discovered: current,
+                  integrityCheck: params.integrityCheck,
+                })
+              ).pending,
+          );
+        });
       },
     },
     // Graph steps that run on every Doctor pass whatever the detection previews, in graph

@@ -60,6 +60,23 @@ async function closeStores() {
   await closeOpenClawStateDatabaseAsync();
 }
 
+// Holds the stores open from another process, as a serving Gateway does, until stdin ends.
+function holdStores(paths: readonly string[]) {
+  return spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { DatabaseSync } = require("node:sqlite");
+       const held = process.argv.slice(1).map((p) => new DatabaseSync(p));
+       for (const db of held) db.prepare("SELECT count(*) FROM sqlite_schema").get();
+       process.stdout.write("held\\n");
+       process.stdin.on("end", () => held.forEach((db) => db.close())).resume();`,
+      ...paths,
+    ],
+    { stdio: ["pipe", "pipe", "inherit"] },
+  );
+}
+
 function captureTrace() {
   vi.stubEnv("OPENCLAW_GATEWAY_STARTUP_TRACE", "1");
   const lines: string[] = [];
@@ -235,24 +252,58 @@ describe("Doctor pending decisions before the stop", () => {
     expect(lines.filter((line) => line.startsWith("Doctor:"))).toEqual([]);
   });
 
+  it("does not open an agent database registered after the archive preflight", async () => {
+    const preflight = await prepare();
+    // The serving Gateway registers another agent after the archive warm-up read its list,
+    // then closes that database: nothing holds it, so a read-only open would create sidecars.
+    databases.agent("ops");
+    const opsPath = databases.agentPath("ops");
+    await closeStores();
+    removeEmptySqliteSidecars(state.root);
+    const gateway = holdStores([databases.statePath, databases.agentPath("main")]);
+    try {
+      await once(gateway.stdout, "data");
+      const before = snapshotStoreFiles(state.root);
+
+      const decisions = await decide(preflight);
+
+      expect(decisions.get("config-flow.agent-databases")).toBe("undecidable");
+      expect(changedStoreFiles(before, snapshotStoreFiles(state.root))).toEqual([]);
+      expect(listSqliteSidecars(path.dirname(opsPath))).toEqual([]);
+    } finally {
+      gateway.stdin.end();
+      await once(gateway, "exit");
+    }
+  });
+
+  it("leaves every decision to the stop when the archive preflight is missing", async () => {
+    const preflight = await import("../commands/doctor-database-preflight.js");
+    const prepared = vi.spyOn(preflight, "prepareDoctorDatabasePreflight");
+    const trace = captureTrace();
+    const decisions: DoctorPendingDecisions = new Map();
+
+    await decideDoctorPendingBeforeStop({
+      options: { repair: true, yes: true, nonInteractive: true },
+      runtime,
+      root: null,
+      preflight: undefined,
+      automaticHeartbeatRepair: false,
+      decisions,
+    });
+
+    // Archive preparation reported the failed preflight; the stop prepares its own.
+    expect(prepared).not.toHaveBeenCalled();
+    expect([...decisions.keys()]).toEqual([]);
+    expect(trace.join("")).toMatch(
+      /doctor\.pending-before-stop [^\n]* failed=no-archive-preflight/u,
+    );
+  });
+
   it("leaves no store connection of its own open for the stop", async () => {
     const preflight = await prepare();
     await closeStores();
     // The serving Gateway holds the stores from another process.
-    const gateway = spawn(
-      process.execPath,
-      [
-        "-e",
-        `const { DatabaseSync } = require("node:sqlite");
-         const held = process.argv.slice(1).map((p) => new DatabaseSync(p));
-         for (const db of held) db.prepare("SELECT count(*) FROM sqlite_schema").get();
-         process.stdout.write("held\\n");
-         process.stdin.on("end", () => held.forEach((db) => db.close())).resume();`,
-        databases.statePath,
-        databases.agentPath("main"),
-      ],
-      { stdio: ["pipe", "pipe", "inherit"] },
-    );
+    const gateway = holdStores([databases.statePath, databases.agentPath("main")]);
     try {
       await once(gateway.stdout, "data");
       const decisions = await decide(preflight);

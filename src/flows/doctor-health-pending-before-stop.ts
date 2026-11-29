@@ -181,11 +181,13 @@ export async function decideDoctorPendingBeforeStop(params: {
               () =>
                 withSqliteReadOnlyWorkerScope(
                   async () => {
-                    const preflight =
-                      params.preflight ??
-                      (await (
-                        await import("../commands/doctor-database-preflight.js")
-                      ).prepareDoctorDatabasePreflight());
+                    // Archive preparation could not read the preflight and said so; the stop
+                    // prepares its own, so preparing it again here would repeat that cost.
+                    const { preflight } = params;
+                    if (!preflight) {
+                      failure = "no-archive-preflight";
+                      return;
+                    }
                     agentDatabasePaths =
                       preflight.agentDatabaseMigrationDiscovery?.discovery.targets.map(
                         (target) => target.path,

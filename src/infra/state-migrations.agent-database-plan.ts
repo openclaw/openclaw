@@ -410,6 +410,11 @@ export async function planAgentDatabaseMigration(params: {
   env: NodeJS.ProcessEnv;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
+  /**
+   * A discovery the caller took from the current registry; the plan opens exactly its
+   * targets instead of discovering again, so a caller can guard what the plan opens.
+   */
+  discovered?: PreparedAgentDatabaseMigrationDiscovery;
   integrityCheck?: "quick" | "full";
   reuseCleanCloseIntegrity?: boolean;
   isSessionEntryStatePrepared?: (target: AgentDatabaseMigrationTarget) => boolean;
@@ -418,11 +423,13 @@ export async function planAgentDatabaseMigration(params: {
   if (storeReadsNeedCopies()) {
     return { discovery: { discovery: "undecidable" }, databases: [], pending: "undecidable" };
   }
-  const prepared = prepareAgentDatabaseMigrationDiscovery({
-    env: params.env,
-    configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets,
-    preparedDiscovery: params.preparedDiscovery,
-  });
+  const prepared =
+    params.discovered ??
+    prepareAgentDatabaseMigrationDiscovery({
+      env: params.env,
+      configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets,
+      preparedDiscovery: params.preparedDiscovery,
+    });
   const { discovery } = prepared;
   const discoveryConditions: AgentDatabaseMigrationPlan["discovery"] = {
     discovery: decide(
