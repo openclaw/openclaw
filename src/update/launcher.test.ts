@@ -506,12 +506,17 @@ describe("resident update launcher", () => {
   });
 });
 
-it("upgrades a legacy reader without downgrading a current or newer frozen format", async () => {
+it("refreshes old format-4 content once without downgrading a newer launcher", async () => {
   const { prefix, launcher } = await fixture("ready();");
   expect(await writeLauncher(path.relative(process.cwd(), prefix))).toBe(launcher);
-  await fs.writeFile(launcher, "// OpenClaw launcher format: 4\n");
+  await fs.writeFile(launcher, "// OpenClaw launcher format: 4\n// old launcher content\n");
   await writeLauncher(prefix);
-  expect(await fs.readFile(launcher, "utf8")).toContain("// OpenClaw launcher format: 5\n");
+  const refreshed = await fs.readFile(launcher, "utf8");
+  expect(refreshed).toContain("// OpenClaw launcher format: 4\n");
+  expect(refreshed).not.toContain("// old launcher content");
+  const installed = await fs.stat(launcher);
+  await writeLauncher(prefix);
+  expect((await fs.stat(launcher)).ino).toBe(installed.ino);
   for (const format of [5, Number.MAX_SAFE_INTEGER]) {
     const content = `// OpenClaw launcher format: ${format}\n`;
     await fs.writeFile(launcher, content);

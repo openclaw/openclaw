@@ -7,7 +7,7 @@ import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
-const LAUNCHER_FORMAT = 5;
+const LAUNCHER_FORMAT = 4;
 // Both starts share the wall-clock ceiling; migration keeps the full allowance.
 export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
 // A reported healthy host needed 496 seconds for agent preparation before ready.
@@ -262,7 +262,7 @@ export async function writeLauncher(prefix: string): Promise<string> {
     return null;
   });
   const format = current?.match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
-  if (!current || !format || Number(format[1]) < LAUNCHER_FORMAT) {
+  if (current !== LAUNCHER_SOURCE && (!format || Number(format[1]) <= LAUNCHER_FORMAT)) {
     const temporary = `${launcher}.${process.pid}`;
     const handle = await fs.open(temporary, "w", 0o755);
     try {
