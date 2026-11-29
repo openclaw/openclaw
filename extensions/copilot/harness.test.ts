@@ -219,8 +219,8 @@ describe("Copilot harness", () => {
     f.session.sendAndWait.mockImplementation(async () => {
       const listener = f.session.on.mock.calls[0]?.[1];
       expect(listener).toBeDefined();
-      const event = {
-        type: "assistant.usage" as const,
+      const event: Extract<SessionEvent, { type: "assistant.usage" }> = {
+        type: "assistant.usage",
         data: {
           model: "gpt-4.1",
           inputTokens: 100,
