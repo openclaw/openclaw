@@ -178,6 +178,13 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    if (reason === "missing-tool" && params.kind === "package" && hasErrnoCode(error, "ENOENT")) {
+      const bin = path.dirname(params.node ?? process.execPath);
+      return refuse(
+        reason,
+        `The updater could not start npm. Install npm alongside Node.js in ${bin} and retry the update. The Gateway service may have a different PATH than your shell.`,
+      );
+    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       (hasErrnoCode(error, "EACCES") ||
@@ -200,11 +207,11 @@ export async function preflight(params: {
             );
             message = `'${ancestor}' is owned by ${account}; update as that user, or run sudo openclaw update.`;
           } else if (user.uid !== 0) {
-            const relative = path.relative(await fs.realpath(user.homedir), ancestor);
+            const home = await fs.realpath(user.homedir).catch(() => null);
+            const relative =
+              home && home !== path.parse(home).root && path.relative(home, ancestor);
             const outsideHome =
-              relative === ".." ||
-              relative.startsWith(`..${path.sep}`) ||
-              path.isAbsolute(relative);
+              !relative || relative === ".." || relative.startsWith(`..${path.sep}`);
             message = outsideHome
               ? `The installation at '${ancestor}' is owned by root. Run: sudo openclaw update`
               : `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;

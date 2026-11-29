@@ -34,6 +34,11 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+Outside an update trial, startup's ACP metadata scan skips agents whose stores
+are already refused. The affected agent remains unavailable, with its name and
+repair command in the agent list and `openclaw status --all`; healthy agents
+keep serving. Trial startup retains its existing refusal and rollback behavior.
+
 A compatible schema step that preserves the derived minimum reader version
 needs no recovery image. Before a step raises that floor, boot records an
 independent preimage for the affected database. If the trial fails, the launcher
@@ -45,6 +50,8 @@ for server-backed storage requirements.
 
 `--no-restart` prepares the release but leaves the running Gateway alone; its next
 start still receives the same automatic trial and rollback protection.
+Running `openclaw --container <name> gateway run` targets the container, not the
+host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
 entries and stages an owned user service's launcher definition with a backup.
 System-owned service definitions keep their forwarding entries.
@@ -243,21 +250,22 @@ The Gateway's `update.run` and `openclaw update` both use one path:
    Gateway reports ready. After two failed starts, a configuration refusal
    (exit 78), or when the trial budget ends, it restores the previous release
    and recorded raised-floor database preimages.
+   Outside a trial, exit 78 restarts the child with the same crash backoff as
+   other failures: 1, 2, 5, 10, then 30 seconds.
 6. Preparation records refusals, already-current results, and failures before
    activation. It checks for an active trial while holding its preparation lock.
    After activation of a modern launcher trial, only the Gateway that is ready settles the run
    from the launcher trial and preparation lock. A published trial takes precedence
    over an expired lock for the same run. Only a Gateway that runs the target build
-   records success. It settles once at core readiness, before background plugin
-   work, and sends the result notice. Restored files alone do not prove that the
+   records success. The first core-ready announcement settles the run through the
+   same owner as startup completion, before background plugin work, and sends the
+   result notice. Restored files alone do not prove that the
    previous Gateway is serving. Startup does not infer a failed update from PID
    reuse or uptime.
-7. After the result is recorded, the serving release runs advisory Doctor inspections
-   in the background. The same update details receive their results without a page
-   reload. Only warning and error findings add advice; inspections do not delay
-   completion, fail the update, or trigger rollback.
-8. Every Gateway boot updates installed plugins in the background after core
+7. Every Gateway boot updates installed plugins in the background after core
    readiness, then reloads changed plugins through the existing runtime lifecycle.
+   Changes only to resolution, installation, or capability acceptance timestamps
+   do not reload a plugin or request an already-current update's Gateway restart.
    A pending trial defers this work. The first plugin result and next command appear
    in matching update details while that plugin step is unsettled; later boots do
    not rewrite the recorded result. Failures otherwise use the Gateway warning log.
@@ -433,6 +441,12 @@ On Windows, the task supervisor starts without the Gateway's config or state
 bootstrap. Only its child opens the state databases; the waiting supervisor must
 not retain a connection or admission descriptor across a release switch.
 
+Outside an update trial, a format-5 launcher returns the Gateway's exit status
+when the Gateway reports invalid arguments. For example, `openclaw gateway run
+--port typo` prints the port error once and exits 1. A missing `--password-file`
+is not an argument error: the launcher retries, so the Gateway can start once
+the file is available. Unexpected exits still restart.
+
 The Gateway's launcher IPC listener does not keep the child process alive. Once
 Gateway cleanup settles, the child exits naturally so the resident launcher can
 start the pending release, including after a rollback. Stop and readiness messages
@@ -572,7 +586,7 @@ the original history entry unchanged with the healthy release still selected.
 
 The Gateway preserves existing repair acknowledgments, unrelated failures, and
 recovery records. It needs one matching publication receipt before it can record
-success and run advisory Doctor inspections. If the older
+success. If the older
 updater exits because it can't read the migrated schema, its exit status still
 reflects that refusal.
 
@@ -740,7 +754,7 @@ On Gateway startup, older supported database schemas advance through their
 canonical migration owners on the live databases under exclusive custody. Boot
 does not copy configuration into a private tree, run a Doctor chain, or publish
 replacement database files. Existing configuration reading and normalization
-stay with their canonical owners; advisory Doctor inspections run after readiness.
+stay with their canonical owners.
 
 If an earlier upgrade already broke a scheduled job, run `openclaw doctor --fix`.
 While the applied upgrade receipt remains, Doctor can verify the saved account at
@@ -1172,6 +1186,9 @@ initiating process; only serializable options cross the migrated-update handoff.
 
 Native `openclaw update migrate` reports progress while inspecting configuration
 and schemas, capturing its database backup, and verifying the migrated schemas.
+Recovery copies use short filenames even when the state directory is deeply
+nested. The backup directory's `sources.json` maps each relative filename to its
+original absolute database path, independently of the recovery receipt or run history.
 Before reporting migration complete, the candidate checks configured and discovered
 nonheld agent databases against its schema and ownership requirements using the
 post-Doctor configuration. This includes stores startup can reopen after their
@@ -1777,9 +1794,9 @@ changing images or restoring an older OpenClaw version.
 
 ## Upgrading after a legacy Linux Gateway crash
 
-Candidate Doctor can recover namespace-less Gateway locks from 2026.9.7 and later after the lock's recorded creation time is more than five minutes old and its matching SQLite Gateway owner lease is missing or expired. Doctor waits for that shipped lease window; a live Gateway in another container continues renewing its lease and still blocks maintenance. Expired legacy SQLite leases also stop blocking the subsequent maintenance check. The candidate supplies this repair; the published updater needs no change.
+A namespace-less Linux Gateway lock remains an explicit-recovery case. Candidate Doctor may report that it cannot verify Gateway ownership, even when the lock's matching SQLite lease is missing or expired, because lease expiry and host-local PID observations do not prove that a holder in another PID namespace stopped. Follow the [explicit recovery guidance](/gateway/gateway-lock#recovering-an-older-legacy-record) from a current OpenClaw CLI using the same state and profile, then retry the update.
 
-Older records and unreadable lease state retain their refusal, with [explicit recovery guidance](/gateway/gateway-lock#recovering-an-older-legacy-record). Lock-file mtime and local PID observations do not authorize this recovery.
+If the old updater rolls back before the fixed CLI is available, keep the restored installation healthy and use the candidate or next installed CLI only for the inspected `gateway recover-lock` command. Do not remove the record while any container or host process might still be using that state.
 
 ## Upgrading very old versions
 

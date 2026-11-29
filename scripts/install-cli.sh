@@ -1252,52 +1252,48 @@ install_openclaw_from_git() {
   emit_json step name openclaw status ok method git
 }
 
-is_gateway_daemon_loaded() {
+gateway_service_refresh_scope() {
   local claw="$1"
-  if [[ -z "$claw" || ! -x "$claw" ]]; then
-    return 1
-  fi
-
-  local status_json=""
-  # Unlike daemon status, gateway status reports service.loaded during pending migrations.
-  status_json="$("$claw" gateway status --json 2>/dev/null || true)"
-  if [[ -z "$status_json" ]]; then
-    return 1
-  fi
-
-  # Managed installs must parse with their provisioned Node even when the system has none.
-  local node_bin="${PREFIX}/tools/node/bin/node"
-  if [[ ! -x "$node_bin" ]]; then
-    if command -v node >/dev/null 2>&1; then
-      node_bin="$(command -v node)"
-    else
-      # Approximate POSIX-safe fallback when neither managed nor system Node is available.
-      printf '%s\n' "$status_json" | grep -Eq '"loaded"[[:space:]]*:[[:space:]]*true'
-      return
-    fi
-  fi
-
-  printf '%s' "$status_json" | "$node_bin" -e '
-const fs = require("fs");
-const raw = fs.readFileSync(0, "utf8").trim();
-if (!raw) process.exit(1);
-try {
-  const data = JSON.parse(raw);
-  process.exit(data?.service?.loaded ? 0 : 1);
-} catch {
-  process.exit(1);
+  # Gateway status reports the effective service package even during pending migrations.
+  { "$claw" gateway status --json 2>/dev/null || true; } | "${PREFIX}/tools/node/bin/node" -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const [prefix, gitDir] = process.argv.slice(1);
+const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+if (service?.loaded !== true) {
+  console.log("not-loaded");
+} else {
+  const tools = fs.realpathSync(path.join(prefix, "tools"));
+  const root = service.layout?.packageRootReal;
+  // An upgrade may move the package between private Node versions within one prefix.
+  const npmOwned = root && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, root));
+  // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
+  const runner = service.command?.programArguments?.[0];
+  function resolveRecordedPath(file) {
+    // A removed private Node (or its whole version directory) is still repairable.
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
+    return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
+  }
+  const gitOwned = service.layout?.entrypointSourceCheckout === true &&
+    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
+    /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
+  console.log(npmOwned || gitOwned ? "owned" : "unowned");
 }
-' >/dev/null 2>&1
+' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
 
 refresh_gateway_service_if_loaded() {
-  local claw="${PREFIX}/bin/openclaw" refresh_output
+  local claw="${PREFIX}/bin/openclaw" refresh_output scope
   if [[ ! -x "$claw" ]]; then
     return 0
   fi
 
-  if ! is_gateway_daemon_loaded "$claw"; then
-    emit_json step name gateway-service status skip reason not-loaded
+  scope="$(gateway_service_refresh_scope "$claw")" || scope=unknown
+  if [[ "$scope" != owned ]]; then
+    emit_json step name gateway-service status skip reason "$scope"
+    if [[ "$scope" != not-loaded ]]; then
+      log "Leaving the gateway service unchanged: could not confirm it belongs to this prefix."
+    fi
     return 0
   fi
 
@@ -1322,7 +1318,7 @@ refresh_gateway_service_if_loaded() {
 
   # `gateway install --force` activates the replacement service. A second
   # restart can kill startup migrations and strand their lock until expiry.
-  "$claw" gateway status --probe --json >/dev/null 2>&1 || true
+  "$claw" gateway status --json >/dev/null 2>&1 || true
   emit_json step name gateway-service status ok
 }
 

@@ -458,6 +458,13 @@ The value is a TTL in milliseconds. `0` or unset disables the cache. Positive va
 
 Billing/credit failures (for example "insufficient credits" / "credit balance too low") are treated as failover-worthy. OpenClaw marks the credential as **disabled** for ten minutes initially and rotates to the next eligible profile/provider.
 
+When a provider says a request requires more credits or fewer `max_tokens`, the
+reply preserves the option to reduce the maximum output tokens. This means the
+requested budget exceeds the available credit or spending allowance, not
+necessarily that the account has no credit. Explicit key spending limits receive
+key-limit guidance; other billing failures retain balance and usage-limit guidance.
+These messages do not reduce token limits or add retries automatically.
+
 Configured inline API keys cannot retry during an active disable window. After the window expires, they become eligible again. Another billing failure starts a new ten-minute window. Stored auth profiles can also recover through bounded primary-provider checks during a disable window. Recharging does not itself clear persisted state, and upgrading leaves an already-active window at its existing deadline.
 
 <Note>
@@ -485,7 +492,9 @@ Overloaded and rate-limit errors allow one same-provider auth-profile rotation b
 
 Confirmed pre-execution tool rejections do not by themselves make an attempt
 replay-unsafe. Non-replay-safe operations that started, or may have started,
-still block replay.
+still block replay. A completed Code Mode `exec` can qualify after file or skill
+reads when every host call has a completed read receipt. A suspended cell, a
+store write, or an action without that evidence still blocks fallback.
 
 ## Model fallback
 
@@ -669,6 +678,10 @@ That cooldown summary is model-aware:
 
 - unrelated model-scoped rate limits are ignored for the attempted provider/model chain
 - if the remaining block is a matching model-scoped rate limit, OpenClaw reports the last matching expiry that still blocks that model
+
+When chat skips its only model, it shows a provider reset date if the stored
+provider deadline matches the cooldown for that account and model. Older
+cooldowns without a recorded provider deadline still enforce their saved wait.
 
 ## Related config
 

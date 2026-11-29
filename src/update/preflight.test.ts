@@ -5,12 +5,34 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
+import * as npmCommand from "../infra/npm-command.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("explains how to retry when the updater cannot find npm on PATH", async () => {
+  await withOpenClawTestState({ label: "update-preflight-missing-npm" }, async (state) => {
+    vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation((args) => [
+      path.join(state.root, "npm"),
+      ...args,
+    ]);
+    const result = await preflight({
+      kind: "package",
+      target: { kind: "package", spec: "openclaw@latest", version: "2026.11.21" },
+      prefix: state.root,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "missing-tool",
+      message: expect.stringContaining(
+        `Install npm alongside Node.js in ${path.dirname(process.execPath)}`,
+      ),
+    });
+  });
 });
 
 it.each(["supported", "unsupported"] as const)(
@@ -52,6 +74,7 @@ it.each<{
   caller?: number;
   code?: string;
   outside?: boolean;
+  home?: "root" | "prefix" | "missing";
   unknown?: boolean;
   symlinks?: boolean;
   missing?: boolean;
@@ -79,6 +102,9 @@ it.each<{
     advice: "uid 2000",
   },
   { label: "root-owned system prefix", owner: 0, outside: true, advice: "sudo" },
+  { label: "root home", owner: 0, home: "root", advice: "sudo" },
+  { label: "prefix equals home", owner: 0, home: "prefix", advice: "sudo" },
+  { label: "missing home", owner: 0, home: "missing", advice: "sudo" },
   { label: "already-owned prefix", owner: 1000, advice: "permissions" },
   { label: "root caller", owner: 0, caller: 0, outside: true, advice: "permissions" },
   { label: "root caller with another owner", owner: 2000, caller: 0, advice: "generic" },
@@ -95,6 +121,13 @@ it.each<{
     const resolved = await fs.realpath(directory);
     let prefix = test.missing ? path.join(directory, "missing") : directory;
     let homedir = home;
+    if (test.home === "root") {
+      homedir = path.parse(home).root;
+    } else if (test.home === "prefix") {
+      homedir = directory;
+    } else if (test.home === "missing") {
+      homedir = path.join(home, "missing");
+    }
     if (test.symlinks) {
       homedir = path.join(state.root, "home-link");
       prefix = path.join(state.root, "prefix-link");
