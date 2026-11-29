@@ -345,11 +345,14 @@ export function createWorkboardPage(
         revision: ++revision,
       });
     };
-    const editBoard = (selected: Parameters<typeof createBoardDraft>[0]) => {
-      boardDraft = createBoardDraft({
-        ...selected,
-        ...(sessionsBoard.snapshot?.board.id === selected.id ? sessionsBoard.snapshot.board : {}),
-      });
+    const editBoard = (selected: Parameters<typeof createBoardDraft>[0], openScope = false) => {
+      boardDraft = createBoardDraft(
+        {
+          ...selected,
+          ...(sessionsBoard.snapshot?.board.id === selected.id ? sessionsBoard.snapshot.board : {}),
+        },
+        openScope,
+      );
       publishPresentation();
     };
     // The roster names sessions the operator can see; the open board names sessions it already shows.
@@ -426,7 +429,7 @@ export function createWorkboardPage(
               onEdit={() => {
                 const selected = board();
                 if (selected) {
-                  editBoard(selected);
+                  editBoard(selected, true);
                 }
               }}
             />
@@ -512,7 +515,7 @@ export function createWorkboardPage(
                     boardDraft = createNewBoardDraft();
                     publishPresentation();
                   }}
-                  onEditBoard={() => editBoard(current().selectedBoard!)}
+                  onEditBoard={() => editBoard(current().selectedBoard!, true)}
                   onBoardChange={(boardFilter) =>
                     host.navigation.openPage(workboardPageTarget(boardFilter), {
                       replace: true,

@@ -680,6 +680,34 @@ function captureCardsList(store: WorkboardStore) {
 }
 
 describe("workboard card list revisions", () => {
+  it("answers unchanged for boards with session references until the readable set changes", async () => {
+    const { api, invoke, store } = createGateway();
+    await store.upsertBoard({ id: "picked", kind: "sessions" });
+    await store.updateSessionsBoard("picked", {
+      scope: { includeSessionKeys: ["agent:main:one", "agent:main:two"] },
+    });
+    let readable = ["agent:main:one", "agent:main:two"];
+    api.runtime.gateway = {
+      withSessionFacts: async (_selection: unknown, run: (facts: unknown) => unknown) =>
+        run({ sessions: readable.map((key) => ({ key })) }),
+    } as unknown as OpenClawPluginApi["runtime"]["gateway"];
+    const list = async (params: Record<string, unknown> = {}) =>
+      (await invoke("cards.list", params)).data;
+    const first = await list();
+    expect(first.revision.references).toEqual(expect.any(String));
+    expect(await list({ sinceRevision: first.revision })).toEqual({
+      unchanged: true,
+      revision: first.revision,
+    });
+    // A revoked grant changes the caller's view without a card-store write.
+    readable = ["agent:main:one"];
+    const changed = await list({ sinceRevision: first.revision });
+    expect(changed.unchanged).toBeUndefined();
+    expect(
+      changed.boards.find((board: { id: string }) => board.id === "picked").sessions.scope,
+    ).toEqual({ includeSessionKeys: ["agent:main:one"] });
+  });
+
   it("shares board summaries across concurrent list shapes until a writer commits", async () => {
     const { store, stores, dbPath } = createWorkboardSqliteTestHarness();
     const card = await store.create({ title: "On the board", boardId: "ops" });

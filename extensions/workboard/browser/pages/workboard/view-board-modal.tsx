@@ -41,6 +41,8 @@ export type BoardDraft = {
   sessions?: WorkboardSessionsBoardSpec;
   /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
   scope?: SessionsBoardScope;
+  /** Opens the board's filters, which otherwise start collapsed under Advanced. */
+  openScope?: boolean;
 };
 const originals = new WeakMap<
   BoardDraft,
@@ -69,7 +71,7 @@ function sessionColumnsKey(spec: WorkboardSessionsBoardSpec): string {
   );
 }
 
-export function createBoardDraft(board: WorkboardBoardSummary): BoardDraft {
+export function createBoardDraft(board: WorkboardBoardSummary, openScope = false): BoardDraft {
   const fields = { name: board.name ?? board.id, icon: board.icon ?? "", color: board.color ?? "" };
   const draft: BoardDraft = {
     id: board.id,
@@ -79,6 +81,7 @@ export function createBoardDraft(board: WorkboardBoardSummary): BoardDraft {
       ? {
           sessions: structuredClone(board.sessions),
           scope: structuredClone(board.sessions.scope ?? {}),
+          ...(openScope ? { openScope } : {}),
         }
       : {}),
   };
@@ -242,7 +245,7 @@ export function BoardModal(props: {
       {...{
         label: t(draft().create ? "workboard.newBoard" : "workboard.editBoard"),
         returnFocusTarget: initialReturnFocusTarget,
-        style: `--openclaw-modal-width: ${draft().kind === "sessions" ? "640px" : "420px"}; --openclaw-modal-backdrop-filter: blur(1px);`,
+        style: `--openclaw-modal-width: ${draft().sessions ? "640px" : "420px"}; --openclaw-modal-backdrop-filter: blur(1px);`,
         onCancel: () => {
           if (busy) {
             return false;
@@ -333,16 +336,6 @@ export function BoardModal(props: {
               disabled={saving() || !props.canWrite}
             />
           </section>
-          {draft().kind === "sessions" && draft().scope ? (
-            <SessionsScopeEditor
-              scope={draft().scope!}
-              revision={props.revision}
-              disabled={saving() || !props.canWrite}
-              client={props.client}
-              sessions={props.sessions}
-              onChange={props.onChange}
-            />
-          ) : undefined}
           {draft().sessions ? (
             <SessionsEditor
               draft={draft()}
@@ -350,6 +343,17 @@ export function BoardModal(props: {
               saving={saving()}
               onChange={props.onChange}
               revision={props.revision}
+            />
+          ) : undefined}
+          {draft().kind === "sessions" && draft().scope ? (
+            <SessionsScopeEditor
+              scope={draft().scope!}
+              revision={props.revision}
+              open={draft().openScope}
+              disabled={saving() || !props.canWrite}
+              client={props.client}
+              sessions={props.sessions}
+              onChange={props.onChange}
             />
           ) : undefined}
           {draft().sessions ? (

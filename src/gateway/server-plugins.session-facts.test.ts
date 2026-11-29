@@ -601,6 +601,36 @@ describe("trusted plugin session facts", () => {
       expect(unrestricted.confirmedAbsentSessionKeys).toEqual([missing]);
     }));
 
+  it("classifies unroutable saved keys without failing the batch", () =>
+    withFixture(async (fixture, { inScope }) => {
+      const overlength = `agent:main:${"x".repeat(600)}`;
+      const retired = "agent:retired:reference";
+      const missing = "agent:main:absent-reference";
+      setRuntimeConfigSnapshot({
+        ...fixture.cfg,
+        agents: { ownership: "explicit", entries: { main: {} } },
+      });
+      const read = () =>
+        runtime.gateway.readSessionFacts({
+          sessionKeys: [overlength, retired, missing, sessionKey],
+          confirmAbsence: true,
+        });
+      const unrestricted = await inScope(read, undefined);
+      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([sessionKey]);
+      expect(unrestricted.confirmedAbsentSessionKeys?.toSorted()).toEqual(
+        [overlength, retired, missing].toSorted(),
+      );
+      const restricted = structuredClone(fixture.cfg);
+      restricted.agents = { ownership: "explicit", entries: { main: {} } };
+      restricted.gateway!.roles!.definitions!.reader!.sessions = { others: "none" };
+      setRuntimeConfigSnapshot(restricted);
+      expect(await inScope(read, fixture.client)).not.toHaveProperty("confirmedAbsentSessionKeys");
+      // Ordinary reads keep the published key-length contract.
+      await expect(
+        inScope(() => runtime.gateway.readSessionFacts({ sessionKeys: [overlength] }), undefined),
+      ).rejects.toThrow(/at most 512 characters|characters/);
+    }));
+
   it("subscribes to narrow keyed invalidations until unsubscribed", () => {
     const listener = vi.fn();
     const unsubscribe = runtime.gateway.subscribeSessionChanges(listener);

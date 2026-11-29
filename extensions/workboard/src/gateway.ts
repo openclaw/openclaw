@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   WorkboardCard,
   WorkboardSessionsBoardRead,
@@ -444,16 +445,26 @@ export function registerWorkboardGatewayMethods(params: {
     const { sessionKey, after } = cardsListFilterSchema.parse(input);
     const result = await store.listCards(input.boardId, sessionKey, after);
     const since = input.sinceRevision;
+    const boards = await presentWorkboardBoards(api.runtime.gateway, result.boards);
+    // Session grants can change independently of the card-store revision, so the
+    // revision also includes a hash of the caller's readable board references.
+    const references = result.boards.some((board) => sessionReferenceKeys(board).length)
+      ? createHash("sha256")
+          .update(JSON.stringify(boards.map(({ id, sessions }) => [id, sessions?.scope])))
+          .digest("base64url")
+      : undefined;
+    const revision = references ? { ...result.revision, references } : result.revision;
     return after === undefined &&
       isRecord(since) &&
-      since.epoch === result.revision.epoch &&
-      since.revision === result.revision.revision &&
-      since.boardId === result.revision.boardId &&
-      since.sessionKey === result.revision.sessionKey &&
-      // Session grants can change independently of the card-store revision.
-      !result.boards.some((board) => sessionReferenceKeys(board).length)
-      ? { unchanged: true, revision: result.revision }
-      : { ...result, boards: await presentWorkboardBoards(api.runtime.gateway, result.boards) };
+      since.epoch === revision.epoch &&
+      since.revision === revision.revision &&
+      since.boardId === revision.boardId &&
+      since.sessionKey === revision.sessionKey &&
+      since.references === references
+      ? { unchanged: true, revision }
+      : references
+        ? { ...result, boards, revision }
+        : result;
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {

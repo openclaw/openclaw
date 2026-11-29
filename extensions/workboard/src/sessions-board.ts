@@ -10,7 +10,7 @@ import type {
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
-import { presentWorkboardBoard, sessionReferenceKeys } from "./sessions-board-references.js";
+import { presentWorkboardBoard } from "./sessions-board-references.js";
 import type { WorkboardBoardStore } from "./store-boards.js";
 
 function sessionMatchesColumn(
@@ -105,6 +105,8 @@ function activeState() {
     },
   );
 }
+
+const REFERENCE_LISTS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
 
 function sessionSelection(board: WorkboardSessionsBoard, view?: WorkboardSessionsBoardView) {
   const scope = board.sessions.scope;
@@ -486,15 +488,29 @@ function createOwner(
       const assertWriteCurrent = interactiveAuthority(caller);
       await readiness;
       assertWriteCurrent();
-      const changes = isRecord(patch) ? patch.scopeChanges : undefined;
-      const replacesReferences =
-        isRecord(patch) &&
-        ("scope" in patch ||
-          (isRecord(changes) &&
-            ("includeSessionKeys" in changes || "hiddenSessionKeys" in changes)));
-      const editable: string[] | undefined = replacesReferences ? [] : undefined;
-      if (editable) {
-        const keys = [...new Set(sessionReferenceKeys(await params.store.getSessionsBoard(id)))];
+      // A full scope replaces both reference lists; scopeChanges can replace only the picked list.
+      const replaced = !isRecord(patch)
+        ? undefined
+        : "scope" in patch
+          ? { lists: REFERENCE_LISTS, next: isRecord(patch.scope) ? patch.scope : {} }
+          : isRecord(patch.scopeChanges) && "includeSessionKeys" in patch.scopeChanges
+            ? { lists: ["includeSessionKeys"] as const, next: patch.scopeChanges }
+            : undefined;
+      let editable: string[] | undefined;
+      if (replaced) {
+        editable = [];
+        const saved = (await params.store.getSessionsBoard(id)).sessions.scope;
+        // Verify only what this write removes; every other saved reference is kept as stored,
+        // so one unreadable legacy key cannot block edits to the rest of the scope.
+        const keys = [
+          ...new Set(
+            replaced.lists.flatMap((list) => {
+              const next = replaced.next[list];
+              const kept = new Set(Array.isArray(next) ? next : []);
+              return (saved?.[list] ?? []).filter((key) => !kept.has(key));
+            }),
+          ),
+        ];
         // The exact facts reader is bounded to 40 keys per acquisition.
         try {
           for (let offset = 0; offset < keys.length; offset += 40) {

@@ -167,20 +167,23 @@ and appears below the board when more matching sessions are available.
 
 Dock conversations stay excluded even when automation is included.
 
-To focus a Sessions board on specific work, select sessions when creating or editing it,
-or filter by sidebar group, linked project, or text in the session title. Filters
-apply together: a **Mobile** group filter and an **iOS** title filter show only
+To focus a Sessions board on specific work, open **Advanced** when creating or editing it.
+You can select specific sessions or filter by sidebar group, linked project, or text in the
+session title. The section starts collapsed. When a board has filters, the collapsed row
+lists them.
+
+Filters apply together: a "Mobile" group filter and an "iOS" title filter show only
 sessions in that group with a matching title. New matching sessions appear
 automatically unless you choose **Only selected sessions**. Removing a session
 from the board does not archive or delete it. Saving in **Edit board** updates only
-the filters you edited. If the Board agent or another operator changed other filters
+the filters you changed. If the Board agent or another operator changed other filters
 while the dialog was open, those changes stay on the board.
 
 The Board agent can set the same filters. Pass `scope` when creating a board with
-`kind: "sessions"`, or read the board first and send the complete replacement `scope` to
+`kind: "sessions"`, or read the board first and send the full updated `scope` to
 `workboard_sessions_board_update`. Omit `includeSessionKeys` to include all eligible sessions,
-or pass an empty array to select none. `group` (empty string for ungrouped sessions) and
-`projectId` match exactly, and `titleContains` is case-insensitive. These filters do not
+or pass an empty array to select none. `group` and `projectId` match exact values. Use an
+empty string for `group` to match ungrouped sessions. `titleContains` is case-insensitive. These filters do not
 override visibility, age, or archive settings.
 
 **People filter:** Choose **Everyone** (the default), **Involving me**, or a person

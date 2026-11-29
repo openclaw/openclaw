@@ -263,6 +263,35 @@ it("clears confirmed absent selections and exclusions without exposing their key
   expect(stored).not.toHaveProperty("hiddenSessionKeys");
 });
 
+it("edits the picked list and clears a legacy exclusion the facts reader cannot route", async () => {
+  const [kept, dropped] = [facts("kept"), facts("dropped")];
+  // Older boards accept hidden keys of any length; the facts reader rejects a batch with one.
+  const legacy = `agent:main:${"x".repeat(600)}`;
+  const board = await createFixture([kept, dropped], {
+    spec: { scope: { includeSessionKeys: [kept.key, dropped.key], hiddenSessionKeys: [legacy] } },
+  });
+  board.readFacts.mockImplementation(async ({ sessionKeys, confirmAbsence }) => {
+    if (sessionKeys.some((key) => key.length > 512) && !confirmAbsence) {
+      throw new Error("Session facts require keys of at most 512 characters");
+    }
+    return {
+      sessions: board.state.sessions.filter(({ key }) => sessionKeys.includes(key)),
+      confirmedAbsentSessionKeys: sessionKeys.filter((key) => key === legacy),
+    };
+  });
+
+  await board.update({ scopeChanges: { includeSessionKeys: [kept.key] } });
+  // Only the removed pick is verified; the untouched exclusion never reaches the reader.
+  expect(board.readFacts.mock.calls.map(([input]) => input.sessionKeys)).toEqual([[dropped.key]]);
+  expect((await board.stored()).sessions.scope).toEqual({
+    includeSessionKeys: [kept.key],
+    hiddenSessionKeys: [legacy],
+  });
+
+  await board.update({ scope: { includeSessionKeys: [kept.key] } });
+  expect((await board.stored()).sessions.scope).toEqual({ includeSessionKeys: [kept.key] });
+});
+
 it("rejects a scope reset when the exact session read is unavailable", async () => {
   const key = facts("unavailable").key;
   const scope = { includeSessionKeys: [key], hiddenSessionKeys: [key] };

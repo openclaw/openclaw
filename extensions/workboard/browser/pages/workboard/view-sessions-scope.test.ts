@@ -100,6 +100,13 @@ it("creates a Sessions board with the filters chosen in the same editor", async 
     "Sessions kind",
   ).click();
   await vi.advanceTimersByTimeAsync(0);
+  // The new filters start collapsed so the default form matches a plain Sessions board.
+  const more = expectDefined(
+    form.querySelector<HTMLDetailsElement>("details.workboard-sessions-scope"),
+    "Advanced",
+  );
+  expect(more.open).toBe(false);
+  expect(more.querySelector("summary")?.textContent).toBe("Advanced");
   expect(form.querySelector(".workboard-sessions-scope legend")?.textContent).toBe(
     "Sessions to show",
   );
@@ -196,6 +203,16 @@ it("saves an empty selection without replacing other filters", async () => {
     includeSessionKeys: ["agent:main:retry", "agent:main:docs"],
   });
   const form = await openBoardEditor(page);
+  // Saved filters stay collapsed and are named on the summary row.
+  const more = expectDefined(
+    form.querySelector<HTMLDetailsElement>("details.workboard-sessions-scope"),
+    "Advanced",
+  );
+  expect(more.open).toBe(false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(more.querySelector(".workboard-sessions-scope__summary-value")?.textContent).toBe(
+    "Design · 2 selected",
+  );
   expect(picker(form, "Group").value).toBe("group:Design");
   expect(radio(form, "Only selected sessions").checked).toBe(true);
   const removeButton = (name: string) =>
@@ -379,7 +396,10 @@ it.each([
   expect(page.container.querySelectorAll(".workboard-sessions__empty")).toHaveLength(0);
   requireButton(empty as HTMLElement, example.action).click();
   await vi.advanceTimersByTimeAsync(0);
-  expect(page.container.querySelector(".workboard-sessions-scope")).not.toBeNull();
+  // Asking to edit the filters opens them instead of the collapsed default.
+  expect(
+    page.container.querySelector<HTMLDetailsElement>("details.workboard-sessions-scope")?.open,
+  ).toBe(true);
 });
 
 it("keeps the per-column empty lines for an unrestricted board", async () => {

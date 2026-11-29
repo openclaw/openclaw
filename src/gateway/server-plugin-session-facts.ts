@@ -86,6 +86,15 @@ function trustedScope() {
   return scope;
 }
 
+function routableSessionKey(
+  cfg: Parameters<typeof resolveRequestedSessionAgentId>[0],
+  key: string,
+) {
+  return key.length > CHAT_SEND_SESSION_KEY_MAX_LENGTH
+    ? ({ ok: false } as const)
+    : resolveRequestedSessionAgentId(cfg, key);
+}
+
 /** The published exact-key API retains its bounded acquisition and response contract. */
 export async function readTrustedPluginSessionFacts(
   params: { sessionKeys: readonly string[]; confirmAbsence?: boolean },
@@ -96,7 +105,10 @@ export async function readTrustedPluginSessionFacts(
     params.sessionKeys.length > SESSION_FACTS_LIMIT ||
     params.sessionKeys.some(
       (key) =>
-        typeof key !== "string" || !key.trim() || key.length > CHAT_SEND_SESSION_KEY_MAX_LENGTH,
+        typeof key !== "string" ||
+        !key.trim() ||
+        // An absence check may name a saved legacy key that no session can use.
+        (!params.confirmAbsence && key.length > CHAT_SEND_SESSION_KEY_MAX_LENGTH),
     )
   ) {
     throw new Error(
@@ -119,12 +131,13 @@ export async function readTrustedPluginSessionFacts(
       const {
         sessions,
         candidates,
+        unroutable,
         cfg: preparedConfig,
       } = await withReadySessionRows(
         projection,
         (cfg) =>
           keys.flatMap((key) => {
-            const requested = resolveRequestedSessionAgentId(cfg, key);
+            const requested = routableSessionKey(cfg, key);
             return requested.ok ? [{ key, agentId: requested.agentId }] : [];
           }),
         (read) =>
@@ -132,11 +145,13 @@ export async function readTrustedPluginSessionFacts(
             assertCurrent();
             const facts = prepareFactsRead(resolved, read);
             const unresolved: Array<{ key: string; agentId: string }> = [];
+            const unroutableKeys: string[] = [];
             const selected = keys.flatMap((key) => {
-              const requested = resolveRequestedSessionAgentId(read.state.cfg, key);
+              const requested = routableSessionKey(read.state.cfg, key);
               if (!requested.ok) {
-                if (params.confirmAbsence) {
-                  throw new Error("Session facts are unavailable; retry the request.");
+                // No session can be stored or read under this key with the current config.
+                if (params.confirmAbsence && facts.canConfirmAbsence) {
+                  unroutableKeys.push(key);
                 }
                 return [];
               }
@@ -148,9 +163,17 @@ export async function readTrustedPluginSessionFacts(
               return (record && facts.read(record)?.facts) ?? [];
             });
             facts.finish();
-            return { sessions: selected, candidates: unresolved, cfg: read.state.cfg };
+            return {
+              sessions: selected,
+              candidates: unresolved,
+              unroutable: unroutableKeys,
+              cfg: read.state.cfg,
+            };
           }),
       );
+      if (unroutable.length && resolved.context.getRuntimeConfig() !== config) {
+        throw new Error("Session facts are unavailable; retry the request.");
+      }
       const [first, ...relatedKeys] = candidates;
       // A projection miss can also mean an unprepared row. Only the store owner can
       // confirm absence, and a restricted caller must not learn which misses exist.
@@ -181,7 +204,9 @@ export async function readTrustedPluginSessionFacts(
         ...(sessions.some((row) => row.pullRequestsUnavailable)
           ? { warnings: ["Pull-request state is unavailable for some sessions."] }
           : {}),
-        ...(confirmedAbsentSessionKeys?.length ? { confirmedAbsentSessionKeys } : {}),
+        ...(unroutable.length || confirmedAbsentSessionKeys?.length
+          ? { confirmedAbsentSessionKeys: [...unroutable, ...(confirmedAbsentSessionKeys ?? [])] }
+          : {}),
       };
     },
   );

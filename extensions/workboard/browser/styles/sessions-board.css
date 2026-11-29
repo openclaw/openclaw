@@ -228,22 +228,68 @@ button.workboard-heading__scope-name {
 
 .workboard-sessions-scope {
   min-width: 0;
-  padding-top: 16px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
+}
+
+.workboard-sessions-scope__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.workboard-sessions-scope__chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+  transition: transform 120ms ease;
+
+  > svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+.workboard-sessions-scope[open] .workboard-sessions-scope__chevron {
+  transform: rotate(90deg);
+}
+
+.workboard-sessions-scope__summary-value {
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workboard-sessions-scope[open] .workboard-sessions-scope__summary-value {
+  display: none;
 }
 
 .workboard-sessions-scope__body {
   display: grid;
   gap: 14px;
   min-width: 0;
-  margin: 0;
+  margin: 12px 0 0;
   padding: 0;
   border: 0;
-}
-
-.workboard-sessions-scope__body > legend {
-  padding: 0 0 8px;
-  font-weight: 600;
 }
 
 .workboard-sessions-scope__filters {
@@ -368,7 +414,14 @@ button.workboard-heading__scope-name {
     min-height: 44px;
   }
 
+  .workboard-sessions-scope__summary,
   .workboard-sessions-scope__modes label {
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workboard-sessions-scope__chevron {
+    transition: none;
   }
 }

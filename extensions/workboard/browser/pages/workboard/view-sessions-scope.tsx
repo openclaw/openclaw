@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { ProjectsListResult, SessionsGroupsListResult } from "@openclaw/gateway-protocol";
 import type { WorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, Show, untrack } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
@@ -62,7 +62,7 @@ function sessionsScopeSummary(scope: SessionsBoardScope, projectName: string): s
     .join(" · ");
 }
 
-/** The open board's saved filters under its title; editors open the board settings. */
+/** The open board's saved filters under its title. Clicking opens Edit board when the user can edit. */
 export function SessionsScopeHeading(props: {
   scope: SessionsBoardScope | undefined;
   client: GatewayBrowserClient | null;
@@ -131,6 +131,8 @@ export function SessionsScopeHeading(props: {
 export function SessionsScopeEditor(props: {
   scope: SessionsBoardScope;
   revision?: number;
+  /** Opens the collapsed section, for example when the user chose to edit the filters. */
+  open?: boolean;
   disabled: boolean;
   client: GatewayBrowserClient | null;
   sessions: readonly SessionsScopeChoice[];
@@ -167,7 +169,7 @@ export function SessionsScopeEditor(props: {
       };
     })();
   });
-  // Picks survive switching to "Any session" and back while this editor is open.
+  // Selected sessions survive switching to "All matching sessions" and back while this editor is open.
   let parkedKeys: string[] = [];
   const picked = () => scope().includeSessionKeys;
   const titleValue = liveInputValue(() => scope().titleContains ?? "");
@@ -209,6 +211,16 @@ export function SessionsScopeEditor(props: {
         })),
     ];
   });
+  // When collapsed, the summary row shows the active filters.
+  const summary = () => {
+    const current = scope();
+    if (!hasSessionsScopeFilters(current)) {
+      return "";
+    }
+    const projectId = current.projectId ?? "";
+    const project = choices().projects.find((entry) => entry.id === projectId);
+    return sessionsScopeSummary(current, project?.displayName ?? projectId);
+  };
   const removeButtons = new Map<string, HTMLButtonElement>();
   let pickedRadio: HTMLInputElement | undefined;
   const setPicked = (keys: string[] | undefined) => {
@@ -230,9 +242,34 @@ export function SessionsScopeEditor(props: {
     setPicked(next);
   };
   return (
-    <section class="workboard-sessions-scope">
+    <details
+      class="workboard-sessions-scope"
+      ref={(element) => {
+        // Only the initial request opens the section; afterwards the user owns it.
+        if (untrack(() => props.open)) {
+          element.open = true;
+        }
+      }}
+      onToggle={(event) => {
+        // The section sits at the end of a scrolling form; bring the opened fields into view.
+        if (event.currentTarget.open) {
+          event.currentTarget.scrollIntoView({ block: "nearest" });
+        }
+      }}
+    >
+      <summary class="workboard-sessions-scope__summary">
+        <span class="workboard-sessions-scope__chevron" aria-hidden="true">
+          {icons.chevronRight}
+        </span>
+        <span class="workboard-sessions-scope__summary-title">
+          {t("workboard.sessionsBoard.scope.advanced")}
+        </span>
+        <Show when={summary()}>
+          <span class="workboard-sessions-scope__summary-value">{summary()}</span>
+        </Show>
+      </summary>
       <fieldset class="workboard-sessions-scope__body" disabled={props.disabled}>
-        <legend>{t("workboard.sessionsBoard.scope.title")}</legend>
+        <legend class="sr-only">{t("workboard.sessionsBoard.scope.title")}</legend>
         <div class="workboard-sessions-scope__filters">
           <div class="workboard-field">
             <span>{t("workboard.sessionsBoard.scope.group")}</span>
@@ -378,6 +415,6 @@ export function SessionsScopeEditor(props: {
         </fieldset>
         <p class="workboard-sessions-editor__help">{t("workboard.sessionsBoard.scope.help")}</p>
       </fieldset>
-    </section>
+    </details>
   );
 }
