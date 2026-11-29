@@ -99,10 +99,11 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
               payload,
               replyToMode,
               implicitReplyToId: params.implicitReplyToId,
-              // Slack starts a thread on the first eligible DM reply, even in batched mode.
+              // Slack threads the first eligible direct or group DM reply, even in batched mode.
               replyThreading:
                 params.originatingReplyThreading ??
-                (replyToChannel === "slack" && params.originatingChatType === "direct"
+                (replyToChannel === "slack" &&
+                (params.originatingChatType === "direct" || params.originatingChatType === "group")
                   ? { implicitCurrentMessage: "allow" }
                   : undefined),
             }),
