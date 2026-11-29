@@ -917,7 +917,7 @@ fi
 if [ "$1" = "var" ] && [ "$2" = "GIT_CONFIG_SYSTEM" ]; then
   printf '%s\\n' ${quote(config)}
 else
-  GIT_CONFIG_SYSTEM=${quote(config)} exec ${quote(realGit)} "$@"
+  PATH=${quote(process.env.PATH ?? "")} GIT_CONFIG_SYSTEM=${quote(config)} exec ${quote(realGit)} "$@"
 fi
 `,
         { mode: 0o755 },
