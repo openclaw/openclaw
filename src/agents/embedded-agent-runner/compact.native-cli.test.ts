@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { CLI_AUTH_EPOCH_VERSION } from "../cli-auth-epoch.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
   loadPersistedSessionEntry,
@@ -193,12 +194,51 @@ describe("session pin conversion for the CLI child", () => {
     expect(runCliAgentMock.mock.calls[0]?.[0]?.authProfileId).toBeUndefined();
   });
 
-  it("forwards an explicitly selected API key", async () => {
+  it("refuses to compact a parent's checkpoint with a fork's different account", async () => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: {
+          sessionId: "native-parent",
+          authProfileId: "anthropic:parent",
+          forkNextResume: true,
+          resumeCheckpointId: "checkpoint",
+        },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result?.reason).toContain("Send a message in this fork first");
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a persisted fork successor that still carries the parent's account", async () => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: {
+          sessionId: "native-child",
+          authProfileId: "anthropic:parent",
+          authEpoch: "parent-epoch",
+          authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+        },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards an explicitly selected API key for the bound account", async () => {
     storedProfiles["anthropic:default"] = apiKey;
     await compactNativeCliSession({
       runtime: "claude-cli",
       compactParams: compactParams({
-        cliSessionBinding: { sessionId: "native-session" },
+        cliSessionBinding: { sessionId: "native-session", authProfileId: "anthropic:default" },
         authProfileId: "anthropic:default",
         authProfileIdSource: "user",
       }),
