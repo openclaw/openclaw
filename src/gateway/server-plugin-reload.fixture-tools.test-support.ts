@@ -3,10 +3,13 @@ import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { vi, type MockInstance } from "vitest";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
-import type { PluginRegistry } from "../plugins/registry.js";
+import { type PluginRegistry } from "../plugins/registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
 export const firstReloaded = { runtime: { pluginIds: ["first"] } };
+export const reloadFailure = (phase: "prepare" | "drain" | "activate", committed = false) => ({
+  details: { phase, committed },
+});
 
 export function pluginInstance(registry: PluginRegistry, id = "first") {
   const record = registry.plugins.find((entry) => entry.id === id);

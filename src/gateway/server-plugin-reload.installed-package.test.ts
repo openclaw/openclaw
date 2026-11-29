@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAgentToolResultMiddlewareRunner } from "../agents/harness/tool-result-middleware.js";
@@ -18,6 +19,7 @@ import { activatePluginRegistry } from "../plugins/loader-shared.js";
 import { refreshManagedPlugins } from "../plugins/management-mutations.js";
 import { listManagedPlugins } from "../plugins/management-service.js";
 import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
+import { PluginInstanceDrainTimeoutError } from "../plugins/plugin-instance-error.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import {
@@ -35,7 +37,9 @@ import {
   type PluginServicesHandle,
 } from "../plugins/services.test-support.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
+import { setPluginEnabledInConfig } from "../plugins/toggle-config.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -73,22 +77,45 @@ afterEach(async () => {
 
 async function verifyInstalledPackageRetention(
   settings: "empty" | "defaulted",
-  scenario?: "worker-exit",
+  scenario?:
+    | "worker-exit"
+    | "gateway-stop"
+    | "pending-disposal"
+    | "candidate-disposal"
+    | "recovery-disposal"
+    | "mixed-recovery",
 ) {
+  const cleanupRetry = scenario && scenario !== "worker-exit" ? scenario : undefined;
   const bootstrap = await import("./server-plugin-bootstrap.js");
   const root = makeTrackedTempDir("openclaw-gateway-plugin-ledger-reload", tempDirs);
   const stateDir = path.join(root, "state");
   const workspaceDir = path.join(root, "workspace");
+  const resourcePath = path.join(root, "exclusive-resource.lock");
+  const stopFailurePath = path.join(root, "refuse-stop");
+  const registrations: string[] = [];
+  const capturedEntries = new Map<string, string>();
+  const registrationEvent = `installed-retry-registration:${root}`;
+  if (cleanupRetry) {
+    const observe = (instance: string, filename: string) => {
+      registrations.push(instance);
+      capturedEntries.set(instance, filename);
+    };
+    process.on(registrationEvent, observe);
+    cleanups.push(async () => {
+      process.off(registrationEvent, observe);
+    });
+  }
   const env = {
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "bundled"),
   };
   fs.mkdirSync(env.OPENCLAW_BUNDLED_PLUGINS_DIR, { recursive: true });
-  const usesMiddleware = settings === "empty";
+  const usesMiddleware = settings === "empty" && !cleanupRetry;
   const writePackage = createInstalledReloadPackageWriter({
     stateDir,
     settings,
     usesMiddleware,
+    cleanupFault: cleanupRetry ? { registrationEvent, resourcePath, stopFailurePath } : undefined,
   });
   await withEnvAsync(env, async () => {
     const siblingDir = writePackage("sibling");
@@ -109,12 +136,13 @@ async function verifyInstalledPackageRetention(
     };
     writeSiblingControlUi("build-a");
     const bundledDir =
-      settings === "empty"
+      settings === "empty" && !cleanupRetry
         ? writePackage(
             "bundled-probe",
             path.join(env.OPENCLAW_BUNDLED_PLUGINS_DIR, "bundled-probe"),
           )
         : undefined;
+    const healthyDir = cleanupRetry === "mixed-recovery" ? writePackage("healthy") : undefined;
     const secondaryWorkspace = path.join(root, "secondary-workspace");
     const hasWorkspacePlugin = settings === "defaulted";
     if (hasWorkspacePlugin) {
@@ -135,14 +163,16 @@ async function verifyInstalledPackageRetention(
         allow: [
           "sibling",
           ...(bundledDir ? ["bundled-probe"] : []),
+          ...(healthyDir ? ["healthy"] : []),
           ...(hasWorkspacePlugin ? ["workspace-probe"] : []),
         ],
         entries: {
           sibling: { enabled: true },
           ...(bundledDir ? { "bundled-probe": { enabled: true } } : {}),
+          ...(healthyDir ? { healthy: { enabled: true } } : {}),
           ...(hasWorkspacePlugin ? { "workspace-probe": { enabled: true } } : {}),
         },
-        load: { paths: [siblingDir] },
+        load: { paths: healthyDir ? [siblingDir, healthyDir] : [siblingDir] },
         slots: { memory: "none" },
       },
     };
@@ -156,6 +186,7 @@ async function verifyInstalledPackageRetention(
       [
         "sibling",
         ...(bundledDir ? ["bundled-probe"] : []),
+        ...(healthyDir ? ["healthy"] : []),
         ...(hasWorkspacePlugin ? ["workspace-probe"] : []),
       ].toSorted(),
     );
@@ -294,6 +325,8 @@ async function verifyInstalledPackageRetention(
       );
     await writeInstall();
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
+    let beforeAttachment: ((candidate: (typeof loaded)[number]) => void) | undefined;
+    let beforePublication: (() => void) | undefined;
     const reload = async (
       nextConfig = config,
       pluginIds = ["installed-probe"],
@@ -309,6 +342,7 @@ async function verifyInstalledPackageRetention(
           loadGatewayPluginBootstrapModule: async () => bootstrap,
           prepareAttachedPluginRuntime: async (candidate, trackActivationCleanup) => {
             loaded.push(candidate);
+            beforeAttachment?.(candidate);
             return {
               publish: () => {
                 activatePluginRegistry(
@@ -337,6 +371,7 @@ async function verifyInstalledPackageRetention(
             pluginIds,
           },
           commitRuntime: async (publication) => {
+            beforePublication?.();
             publication?.publish();
             setRuntimeConfigSnapshot(nextConfig);
             publication?.afterCommit?.();
@@ -423,7 +458,7 @@ async function verifyInstalledPackageRetention(
     if (workspacePlugin) {
       expect(await probe("workspace-probe")).toEqual(workspacePlugin);
     }
-    if (settings === "empty") {
+    if (settings === "empty" && !cleanupRetry) {
       fs.appendFileSync(path.join(packageDir, "index.ts"), "\n// edited without rebuilding dist\n");
       const unbuilt = await reload();
       expect((await probe("installed-probe")).helper).toBe("A");
@@ -436,6 +471,157 @@ async function verifyInstalledPackageRetention(
     }
     const first = await probe("installed-probe");
     expect(first.helper).toBe("A");
+    if (cleanupRetry === "mixed-recovery") {
+      assert(healthyDir);
+      await reload(setPluginEnabledInConfig(config, "installed-probe", false));
+      const healthy = await probe("healthy");
+      const healthyRecord = runtime.pluginRuntime.registry.plugins.find(
+        ({ id }) => id === "healthy",
+      );
+      const healthyHelper = path.join(healthyDir, "dist", "helper.cjs");
+      fs.writeFileSync(healthyHelper, 'module.exports = "candidate-D";');
+      beforeAttachment = () => {
+        fs.writeFileSync(healthyHelper, "module.exports = ;");
+        beforeAttachment = undefined;
+      };
+      const mixedConfig = setPluginEnabledInConfig(config, "healthy", false);
+      mixedConfig.plugins!.entries!["installed-probe"]!.config = { failStart: true };
+      await expect(reload(mixedConfig, ["installed-probe", "healthy"])).rejects.toMatchObject({
+        details: { phase: "activate", committed: false },
+      });
+      const recoveredHealthy = await probe("healthy");
+      expect(recoveredHealthy).toEqual({ ...healthy, instance: expect.any(String) });
+      expect(recoveredHealthy.instance).not.toBe(healthy.instance);
+      expect(runtime.pluginRuntime.registry.plugins.find(({ id }) => id === "healthy")).not.toBe(
+        healthyRecord,
+      );
+      expect(
+        runtime.pluginRuntime.registry.gatewayHandlers["installed-probe.probe"],
+      ).toBeUndefined();
+      expect(fs.existsSync(resourcePath)).toBe(false);
+      expect(runtime.pluginRuntime.registry.plugins.find(({ id }) => id === "sibling")).toBe(
+        siblingRecord,
+      );
+      expect(runtime.pluginRuntime.registry.gatewayHandlers["sibling.probe"]).toBe(siblingHandler);
+      expect(await probe("sibling")).toEqual(sibling);
+      return;
+    }
+    if (cleanupRetry) {
+      const disabled = setPluginEnabledInConfig(config, "installed-probe", false);
+      const oldRegistry = runtime.pluginRuntime.registry;
+      const oldInstance = getPluginInstance(
+        oldRegistry.plugins.find(({ id }) => id === "installed-probe")!,
+      );
+      assert(oldInstance);
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      let blockedInstance = oldInstance;
+      let capturedEntry: string | undefined;
+      let capturedBytes: string | undefined;
+      const gateDisposal = () => {
+        capturedEntry = capturedEntries.get(registrations.at(-1)!);
+        assert(capturedEntry);
+        expect(capturedEntry).not.toBe(path.join(packageDir, "dist", "index.js"));
+        capturedBytes = fs.readFileSync(capturedEntry, "utf8");
+        blockedInstance.onModuleDispose(async () => {
+          entered.resolve();
+          await release.promise;
+        });
+      };
+      let target = disabled;
+      if (cleanupRetry === "candidate-disposal") {
+        await reload(disabled);
+        target = setPluginEnabledInConfig(config, "installed-probe", true);
+        target.plugins!.entries!["installed-probe"]!.config = { failStart: true };
+        beforeAttachment = (candidate) => {
+          beforeAttachment = undefined;
+          blockedInstance = getPluginInstance(
+            candidate.pluginRegistry.plugins.find(({ id }) => id === "installed-probe")!,
+          )!;
+          gateDisposal();
+        };
+      } else if (cleanupRetry === "recovery-disposal") {
+        beforePublication = () => {
+          beforePublication = undefined;
+          throw new Error("synthetic removal publication failed");
+        };
+        let attachments = 0;
+        beforeAttachment = (candidate) => {
+          if (++attachments !== 2) return;
+          beforeAttachment = undefined;
+          blockedInstance = getPluginInstance(
+            candidate.pluginRegistry.plugins.find(({ id }) => id === "installed-probe")!,
+          )!;
+          gateDisposal();
+          throw new Error("synthetic recovery attachment failed");
+        };
+      } else if (cleanupRetry === "pending-disposal") {
+        gateDisposal();
+      } else {
+        fs.writeFileSync(stopFailurePath, "fail once");
+      }
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const operation = reload(target).catch((error: unknown) => error);
+      try {
+        if (cleanupRetry !== "gateway-stop") {
+          await Promise.race([
+            entered.promise,
+            operation.then((result) => {
+              if (result instanceof Error) throw result;
+            }),
+          ]);
+          await vi.advanceTimersByTimeAsync(15_000);
+        }
+        const result = await operation;
+        if (cleanupRetry === "candidate-disposal" || cleanupRetry === "recovery-disposal") {
+          expect(result).toMatchObject({ details: { phase: "activate", committed: false } });
+        } else {
+          expect(result).toMatchObject({ runtime: { pluginIds: ["installed-probe"] } });
+          expect(result.runtime.warnings).not.toHaveLength(0);
+        }
+        expect(await probe("sibling")).toEqual(sibling);
+        fs.rmSync(stopFailurePath, { force: true });
+        if (cleanupRetry !== "gateway-stop") {
+          assert(capturedEntry);
+          expect(fs.existsSync(resourcePath)).toBe(false);
+          expect(fs.readFileSync(capturedEntry, "utf8")).toBe(capturedBytes);
+          const count = registrations.length;
+          const retry = reload(config).catch((error: unknown) => error);
+          await nextTurn();
+          expect(registrations).toHaveLength(count);
+          expect(fs.readFileSync(capturedEntry, "utf8")).toBe(capturedBytes);
+          release.resolve();
+          const { errors } = await blockedInstance.dispose();
+          expect(errors).toContainEqual(expect.any(PluginInstanceDrainTimeoutError));
+          for (const error of errors) {
+            if (error instanceof PluginInstanceDrainTimeoutError) await error.settled;
+          }
+          expect(fs.existsSync(capturedEntry)).toBe(false);
+          await retry;
+        }
+        // Clear a failed recovery's retired record before first activation.
+        await reload(disabled);
+        fs.writeFileSync(path.join(packageDir, "dist", "helper.cjs"), 'module.exports = "retry";');
+        await expect(reload(config)).resolves.toMatchObject({
+          runtime: { pluginIds: ["installed-probe"] },
+        });
+        expect((await probe("installed-probe")).helper).toBe("retry");
+        expect(fs.existsSync(resourcePath)).toBe(true);
+        expect(runtime.pluginRuntime.registry.plugins.find(({ id }) => id === "sibling")).toBe(
+          siblingRecord,
+        );
+        expect(runtime.pluginRuntime.registry.gatewayHandlers["sibling.probe"]).toBe(
+          siblingHandler,
+        );
+        expect(await probe("sibling")).toEqual(sibling);
+      } finally {
+        release.resolve();
+        fs.rmSync(stopFailurePath, { force: true });
+        await operation;
+        vi.useRealTimers();
+      }
+      return;
+    }
     const unchangedReceipt = await refresh();
     expect(await probe("installed-probe")).toEqual(first);
     expect(await probe("sibling")).toEqual(sibling);
@@ -664,3 +850,11 @@ it.each(["empty", "defaulted"] as const)(
 
 it("keeps an installed plugin serving after its preparation worker exits", () =>
   verifyInstalledPackageRetention("defaulted", "worker-exit"));
+
+it.each(["gateway-stop", "pending-disposal", "candidate-disposal", "recovery-disposal"] as const)(
+  "retains captured installed source through %s cleanup on disable or first activation",
+  (scenario) => verifyInstalledPackageRetention("empty", scenario),
+);
+
+it("recovers a healthy removed plugin from captured code while excluding its previously retired peer", () =>
+  verifyInstalledPackageRetention("empty", "mixed-recovery"));

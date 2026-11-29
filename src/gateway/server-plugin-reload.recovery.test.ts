@@ -1,18 +1,19 @@
-import "./server-startup-module-mocks.test-support.js";
 import assert from "node:assert/strict";
+import "./server-startup-module-mocks.test-support.js";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { describe, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTranscriptsTool } from "../agents/tools/transcripts-tool.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { type OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
-import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
+import { type PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
 import { createPluginCommandRuntime } from "../plugins/plugin-command-runtime.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { clearActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
-import type { OpenClawPluginServiceContext } from "../plugins/types.js";
+import { type OpenClawPluginServiceContext } from "../plugins/types.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -27,6 +28,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { activeSessions } from "../transcripts/capture-startup.js";
 import { clearTranscriptCapturesForTest } from "../transcripts/capture.test-support.js";
+import { type TranscriptStartRequest } from "../transcripts/provider-types.js";
 import { TranscriptsStore } from "../transcripts/store.js";
 import { createChannelManager } from "./server-channels.js";
 import { startGatewayDiscovery } from "./server-discovery-runtime.js";
@@ -39,7 +41,11 @@ import {
   verifyDecisionSelectionIsolation,
   verifyDeferredDecisionAdmission,
 } from "./server-plugin-reload.decisions.test-support.js";
-import { pluginInstance } from "./server-plugin-reload.fixture-tools.test-support.js";
+import {
+  pluginInstance,
+  rejectWith,
+  observeSettlement,
+} from "./server-plugin-reload.fixture-tools.test-support.js";
 import {
   verifyManagedCandidateRetirement,
   verifyOverlappingCandidatePreparationFailure,
@@ -63,9 +69,13 @@ import {
   verifySharedResourceReplacement,
   verifyExclusiveSuccessorKeepsOverlappingPredecessor,
 } from "./server-plugin-reload.resources.test-support.js";
+import { registerPluginServiceRecoveryTests } from "./server-plugin-reload.service-recovery.test-support.js";
 import {
+  transcriptSource,
+  expectWatch,
+  stopTranscripts,
+  publicationFailure,
   createTranscriptFixtures,
-  registerTranscriptFixture,
   startTranscriptReloadFixtureSidecars,
 } from "./server-plugin-reload.transcripts.test-support.js";
 
@@ -148,15 +158,23 @@ afterEach(async () => {
 function createRecoveryFixture(
   options: Parameters<typeof createPluginReloadRecoveryFixture>[1] = {},
 ) {
+  const additionalPlugins = options.additionalPlugins;
+  if (additionalPlugins?.length) {
+    mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(() =>
+      Object.assign(
+        createPluginMetadataSnapshotFixture({
+          plugins: ["first", "sibling", ...additionalPlugins.map(({ id }) => id)].map((id) => ({
+            id,
+          })),
+        }),
+        { discovery: { candidates: [], diagnostics: [] } },
+      ),
+    );
+  }
   return createPluginReloadRecoveryFixture({ cleanups, logMocks: mocks.log }, options);
 }
 
-function transcriptSource(providerId: string, channelId = "original-room") {
-  return { providerId, guildId: "guild", channelId, whenOccupied: true };
-}
-
 type RecoveryFixture = Awaited<ReturnType<typeof createRecoveryFixture>>;
-type TranscriptProvider = ReturnType<typeof registerTranscriptFixture>;
 
 function expectSiblingRetained(fixture: RecoveryFixture) {
   expect(fixture.siblingStart).toHaveBeenCalledOnce();
@@ -212,25 +230,6 @@ async function createTranscriptRecoveryFixture(
     first: providers.first[0]!,
     sibling: providers.sibling[0]!,
   };
-}
-
-function expectWatch(
-  provider: TranscriptProvider,
-  config: OpenClawConfig,
-  channelId: string,
-  index = -1,
-) {
-  const watch = provider.watches.at(index);
-  expect([watch?.cfg, watch?.source.channelId]).toEqual([config, channelId]);
-}
-
-async function stopTranscripts(
-  sidecars: Awaited<ReturnType<typeof createTranscriptRecoveryFixture>>["sidecars"],
-  sibling: TranscriptProvider,
-) {
-  await sidecars.stop();
-  expect(activeSessions.size).toBe(0);
-  expect(sibling.unwatch).toHaveBeenCalledOnce();
 }
 
 it.each(["gateway_stop", "runtime-lifecycle"] as const)(
@@ -561,77 +560,105 @@ it("keeps pending channel preparation on its owner while command replacement is 
   }
 });
 
-it.each(["defer", "disable", "rollback", "after-commit error"] as const)(
-  "keeps discovery handles owned through deferral or disable: %s",
-  async (outcome) => {
-    await withEnvAsync(
-      { NODE_ENV: "development", VITEST: undefined, OPENCLAW_DISABLE_BONJOUR: undefined },
-      async () => {
-        const handles: Array<{ owner: string; stops: number }> = [];
-        const failure = new Error("discovery publication rejected");
-        const fixture = await createRecoveryFixture({
-          abortOnCandidateStart: false,
-          beforePublish: async () => {
-            if (outcome === "rollback") {
-              throw failure;
-            }
-          },
-          afterPublish: async () => {
-            if (outcome === "after-commit error") {
-              throw failure;
-            }
-          },
-          register: (api, owner) => {
-            api.registerGatewayDiscoveryService({
-              id: owner,
-              advertise: async () => {
-                const handle = { owner, stops: 0 };
-                handles.push(handle);
-                return {
-                  stop: () => {
-                    handle.stops++;
-                  },
-                };
-              },
-            });
-          },
-        });
-        const discovery = await startDiscovery(fixture, true);
-        try {
-          expect(handles).toHaveLength(2);
-          const reload = fixture.reload(
-            outcome === "defer"
-              ? undefined
-              : {
-                  plugins: { allow: ["first", "sibling"], entries: { first: { enabled: false } } },
-                },
-          );
-          if (outcome === "rollback" || outcome === "after-commit error") {
-            await expect(reload).rejects.toMatchObject({
-              details: { committed: outcome === "after-commit error" },
-              cause: failure,
-            });
-          } else {
-            expect((await reload).runtime.restartRequired ?? false).toBe(outcome === "defer");
+it.each([
+  "defer",
+  "disable",
+  "rollback",
+  "after-commit error",
+  "late startup",
+  "stop refused",
+] as const)("keeps discovery handles owned through deferral or disable: %s", async (outcome) => {
+  await withEnvAsync(
+    {
+      NODE_ENV: "development",
+      VITEST: undefined,
+      OPENCLAW_DISABLE_BONJOUR: undefined,
+      OPENCLAW_GATEWAY_DISCOVERY_ADVERTISE_TIMEOUT_MS: "10",
+    },
+    async () => {
+      const handles: Array<{ owner: string; stops: number }> = [];
+      const releaseStartup = createDeferredCore();
+      const updateEntered = createDeferredCore();
+      const failure = new Error("discovery publication rejected");
+      const fixture = await createRecoveryFixture({
+        abortOnCandidateStart: false,
+        ...(outcome === "stop refused" ? { initialStop: rejectWith(failure) } : {}),
+        beforePublish: async () => {
+          if (outcome === "rollback") {
+            throw failure;
           }
-          expect(
-            handles
-              .filter((h) => h.stops === 0)
-              .map((h) => h.owner)
-              .toSorted(),
-          ).toEqual(
-            outcome === "defer" || outcome === "rollback" ? ["first", "sibling"] : ["sibling"],
-          );
-          expect(fixture.firstStart).toHaveBeenCalledTimes(outcome === "rollback" ? 2 : 1);
-          expectSiblingRetained(fixture);
-        } finally {
-          await discovery.stop();
+        },
+        afterPublish: async () => {
+          if (outcome === "after-commit error") {
+            throw failure;
+          }
+        },
+        register: (api, owner) => {
+          api.registerGatewayDiscoveryService({
+            id: owner,
+            advertise: async () => {
+              const handle = { owner, stops: 0 };
+              handles.push(handle);
+              if (outcome === "late startup" && handles.length === 1) {
+                await releaseStartup.promise;
+              }
+              return {
+                stop: () => {
+                  handle.stops++;
+                },
+              };
+            },
+          });
+        },
+      });
+      const discovery = await startDiscovery(fixture, true);
+      const update = discovery.update.bind(discovery);
+      const observation = vi.spyOn(discovery, "update").mockImplementation((next) => {
+        const pending = update(next);
+        updateEntered.resolve();
+        return pending;
+      });
+      try {
+        expect(handles).toHaveLength(2);
+        const reload = fixture.reload(
+          outcome === "defer"
+            ? undefined
+            : {
+                plugins: { allow: ["first", "sibling"], entries: { first: { enabled: false } } },
+              },
+        );
+        if (outcome === "late startup") {
+          await updateEntered.promise;
+          expect(handles[0]?.stops).toBe(0);
+          releaseStartup.resolve();
         }
-        expect(handles.every((handle) => handle.stops === 1)).toBe(true);
-      },
-    );
-  },
-);
+        if (outcome === "rollback" || outcome === "after-commit error") {
+          await expect(reload).rejects.toMatchObject({
+            details: { committed: outcome === "after-commit error" },
+            cause: failure,
+          });
+        } else {
+          expect((await reload).runtime.restartRequired ?? false).toBe(outcome === "defer");
+        }
+        expect(
+          handles
+            .filter((h) => h.stops === 0)
+            .map((h) => h.owner)
+            .toSorted(),
+        ).toEqual(
+          outcome === "defer" || outcome === "rollback" ? ["first", "sibling"] : ["sibling"],
+        );
+        expect(fixture.firstStart).toHaveBeenCalledTimes(outcome === "rollback" ? 2 : 1);
+        expectSiblingRetained(fixture);
+      } finally {
+        releaseStartup.resolve();
+        observation.mockRestore();
+        await discovery.stop();
+      }
+      expect(handles.every((handle) => handle.stops === 1)).toBe(true);
+    },
+  );
+});
 
 it.for([false, true])(
   "keeps transcript capture owned through deferral or disable (%s)",
@@ -810,3 +837,219 @@ it.for(["replace", "remove", "disable", "rollback"] as const)(
 
 it("keeps admitted decisions live when their provider replacement is deferred", () =>
   verifyDeferredDecisionAdmission(createRecoveryFixture));
+
+describe("unchanged lifecycle routes", () => {
+  registerPluginServiceRecoveryTests(createRecoveryFixture, (prefix) =>
+    makeTrackedTempDir(prefix, tempDirs),
+  );
+  it.for([
+    "commit",
+    "rollback",
+    "after-commit error",
+    "stop refused",
+    "deferred startup",
+    "delayed stop",
+    "manual stop",
+  ] as const)(
+    "keeps startup transcript capture owned across retained-provider config reload: %s",
+    async (outcome, { signal }) => {
+      const stateDir = makeTrackedTempDir("gateway-transcript-replacement-", tempDirs);
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+        const entry = (owner: string, channelId?: string) =>
+          transcriptSource(owner === "sibling" ? "sibling-capture" : `${owner}-room`, channelId);
+        const config: OpenClawConfig = {
+          plugins: { allow: ["first", "sibling"] },
+          transcripts: { autoStart: [entry("first"), entry("sibling")] },
+        };
+        const failure = new Error("fixture publication rejected");
+        const startupReady = outcome === "deferred startup" ? createDeferredCore() : undefined;
+        const { fixture, sidecars, providers, first, sibling } =
+          await createTranscriptRecoveryFixture(stateDir, config, {
+            ...publicationFailure(outcome, failure),
+            ready: startupReady?.promise,
+          });
+        const acceptedConfig = {
+          ...config,
+          transcripts: { autoStart: [entry("first", "replacement-room"), entry("sibling")] },
+        };
+        const stopEntered = createDeferredCore();
+        const stopRelease = createDeferredCore();
+        let manualStop: Promise<unknown> | undefined;
+        let pendingReload: Promise<unknown> | undefined;
+        try {
+          if (outcome === "deferred startup") {
+            expect(first.watches).toHaveLength(0);
+            expect(sibling.watches).toHaveLength(0);
+            const receipt = await fixture.reload(acceptedConfig, [], ["transcripts.autoStart"]);
+            expect(receipt).toMatchObject({ runtime: { pluginIds: [] } });
+            startupReady!.resolve();
+            const current = providers.first[0]!;
+            await current.waitForActiveCapture(1, signal);
+            await sibling.waitForActiveCapture(1, signal);
+            expect(current).toBe(first);
+            expect(first.watches).toHaveLength(1);
+            expect(first.captures).toHaveLength(1);
+            expectWatch(current, acceptedConfig, "replacement-room", 0);
+            expect(sibling.watches).toHaveLength(1);
+            await stopTranscripts(sidecars, sibling);
+            return;
+          }
+          const oldCapture = await first.waitForActiveCapture(1, signal);
+          const siblingCapture = await sibling.waitForActiveCapture(1, signal);
+          const oldOwner = activeSessions.get(oldCapture.session.sessionId);
+          const siblingOwner = activeSessions.get(siblingCapture.session.sessionId);
+          const expectPendingCleanup = () => {
+            expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+            expect(fixture.firstStop).not.toHaveBeenCalled();
+            expect(first.stop).toHaveBeenCalledOnce();
+            expect(activeSessions.get(oldCapture.session.sessionId)).toBe(oldOwner);
+            expect(first.watches).toHaveLength(1);
+            expect(providers.first).toHaveLength(1);
+            expect(activeSessions.get(siblingCapture.session.sessionId)).toBe(siblingOwner);
+          };
+          if (outcome === "stop refused") {
+            first.stop.mockResolvedValue({ ok: false, error: "fixture capture still active" });
+          }
+          const boundedStop = outcome === "delayed stop" || outcome === "manual stop";
+          let result: unknown;
+          if (boundedStop) {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            first.stop.mockImplementation(async ({ sessionId }) => {
+              stopEntered.resolve();
+              await stopRelease.promise;
+              return { ok: true, sessionId };
+            });
+            if (outcome === "manual stop") {
+              const tool = createTranscriptsTool({
+                config,
+                caller: { kind: "operator", source: "local" },
+              });
+              manualStop = withPluginRuntimeRegistryScope(fixture.registryOwner.registry, () =>
+                tool.execute("manual-stop-before-reload", {
+                  action: "stop",
+                  sessionId: oldCapture.session.sessionId,
+                }),
+              ).catch((error: unknown) => error);
+              await Promise.race([
+                stopEntered.promise,
+                manualStop.then(() => expect(first.stop).toHaveBeenCalledOnce()),
+              ]);
+            }
+            const reload = observeSettlement(
+              fixture.reload(acceptedConfig, [], ["transcripts.autoStart"]),
+            );
+            pendingReload = reload.result;
+            // Observe early failure too, so a stale owner cannot deadlock this wait.
+            await Promise.race([
+              stopEntered.promise,
+              pendingReload.then(() => expect(first.stop).toHaveBeenCalledOnce()),
+            ]);
+            await vi.advanceTimersByTimeAsync(5_000);
+            vi.useRealTimers();
+            if (outcome === "manual stop") {
+              await vi.waitFor(() => expect(reload.state.settled).toBe(true));
+              expect(await pendingReload).toMatchObject({
+                details: { phase: "drain", committed: false },
+              });
+            } else {
+              // Acquired capture cleanup has no startup deadline; publication still waits for it.
+              expect(reload.state.settled).toBe(false);
+            }
+            expectPendingCleanup();
+            expect(oldOwner?.stopping).toBe(true);
+            stopRelease.resolve();
+            if (manualStop) {
+              expect(await manualStop).toMatchObject({
+                details: { sessionId: oldCapture.session.sessionId },
+              });
+              // A competing manual stop must settle before a new reload can own capture cleanup.
+              result = await fixture.reload(acceptedConfig, [], ["transcripts.autoStart"]);
+            } else {
+              result = await pendingReload;
+            }
+            expect(activeSessions.get(oldCapture.session.sessionId)).not.toBe(oldOwner);
+          } else {
+            result = await fixture
+              .reload(acceptedConfig, [], ["transcripts.autoStart"])
+              .catch((error: unknown) => error);
+          }
+          if (outcome === "stop refused") {
+            expect(result).toMatchObject({ details: { phase: "drain", committed: false } });
+            expectPendingCleanup();
+            expect(oldOwner?.cleanupPending).toBe(true);
+            expect(first.captures).toHaveLength(1);
+            expect(sibling.watches).toHaveLength(1);
+            expect(sibling.unwatch).not.toHaveBeenCalled();
+            // A new operator request can publish only after this same provider
+            // confirms that the previously refused capture cleanup completed.
+            first.stop.mockImplementation(async ({ sessionId }) => ({ ok: true, sessionId }));
+            result = await fixture.reload(acceptedConfig, [], ["transcripts.autoStart"]);
+          }
+          if (outcome === "commit" || outcome === "stop refused" || boundedStop) {
+            expect(result).toMatchObject({ runtime: { pluginIds: [] } });
+          } else {
+            expect(result).toMatchObject({
+              details: { committed: outcome !== "rollback" },
+              cause: failure,
+            });
+          }
+          // Quiescence must not prevent the real PluginInstance's watcher cleanup.
+          expect(first.unwatch).toHaveBeenCalledOnce();
+          expect(fixture.firstStop).not.toHaveBeenCalled();
+          expect(first.stop).toHaveBeenCalledTimes(outcome === "stop refused" ? 2 : 1);
+          const current = providers.first.at(-1)!;
+          const currentCapture = await current.waitForActiveCapture(2, signal);
+          expectWatch(
+            current,
+            outcome === "rollback" ? config : acceptedConfig,
+            outcome === "rollback" ? "original-room" : "replacement-room",
+          );
+          expect([sibling.watches.length, sibling.captures.length]).toEqual([1, 1]);
+          expect(sibling.unwatch).not.toHaveBeenCalled();
+          expect(sibling.stop).not.toHaveBeenCalled();
+          expect(activeSessions.get(siblingCapture.session.sessionId)).toBe(siblingOwner);
+          const store = new TranscriptsStore(path.join(stateDir, "transcripts"), {
+            env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+          });
+          const readUtteranceTexts = async (capture: TranscriptStartRequest) =>
+            (await store.readUtterancesForSession(capture.session)).map(
+              (utterance) => utterance.text,
+            );
+          await oldCapture.onUtterance({ text: "stale capture", final: true });
+          await currentCapture.onUtterance({ text: "current capture", final: true });
+          await siblingCapture.onUtterance({ text: "retained sibling", final: true });
+          expect(await readUtteranceTexts(oldCapture)).not.toContain("stale capture");
+          expect(await readUtteranceTexts(currentCapture)).toEqual(["current capture"]);
+          expect(await readUtteranceTexts(siblingCapture)).toEqual(["retained sibling"]);
+          if (outcome === "commit") {
+            await fixture.reload({
+              ...acceptedConfig,
+              plugins: { ...config.plugins, entries: { first: { enabled: false } } },
+            });
+            expect(current.unwatch).toHaveBeenCalledTimes(2);
+            expect(current.stop).toHaveBeenCalledTimes(2);
+            expect(activeSessions.has(currentCapture.session.sessionId)).toBe(false);
+            expect(providers.first).toHaveLength(1);
+            expect(current.watches).toHaveLength(2);
+            expect(sibling.watches).toHaveLength(1);
+            await fixture.reload(acceptedConfig);
+            const enabled = providers.first[1]!;
+            await enabled.waitForActiveCapture(1, signal);
+            expect(enabled.watches[0]?.source.channelId).toBe("replacement-room");
+            expect(sibling.watches).toHaveLength(1);
+            expect(activeSessions.get(siblingCapture.session.sessionId)).toBe(siblingOwner);
+          }
+          await stopTranscripts(sidecars, sibling);
+        } finally {
+          stopRelease.resolve();
+          startupReady?.resolve();
+          vi.useRealTimers();
+          await manualStop;
+          await pendingReload;
+          // afterEach closes registry/SQLite even when a stale handle rejects stop.
+          await sidecars.stop().catch(() => {});
+        }
+      });
+    },
+  );
+});

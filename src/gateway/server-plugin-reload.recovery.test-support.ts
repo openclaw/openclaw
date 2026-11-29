@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, vi } from "vitest";
-import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import { type ChannelPlugin } from "../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { type OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger, type SubsystemLogger } from "../logging/subsystem.js";
 import { adoptPluginHttpRouteHandoffs, registerPluginHttpRoute } from "../plugins/http-registry.js";
 import { activatePluginRegistry, PluginLoadFailureError } from "../plugins/loader-shared.js";
@@ -11,11 +11,12 @@ import {
   createPluginCommandRuntime,
   type PluginCommandCatalogDecision,
 } from "../plugins/plugin-command-runtime.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { retainGatewayPluginMetadata } from "../plugins/plugin-metadata-lifecycle.js";
-import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { type PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { projectPluginContributions } from "../plugins/registry-contributions.js";
-import { createPluginRegistry } from "../plugins/registry.js";
+import { type PluginRecord, createPluginRegistry } from "../plugins/registry.js";
 import { PluginRuntimeCloseRetainedError } from "../plugins/runtime-close-error.js";
 import {
   createPluginRegistryOwner,
@@ -29,13 +30,14 @@ import {
   type PluginServicesHandle,
 } from "../plugins/services.test-support.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
-import type { OpenClawPluginApi } from "../plugins/types.js";
+import { type OpenClawPluginApi } from "../plugins/types.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createChannelManager } from "./server-channels.js";
-import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import { type GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import {
   rejectWith,
   pluginInstance,
@@ -56,7 +58,11 @@ export async function createPluginReloadRecoveryFixture(
   },
   options: {
     config?: OpenClawConfig;
-    generationOverlap?: boolean;
+    generationOverlap?: boolean | readonly string[];
+    additionalPlugins?: ReadonlyArray<{
+      id: string;
+      register: (api: OpenClawPluginApi, record: PluginRecord) => void;
+    }>;
     pluginMetadataSnapshot?: PluginMetadataSnapshot;
     env?: NodeJS.ProcessEnv;
     register?: (
@@ -92,6 +98,13 @@ export async function createPluginReloadRecoveryFixture(
       runtime: createPluginRuntime(),
       activateGlobalSideEffects: false,
     });
+  const pluginIds = ["first", "sibling", ...(options.additionalPlugins?.map(({ id }) => id) ?? [])];
+  const overlaps = (id: string) =>
+    typeof options.generationOverlap === "boolean"
+      ? id === "first"
+        ? options.generationOverlap
+        : undefined
+      : options.generationOverlap?.includes(id);
   const previous = createBuilder();
   let firstStarts = 0;
   let aborted = false;
@@ -110,29 +123,51 @@ export async function createPluginReloadRecoveryFixture(
   });
   const siblingStart = vi.fn();
   const siblingStop = vi.fn();
-  const services = {
+  const services: Record<
+    string,
+    { id: string; start: () => void | Promise<void>; stop: () => void | Promise<void> }
+  > = {
     first: { id: "first", start: firstStart, stop: firstStop },
     sibling: { id: "sibling", start: siblingStart, stop: siblingStop },
+    ...Object.fromEntries(
+      (options.additionalPlugins ?? []).map(({ id }) => [
+        id,
+        {
+          id,
+          start: async () => {},
+          stop: async () => {},
+        },
+      ]),
+    ),
   };
   const register = (
     api: OpenClawPluginApi,
-    id: "first" | "sibling",
+    id: string,
     record: ReturnType<typeof createPluginRecord>,
   ) => {
+    if (id !== "first" && id !== "sibling") {
+      options.additionalPlugins?.find((plugin) => plugin.id === id)?.register(api, record);
+      return;
+    }
     options.register?.(api, id, record);
     if (id === "first") {
       options.registerFirst?.(api, record);
     }
   };
-  for (const id of ["first", "sibling"] as const) {
+  for (const id of pluginIds) {
+    if (config.plugins?.entries?.[id]?.enabled === false) {
+      continue;
+    }
     const record = createPluginRecord({
       id,
-      ...(id === "first" ? { generationOverlap: options.generationOverlap } : {}),
+      generationOverlap: overlaps(id),
     });
     previous.registry.plugins.push(record);
     const api = previous.createApi(record, { config });
     register(api, id, record);
-    api.registerService({ ...services[id] });
+    const service = services[id];
+    assert(service);
+    api.registerService({ ...service });
   }
   setActivePluginRegistry(previous.registry);
   const registryOwner = createPluginRegistryOwner(previous.registry);
@@ -164,7 +199,7 @@ export async function createPluginReloadRecoveryFixture(
     if (loadModules) {
       (moduleRecoveries ? recoveries : candidates).push(candidate);
     }
-    for (const id of ["first", "sibling"] as const) {
+    for (const id of pluginIds) {
       if (!replacePluginIds.has(id)) {
         const retained = registryOwner.registry.plugins.find((record) => record.id === id);
         assert(retained);
@@ -172,12 +207,12 @@ export async function createPluginReloadRecoveryFixture(
         projectPluginContributions(registryOwner.registry, retained, candidate.registry);
         continue;
       }
-      if (id === "first" && cfg.plugins?.entries?.first?.enabled === false) {
+      if (cfg.plugins?.entries?.[id]?.enabled === false) {
         continue;
       }
       const record = createPluginRecord({
         id,
-        ...(id === "first" ? { generationOverlap: options.generationOverlap } : {}),
+        generationOverlap: overlaps(id),
       });
       candidate.registry.plugins.push(record);
       if (loadModules) {
@@ -189,6 +224,8 @@ export async function createPluginReloadRecoveryFixture(
           record.error = error instanceof Error ? error.message : String(error);
           throw new PluginLoadFailureError(candidate.registry, [record]);
         }
+        const service = services[id];
+        assert(service);
         api.registerService(
           id === "first" && !moduleRecoveries
             ? {
@@ -199,7 +236,7 @@ export async function createPluginReloadRecoveryFixture(
                 },
                 stop: async () => await candidateStop(),
               }
-            : { ...services[id] },
+            : { ...service },
         );
       }
     }
@@ -223,7 +260,7 @@ export async function createPluginReloadRecoveryFixture(
   }
   const snapshot =
     options.pluginMetadataSnapshot ??
-    createPluginMetadataSnapshotFixture({ plugins: [{ id: "first" }, { id: "sibling" }] });
+    createPluginMetadataSnapshotFixture({ plugins: pluginIds.map((id) => ({ id })) });
   metadata.publish(snapshot);
   const runtime = {
     scheduler,
@@ -596,4 +633,18 @@ export async function verifyColdAccountReplacement(createRecoveryFixture: Recove
     setActiveDegradedSecretOwners([]);
     await manager.stopChannel(channelId);
   }
+}
+
+export function observeRetainedWork(instance: NonNullable<ReturnType<typeof getPluginInstance>>) {
+  const entered = createDeferredCore();
+  const wait = instance.waitForRetainedWork.bind(instance);
+  const observation = vi.spyOn(instance, "waitForRetainedWork").mockImplementation((...args) => {
+    const pending = wait(...args);
+    entered.resolve();
+    return pending;
+  });
+  return {
+    entered: entered.promise,
+    restore: () => observation.mockRestore(),
+  };
 }

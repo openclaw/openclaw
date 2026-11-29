@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { expect, vi } from "vitest";
+import { type OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import type { OpenClawPluginApi } from "../plugins/types.js";
+import { type OpenClawPluginApi } from "../plugins/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredWorkTracker } from "../shared/async-work-scope.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { activeSessions } from "../transcripts/capture-startup.js";
-import type {
-  TranscriptOccupancyWatchRequest,
-  TranscriptSourceProvider,
-  TranscriptStartRequest,
+import {
+  type TranscriptOccupancyWatchRequest,
+  type TranscriptSourceProvider,
+  type TranscriptStartRequest,
 } from "../transcripts/provider-types.js";
-import type { RecoveryFixtureFactory } from "./server-plugin-reload.recovery.test-support.js";
+import { rejectWith } from "./server-plugin-reload.fixture-tools.test-support.js";
+import { type RecoveryFixtureFactory } from "./server-plugin-reload.recovery.test-support.js";
 import {
   installGatewayStartupModuleMocks,
   installGatewaySubagentModuleLoad,
@@ -178,4 +180,37 @@ export function createTranscriptFixtures() {
       providers[owner].push(registerTranscriptFixture(api, owner));
     },
   };
+}
+
+type TranscriptProvider = ReturnType<typeof registerTranscriptFixture>;
+
+export function expectWatch(
+  provider: TranscriptProvider,
+  config: OpenClawConfig,
+  channelId: string,
+  index = -1,
+) {
+  const watch = provider.watches.at(index);
+  expect([watch?.cfg, watch?.source.channelId]).toEqual([config, channelId]);
+}
+
+export async function stopTranscripts(
+  sidecars: Awaited<ReturnType<typeof startTranscriptReloadFixtureSidecars>>,
+  sibling: TranscriptProvider,
+) {
+  await sidecars.stop();
+  expect(activeSessions.size).toBe(0);
+  expect(sibling.unwatch).toHaveBeenCalledOnce();
+}
+
+export function publicationFailure(outcome: string, failure: Error) {
+  const reject = rejectWith(failure);
+  return {
+    ...(outcome === "rollback" ? { beforePublish: reject } : {}),
+    ...(outcome === "after-commit error" ? { afterPublish: reject } : {}),
+  };
+}
+
+export function transcriptSource(providerId: string, channelId = "original-room") {
+  return { providerId, guildId: "guild", channelId, whenOccupied: true };
 }
