@@ -49,6 +49,7 @@ async function healthyDoctorInstall() {
     PI_CODING_AGENT_DIR: undefined,
     OPENCLAW_UPDATE_IN_PROGRESS: undefined,
     OPENCLAW_UPDATE_RUN_ID: undefined,
+    OPENCLAW_GATEWAY_STARTUP_TRACE: undefined,
     OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
     OPENCLAW_SERVICE_REPAIR_POLICY: "external",
   })) {
