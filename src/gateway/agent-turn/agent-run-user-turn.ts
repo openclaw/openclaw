@@ -348,6 +348,16 @@ export async function prepareAgentRunUserTurn(params: {
         params.assertCurrent();
         const sender = senderFields.sender;
         const metadata = submitted?.["__openclaw"];
+        const acceptedOrigin = metadata?.requesterOrigin;
+        // Restart re-admits the operator, but has no tool caller to carry the original channel facts.
+        if (
+          !caller &&
+          operatorAuthority?.profileId &&
+          acceptedOrigin?.operatorProfileId === operatorAuthority.profileId &&
+          acceptedOrigin.sessionKey === params.resolvedSessionKey
+        ) {
+          requesterOrigin = acceptedOrigin;
+        }
         const senderId = sender?.id ?? requesterOrigin?.operatorProfileId;
         if (senderId && metadata?.senderId === senderId) {
           // Restart authority retains the profile without its presentation client.
