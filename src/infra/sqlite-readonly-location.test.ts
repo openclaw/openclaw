@@ -776,7 +776,7 @@ it.each([
   },
 );
 
-it("takes one read transaction when a live WAL writer outlasts every raw copy", async () => {
+it("takes one read transaction once a live WAL writer invalidates a raw copy", async () => {
   const root = tempDirs.make("sqlite-live-metadata-");
   const source = path.join(root, "state", "openclaw.sqlite");
   const staging = path.join(root, "staging");
@@ -796,7 +796,8 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
       return result;
     });
     const fallback = await prepareSqliteReadOnlyCopyInProcess(source, staging);
-    expect(raw).toHaveBeenCalledTimes(MAX_SNAPSHOT_ATTEMPTS);
+    // One committed write during the copy proves the writer; more copies add nothing.
+    expect(raw).toHaveBeenCalledTimes(1);
     raw.mockRestore();
     try {
       using db = new (requireNodeSqlite().DatabaseSync)(fallback.location, { readOnly: true });
@@ -830,6 +831,55 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
     await writer.stop();
     owner.release();
   }
+});
+
+const familyBytes = (source: string) =>
+  ["", "-wal", "-shm"].map((suffix) =>
+    fs.existsSync(`${source}${suffix}`) ? fs.readFileSync(`${source}${suffix}`) : null,
+  );
+
+it("byte-copies a crashed WAL family with its index and no writer, never opening it", async () => {
+  const root = tempDirs.make("sqlite-crashed-family-");
+  const source = path.join(root, "openclaw.sqlite");
+  let family: (Buffer | null)[];
+  {
+    using db = new (requireNodeSqlite().DatabaseSync)(source);
+    db.exec(
+      "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t(v); INSERT INTO t VALUES(1);",
+    );
+    family = familyBytes(source);
+  }
+  // The holder vanished without checkpointing: WAL frames and index remain on disk.
+  ["", "-wal", "-shm"].forEach((suffix, index) =>
+    fs.writeFileSync(`${source}${suffix}`, family[index]!),
+  );
+  const raw = vi.spyOn(copies, "copySqliteFile");
+  const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
+  expect(raw).toHaveBeenCalledTimes(1); // one byte-copy attempt
+  expect(familyBytes(source)).toEqual(family);
+  expect(prepared.cleanup()).toBe(true);
+});
+
+it("keeps copying bytes when the writer closes right after invalidating the first copy", async () => {
+  const root = tempDirs.make("sqlite-closing-writer-");
+  const source = path.join(root, "openclaw.sqlite");
+  const writer = await startSqliteCheckpointWriter(source);
+  const copy = copies.copySqliteFile;
+  let copiesMade = 0;
+  const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
+    const result = await copy(...args);
+    if (args[1].endsWith("database.sqlite.partial") && ++copiesMade === 1) {
+      await writer.commit();
+      await writer.stop();
+    }
+    return result;
+  });
+  const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
+  raw.mockRestore();
+  // A closed family proves no live writer: as on main, the next byte copy succeeds.
+  expect(copiesMade).toBe(2);
+  expect(fs.existsSync(`${source}-shm`)).toBe(false);
+  expect(prepared.cleanup()).toBe(true);
 });
 
 it("keeps a WAL family without its index byte-neutral when every raw copy changes", async () => {

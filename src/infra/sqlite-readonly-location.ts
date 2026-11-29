@@ -603,6 +603,8 @@ function* prepareArtifactPreservingCopy(
   stagingRoot?: SqliteSnapshotDestination,
   expectedSourceIdentity?: DatabaseFileIdentity,
   expectedSourceContent?: SqliteFileContent,
+  /** The caller has a consistent fallback for this change; stop copying bytes. */
+  stopRetrying?: (error: SqliteSourceChangedError) => boolean,
 ): Generator<CopyRequest, PreparedSqliteReadOnlyLocation, void> {
   const canonicalPath = fs.realpathSync.native(pathname);
   for (let attempt = 0; ; attempt += 1) {
@@ -625,11 +627,8 @@ function* prepareArtifactPreservingCopy(
       if (!(error instanceof SqliteSourceChangedError)) {
         throw error;
       }
-      if (attempt + 1 >= MAX_SNAPSHOT_ATTEMPTS) {
-        throw new SqliteSourceChangedError(error.reason, {
-          cause: error,
-          attempts: MAX_SNAPSHOT_ATTEMPTS,
-        });
+      if (attempt + 1 >= MAX_SNAPSHOT_ATTEMPTS || stopRetrying?.(error)) {
+        throw new SqliteSourceChangedError(error.reason, { cause: error, attempts: attempt + 1 });
       }
       waitForSnapshotRetrySync(attempt);
     }
@@ -652,7 +651,7 @@ export function prepareSqliteReadOnlyLocationSyncInProcess(
   );
 }
 
-// Every attempt saw committed writes reach the main file or restart the WAL.
+// The attempt saw committed writes reach the main file or restart the WAL.
 const LIVE_WRITER_CHANGES: ReadonlySet<SqliteSnapshotChangeReason> = new Set([
   "wal-copy-unstable",
   "main-changed-during-copy",
@@ -665,27 +664,44 @@ export async function prepareSqliteReadOnlyCopyInProcess(
   stagingRoot?: SqliteSnapshotDestination,
   expectedSourceIdentity?: DatabaseFileIdentity,
 ): Promise<PreparedSqliteReadOnlyLocation> {
+  const canonicalPath = fs.realpathSync.native(pathname);
+  // A committed write during a byte copy of a complete WAL family proves a live writer.
+  const liveWriter = (error: SqliteSourceChangedError) => {
+    const sidecars = readSourceSidecars(canonicalPath);
+    return (
+      LIVE_WRITER_CHANGES.has(error.reason) &&
+      readSourceJournalMode(canonicalPath, expectedSourceIdentity) === "wal" &&
+      Boolean(sidecars.wal && sidecars.shm && !sidecars.journal)
+    );
+  };
   try {
+    // One observed commit proves the writer as well as ten; idle families keep retrying.
     return await copyPreparedLocation(
-      prepareArtifactPreservingCopy(pathname, stagingRoot, expectedSourceIdentity),
+      prepareArtifactPreservingCopy(
+        pathname,
+        stagingRoot,
+        expectedSourceIdentity,
+        undefined,
+        (e) => {
+          try {
+            return liveWriter(e);
+          } catch {
+            return false; // An unreadable family keeps today's retry.
+          }
+        },
+      ),
     );
   } catch (error) {
     if (!(error instanceof SqliteSourceChangedError) || !LIVE_WRITER_CHANGES.has(error.reason)) {
       throw error;
     }
-    const canonicalPath = fs.realpathSync.native(pathname);
     const source = openPinnedFile(canonicalPath, expectedSourceIdentity);
     try {
-      const sidecars = readSourceSidecars(canonicalPath);
-      if (
-        readSourceJournalMode(canonicalPath, expectedSourceIdentity) !== "wal" ||
-        !sidecars.wal ||
-        !sidecars.shm ||
-        sidecars.journal
-      ) {
+      // Recheck the family now: the writer may have closed since the failed copy.
+      if (!liveWriter(error)) {
         throw error;
       }
-      // Only a live writer can keep checkpointing past every byte copy, and it holds the
+      // Only a live writer can keep checkpointing past a byte copy, and it holds the
       // WAL index open: one read transaction cannot recover it or change its 96-byte
       // commit header, only reader slots after it. Idle and crashed families, which a
       // native open could recover, never churn and keep their byte-neutral copy.
