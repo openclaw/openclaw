@@ -87,7 +87,7 @@ function createDriftedInstalls({
   hostVersion = coreVersion,
   installedVersion = oldVersion,
   packages = defaultPackages,
-} = {}) {
+}) {
   const stateDir = tempDirs.make("openclaw-doctor-plugin-version-drift-");
   const env = {
     ...testEnv,
