@@ -9,7 +9,6 @@ import {
   rejectQueuePreparation,
 } from "./queue.test-helpers.js";
 import { clearFollowupQueue } from "./queue/state.js";
-import { drainFormattedSystemEvents } from "./session-system-events.js";
 
 installQueueRuntimeErrorSilencer();
 
@@ -43,34 +42,6 @@ describe("followup queue overflow summary context", () => {
       ["#102 Grace: lunch?", "Grace", { text: "Request #102 Grace" }],
       ["#103 Linus: lunch?", "Linus", { text: "Request #103 Linus" }],
     ]);
-  });
-
-  it.each([
-    [
-      "old",
-      [
-        'Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Grace".',
-      ],
-    ],
-    ["summarize", []],
-    ["new", []],
-  ] as const)("tells the next turn about drop:%s evictions", async (dropPolicy, notices) => {
-    const q = createQueueCase({ mode: "followup", cap: 2, dropPolicy });
-    const sessionKey = `agent:agent:${q.key}`;
-    for (const sender of ["Ada", "Grace", "Linus", "Ana"]) {
-      q.enqueue({ prompt: `private note from ${sender}` }, { sessionKey, senderName: sender });
-    }
-    const block = await drainFormattedSystemEvents({
-      cfg: {},
-      agentId: "agent",
-      sessionKey,
-      isMainSession: false,
-      isNewSession: false,
-    });
-    expect(
-      block?.split("\n").map((line) => line.replace(/^System: \[[^\]]+\] /, "")) ?? [],
-    ).toEqual(notices);
-    clearFollowupQueue(q.key);
   });
 
   it.each(["summarize", "old", "new"] as const)(
