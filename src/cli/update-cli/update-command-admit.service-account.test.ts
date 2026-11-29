@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,12 +44,14 @@ vi.mock("../../daemon/systemd-service-files.js", async (importOriginal) => ({
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+const execPath = Object.getOwnPropertyDescriptor(process, "execPath")!;
 const previousExitCode = process.exitCode;
 let home: string;
 let root: string;
 let stateDir: string;
 let contextPath: string;
 let stdout: string;
+let packageOwnerUid: number;
 const unit: SystemdServiceReadTarget = {
   scope: "system",
   unitName: "openclaw-gateway.service",
@@ -63,6 +66,8 @@ const account = (username: string, uid: number) => ({
   shell: "/bin/sh",
 });
 const otherInstall = ["/usr/bin/node", "/opt/other/openclaw/dist/index.js"];
+const docsPointer =
+  "This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account.";
 
 function mismatch(overrides: Partial<SystemdServiceAccountMismatch> = {}) {
   return new SystemdServiceAccountRefusalError({
@@ -73,6 +78,37 @@ function mismatch(overrides: Partial<SystemdServiceAccountMismatch> = {}) {
     workingDirectory: "",
     ...overrides,
   });
+}
+
+/** Installs the fixture package at `packageRoot` and points the unit and the driver's context at it. */
+function writeInstall(packageRoot: string, packageManager: "npm" | "pnpm" = "npm") {
+  root = packageRoot;
+  fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+  fs.writeFileSync(path.join(root, "dist", "index.js"), "");
+  writeFixtureJsonSync(path.join(root, "package.json"), {
+    name: "openclaw",
+    version: "2026.11.10",
+  });
+  const context: UpdateAdmissionContext = {
+    protocol: 1,
+    installation: {
+      root,
+      canonicalRoot: fs.realpathSync(root),
+      version: "2026.11.10",
+      installKind: "package",
+      packageManager,
+    },
+    target: { spec: "openclaw@latest", version: null, source: "registry", channel: "stable" },
+    request: { yes: true, noRestart: false, acceptCapabilities: false, json: false },
+    run: { id: "service-account-admission-fixture" },
+    supervisor: { version: "2026.11.10", host: "fixture", pid: process.pid },
+  };
+  fs.writeFileSync(contextPath, JSON.stringify(context), { mode: 0o600 });
+  systemd.readCommand.mockRejectedValue(mismatch());
+}
+
+function runNodeAt(file: string) {
+  Object.defineProperty(process, "execPath", { ...execPath, value: file });
 }
 
 async function admit(): Promise<UpdateAdmissionVerdict> {
@@ -93,33 +129,11 @@ beforeEach(() => {
   Object.defineProperty(process, "platform", { ...platform, value: "linux" });
   vi.spyOn(os, "userInfo").mockReturnValue(account("root", 0));
   home = dirs.make("service-account-admission-");
-  root = path.join(home, "prefix", "lib", "node_modules", "openclaw");
   stateDir = path.join(home, "root-state");
-  fs.mkdirSync(path.join(root, "dist"), { recursive: true });
-  fs.writeFileSync(path.join(root, "dist", "index.js"), "");
+  contextPath = path.join(home, "context.json");
   fs.mkdirSync(stateDir);
-  writeFixtureJsonSync(path.join(root, "package.json"), {
-    name: "openclaw",
-    version: "2026.11.10",
-  });
   // Invalid on purpose: admission must refuse on the service account before reading this state.
   fs.writeFileSync(path.join(stateDir, "openclaw.json"), "{ not json");
-  contextPath = path.join(home, "context.json");
-  const context: UpdateAdmissionContext = {
-    protocol: 1,
-    installation: {
-      root,
-      canonicalRoot: fs.realpathSync(root),
-      version: "2026.11.10",
-      installKind: "package",
-      packageManager: "npm",
-    },
-    target: { spec: "openclaw@latest", version: null, source: "registry", channel: "stable" },
-    request: { yes: true, noRestart: false, acceptCapabilities: false, json: false },
-    run: { id: "service-account-admission-fixture" },
-    supervisor: { version: "2026.11.10", host: "fixture", pid: process.pid },
-  };
-  fs.writeFileSync(contextPath, JSON.stringify(context), { mode: 0o600 });
   for (const key of Object.keys(process.env)) {
     if (isUpdateAdmissionAuthorityEnvKey(key)) {
       vi.stubEnv(key, undefined);
@@ -136,11 +150,20 @@ beforeEach(() => {
     vi.stubEnv(key, value);
   }
   systemd.findScope.mockReset().mockResolvedValue(unit);
-  systemd.readCommand.mockReset().mockRejectedValue(mismatch());
+  systemd.readCommand.mockReset();
+  writeInstall(path.join(home, "prefix", "lib", "node_modules", "openclaw"));
+  // The fixture tree belongs to the test user; admission sees the owner a root install reports.
+  packageOwnerUid = 0;
+  const lstat = fs.promises.lstat;
+  vi.spyOn(fs.promises, "lstat").mockImplementation(async (target, options) => {
+    const stat = await lstat(target, options);
+    return target === root ? Object.assign(stat, { uid: packageOwnerUid }) : stat;
+  });
 });
 
 afterEach(() => {
   Object.defineProperty(process, "platform", platform);
+  Object.defineProperty(process, "execPath", execPath);
   process.exitCode = previousExitCode;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -160,6 +183,88 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(verdict.reasons[0]?.code).toBe("service-account-mismatch");
     expect(verdict.reasons[0]?.message).toContain(`this update runs as ${username}`);
     expect(snapshotUpdateFixtureFiles(home)).toEqual(before);
+  });
+
+  it("prints the exact root npm command for a root-owned global npm package", async () => {
+    runNodeAt("/usr/local/bin/node");
+    const verdict = await admit();
+
+    // The driver asked for `latest`; the command names the candidate's exact version.
+    expect(verdict.facts.candidateVersion).toMatch(/^\d+\.\d+\.\d+/);
+    const message =
+      "Gateway service openclaw-gateway.service runs as openclaw, but this update runs as root; the candidate cannot check that account's state.";
+    expect(verdict.reasons).toEqual([
+      {
+        code: "service-account-mismatch",
+        message,
+        nextAction: `This installed updater cannot safely update another account's state. Replace the package and restart the unit as root: sudo npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl restart 'openclaw-gateway.service'`,
+      },
+    ]);
+    expect(verdict.facts.checks).toEqual([
+      { name: "managed-service-account", status: "refuse", detail: message },
+    ]);
+  });
+
+  it.runIf(fs.existsSync("/bin/sh"))(
+    "quotes an escaped unit name and a prefix with a space so the shell passes them unchanged",
+    async () => {
+      runNodeAt("/usr/bin/node");
+      const unitName = "openclaw-gateway@prod\\x2deu.service";
+      writeInstall(path.join(home, "npm prefix", "lib", "node_modules", "openclaw"));
+      systemd.findScope.mockImplementation(async (_env, options) => {
+        options?.onAccountMismatch?.(mismatch({ unitName }).mismatch);
+        return null;
+      });
+      const verdict = await admit();
+      const command = verdict.reasons[0]?.nextAction?.split("restart the unit as root: ")[1];
+      expect(command).toBeDefined();
+
+      // Stand-in for sudo: print each argument the shell would hand it.
+      const argv = execFileSync(
+        "/bin/sh",
+        ["-c", `sudo() { for a in "$@"; do printf '<%s>' "$a"; done; echo; }; ${command}`],
+        { encoding: "utf8" },
+      );
+      expect(argv.split("\n")).toEqual([
+        `<npm><install><-g><--prefix><${path.join(home, "npm prefix")}><--allow-scripts=openclaw><openclaw@${verdict.facts.candidateVersion}>`,
+        `<systemctl><restart><${unitName}>`,
+        "",
+      ]);
+    },
+  );
+
+  it.each([
+    {
+      name: "the update runs as another non-root account",
+      setup: () => vi.spyOn(os, "userInfo").mockReturnValue(account("admin", 1000)),
+    },
+    { name: "another account owns the package root", setup: () => (packageOwnerUid = 1000) },
+    { name: "Node is outside sudo's default path", setup: () => runNodeAt("/opt/node/bin/node") },
+    {
+      name: "pnpm owns the package",
+      setup: () => writeInstall(path.join(home, "pnpm", "lib", "node_modules", "openclaw"), "pnpm"),
+    },
+    {
+      name: "the package is not in an npm global prefix",
+      setup: () => writeInstall(path.join(home, "opt", "openclaw")),
+    },
+    {
+      name: "the package root is a link",
+      setup: () => {
+        writeInstall(path.join(home, "checkout"));
+        const link = path.join(home, "linked", "lib", "node_modules", "openclaw");
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.symlinkSync(root, link);
+        writeInstall(link);
+      },
+    },
+  ])("keeps the docs pointer when $name", async ({ setup }) => {
+    runNodeAt("/usr/local/bin/node");
+    setup();
+    const verdict = await admit();
+
+    expect(verdict.verdict).toBe("refuse");
+    expect(verdict.reasons[0]?.nextAction).toBe(docsPointer);
   });
 
   it("identifies a custom unit skipped by discovery for its account", async () => {

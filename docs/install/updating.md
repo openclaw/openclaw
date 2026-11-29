@@ -194,14 +194,22 @@ not repeat the same update command. Replace the package manually:
    ```
 
 3. Replace the package with its owning package manager, then restart and inspect
-   the existing unit. For npm (omit `--allow-scripts=openclaw` on npm 11.15 and earlier):
+   the existing unit. When root ran the update, the package is a root-owned npm
+   global install and Node is in `/usr/local/bin`, `/usr/bin` or `/bin`, the
+   refusal prints this line filled in with the package prefix, the exact target
+   version and the unit name:
 
    ```bash
-   sudo npm install -g openclaw@latest --allow-scripts=openclaw
-   sudo systemctl restart openclaw-gateway.service
+   sudo npm install -g --prefix '/usr/local' --allow-scripts=openclaw openclaw@<version> && sudo systemctl restart 'openclaw-gateway.service'
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
+
+   `--prefix` keeps npm on the installed package instead of a second copy.
+   `--allow-scripts=openclaw` lets npm 12 run OpenClaw's install scripts; npm
+   11.15 and earlier warn that the option is unknown and install normally. In
+   other layouts the refusal links here; use the package manager and prefix that
+   own the installed package.
 
 Substitute the actual account, paths, package manager, and unit name. Retain the
 verified backup until the updated service is healthy.

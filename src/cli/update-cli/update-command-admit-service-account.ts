@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import {
   findSystemdServiceAccountMismatch,
   type SystemdServiceAccountMismatch,
@@ -6,25 +8,46 @@ import {
 import { gatewayServiceCommandMatchesRoot } from "../../daemon/service-layout.js";
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
+import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
+import { shellEscape } from "../../shared/shell-quote.js";
 
 const SYSTEM_SERVICE_UPDATE_DOCS =
   "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account";
 
 const INSPECTION_TIMEOUT_MS = 10_000;
 
+// Default sudo secure_path directories: a Node elsewhere (nvm, /opt) leaves `sudo npm` unresolved.
+const SUDO_PATH_NODE_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin"]);
+
 /** Shipped drivers must not check another account's state from their candidate process. */
 export async function inspectSystemServiceAccountForAdmission(params: {
   env: NodeJS.ProcessEnv;
   root: string;
+  packageManager: UpdateAdmissionContext["installation"]["packageManager"];
+  candidateVersion: string;
 }): Promise<{ message: string; nextAction: string } | undefined> {
   const mismatch = await findSystemServiceAccountMismatch(params);
   if (!mismatch) {
     return undefined;
   }
+  const invoker = os.userInfo();
+  // Print a command only for a root-owned npm global package that root's sudo npm can reach.
+  const prefix = path.resolve(params.root, "../../..");
+  const packageRoot =
+    invoker.uid === 0 &&
+    params.packageManager === "npm" &&
+    params.root === path.join(prefix, "lib", "node_modules", "openclaw") &&
+    SUDO_PATH_NODE_DIRS.has(path.dirname(process.execPath))
+      ? await fs.lstat(params.root).catch(() => undefined)
+      : undefined;
   return {
-    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state.`,
-    nextAction: `This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`,
+    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${invoker.username}; the candidate cannot check that account's state.`,
+    nextAction: `This installed updater cannot safely update another account's state. ${
+      packageRoot?.isDirectory() && packageRoot.uid === 0
+        ? `Replace the package and restart the unit as root: sudo npm install -g --prefix ${shellEscape(prefix)} --allow-scripts=openclaw openclaw@${params.candidateVersion} && sudo systemctl restart ${shellEscape(mismatch.unitName)}`
+        : `Follow the manual package replacement and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`
+    }`,
   };
 }
 
