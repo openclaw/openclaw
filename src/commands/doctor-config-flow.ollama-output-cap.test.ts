@@ -102,7 +102,7 @@ it("removes only the individually confirmed Ollama Cloud output cap from saved c
 it.each([{ maxTokens: 2048 }, { params: { num_predict: -1 } }])(
   "does not offer materialized caps or routes with a provider override (%o)",
   async (override) => {
-    const cfg = {
+    const cfg: OpenClawConfig = {
       models: {
         providers: {
           ollama: { ...provider, models: [flash] },

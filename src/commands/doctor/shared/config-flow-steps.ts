@@ -43,7 +43,9 @@ export async function collectAdditionalPluginIssueLines(
   const seen = new Set(snapshot.legacyIssues.map((issue) => `${issue.path}:${issue.message}`));
   return issues.flatMap(({ path, message }) => {
     const key = `${path}:${message}`;
-    if (seen.has(key)) return [];
+    if (seen.has(key)) {
+      return [];
+    }
     seen.add(key);
     return [`- ${path}: ${message}`];
   });
