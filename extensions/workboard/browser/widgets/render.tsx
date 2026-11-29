@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, from, Show } from "solid-js";
 import { t } from "../i18n/index.ts";
 import {
   workboardCardBoardId,
@@ -8,6 +8,7 @@ import {
 } from "../lib/workboard/board-filter.ts";
 import { groupWorkboardCardsByStatus } from "../lib/workboard/derived.ts";
 import { WORKBOARD_STATUSES } from "../lib/workboard/types.ts";
+import { agentDisplayName } from "../pages/workboard/agent-filter.ts";
 import { workboardPageTarget } from "../pages/workboard/page-target.ts";
 import { WorkboardColumn } from "../pages/workboard/view-column.tsx";
 import type { WorkboardProps } from "../pages/workboard/view-helpers.tsx";
@@ -144,6 +145,39 @@ export function WorkboardCardWidget(props: WidgetProps) {
     void props.revision;
     return props.model.canMutate;
   };
+  const assignee = createMemo(() => {
+    void props.revision;
+    const id = card()?.agentId;
+    if (!id || !props.model.isActive()) {
+      return id ?? t("workboard.widget.unassigned");
+    }
+    const host = props.model.host;
+    const readLabel = () => {
+      const agents = host.agents.rows;
+      const name = agentDisplayName(
+        agents.find((agent) => agent.id === id),
+        id,
+      );
+      return name !== id &&
+        agents.some((agent) => agent.id !== id && agentDisplayName(agent, agent.id) === name)
+        ? `${name} (${id})`
+        : name;
+    };
+    if (host.agents.defaultId !== null) {
+      return readLabel();
+    }
+    // The card can arrive before the roster. Once ready, use card/view refreshes rather
+    // than cloning the roster for every unrelated host event.
+    return from<string>((next, _error, complete) => {
+      next(id);
+      return host.subscribe(() => {
+        if (host.agents.defaultId !== null) {
+          next(readLabel());
+          complete();
+        }
+      });
+    });
+  });
   return (
     <Show
       when={cardId()}
@@ -189,7 +223,7 @@ export function WorkboardCardWidget(props: WidgetProps) {
                 </div>
                 <div>
                   <dt>{t("workboard.fieldAgent")}</dt>
-                  <dd>{current().agentId ?? t("workboard.widget.unassigned")}</dd>
+                  <dd title={current().agentId}>{assignee()}</dd>
                 </div>
               </dl>
               <Show when={statuses().length > 1}>

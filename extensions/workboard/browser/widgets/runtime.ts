@@ -168,7 +168,7 @@ export class WorkboardWidgetModel {
     readonly host: ControlUiHost,
     readonly runtime: WorkboardWidgetRuntime,
     public props: Readonly<Record<string, unknown>>,
-    private readonly isActive: () => boolean,
+    readonly isActive: () => boolean,
     private readonly mutationAllowed: () => boolean,
   ) {}
   get canMutate() {
