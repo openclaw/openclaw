@@ -34,7 +34,26 @@ export type AgentSelectElement = SolidBridgeElement<AgentSelectProps>;
 defineSolidBridge<AgentSelectProps>(
   "openclaw-agent-select",
   (props, host) => {
-    const selected = createMemo(() => props.options.find((option) => option.value === props.value));
+    const options = createMemo(() => {
+      const firstId = new Map<string, string | undefined>();
+      const collisions = new Set<string>();
+      for (const { label, agent } of props.options) {
+        // Inheriting the default and choosing it explicitly can target the same agent.
+        if (firstId.has(label) && firstId.get(label) !== agent?.id) {
+          collisions.add(label);
+        } else {
+          firstId.set(label, agent?.id);
+        }
+      }
+      return collisions.size === 0
+        ? props.options
+        : props.options.map((option) =>
+            collisions.has(option.label) && option.agent && option.label !== option.agent.id
+              ? { ...option, label: `${option.label} (${option.agent.id})` }
+              : option,
+          );
+    });
+    const selected = createMemo(() => options().find((option) => option.value === props.value));
     const fallbackOption = createMemo<AgentSelectOption | undefined>(() =>
       selected() || !props.value
         ? undefined
@@ -194,7 +213,7 @@ defineSolidBridge<AgentSelectProps>(
               return selected()?.value ?? null;
             },
             get options() {
-              return props.options;
+              return options();
             },
             get disabled() {
               return props.disabled || props.options.length === 0;

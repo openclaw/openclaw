@@ -36,7 +36,8 @@ suite.define(() => {
             scope: "per-sender",
             agents: [
               { id: "main", name: "OpenClaw" },
-              { id: "editor", name: "Editor" },
+              { id: "copy-editor", name: "Editor" },
+              { id: "release-editor", name: "Editor" },
             ],
           },
           "workboard.boards.list": { boards: [board] },
@@ -90,9 +91,12 @@ suite.define(() => {
         const agent = detail.locator(".workboard-detail__agent-picker .agent-select__trigger");
         const reassign = await gateway.deferNext(method);
         await agent.click();
-        await page.getByRole("option", { name: "Editor" }).click();
-        await gateway.waitForRequest(method, { after: reassign });
-        await expect.poll(() => agent.textContent()).toContain("Editor");
+        await page.getByRole("option", { name: "Editor (release-editor)", exact: true }).click();
+        expect((await gateway.waitForRequest(method, { after: reassign })).params).toMatchObject({
+          id: card.id,
+          patch: { agentId: "release-editor" },
+        });
+        await expect.poll(() => agent.textContent()).toContain("Editor (release-editor)");
         await gateway.rejectDeferred(method, { message: "Assignment failed." });
         await expect.poll(() => agent.textContent()).toContain("OpenClaw");
         const labels = detail.locator(".workboard-detail__text-trigger--labels");
