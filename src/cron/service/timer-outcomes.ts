@@ -8,7 +8,7 @@ import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
-import type { CronJob, CronRunStatus, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
+import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
 import { autoDisableCronJob } from "./auto-disable.js";
 import {
   finalizeCronFailureNotifications,
@@ -274,6 +274,7 @@ export function applyJobResult(
     const accountUnavailable =
       runFailed &&
       !preserveOneShotSchedule &&
+      result.errorClassification?.kind === "permanent" &&
       result.failureNotificationDetail?.kind === "inference-account-retired";
     // A parent pause is not a failure: its own notice below replaces the skipped-run alert.
     if (!result.parentUnavailable && !accountUnavailable) {
@@ -625,16 +626,17 @@ export function applyJobResult(
 /** Commits payload-script state only after the complete cron run succeeds. */
 export function applyScriptRunResult(
   job: CronJob,
-  result: { status: CronRunStatus; scriptStateChanged?: boolean; scriptState?: unknown },
+  result: Pick<
+    CronRunFinalizationOutcome,
+    "completionStatus" | "scriptStateChanged" | "scriptState"
+  >,
   opts?: { triggerOwnership?: CronTriggerOwnership },
 ): void {
   if (
     opts?.triggerOwnership !== "stale" &&
-    result.status === "ok" &&
+    result.completionStatus === "succeeded" &&
     result.scriptStateChanged === true
   ) {
-    // Trigger and payload scripts share frozen trigger.state. The payload's
-    // final state wins only after trigger evaluation and payload execution succeed.
     job.state.triggerState = result.scriptState;
   }
 }

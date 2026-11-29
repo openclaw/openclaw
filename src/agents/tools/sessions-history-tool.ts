@@ -204,7 +204,12 @@ function sanitizeHistoryMessage(
 function boundPendingInputs(page: ChatPendingInputsPage) {
   // Pending input is context for an intentional next action, never executable
   // history. Keep the whole page addressable while sharing one hard byte cap.
-  const metadata = page.items.map(({ id, state, acceptedAt }) => ({ id, state, acceptedAt }));
+  const metadata = page.items.map(({ id, state, acceptedAt, endCause }) => ({
+    id,
+    state,
+    acceptedAt,
+    ...(state === "cancelled" && endCause ? { endCause } : {}),
+  }));
   const messageBudget = Math.floor(
     (SESSIONS_HISTORY_PENDING_MAX_BYTES -
       jsonUtf8Bytes({ ...page, items: metadata }) -
@@ -213,6 +218,9 @@ function boundPendingInputs(page: ChatPendingInputsPage) {
   );
   let truncated = false;
   const items = page.items.map((item, index) => {
+    if (item.state === "cancelled") {
+      return { ...metadata[index], message: null };
+    }
     const result = sanitizeHistoryMessage(item.message, {
       maxChars: Math.max(1, Math.floor(messageBudget / 8)),
     });
