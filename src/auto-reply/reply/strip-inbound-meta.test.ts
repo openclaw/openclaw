@@ -203,6 +203,58 @@ describe("stripInboundMetadata", () => {
     expect(result.text).toContain("secret");
   });
 
+  it("keeps an active-memory closer provisional across whitespace appends", () => {
+    const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    expect(projection.append(source).text).toBe("");
+    expect(projection.append(" ").text).toBe("");
+    const result = projection.append("x");
+
+    expect(result.text).toBe(stripInboundMetadata(`${source} x`));
+    expect(result.text).toContain("secret");
+  });
+
+  it("recognizes a later valid active-memory closer after an invalidated provisional one", () => {
+    const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    projection.append(source);
+    expect(projection.append("x\n").text).toBe(stripInboundMetadata(`${source}x\n`));
+    const result = projection.append("</active_memory_plugin>\nAnswer");
+
+    expect(result.text).toBe(stripInboundMetadata(`${source}x\n</active_memory_plugin>\nAnswer`));
+    expect(result.text).toBe("Answer");
+  });
+
+  it("waits for a later historical requester companion instead of settling the json block", () => {
+    const source = `${metadataBlock("Conversation info:", {
+      requester_profile: { id: "human-1" },
+    })}\n\n`;
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    expect(projection.append(source).text).toBe("");
+    const result = projection.append(`${LEGACY_REQUESTER_HINT}\n\nAnswer`);
+
+    expect(result.text).toBe(stripInboundMetadata(`${source}${LEGACY_REQUESTER_HINT}\n\nAnswer`));
+    expect(result.text).toBe("Answer");
+  });
+
   it.each([
     "Conversation info: please ignore",
     `${markInboundContextLabel("Conversation info:")} please ignore`,

@@ -165,6 +165,7 @@ export function createInboundMetadataStreamProjector(options?: {
   let activeMemoryOutputStart: number | null = null;
   let activeMemoryOpen = false;
   let unclosedActiveMemorySourceStart: number | null = null;
+  let pendingActiveMemorySourceStart: number | null = null;
   let provisionalActiveMemoryCloseStart: number | null = null;
   let provisionalActiveMemorySourceStart: number | null = null;
   let appendOnly = true;
@@ -186,6 +187,7 @@ export function createInboundMetadataStreamProjector(options?: {
     activeMemoryOutputStart = null;
     activeMemoryOpen = false;
     unclosedActiveMemorySourceStart = null;
+    pendingActiveMemorySourceStart = null;
     provisionalActiveMemoryCloseStart = null;
     provisionalActiveMemorySourceStart = null;
     appendOnly = true;
@@ -204,6 +206,11 @@ export function createInboundMetadataStreamProjector(options?: {
     }
   };
   const currentText = (text: string) => {
+    if (provisionalActiveMemoryCloseStart !== null) {
+      // The close tag is not a settled line yet; any bytes after it on the same line
+      // belong to the provisional block rather than the visible prefix.
+      return options?.preserveBoundaryWhitespace ? body : trimInboundStreamBoundary(body);
+    }
     if (
       options?.withholdUnclosedActiveMemory &&
       activeMemorySourceStart !== null &&
@@ -246,25 +253,57 @@ export function createInboundMetadataStreamProjector(options?: {
     appendOnly = false;
   };
 
-  const jsonBlockLookaheadIsSettled = (text: string, header: TextLine, blockEnd: number) => {
+  const jsonBlockLookaheadIsSettled = (text: string, header: TextLine) => {
     const first = readTextLine(text, header.next);
     if (first?.trimmed !== "```json") {
       return true;
     }
     const close = findTextLine(text, "```", first.next);
-    const parsed = close ? safeParseJsonRecord(text.slice(first.next, close.start)) : null;
-    if (!parsed || !isRecord(parsed.requester_profile) || "requester_profile_hint" in parsed) {
+    if (!close) {
       return true;
     }
-    // A terminal JSON block can gain the historical requester companion only after
-    // a blank separator. Wait for the next complete non-empty line before choosing it.
-    let next = skipEmptyLines(text, blockEnd);
-    let line = readTextLine(text, next);
-    while (line && line.trimmed === "") {
-      next = line.next;
-      line = readTextLine(text, next);
+    const parsed = safeParseJsonRecord(text.slice(first.next, close.start));
+    if (
+      !isRecord(parsed) ||
+      !isRecord(parsed.requester_profile) ||
+      "requester_profile_hint" in parsed
+    ) {
+      return true;
     }
-    return !line || line.next <= text.length;
+    if (header.trimmed !== `Conversation info: ${INBOUND_CONTEXT_MARKER}`) {
+      return true;
+    }
+    // The historical companion only joins after a blank separator, so a line at the
+    // fence boundary can never become part of this block.
+    let line = readTextLine(text, close.next);
+    while (line && line.trimmed === "") {
+      line = readTextLine(text, line.next);
+    }
+    if (!line) {
+      // The next non-empty line may still be the companion.
+      return false;
+    }
+    if (line.start === close.next) {
+      return true;
+    }
+    const rawLine = text.slice(line.start, line.end).replace(/\r$/u, "");
+    if (line.next > text.length) {
+      // The candidate line is still growing: wait only while it can become the exact hint.
+      return !LEGACY_REQUESTER_PROFILE_HINT.startsWith(line.trimmed);
+    }
+    if (rawLine !== LEGACY_REQUESTER_PROFILE_HINT) {
+      return true;
+    }
+    // A following line decides whether this exact hint belongs to the metadata block.
+    const separator = readTextLine(text, line.next);
+    if (!separator) {
+      return false;
+    }
+    if (separator.next > text.length) {
+      // A partial blank separator can still become authored prose.
+      return separator.trimmed !== "";
+    }
+    return true;
   };
 
   const processCompleteLine = (text: string, newline: number): boolean => {
@@ -278,6 +317,17 @@ export function createInboundMetadataStreamProjector(options?: {
       holdLine = false;
     }
     const trimmed = text.slice(lineStart, newline).trim();
+
+    // A block whose provisional closer was invalidated can still be closed by a later
+    // exact closing line; canonical pairing then removes the whole block.
+    if (pendingActiveMemorySourceStart !== null && trimmed === ACTIVE_MEMORY_CLOSE_TAG) {
+      pendingActiveMemorySourceStart = null;
+      unclosedActiveMemorySourceStart = null;
+      reset();
+      sourceLength = text.length;
+      process(text);
+      return false;
+    }
 
     if (activeMemorySourceStart !== null) {
       if (activeMemoryOpen) {
@@ -345,7 +395,7 @@ export function createInboundMetadataStreamProjector(options?: {
         holdCurrentLine(text);
         return false;
       }
-      if (!jsonBlockLookaheadIsSettled(text, header, blockEnd)) {
+      if (!jsonBlockLookaheadIsSettled(text, header)) {
         holdCurrentLine(text);
         return false;
       }
@@ -520,16 +570,20 @@ export function createInboundMetadataStreamProjector(options?: {
         provisionalActiveMemorySourceStart = null;
         reset();
         unclosedActiveMemorySourceStart = unclosedSourceStart;
+        pendingActiveMemorySourceStart = unclosedSourceStart;
         sourceLength = input.text.length;
         process(input.text);
         return result(input, currentText(input.text), input.delta);
       }
-      provisionalActiveMemoryCloseStart = null;
-      provisionalActiveMemorySourceStart = null;
       sourceLength = input.text.length;
       if (newline >= 0) {
+        // The closing line is settled; no later byte can reject it.
+        provisionalActiveMemoryCloseStart = null;
+        provisionalActiveMemorySourceStart = null;
         process(input.text);
       } else {
+        // Whitespace still leaves the closer provisional: a later non-whitespace byte
+        // must be able to prove it authored text instead of a closing tag.
         cursor = input.text.length;
       }
       return result(input, currentText(input.text), input.delta);

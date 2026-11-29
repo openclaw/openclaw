@@ -17,6 +17,20 @@ describe("MiniMax tool envelopes", () => {
     },
   );
 
+  it("rechecks a truncated invocation head that becomes a different tag name", () => {
+    const projection = createTextProjection(
+      assistantVisibleTextFilters("final-answer-delivery", true),
+    );
+    expect(projection.append("Ready.\n<minimax:tool_call><invoke").text).toBe("Ready.");
+    const source = "Ready.\n<minimax:tool_call><invoked ordinary text";
+    const result = projection.append("d ordinary text");
+
+    expect(result.text).toBe(
+      sanitizeAssistantVisibleTextWithProfile(source, "final-answer-delivery", true),
+    );
+    expect(result.text).toContain("<invoked ordinary text");
+  });
+
   it("waits for the real closer while quoted arguments are still streaming", () => {
     const projection = createTextProjection(
       assistantVisibleTextFilters("final-answer-delivery", true),

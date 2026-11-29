@@ -241,7 +241,10 @@ export function scanMinimaxToolCallXml(
   return {
     text: result,
     pending,
-    rescanWhileSuppressed: incompleteEncodedStart !== undefined,
+    // A truncated invocation head can still resolve into a different tag name, so
+    // the next append must re-check it while output stays suppressed.
+    rescanWhileSuppressed:
+      incompleteEncodedStart !== undefined || incompleteInvocationStart !== undefined,
   };
 }
 
