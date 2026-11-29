@@ -46,6 +46,8 @@ export type MemoryCatalogState =
   | { kind: "unavailable" }
   | { kind: "ready"; plugins: readonly PluginCatalogItem[]; mutationAllowed: boolean };
 
+const MEMORY_ENGINE_OFF = "";
+
 function buildMemoryEngineOptions(catalog: MemoryCatalogState, selection: MemoryEngineSelection) {
   if (catalog.kind !== "ready") {
     return [];
@@ -53,16 +55,15 @@ function buildMemoryEngineOptions(catalog: MemoryCatalogState, selection: Memory
   const options = catalog.plugins
     .filter((plugin) => plugin.installed && plugin.kind?.includes("memory") === true)
     .map((plugin) => ({
-      id: plugin.id,
+      value: plugin.id,
       label:
         plugin.id === DEFAULT_MEMORY_ENGINE_ID
           ? t("memoryPage.engine.openClawMemory")
           : plugin.name,
-      available: true,
     }))
     .toSorted((left, right) => {
-      const leftIsDefault = left.id === DEFAULT_MEMORY_ENGINE_ID;
-      const rightIsDefault = right.id === DEFAULT_MEMORY_ENGINE_ID;
+      const leftIsDefault = left.value === DEFAULT_MEMORY_ENGINE_ID;
+      const rightIsDefault = right.value === DEFAULT_MEMORY_ENGINE_ID;
       return leftIsDefault === rightIsDefault
         ? left.label.localeCompare(right.label)
         : leftIsDefault
@@ -70,17 +71,31 @@ function buildMemoryEngineOptions(catalog: MemoryCatalogState, selection: Memory
           : 1;
     });
   const selected = selectedEngineId(selection);
-  if (selected && !options.some((option) => option.id === selected)) {
-    const unavailable = {
-      id: selected,
-      label:
-        selected === DEFAULT_MEMORY_ENGINE_ID ? t("memoryPage.engine.openClawMemory") : selected,
-      available: false,
-    };
-    if (selected === DEFAULT_MEMORY_ENGINE_ID) {
-      options.unshift(unavailable);
+  const missing =
+    selected && !options.some((option) => option.value === selected) ? selected : null;
+  if (missing) {
+    const name =
+      missing === DEFAULT_MEMORY_ENGINE_ID ? t("memoryPage.engine.openClawMemory") : missing;
+    const option = { value: missing, label: `${name} (${t("memoryPage.engine.unavailable")})` };
+    if (missing === DEFAULT_MEMORY_ENGINE_ID) {
+      options.unshift(option);
     } else {
-      options.push(unavailable);
+      options.push(option);
+    }
+  }
+  if (!options.length) {
+    return options;
+  }
+  options.push({ value: MEMORY_ENGINE_OFF, label: t("memoryPage.engine.off") });
+  const byLabel = Map.groupBy(options, (option) => option.label);
+  for (const option of options) {
+    if (
+      option.value !== MEMORY_ENGINE_OFF &&
+      option.value !== DEFAULT_MEMORY_ENGINE_ID &&
+      option.value !== missing &&
+      byLabel.get(option.label)!.length > 1
+    ) {
+      option.label = `${option.label} (${option.value})`;
     }
   }
   return options;
@@ -175,8 +190,6 @@ const MEMORY_PANEL_ID = "memory-settings-panel";
 
 const MEMORY_DOCS_URL = "https://docs.openclaw.ai/concepts/memory";
 
-const MEMORY_ENGINE_OFF = "";
-
 /** Row to a page in Settings; a link so it keeps open-in-new-tab, drawn like the other nav rows. */
 function SettingsLinkRow(props: { title: string; description?: string; href: string }) {
   return (
@@ -208,15 +221,6 @@ function EngineSection(props: MemoryViewProps) {
   const blocked = () =>
     props.engineDisabled || (props.catalog.kind === "ready" && !props.catalog.mutationAllowed);
   const available = () => engineOptions().length > 0;
-  const options = () => [
-    ...engineOptions().map((option) => ({
-      value: option.id,
-      label: option.available
-        ? option.label
-        : `${option.label} (${t("memoryPage.engine.unavailable")})`,
-    })),
-    { value: MEMORY_ENGINE_OFF, label: t("memoryPage.engine.off") },
-  ];
   return (
     <SettingsSection
       title={t("memoryPage.engine.title")}
@@ -236,7 +240,7 @@ function EngineSection(props: MemoryViewProps) {
                 aria-label={t("memoryPage.engine.rowTitle")}
                 aria-busy={props.engineSaving ? "true" : undefined}
                 value={value()}
-                options={options()}
+                options={engineOptions()}
                 disabled={blocked()}
                 onChange={(event) => {
                   if (props.engineSaving) {

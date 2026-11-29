@@ -121,6 +121,43 @@ it("keeps a configured missing engine selected and labels it unavailable", () =>
   expect(select?.value).toBe("retired-memory");
 });
 
+it("distinguishes namesakes in the engine picker without renaming unique or built-in choices", () => {
+  const engine = (id: string, name: string) => ({
+    id,
+    name,
+    kind: ["memory"],
+    installed: true,
+    enabled: false,
+    state: "disabled" as const,
+  });
+  const container = renderInto({
+    catalog: {
+      kind: "ready",
+      mutationAllowed: true,
+      plugins: [
+        engine("memory-core", "Core"),
+        engine("memory-east", "Archive"),
+        engine("memory-west", "Archive"),
+        engine("memory-stop", "Off"),
+        engine("memory-local", "memory-local"),
+        { ...engine("addon", "memory-local"), kind: undefined },
+      ],
+    },
+  });
+
+  const select = getQueriesForElement(container).getByRole<HTMLSelectElement>("combobox", {
+    name: "Memory engine",
+  });
+  expect(Array.from(select.options, (option) => [option.value, option.label])).toEqual([
+    ["memory-core", "OpenClaw Memory"],
+    ["memory-east", "Archive (memory-east)"],
+    ["memory-west", "Archive (memory-west)"],
+    ["memory-local", "memory-local"],
+    ["memory-stop", "Off (memory-stop)"],
+    ["", "Off"],
+  ]);
+});
+
 it("renders the shared editor only on Settings", () => {
   const editor = <div data-memory-editor>Advanced memory field</div>;
   const settings = renderInto({ editor });
