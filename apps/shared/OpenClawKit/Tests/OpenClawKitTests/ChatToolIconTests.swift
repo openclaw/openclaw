@@ -61,6 +61,9 @@ struct ChatToolIconTests {
         for (name, expected) in cases {
             let summary = ToolDisplayRegistry.resolve(name: name, args: nil)
             #expect(ChatToolIcon.symbol(for: summary.name, icon: summary.icon) == expected, "\(name)")
+            if summary.icon == "automations" {
+                #expect(ChatToolIcon.asset(for: summary.name, icon: summary.icon) == "clock", "\(name)")
+            }
         }
         #expect(ChatToolIcon.symbol(for: "unknown_tool", icon: "futureIcon") == "puzzlepiece.extension")
     }

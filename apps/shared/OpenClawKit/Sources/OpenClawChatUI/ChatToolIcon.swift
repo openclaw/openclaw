@@ -268,7 +268,8 @@ enum ChatToolIcon {
         } else if command != nil, let arguments, arguments.count <= 3 {
             return "squareTerminal"
         }
-        return self.operationIcons[key] ?? (self.symbols[icon] == nil ? "puzzle" : icon)
+        let asset = icon == "automations" ? "clock" : icon
+        return self.operationIcons[key] ?? (self.symbols[asset] == nil ? "puzzle" : asset)
     }
 
     static func symbol(for name: String, icon: String) -> String {
