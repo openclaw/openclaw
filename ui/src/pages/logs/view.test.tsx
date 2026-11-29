@@ -8,7 +8,7 @@ import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { installLogsViewport } from "./logs-layout.test-support.ts";
-import { LogsView, type LogsProps } from "./view.tsx";
+import { LogsView, type LogRow, type LogsProps } from "./view.tsx";
 
 const raw = '{"level":"info","message":"matched line"}';
 
@@ -18,7 +18,7 @@ function createProps(overrides: Partial<LogsProps> = {}): LogsProps {
     refreshDisabled: false,
     status: { error: null, hasLoaded: false, stale: false, awaitingGateway: false },
     file: null,
-    entries: [{ id: 0, raw, level: "info" }],
+    entries: [{ id: 0, raw, level: "info" }] satisfies LogRow[],
     filterText: "",
     levelFilters: { trace: true, debug: true, info: true, warn: true, error: true, fatal: true },
     autoFollow: true,
