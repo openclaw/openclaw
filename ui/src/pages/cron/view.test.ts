@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { jobToForm } from "../../lib/cron/form.ts";
 import type { CronFormState } from "../../lib/cron/types.ts";
 import { DEFAULT_CRON_FORM } from "../../test-helpers/cron.ts";
 import { updatePickers, openPicker } from "../../test-helpers/select-picker.ts";
@@ -223,15 +224,7 @@ describe("cron view editor", () => {
       jobs: [job],
       editingJob: job,
       onFormChange,
-      form: {
-        ...DEFAULT_CRON_FORM,
-        name: job.name,
-        payloadKind: "script",
-        payloadLocked: true,
-        payloadText: script,
-        triggerEnabled: true,
-        triggerScript: "json({ fire: true })",
-      },
+      form: jobToForm(job, DEFAULT_CRON_FORM),
       fieldErrors: { triggerScript: "cron.errors.triggerScriptPayloadUnsupported" },
       canSubmit: false,
     });
