@@ -584,7 +584,8 @@ async function runEmbeddedAgentForSession(
                   return runPrepared();
                 }),
               );
-            return params.pluginGeneration
+            // Detached turns use the admitted catalog generation for the life of this lease.
+            return params.pluginGeneration || !isolatedReadOnly
               ? await withPreparedModelRuntimePluginGenerationScope(
                   preparedModelRuntimeLease.pluginGeneration,
                   runWithPreparedRuntime,
