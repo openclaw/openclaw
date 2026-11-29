@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import {
   assistantAttempt,
@@ -15,7 +16,8 @@ vi.mock("./auth-profile-success.js", () => ({
 
 const toolCallText = '```json\n{"name":"write","arguments":{"path":"proof.txt"}}\n```';
 
-type AttemptOverrides = Parameters<typeof assistantAttempt>[1];
+type AttemptOverrides = Parameters<typeof assistantAttempt>[1] &
+  Pick<EmbeddedRunAttemptWithReceiptEvidence, "successfulNestedToolNames">;
 function makeTextCallInput(overrides: AttemptOverrides = {}, text = toolCallText) {
   return makeTerminalInput({
     assistant: textAssistant(text, { stopReason: "stop" }),
@@ -155,4 +157,32 @@ it("accepts a real answer after the corrective retry", async () => {
   expectComplete(recovered);
   expect(recovered.result.meta.error).toBeUndefined();
   expect(recovered.result.payloads).toEqual([{ text: answer }]);
+});
+
+it.each(["web_fetch", "read"])("checks the nested dispatcher receipt for %s", async (target) => {
+  const input = makeTextCallInput(
+    {
+      textToolCallName: "web_fetch",
+      textToolCallRecovery: { toolName: "web_fetch", dispatcherName: "dispatch_action" },
+    },
+    '{"name":"web_fetch","arguments":{"url":"https://example.com/"}}',
+  );
+  await expect(resolveEmbeddedRunTerminal(input)).resolves.toEqual({ action: "retry" });
+  expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
+    expect.stringContaining("dispatch_action"),
+  );
+  const recovery = makeTextCallInput(
+    {
+      textToolCallAttempt: false,
+      toolMetas: [{ toolName: "dispatch_action", isError: false, replaySafe: true }],
+      successfulNestedToolNames: [target],
+    },
+    "done",
+  );
+  recovery.retryState = input.retryState;
+  const result = await resolveEmbeddedRunTerminal(recovery);
+  expectComplete(result);
+  expect(result.result.meta.error?.kind).toBe(
+    target === "web_fetch" ? undefined : "incomplete_turn",
+  );
 });

@@ -346,12 +346,17 @@ function splitTrailingFence(text: string): { prefix: string; body: string } | un
 export function findPlainTextToolCallName(
   text: string,
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
+  selectToolName?: PlainTextToolCallNameMatcher["hasExactName"],
 ): string | undefined {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 256_000) {
     return undefined;
   }
-  const toolName = findStructuredCallName(trimmed, hasToolName);
+  // Validate announcements against every offered name, even when selecting a later call.
+  const matches = selectToolName
+    ? (name: string) => hasToolName(name) && selectToolName(name)
+    : hasToolName;
+  const toolName = findStructuredCallName(trimmed, matches);
   if (toolName) {
     return toolName;
   }
@@ -374,5 +379,5 @@ export function findPlainTextToolCallName(
   if (!body || (prefix && !toolLabel && !hasToolName(announcedTool ?? "") && !fileAnnouncement)) {
     return undefined;
   }
-  return findStructuredCallName(body.trim(), hasToolName);
+  return findStructuredCallName(body.trim(), matches);
 }

@@ -18,6 +18,13 @@ import {
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import type { AgentRuntimeModelAttempt } from "../../runtime-plan/types.js";
+import { isToolExecutionAllowed, normalizeToolPolicyName } from "../../tool-policy-shared.js";
+import { isOnDemandCatalogTool } from "../../tool-search-catalog.js";
+import { resolveToolSearchCatalogTool } from "../../tool-search-directory.js";
+import {
+  TOOL_CALL_RAW_TOOL_NAME,
+  TOOL_DESCRIBE_RAW_TOOL_NAME,
+} from "../../tool-search-protocol.js";
 import { markCoreTtsAttemptResult } from "../../tools/tts-tool-result-provenance.js";
 import { log } from "../logger.js";
 import { observeReplayMetadata, replayMetadataFromState } from "../replay-state.js";
@@ -285,12 +292,13 @@ export function completeEmbeddedAttemptResult(
   );
   const assistant = resolveCurrentAttemptAssistant(state);
   let textToolCallName: string | undefined;
+  let textToolCallRecovery: EmbeddedRunAttemptResult["textToolCallRecovery"];
   if (
     state.terminal.kind === "ok" &&
     assistant?.stopReason === "stop" &&
     !assistant.content.some(isRunnerToolCallBlock)
   ) {
-    const { liveAllowedToolNames, capabilityToolNames } =
+    const { liveAllowedToolNames, capabilityToolNames, visibleAllowedToolNames } =
       input.prepared.toolCatalog.toolSearchRunPlan;
     // Deferred names need native correction too; detection never executes text.
     const allowedToolNames = new Set([...liveAllowedToolNames, ...capabilityToolNames]);
@@ -303,16 +311,64 @@ export function completeEmbeddedAttemptResult(
         : prepareTerminalAssistantReply(assistant).text;
     const commentary = extractAssistantTextForPhase(assistant, { phase: "commentary" });
     const renderedSource = commentary ? `${commentary}\n${renderedText}` : renderedText;
-    const name =
-      allowedToolNames.size > 0
-        ? (findPlainTextToolCallName(sourceText, hasToolName) ??
-          (renderedSource !== sourceText
-            ? findPlainTextToolCallName(renderedSource, hasToolName)
-            : undefined))
-        : undefined;
-    textToolCallName = name
-      ? (resolveToolCallName(name, allowedToolNames, undefined, true) ?? undefined)
+    const sourceName =
+      allowedToolNames.size > 0 ? findPlainTextToolCallName(sourceText, hasToolName) : undefined;
+    const matchedText = sourceName ? sourceText : renderedSource;
+    const detectedName =
+      sourceName ??
+      (allowedToolNames.size > 0 && renderedSource !== sourceText
+        ? findPlainTextToolCallName(renderedSource, hasToolName)
+        : undefined);
+    textToolCallName = detectedName
+      ? (resolveToolCallName(detectedName, allowedToolNames, undefined, true) ?? undefined)
       : undefined;
+    const { toolBase } = input.prepared;
+    if (
+      textToolCallName &&
+      toolBase.toolSearchControlsEnabledForRun &&
+      toolBase.toolSearchConfig.mode === "tools" &&
+      visibleAllowedToolNames.has(TOOL_CALL_RAW_TOOL_NAME)
+    ) {
+      const catalogRef = toolBase.toolSearchCatalogRef;
+      // Policy names are folded. Preserve registered spelling and direct-name precedence.
+      const registeredNames = new Set([
+        ...visibleAllowedToolNames,
+        ...(catalogRef?.current?.entries ?? [])
+          .filter(
+            (entry) =>
+              entry.source === "openclaw" &&
+              capabilityToolNames.has(normalizeToolPolicyName(entry.name)),
+          )
+          .map((entry) => entry.name),
+      ]);
+      const resolveDeferredTool = (candidate: string) => {
+        const name = resolveToolCallName(candidate, registeredNames, undefined, true);
+        // Use the current authorized catalog; ambiguous or retired names stay generic.
+        const tool =
+          name &&
+          !visibleAllowedToolNames.has(name) &&
+          (!attempt.toolExecutionAllow || isToolExecutionAllowed(attempt.toolExecutionAllow, name))
+            ? resolveToolSearchCatalogTool({ catalogRef }, name)
+            : undefined;
+        return tool && !isOnDemandCatalogTool(tool) ? tool : undefined;
+      };
+      // A direct or restricted call must not hide a later eligible deferred call.
+      const deferredName = findPlainTextToolCallName(matchedText, hasToolName, (candidate) =>
+        Boolean(resolveDeferredTool(candidate)),
+      );
+      const tool = deferredName ? resolveDeferredTool(deferredName) : undefined;
+      if (tool) {
+        // The next attempt must settle the target named in the correction.
+        textToolCallName = tool.name;
+        textToolCallRecovery = {
+          toolName: tool.name,
+          dispatcherName: TOOL_CALL_RAW_TOOL_NAME,
+          ...(visibleAllowedToolNames.has(TOOL_DESCRIBE_RAW_TOOL_NAME)
+            ? { describeToolName: TOOL_DESCRIBE_RAW_TOOL_NAME }
+            : {}),
+        };
+      }
+    }
   }
   const accessProgram = asOptionalRecord(
     sessionRuntime.transport.effectiveExtraParams.accessPrograms,
@@ -324,6 +380,7 @@ export function completeEmbeddedAttemptResult(
       ? { cyberAccessProgram: accessProgram }
       : {}),
     ...(textToolCallName ? { textToolCallAttempt: true, textToolCallName } : {}),
+    ...(textToolCallRecovery ? { textToolCallRecovery } : {}),
     ...state,
     ...evidence,
     ...(attempt.inputAlreadyDelivered ? { inputAlreadyDelivered: true as const } : {}),
