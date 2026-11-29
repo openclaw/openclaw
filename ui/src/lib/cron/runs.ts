@@ -14,7 +14,7 @@ import { isGatewayAccessDeniedError, isMissingOperatorReadScopeError } from "../
 import type { CronRunsFailure, CronState } from "./types.ts";
 
 type CronRunsLoadStatus = "ok" | "error" | "skipped";
-export type CronRunsViewState = "idle" | "pending" | "failed" | "ready";
+export type CronRunsViewState = "idle" | "pending" | "refreshing" | "failed" | "ready";
 
 export function clearCronRunsPage(state: CronState) {
   cronRunsViews.delete(state);
@@ -78,11 +78,12 @@ function ownsCronRunsRequest(state: CronState, request: CronRunsRequestIdentity)
 
 export function getCronRunsViewState(state: CronState): CronRunsViewState {
   const active = activeCronRunsRequests.get(state);
-  if (active && ownsCronRunsRequest(state, active)) {
-    return "pending";
-  }
   const view = cronRunsViews.get(state);
-  if (!view || !matchesCronRunsView(state, view)) {
+  const hasCurrentView = view !== undefined && matchesCronRunsView(state, view);
+  if (active && ownsCronRunsRequest(state, active)) {
+    return hasCurrentView && state.cronRunsError === null ? "refreshing" : "pending";
+  }
+  if (!hasCurrentView) {
     return "idle";
   }
   return state.cronRunsError === null ? "ready" : "failed";
