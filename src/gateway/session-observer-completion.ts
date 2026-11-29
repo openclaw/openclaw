@@ -1,6 +1,7 @@
 import { isFailoverError, readDirectErrorCode } from "../agents/failover/error.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { emitAgentEvent, emitAgentEventForOwner } from "../infra/agent-events.js";
@@ -9,6 +10,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
   buildSessionObserverPrompt,
   type defaultCompleteModel,
@@ -92,7 +94,26 @@ export function createSessionObserverCompletion(params: {
   prepareModel: typeof defaultPrepareModel;
   completeModel: typeof defaultCompleteModel;
   isCurrent: (state: SessionObserverState) => boolean;
+  readEntry: (state: SessionObserverState) => Promise<SessionEntry | undefined>;
 }) {
+  const resolveOwnerAuthority = async (state: SessionObserverState) => {
+    const entry = await params.readEntry(state);
+    const owner = createActivitySummaryAuthority({
+      agentId: state.agentId,
+      getEntry: () => entry ?? {},
+      getConfig: params.getConfig,
+      assertCurrent: () => {
+        if (!params.isCurrent(state)) {
+          throw new Error("session observer state is no longer active");
+        }
+      },
+    });
+    try {
+      return await owner.prepare();
+    } finally {
+      owner.release();
+    }
+  };
   const ensurePrepared = async (state: SessionObserverState) => {
     const modelRef = state.utilityModelRef;
     if (!modelRef) {
@@ -102,6 +123,7 @@ export function createSessionObserverCompletion(params: {
       cfg: params.getConfig(),
       agentId: state.agentId,
       modelRef,
+      sessionPrimary: state.sessionPrimary,
       useUtilityModel: true,
     }));
     let reusable = false;
@@ -126,6 +148,8 @@ export function createSessionObserverCompletion(params: {
     const ownedWork = new AsyncWorkScope();
     try {
       const execute = async () => {
+        // Use the persisted digest owner, not the viewing operator. Capture once per run.
+        const operatorAuthority = await (state.ownerAuthority ??= resolveOwnerAuthority(state));
         const prepared = await ensurePrepared(state);
         clearTimeout(timeout);
         let lastRejectedText = "";
@@ -136,6 +160,7 @@ export function createSessionObserverCompletion(params: {
           let parsed: ReturnType<typeof normalizeSessionObserverModelOutput> = null;
           const result = await params.completeModel({
             ...prepared,
+            ...(operatorAuthority ? { operatorAuthority } : {}),
             purpose: "session-observer",
             config: params.getConfig(),
             systemPrompt: SESSION_OBSERVER_SYSTEM_PROMPT,

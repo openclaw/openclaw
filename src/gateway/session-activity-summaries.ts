@@ -2,14 +2,8 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
-import { resolveModelFallbackError } from "../agents/failover-error.js";
-import { findErrorProperty } from "../agents/failover/error.js";
-import {
-  hasLongWindowRateLimitEvidence,
-  resolveRetryAfterMs,
-} from "../agents/failover/retry-evidence.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
@@ -51,8 +45,13 @@ import {
   projectActivitySummaryEntry,
   subscribeActivitySummaryEntryReceipts,
 } from "./session-activity-summary-entry-receipts.js";
+import {
+  isTransientActivitySummaryFailure,
+  readActivitySummaryRetryAfter,
+} from "./session-activity-summary-retry.js";
 import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import {
+  activitySummaryModelRef,
   activitySummaryScope,
   createActivitySummaryStorePaths,
   prepareSessionActivitySummaryView,
@@ -65,6 +64,7 @@ import { readSessionListSelectionFacts } from "./session-list-target.js";
 import type { SessionObserverEvent } from "./session-observer-contract.js";
 import { defaultCompleteModel, defaultPrepareModel } from "./session-observer-model.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 const log = createSubsystemLogger("gateway/activity-summary");
 const RETRY_MS = 120_000;
@@ -136,8 +136,8 @@ export function createSessionActivitySummaries(deps: {
   const owner = Symbol("activity-summary-owner");
   let disposed = false;
   const now = () => deps.scheduler.now();
-  const modelRef = (target: ActivitySummaryTarget) =>
-    resolveUtilityModelRefForAgent({ cfg: deps.getConfig(), agentId: target.agentId });
+  const modelRef = (state: Tracked) =>
+    activitySummaryModelRef(deps.getConfig(), state.agentId, state.entry);
   const storePathFor = createActivitySummaryStorePaths(deps.getConfig);
   const scope = (target: ActivitySummaryTarget) => ({
     agentId: target.agentId,
@@ -190,21 +190,20 @@ export function createSessionActivitySummaries(deps: {
     !isCronSessionKey(target.key) &&
     !isSubagentSessionKey(target.key) &&
     !isIncognitoSessionKey(target.key) &&
-    Boolean(modelRef(target));
+    readUtilityModelSetting(deps.getConfig(), target.agentId).kind !== "disabled";
   const admit = (
     target: ActivitySummaryTarget,
     entry: SessionEntry | undefined,
     storePath = scope(target).storePath,
   ): Tracked | undefined => {
-    if (!canTrack(target)) {
-      return undefined;
-    }
     if (
       !entry?.sessionId ||
+      !canTrack(target) ||
       entry.initializationPending ||
       entry.incognito ||
       entry.heartbeatIsolatedBaseSessionKey ||
-      readSessionListSelectionFacts(target.key, entry).isSubagent
+      readSessionListSelectionFacts(target.key, entry).isSubagent ||
+      !activitySummaryModelRef(deps.getConfig(), target.agentId, entry)
     ) {
       return undefined;
     }
@@ -389,6 +388,11 @@ export function createSessionActivitySummaries(deps: {
               cfg: deps.getConfig(),
               agentId: state.agentId,
               modelRef: ref,
+              sessionPrimary: resolveSessionUtilityPrimary(
+                deps.getConfig(),
+                state.agentId,
+                state.entry,
+              ),
               useUtilityModel: true,
             });
             assertRequestCurrent();
@@ -490,32 +494,13 @@ export function createSessionActivitySummaries(deps: {
           publish(state, "stale");
           return;
         }
-        const failure = resolveModelFallbackError(error);
-        const reason = failure.kind === "failover" ? failure.error.reason : undefined;
-        const transient =
-          (reason === "overloaded" ||
-            reason === "server_error" ||
-            reason === "timeout" ||
-            reason === "rate_limit") &&
-          !findErrorProperty(error, (candidate) =>
-            hasLongWindowRateLimitEvidence(formatErrorMessage(candidate)) ? true : undefined,
-          );
+        const transient = isTransientActivitySummaryFailure(error);
         state.failures += 1;
         state.retryPending = transient && state.failures <= MAX_RETRIES;
         let delay = RETRY_MS;
         if (transient && ref) {
           const failures = (modelBackoffs.get(ref)?.failures ?? 0) + 1;
-          const retryAfter =
-            findErrorProperty(error, (candidate) => {
-              const direct =
-                candidate && typeof candidate === "object"
-                  ? Object.getOwnPropertyDescriptor(candidate, "retryAfterMs")?.value
-                  : undefined;
-              const parsed = resolveRetryAfterMs(formatErrorMessage(candidate), now(), candidate);
-              return typeof direct === "number" && direct >= 0
-                ? Math.max(direct, parsed ?? 0)
-                : parsed;
-            }) ?? 0;
+          const retryAfter = readActivitySummaryRetryAfter(error, now);
           // Long provider retry floors cannot become repeated billable attempts or overflow timers.
           state.retryPending &&= Number.isFinite(retryAfter) && retryAfter <= HOUR_MS;
           delay = Math.max(computeBackoff(RETRY_BACKOFF, failures), retryAfter);

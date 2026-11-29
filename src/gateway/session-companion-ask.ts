@@ -7,6 +7,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isTimeoutError, isFailoverError } from "../agents/failover/error.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -145,6 +146,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
     selectionContext?: string;
     attachments?: ChatAttachment[];
     selection?: SessionCompanionAskSelection;
+    entry?: SessionEntry;
     connId: string;
     ownerId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -261,7 +263,12 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
       assertSourceCurrent?.();
       request.assertInputCurrent?.();
       const cfg = params.getConfig();
-      const { modelRef, fallbacks } = resolveSessionCompanionRoute(cfg, agentId, request.selection);
+      const { modelRef, fallbacks, cliPrimary } = resolveSessionCompanionRoute(
+        cfg,
+        agentId,
+        request.entry,
+        request.selection,
+      );
       if (!modelRef) {
         throw new SessionCompanionAskError(
           "utility-model-unavailable",
@@ -307,6 +314,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
         cfg,
         agentId,
         modelRef,
+        cliPrimary,
         ...(request.selection?.controls ? { controls: request.selection.controls } : {}),
         sessionKey,
         workspaceDir,
@@ -355,16 +363,16 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
               controller.signal.throwIfAborted();
               assertSourceCurrent?.();
               request.assertInputCurrent?.();
+              if (options?.modelRoutingProvenance.stage !== "fallback") {
+                return runSessionCompanionModel(runParams);
+              }
+              const profile =
+                options.configuredFallbackProfileId ??
+                (provider === selection.provider ? selection.profileId : undefined);
               return runSessionCompanionModel({
                 ...runParams,
-                modelRef:
-                  options?.modelRoutingProvenance.stage === "fallback"
-                    ? `${provider}/${model}${
-                        provider === selection.provider && selection.profileId
-                          ? `@${selection.profileId}`
-                          : ""
-                      }`
-                    : modelRef,
+                cliPrimary: undefined,
+                modelRef: `${provider}/${model}${profile ? `@${profile}` : ""}`,
               });
             },
           });

@@ -337,17 +337,28 @@ export function resolveAutomaticUtilityRuntimeOverride(params: {
   /** Provider and model of the already-resolved utility selection. */
   utilityProvider: string;
   utilityModelId: string;
+  sessionPrimary?: Required<
+    Pick<
+      Parameters<typeof resolveAutomaticUtilityModelRef>[0],
+      "primaryProvider" | "primaryModelId" | "primaryModelRef"
+    >
+  >;
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
 }): string | undefined {
   // An explicit utilityModel owns its own runtime; only automatic routing inherits.
   if (readUtilityModelSetting(params.cfg, params.agentId).kind !== "auto") {
     return undefined;
   }
-  const primary = resolveDefaultModelForAgent({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    manifestPlugins: params.metadataSnapshot?.plugins,
-  });
+  const primary = params.sessionPrimary
+    ? {
+        provider: params.sessionPrimary.primaryProvider,
+        model: params.sessionPrimary.primaryModelId,
+      }
+    : resolveDefaultModelForAgent({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        manifestPlugins: params.metadataSnapshot?.plugins,
+      });
   const utilityProvider = params.utilityProvider.trim().toLowerCase();
   if (!primary || primary.provider.toLowerCase() !== utilityProvider) {
     return undefined;
@@ -359,7 +370,9 @@ export function resolveAutomaticUtilityRuntimeOverride(params: {
     agentId: params.agentId,
     primaryProvider: primary.provider,
     primaryModelId: primary.model,
-    primaryModelRef: resolveNativeModelPrimary(params.cfg, params.agentId),
+    primaryModelRef:
+      params.sessionPrimary?.primaryModelRef ??
+      resolveNativeModelPrimary(params.cfg, params.agentId),
     metadataSnapshot: params.metadataSnapshot,
   });
   const utilityRef = utilityProvider + "/" + params.utilityModelId.trim().toLowerCase();
