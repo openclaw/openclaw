@@ -170,6 +170,16 @@ function resolveFsPath(path: OcPath, options: PathCommandOptions): string {
   return resolvePath(options.cwd ?? process.cwd(), path.file);
 }
 
+// An address may omit its format (for example `oc://alias`) while `--file`
+// names a real file; that file's extension is then the only format hint.
+function resolveKind(
+  ocPath: OcPath,
+  options: PathCommandOptions,
+  fsPath: string,
+): ReturnType<typeof inferKind> {
+  return inferKind(ocPath.file) ?? (options.file !== undefined ? inferKind(fsPath) : null);
+}
+
 // Inspection summaries are terminal text; emit and dry-run preserve source bytes.
 function formatMatchHuman(match: OcMatch): string {
   if (match.kind === "leaf") {
@@ -250,7 +260,8 @@ export function registerPathCli(program: Command): void {
     if (ocPath === null) {
       return;
     }
-    const ast = await loadOcPathFile(resolveFsPath(ocPath, options), inferKind(ocPath.file), mode);
+    const fsPath = resolveFsPath(ocPath, options);
+    const ast = await loadOcPathFile(fsPath, resolveKind(ocPath, options, fsPath), mode);
     if (ast === null) {
       return;
     }
@@ -297,11 +308,8 @@ export function registerPathCli(program: Command): void {
       process.exitCode = 2;
       return;
     }
-    const ast = await loadOcPathFile(
-      resolveFsPath(pattern, options),
-      inferKind(pattern.file),
-      mode,
-    );
+    const fsPath = resolveFsPath(pattern, options);
+    const ast = await loadOcPathFile(fsPath, resolveKind(pattern, options, fsPath), mode);
     if (ast === null) {
       return;
     }
@@ -356,7 +364,9 @@ export function registerPathCli(program: Command): void {
       return;
     }
     const fsPath = resolveFsPath(ocPath, options);
-    const ast = await loadOcPathFile(fsPath, inferKind(ocPath.file), mode, { requireUtf8: true });
+    const ast = await loadOcPathFile(fsPath, resolveKind(ocPath, options, fsPath), mode, {
+      requireUtf8: true,
+    });
     if (ast === null) {
       return;
     }
