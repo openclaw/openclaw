@@ -75,12 +75,14 @@ export async function observePostReadyStartupMaintenance() {
   onTestFinished(() => memoryPressure.mockRestore());
   const run = startupPlugins.runGatewayPostReadyStartupMaintenance;
   const settled = createDeferredCore();
+  // Callers join startup first; preserve rejection for their later await.
+  void settled.promise.catch(() => {});
   const observer = vi
     .spyOn(startupPlugins, "runGatewayPostReadyStartupMaintenance")
     .mockImplementation((params) => {
       memoryPressure.mockRestore();
       const maintenance = run(params);
-      maintenance.then(settled.resolve, settled.resolve);
+      settled.resolve(maintenance);
       return maintenance;
     });
   onTestFinished(() => observer.mockRestore());
