@@ -33,6 +33,7 @@ vi.mock("../../media/read-capability.js", () => ({
 // mock-isolation: Capture destination history without a session store.
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commit,
+  withConfirmedVisibleDeliveryId: (_id: string, run: () => Promise<unknown>) => run(),
 }));
 
 type Send = Parameters<typeof executeSendAction>[0];
