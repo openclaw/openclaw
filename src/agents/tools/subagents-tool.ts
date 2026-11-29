@@ -32,6 +32,7 @@ import {
   observeSubagentExecution,
   resolveYieldedLeafPausedForMs,
 } from "../subagents/registry/subagent-execution-observation.js";
+import { subagentWorkerOutcomeStatus } from "../subagents/registry/subagent-lifecycle-events.js";
 import {
   buildSubagentList,
   readSubagentListSessionEntries,
@@ -95,7 +96,7 @@ function mapRun(
     status: isSubagentPausedByYield(run) ? "waiting" : run.execution.status,
     outcome: run.execution.outcome
       ? {
-          status: run.execution.outcome.status,
+          status: subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome),
           error:
             sanitizeRunStatusText(run.execution.outcome.error, {
               errorContext: true,
@@ -474,7 +475,17 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
               },
             },
           );
-          return jsonResult({ ...result, action, runId });
+          return jsonResult({
+            ...result,
+            action,
+            runId,
+            ...(result.found && result.reason === "no_controller_record"
+              ? {
+                  warning:
+                    "The worker may still be running. Check its status and effects before retrying.",
+                }
+              : {}),
+          });
         }
         throw new ToolInputError("Unsupported subagents action");
       } finally {
