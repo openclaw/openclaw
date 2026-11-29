@@ -108,11 +108,8 @@ export function createCronPromptExecutor(
     isCommandStyleCronMessage(params.agentPayload?.message ?? ""))
       ? "lightweight"
       : undefined;
-  const scheduledToolPolicy = resolveCronJobToolPolicyContext(
-    params.job,
-    params.agentPayload?.toolsAllow,
-  );
-  const { sourceDelivery, runId } = params;
+  const { sourceDelivery, runId, job, agentPayload } = params;
+  const scheduledToolPolicy = resolveCronJobToolPolicyContext(job, agentPayload?.toolsAllow);
   const messageChannel = sourceDelivery.target.channel ?? params.resolvedDelivery.channel;
   if (scheduledToolPolicy?.mode === "account") {
     const callerContext = resolveScheduledToolCallerContext({ scheduledToolPolicy });
@@ -161,9 +158,10 @@ export function createCronPromptExecutor(
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     using inferenceLease = new DisposableStack();
+    const binding = job.inferenceBinding;
     const inference = await prepareCronRunInference({
-      job: params.job,
-      binding: params.job.inferenceBinding,
+      job,
+      binding,
       cfg: params.cfgWithAgentDefaults,
       agentDir: params.agentDir,
     });
