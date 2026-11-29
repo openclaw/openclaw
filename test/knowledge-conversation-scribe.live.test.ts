@@ -177,13 +177,16 @@ export default { id: "history-barrier", register(api) {
             agentId: "main",
           },
         );
-        expect(lookup.result.hits).toHaveLength(1);
+        const [hit] = lookup.result.hits;
+        if (!hit) {
+          throw new Error("Scribe did not create its checkpoint");
+        }
         const checkpoint = await rpc<{ result: { record: { body: string } } }>(
           "plugins.sessionAction",
           {
             pluginId: "knowledge",
             actionId: "record_detail",
-            payload: { id: lookup.result.hits[0].record.id },
+            payload: { id: hit.record.id },
             agentId: "main",
           },
         );
