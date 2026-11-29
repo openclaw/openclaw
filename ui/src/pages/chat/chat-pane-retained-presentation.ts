@@ -14,6 +14,10 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import {
+  APPEARANCE_SETTINGS_TARGET_IDS,
+  appearanceSettingsRouteTarget,
+} from "../config/route-data.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -217,7 +221,10 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         gateway: () => this.context.gateway,
         currentCard: () => this.detailsProgressCardPresentation?.card,
         clearSaved: (card) => this.clearSavedProgressCard(card),
-        openSettings: () => this.context.navigate("appearance"),
+        openSettings: () => {
+          const target = appearanceSettingsRouteTarget(APPEARANCE_SETTINGS_TARGET_IDS.taskProgress);
+          this.context.navigate(target.routeId, target);
+        },
       },
       canWrite,
     );

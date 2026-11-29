@@ -3,7 +3,11 @@ import {
   controlUiBundledSettingsStorageKey,
   waitForControlUiSettingsTakeover,
 } from "../test-helpers/control-ui-e2e.ts";
-import { closeChatDetails, openChatTaskProgress } from "./chat-details.test-support.ts";
+import {
+  closeChatDetails,
+  openChatDetails,
+  openChatTaskProgress,
+} from "./chat-details.test-support.ts";
 import {
   chatMessage,
   chatSessionListResponse,
@@ -52,10 +56,15 @@ suite.define(() => {
 
         const settingsPage = await context.newPage();
         await settingsPage.setViewportSize({ width: 1280, height: 900 });
-        const settingsGateway = await installMockGateway(settingsPage, { sessionKey });
-        await settingsPage.goto(
-          `${suite.server.baseUrl}settings/appearance?section=__appearance__#settings-appearance-chat`,
-        );
+        const settingsGateway = await installMockGateway(settingsPage, {
+          sessionKey,
+          featureMethods: ["progressCard.get"],
+          methodResponses: { "progressCard.get": { card: cardData } },
+        });
+        await settingsPage.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const details = await openChatDetails(settingsPage);
+        await details.getByRole("button", { name: "Task progress options" }).press("Enter");
+        await settingsPage.getByRole("menuitem", { name: "Task progress settings" }).press("Enter");
         await waitForControlUiSettingsTakeover(settingsPage);
         const showRow = settingsRow(settingsPage, "Show task progress cards").first();
         const collapseRow = settingsRow(
@@ -66,8 +75,25 @@ suite.define(() => {
         await expect.poll(enabled).toBe(true);
         await expect.poll(() => showRow.textContent()).not.toContain("Using default:");
 
-        await collapseRow.click();
-        await showRow.click();
+        const showSwitch = showRow.getByRole("switch");
+        await expect
+          .poll(() => showSwitch.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        for (const row of [showRow, collapseRow]) {
+          await expect
+            .poll(() =>
+              row.evaluate((el) => {
+                const { top, bottom } = el.getBoundingClientRect();
+                return top >= 0 && bottom <= window.innerHeight;
+              }),
+            )
+            .toBe(true);
+        }
+        // Exercise the landing focus without letting Playwright scroll to a control for us.
+        await settingsPage.keyboard.press("Tab");
+        await settingsPage.keyboard.press("Space");
+        await settingsPage.keyboard.press("Shift+Tab");
+        await settingsPage.keyboard.press("Space");
         await expect.poll(enabled).toBe(false);
         await expect.poll(() => collapseRow.getByRole("switch").isDisabled()).toBe(true);
         await expectCount(pill, 0);

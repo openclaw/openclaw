@@ -17,6 +17,7 @@ export function LocalToggleRow(props: {
     | "lobsterPetVisits"
     | "lobsterPetSounds";
   title: string;
+  inputId?: string;
   hint: JSX.Element;
   extraDescription?: JSX.Element;
   disabled?: boolean;
@@ -24,6 +25,7 @@ export function LocalToggleRow(props: {
 }) {
   return (
     <SettingsToggleRow
+      inputId={props.inputId}
       title={props.title}
       description={
         <>

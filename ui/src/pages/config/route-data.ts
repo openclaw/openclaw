@@ -1,6 +1,7 @@
 import type { RouteLocation } from "@openclaw/uirouter";
 import { INTERNAL_MEMORY_PATH_PARAM, pathForRoute } from "../../app-route-paths.ts";
 import type { AgentSelectionCapability } from "../../app/agent-selection.ts";
+import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 
 export const MODEL_SETTINGS_TARGET_IDS = { behavior: "settings-model-behavior" } as const;
 
@@ -14,6 +15,7 @@ export const APPEARANCE_SETTINGS_TARGET_IDS = {
   textSize: "settings-appearance-text-size",
   sidebar: "settings-appearance-sidebar",
   chat: "settings-appearance-chat",
+  taskProgress: "settings-appearance-task-progress",
   devices: "settings-appearance-devices",
   sessionSources: "settings-session-sources",
 } as const;
@@ -40,6 +42,18 @@ export type ConfigRouteSource = {
   read(): ConfigRouteData | null;
   subscribe(listener: () => void): () => void;
 };
+
+/** Section links show the heading; the progress action lands on its operable switch. */
+export function revealConfigRouteTarget(target: HTMLElement) {
+  const progressSwitch = target.id === APPEARANCE_SETTINGS_TARGET_IDS.taskProgress;
+  if (progressSwitch) {
+    target.focus({ preventScroll: true });
+  }
+  target.scrollIntoView?.({
+    behavior: resolveScrollBehavior(),
+    block: progressSwitch ? "center" : "start",
+  });
+}
 
 export function configTargetIdFromHash(hash: string): string | null {
   if (!hash) {

@@ -36,7 +36,6 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
-import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { createAppearanceCatalogs } from "./appearance-catalogs.ts";
 import { createConfigPageModels } from "./config-page-models.ts";
 import { createConfigPagePreferences } from "./config-page-preferences.ts";
@@ -56,6 +55,7 @@ import { createMediaDevicePreferences } from "./media-device-discovery.ts";
 import { canonicalMemoryRouteLocation } from "./memory-schema.ts";
 import {
   configTargetIdFromHash,
+  revealConfigRouteTarget,
   type ConfigRouteData,
   type ConfigRouteSource,
 } from "./route-data.ts";
@@ -354,7 +354,7 @@ export function createConfigPage(
       if (!target || !host().contains(target)) {
         return;
       }
-      target.scrollIntoView?.({ behavior: resolveScrollBehavior(), block: "start" });
+      revealConfigRouteTarget(target);
       targetBlockId = null;
     });
   }

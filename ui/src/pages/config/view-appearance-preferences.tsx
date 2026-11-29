@@ -349,6 +349,7 @@ export function ChatPreferencesSection(props: ConfigProps) {
         />
         <LocalToggleRow
           config={props}
+          inputId={APPEARANCE_SETTINGS_TARGET_IDS.taskProgress}
           setting="chatShowTaskProgress"
           title={t("configView.chatPrefs.showTaskProgress")}
           hint={t("configView.chatPrefs.showTaskProgressHint")}

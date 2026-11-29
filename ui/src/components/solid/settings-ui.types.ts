@@ -1,4 +1,5 @@
 export type SettingsToggleControl = {
+  inputId?: string;
   checked: boolean;
   /** Initial read: reserve the native control geometry without presenting a value. */
   pending?: boolean;
