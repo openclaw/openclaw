@@ -37,9 +37,10 @@ struct ChatInfoAutomationTests {
         }
     }
 
-    @Test func `raw means raw even when web understands the expression`() {
-        for raw in [
-            "0 9 * * FRI#2",
+    @Test func `nth weekday reads as words and anything else as a custom schedule`() {
+        #expect(self.formatter.cron("0 9 * * FRI#2") == "Second Friday at 9:00 AM")
+        #expect(self.formatter.cron("  30 17 * * 1#1  ") == "First Monday at 5:30 PM")
+        for unsupported in [
             "*/7 * * * *",
             "0 9 15W * *",
             "0 9 L * *",
@@ -58,9 +59,11 @@ struct ChatInfoAutomationTests {
             "0 24 * * *",
             "60 9 * * *",
             "0 9 1-3 * *",
-            "  0 9 * * FRI#2  ",
+            "0 9 * * FRI#6",
+            "0 9 * * MON-FRI#2",
+            "*/15 * * * FRI#2",
         ] {
-            #expect(self.formatter.cron(raw) == raw)
+            #expect(self.formatter.cron(unsupported) == "Custom schedule")
         }
     }
 
