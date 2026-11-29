@@ -74,25 +74,29 @@ export function projectUpdateRun(
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
   const historicalFailure = connected ? projectUpdateRunHistory(run, serving) : null;
-  const historicalSuccess = 
+  const historicalSuccess =
     connected && !repairRun ? projectHistoricalSucceededUpdateRun(run, serving) : null;
   const historical = historicalFailure ?? historicalSuccess;
   const targetNote =
     historicalFailure && serving && isServingUpdateTarget(run, serving)
       ? t("updates.run.servingTarget")
       : null;
-  const summary = historical
+  const renderedSummary = renderUpdateRunSummary(run);
+  const [, ...renderedSummaryLines] = renderedSummary.split("\n");
+  const summary = historicalFailure
     ? targetNote
-      ? `${historical}\n\n${targetNote}`
-      : historical
-    : renderUpdateRunSummary(run);
+      ? `${historicalFailure}\n\n${targetNote}`
+      : historicalFailure
+    : historicalSuccess
+      ? [historicalSuccess, ...renderedSummaryLines].join("\n")
+      : renderedSummary;
   const [headline = summary, ...summaryLines] = summary.split("\n");
   const report = {
     headline,
     lines: [
       ...summaryLines.filter(Boolean),
-      ...(historical ? [] : updateRunWarningMessages(visibleSteps)),
-      ...(historical ? [] : listUpdateOwedSteps(run).map(formatUpdateOwedStep)),
+      ...(historicalFailure ? [] : updateRunWarningMessages(visibleSteps)),
+      ...(historicalFailure ? [] : listUpdateOwedSteps(run).map(formatUpdateOwedStep)),
       ...(run.downtimeMs == null
         ? []
         : [`Gateway downtime: ${formatDurationPrecise(run.downtimeMs)}.`]),
