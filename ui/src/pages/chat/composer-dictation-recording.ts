@@ -8,7 +8,10 @@ import {
   ComposerDictationCommits,
   ComposerDictationSession,
 } from "./composer-dictation-session.ts";
-import type { ComposerDictationOwnerOptions } from "./composer-dictation.ts";
+import type {
+  ComposerDictationOwner,
+  ComposerDictationOwnerOptions,
+} from "./composer-dictation.ts";
 
 export { describeDictationStartError } from "./composer-dictation-session.ts";
 
@@ -20,7 +23,10 @@ export class ComposerDictationRecording {
 
   constructor(
     private readonly host: {
+      owner: ComposerDictationOwner;
       options: () => ComposerDictationOwnerOptions;
+      isDisposed: () => boolean;
+      releasePlayback: (force?: boolean) => void;
       readScope: (punctuation: boolean) => ComposerRefinementScope;
       changed: () => void;
       ready: () => void;
@@ -87,5 +93,51 @@ export class ComposerDictationRecording {
     );
     this.session = session;
     await session.start();
+  }
+
+  finish(
+    session: ComposerDictationSession,
+    commit: boolean,
+    reviewRequired: boolean,
+    wasActive: boolean,
+  ): Promise<boolean> {
+    if (!commit) {
+      if (this.refinement?.phase === "recording") {
+        this.refinement.cancel();
+      }
+      this.host.releasePlayback();
+      void session.cancel().catch(() => undefined);
+      return Promise.resolve(false);
+    }
+    if (reviewRequired) {
+      this.host.releasePlayback(true);
+      // A review-required Stop never becomes an ordinary insertion if its capture was cancelled.
+      return this.refinement ? this.refinement.finish(session) : session.cancel().then(() => false);
+    }
+    // Capture and typing unlock immediately. Stopped recordings retain ownership
+    // and commit in capture order, even when a later provider finishes first.
+    const committed = this.commits.add(session, (lateTranscript) => {
+      this.host.releasePlayback();
+      this.host.changed();
+      const options = this.host.options();
+      if (
+        !lateTranscript ||
+        !wasActive ||
+        this.host.isDisposed() ||
+        !options.enabled ||
+        options.realtimeTalkActive
+      ) {
+        return false;
+      }
+      if (this.host.owner.active) {
+        options.onCommit(lateTranscript, true, true);
+      } else {
+        options.onCommit(lateTranscript, true);
+      }
+      this.host.owner.dispatchEvent(new Event("change"));
+      return true;
+    });
+    this.host.changed();
+    return committed;
   }
 }

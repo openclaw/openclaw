@@ -523,7 +523,10 @@ export class ComposerDictationOwner extends EventTarget {
       }
       describeStartError = describeDictationStartError;
       this.recording ??= new ComposerDictationRecording({
+        owner: this,
         options: () => this.options,
+        isDisposed: () => this.disposed,
+        releasePlayback: this.releasePlayback,
         readScope: (punctuation) => this.readRefinementScope(punctuation),
         changed: () => this.pendingCommitsChanged(),
         ready: () => this.setPhase("recording"),
@@ -561,50 +564,14 @@ export class ComposerDictationOwner extends EventTarget {
     this.setPhase("stopping");
     recording.session = null;
     this.setPhase("idle");
-    if (!options.commit) {
-      if (this.refinement?.phase === "recording") {
-        this.refinement.cancel();
-      }
-      this.releasePlayback();
-      void session.cancel().catch(() => undefined);
-      return Promise.resolve(false);
-    }
-    if (reviewRequired) {
-      this.playback.stop();
-      // A review-required Stop never becomes an ordinary insertion if its capture was cancelled.
-      return this.refinement ? this.refinement.finish(session) : session.cancel().then(() => false);
-    }
-    // Capture and typing unlock immediately. Stopped recordings retain ownership
-    // and commit in capture order, even when a later provider finishes first.
-    const committed = recording.commits.add(session, (lateTranscript) => {
-      this.releasePlayback();
-      this.pendingCommitsChanged();
-      if (
-        !lateTranscript ||
-        !wasActive ||
-        this.disposed ||
-        !this.options.enabled ||
-        this.options.realtimeTalkActive
-      ) {
-        return false;
-      }
-      if (this.active) {
-        this.options.onCommit(lateTranscript, true, true);
-      } else {
-        this.options.onCommit(lateTranscript, true);
-      }
-      this.dispatchEvent(new Event("change"));
-      return true;
-    });
-    this.pendingCommitsChanged();
-    return committed;
+    return recording.finish(session, options.commit, reviewRequired, wasActive);
   }
 
-  private releasePlayback(): void {
-    if (this.phase === "idle" && !this.transcribing) {
+  private readonly releasePlayback = (force = false): void => {
+    if (force || (this.phase === "idle" && !this.transcribing)) {
       this.playback.stop();
     }
-  }
+  };
 
   private pendingCommitsChanged(): void {
     this.syncCancellationListeners();
