@@ -38,15 +38,18 @@ vi.mock("./doctor-maintenance-pending.js", async (importOriginal) => {
       storeFiles.removeEmptySqliteSidecars(root);
       const sidecarsBefore = storeFiles.listSqliteSidecars(root);
       const before = storeFiles.snapshotStoreFiles(root);
-      // Record only checks that actually ran: an untraced run skips them.
-      return actual.traceDoctorMaintenancePending(step, async () => {
-        try {
-          return await check();
-        } finally {
-          const changed = storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(root));
-          pending.decisions.push({ step, sidecarsBefore, changed });
-        }
+      // Record only checks that actually ran (an untraced run skips them). The after-snapshot
+      // stays outside the tracer, which turns check errors into `undecidable`.
+      let ran = false;
+      const result = await actual.traceDoctorMaintenancePending(step, () => {
+        ran = true;
+        return check();
       });
+      if (ran) {
+        const changed = storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(root));
+        pending.decisions.push({ step, sidecarsBefore, changed });
+      }
+      return result;
     },
   };
 });
