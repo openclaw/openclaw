@@ -22,11 +22,17 @@ export type SessionGoalOperation = SessionGoalOperationIdentity &
         action: "resume";
         goalId: string;
         note?: string;
+        expectedGoalStateHash?: string;
         preserveBudget?: true;
         /** Receipt-derived postimage, checked by the continuation writer before its own transition. */
         replacementSource?: { runId: string; goal: SessionGoal };
       }
-    | { action: "pause" | "block" | "complete"; goalId: string; note?: string }
+    | {
+        action: "pause" | "block" | "complete";
+        goalId: string;
+        note?: string;
+        expectedGoalStateHash?: string;
+      }
     | { action: "clear"; goalId: string }
   );
 

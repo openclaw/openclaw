@@ -1,5 +1,20 @@
 import type { SessionGoal } from "../config/sessions/types.js";
 
+// Guard a status change against the displayed objective, even when two edits share a
+// timestamp. Usage counters and read-time projections can change without an edit.
+export function sessionGoalStateKey(goal: SessionGoal): string {
+  // The roster can project budget exhaustion from transcript usage before the writer
+  // has fresh token totals. Budget accounting remains the writer's responsibility.
+  const status = goal.status === "budget_limited" ? "active" : goal.status;
+  return JSON.stringify([
+    goal.updatedAt,
+    goal.objective,
+    status,
+    goal.tokenBudget ?? null,
+    goal.lastStatusNote ?? null,
+  ]);
+}
+
 const GOAL_STATUS_LABELS = {
   active: "Pursuing goal",
   paused: "Goal paused",

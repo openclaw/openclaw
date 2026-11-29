@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sessionGoalStateKey } from "../../shared/session-goal-display.js";
 import {
   SessionGoalOperationError,
   type SessionGoalOperation,
@@ -89,6 +90,15 @@ export function applySessionGoalOperation(
     }
     if (operation.action === "edit") {
       return buildUpdatedSessionGoalObjective(entry, operation.objective, now);
+    }
+    if (
+      operation.expectedGoalStateHash !== undefined &&
+      sha256Hex(sessionGoalStateKey(entry.goal)) !== operation.expectedGoalStateHash
+    ) {
+      throw new SessionGoalOperationError(
+        "goal-rebound",
+        "Goal changed; review its current state before trying again.",
+      );
     }
     if (
       operation.action === "resume" &&

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -32,6 +33,7 @@ import {
   rpcSourceTesting,
 } from "../sessions/session-lifecycle-admission.test-support.js";
 import { listSessionStateEventsSince } from "../sessions/session-state-events.js";
+import { sessionGoalStateKey } from "../shared/session-goal-display.js";
 import * as skillLibrarySelection from "../skills/library/selection.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
@@ -60,6 +62,7 @@ import {
   registerGoalChatSpawnCases,
 } from "./server.chat-goal.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { createSessionGoalFixture } from "./session-goal.test-support.js";
 import { seedDeletedSessionTranscript } from "./session-history-fixture.test-support.js";
 import {
   bindSessionRowProjection,
@@ -801,6 +804,40 @@ describe("Goal chat admission and continuation", () => {
     }
   });
 
+  it("rejects stale Goal resume after another client edits the paused objective", async () => {
+    const goal = createSessionGoalFixture(randomUUID(), "Original checklist", { status: "paused" });
+    await patchSessionEntryCore(scope(), () => ({ goal }));
+    const target = { sessionKey, sessionId, goalId: goal.id, issuedAtMs: Date.now() };
+    const delayed = {
+      ...target,
+      operationId: randomUUID(),
+      action: "resume",
+      expectedGoalStateHash: sha256Hex(sessionGoalStateKey(goal)),
+    };
+    const edited = await rpc(
+      "sessions.goal.update",
+      { ...target, operationId: randomUUID(), action: "edit", objective: "Edited checklist" },
+      undefined,
+      { ...client, connId: "goal-chat-other-ui" },
+    );
+    expect(edited.mock.calls[0]?.[0]).toBe(true);
+    // Two revisions can share one millisecond.
+    await patchSessionEntryCore(scope(), (entry) => ({
+      goal: { ...entry.goal!, updatedAt: goal.updatedAt },
+    }));
+    const rejected = await rpc("sessions.goal.update", delayed);
+    expect(rejected.mock.calls[0]?.[0]).toBe(false);
+    expect(rejected.mock.calls[0]?.[2]).toMatchObject({
+      details: { code: "GOAL_OPERATION_REJECTED", reason: "goal-rebound" },
+    });
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({
+      id: goal.id,
+      objective: "Edited checklist",
+      status: "paused",
+    });
+    await expectNoDispatch();
+  });
+
   it.each(["openclaw", "codex", "codex-unrecorded"] as const)(
     "resumes the same completed Goal once with %s",
     async (harnessId) => {
@@ -887,6 +924,13 @@ describe("Goal chat admission and continuation", () => {
           sessionId,
           goalId: goal?.id,
           action: "resume",
+          ...(harnessId === "openclaw"
+            ? {
+                expectedGoalStateHash: sha256Hex(
+                  sessionGoalStateKey({ ...goal!, status: "complete" }),
+                ),
+              }
+            : {}),
           note: "Prioritize the changelog; keep /stop as quoted text.",
           operationId: randomUUID(),
           issuedAtMs: Date.now(),

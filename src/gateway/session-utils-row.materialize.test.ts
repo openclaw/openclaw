@@ -11,6 +11,7 @@ import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { sessionGoalStateKey } from "../shared/session-goal-display.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { projectPreparedSessionRunState } from "./session-row-prepared-read.js";
@@ -274,8 +275,9 @@ test.each([50, 150])(
       expect(projected).toMatchObject({
         tokensUsed: totalTokens - 20,
         status: totalTokens < 100 ? "active" : "budget_limited",
-        updatedAt: totalTokens < 100 ? START : now,
+        updatedAt: START,
       });
+      expect(sessionGoalStateKey(projected!)).toBe(sessionGoalStateKey(goal));
       expect(projected?.budgetLimitedAt).toBe(totalTokens < 100 ? undefined : now);
     }
     expect(goal).toMatchObject({ status: "active", updatedAt: START, tokensUsed: 5 });

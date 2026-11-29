@@ -59,7 +59,10 @@ export function accountSessionGoalUsage(
   ) {
     next.status = "budget_limited";
     next.budgetLimitedAt = now;
-    next.updatedAt = now;
+    // Display-only reads must return the stored timestamp for guarded goal actions.
+    if (options?.adoptFreshBaseline !== false) {
+      next.updatedAt = now;
+    }
   }
   return next;
 }

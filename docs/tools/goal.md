@@ -401,6 +401,18 @@ replacement; `edit` with `objective`; or `pause`, `resume`,
 `goalId`, `operationId`, and `issuedAtMs`. `agentId` and `sessionId` can pin the
 target. They require normal session participation and `operator.write` scope.
 
+When the Gateway advertises `goal-state-guard-v1`, Control UI sends
+`expectedGoalStateHash` with Resume. If another client edits the objective
+before the write, the Gateway refuses to start a turn. Refresh the chat and
+review the Goal before choosing Resume again. A retry of an accepted request
+returns its original receipt.
+
+Clients can include the same guard on `pause`, `block`, or `complete`. Hash
+the UTF-8 bytes of `JSON.stringify([updatedAt, objective, status, tokenBudget ?? null, lastStatusNote ?? null])`
+with SHA-256 and send lowercase hex. Use `active` for `budget_limited` because
+the displayed limit can come from a read-only usage estimate. Older clients
+and Gateways retain their existing Resume behavior.
+
 Keep the original operation ID, timestamp, target, and payload for retries.
 Receipts remain valid for 24 hours from `issuedAtMs`. Timestamps more than
 five minutes ahead of the Gateway clock are rejected. Reusing an ID with a

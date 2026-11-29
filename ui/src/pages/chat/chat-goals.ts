@@ -1,13 +1,17 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionsGoalClearParams,
   SessionsGoalUpdateParams,
 } from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+import { GOAL_STATE_GUARD } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import {
   matchSlashCommandToken,
   splitCommandAction,
 } from "../../../../src/auto-reply/reply/commands-slash-parse.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
+import { sessionGoalStateKey } from "../../../../src/shared/session-goal-display.js";
 import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
@@ -24,6 +28,7 @@ import {
   goalOperationStorageGeneration,
 } from "../../lib/chat/goal-operation-storage.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import {
   isSessionsGoalClearParams,
   isSessionsGoalUpdateParams,
@@ -300,7 +305,7 @@ export function bindChatGoalActions(
   isCurrentAgent: () => boolean,
 ) {
   const { sessionKey, currentSessionId } = host;
-  const expectedResumeStatus = goal?.status;
+  const expectedResume = goal ? { ...goal } : undefined;
   const presentedId = goal?.id;
   return (goalId: string, action: ChatGoalAction) => {
     if (
@@ -309,7 +314,7 @@ export function bindChatGoalActions(
       host.currentSessionId === currentSessionId &&
       presentedId === goalId
     ) {
-      void mutateChatGoal(host, { action, goalId, expectedResumeStatus });
+      void mutateChatGoal(host, { action, goalId, expectedResume });
     }
   };
 }
@@ -424,7 +429,7 @@ export async function submitChatGoalDraft(
 
 export async function mutateChatGoal(
   host: ChatHost,
-  action?: ChatGoalMutationAction & { expectedResumeStatus?: SessionGoal["status"] },
+  action?: ChatGoalMutationAction & { expectedResume?: SessionGoal },
   expectedOperation?: GoalOperation,
 ): Promise<boolean> {
   const client = host.client;
@@ -493,16 +498,28 @@ export async function mutateChatGoal(
     if (!sessionId || isInitialChatHistoryUnavailable(host)) {
       return rejectGoalOperation(host, t("chat.thread.loading"));
     }
+    let expectedGoalStateHash: string | undefined;
     if (action.action === "resume") {
       const row = currentChatGoalSession(host);
       const goal = row?.goal;
-      const { expectedResumeStatus } = action;
+      const { expectedResume } = action;
       const goalChanged = row
         ? goal?.id !== action.goalId ||
-          (expectedResumeStatus !== undefined && goal.status !== expectedResumeStatus)
-        : expectedResumeStatus === "active";
+          (expectedResume !== undefined &&
+            (goal.status !== expectedResume.status ||
+              sessionGoalStateKey(goal) !== sessionGoalStateKey(expectedResume)))
+        : expectedResume?.status === "active";
       if (goalChanged) {
         return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
+      }
+      if (isGatewayCapabilityAdvertised(host, GOAL_STATE_GUARD)) {
+        const presented = expectedResume ?? goal;
+        if (!presented) {
+          return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
+        }
+        expectedGoalStateHash = bytesToHex(
+          sha256(new TextEncoder().encode(sessionGoalStateKey(presented))),
+        );
       }
       if (goal?.status === "active") {
         const hold = chatSendHoldReason(host, sessionKey, false, agentId);
@@ -537,7 +554,11 @@ export async function mutateChatGoal(
               }
             : action.action === "edit"
               ? { ...identity, action: "edit", objective: action.objective }
-              : { ...identity, action: action.action },
+              : {
+                  ...identity,
+                  action: action.action,
+                  ...(expectedGoalStateHash ? { expectedGoalStateHash } : {}),
+                },
       pending: false,
     };
     const validate =
