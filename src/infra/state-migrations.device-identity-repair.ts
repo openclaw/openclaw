@@ -9,7 +9,10 @@ import {
   openClientCredentialCustody,
   runClientCredentialOperationForDoctor,
 } from "./client-credential-store.js";
-import { storedDeviceIdentityToRow } from "./device-identity-material.js";
+import {
+  identityFromCredentialResult,
+  storedDeviceIdentityToRow,
+} from "./device-identity-material.js";
 import {
   DeviceIdentityStorageError,
   generateStoredDeviceIdentity,
@@ -32,51 +35,71 @@ const IDENTITY_SOURCES = [
   ["shareExtension", "share-device.json"],
 ] as const;
 
+type CanonicalIdentity = "readable" | "invalid" | "unreadable";
+type IdentityKey = LegacyDeviceIdentitySource["identityKey"];
+/** What detection needs from the local credential store, read in one inspection custody. */
+export type ClientCredentialFacts = {
+  legacyImports: ClientCredentialReceipt["legacyImports"];
+  canonical: Record<IdentityKey, CanonicalIdentity>;
+};
+
 /** `invalid` is the Doctor-repairable storage error; any other failure is `unreadable`. */
-function readCanonicalIdentity(
-  env: NodeJS.ProcessEnv,
-  identityKey: LegacyDeviceIdentitySource["identityKey"],
-): "readable" | "invalid" | "unreadable" {
+function classifyCanonicalRead(read: () => unknown): CanonicalIdentity {
   try {
-    // Planning must preserve WAL/SHM files as well as SQLite rows.
-    withArtifactPreservingStateReads(() => readStoredDeviceIdentityReadOnly({ env, identityKey }));
+    read();
     return "readable";
   } catch (error) {
     return error instanceof DeviceIdentityStorageError ? "invalid" : "unreadable";
   }
 }
 
-/** A retained file used to send boot through the pass that repairs an invalid identity row. */
-export function canonicalDeviceIdentitiesReadable(env: NodeJS.ProcessEnv): boolean {
-  return IDENTITY_SOURCES.every(([key]) => readCanonicalIdentity(env, key) === "readable");
-}
-
 /**
- * The importers' receipt reader, under inspection custody whose admission runs their readiness
- * policy read-only. A rollback journal (custody would recover it through a writer) or any
- * failure returns no claims, so the import is planned as from file presence. Bounded: one open
- * of the small local credential store; no agent database.
+ * The importers' receipt reader and the canonical identity rows, under one inspection custody
+ * whose admission runs the importers' readiness policy read-only. A rollback journal (custody
+ * would recover it through a writer) or any failure yields no claims, so the import is planned
+ * as from file presence; with a journal, rows are read as before this change. Bounded: one
+ * open of the small local credential store; no agent database.
  */
-export function readRecordedLegacyImports(
-  env: NodeJS.ProcessEnv,
-): ClientCredentialReceipt["legacyImports"] {
-  try {
+export function readClientCredentialFacts(env: NodeJS.ProcessEnv): ClientCredentialFacts {
+  const facts: ClientCredentialFacts = {
+    legacyImports: {},
+    canonical: { primary: "unreadable", node: "unreadable", shareExtension: "unreadable" },
+  };
+  // Planning must preserve WAL/SHM files as well as SQLite rows.
+  withArtifactPreservingStateReads(() => {
     if (fs.existsSync(`${resolveClientCredentialStorePath(env)}-journal`)) {
-      return {};
+      for (const [identityKey] of IDENTITY_SOURCES) {
+        facts.canonical[identityKey] = classifyCanonicalRead(() =>
+          readStoredDeviceIdentityReadOnly({ env, identityKey }),
+        );
+      }
+      return;
     }
-    return withArtifactPreservingStateReads(() => {
+    try {
       using owner = openClientCredentialCustody(env, { inspect: true });
       if (!owner) {
-        return {};
+        return;
       }
-      return (
+      facts.legacyImports =
         owner.transaction(() => readClientCredentialReceipt(owner.database))?.receipt
-          .legacyImports ?? {}
-      );
-    });
-  } catch {
-    return {};
-  }
+          .legacyImports ?? {};
+      for (const [identityKey] of IDENTITY_SOURCES) {
+        facts.canonical[identityKey] = classifyCanonicalRead(() =>
+          identityFromCredentialResult(
+            owner.run({ kind: "identity.read", identity_key: identityKey }),
+          ),
+        );
+      }
+    } catch {
+      /* Admission failed: no claims, every row unreadable. */
+    }
+  });
+  return facts;
+}
+
+/** A retained file used to send boot through the pass that repairs an invalid identity row. */
+export function canonicalDeviceIdentitiesReadable(facts: ClientCredentialFacts): boolean {
+  return Object.values(facts.canonical).every((state) => state === "readable");
 }
 
 /**
@@ -106,20 +129,18 @@ export function detectLegacyDeviceIdentity(params: {
       !pathMayExistSync(source.claimPath) &&
       !pathMayExistSync(source.nativeClaimPath),
   );
-  const recorded = retained.some(Boolean) ? readRecordedLegacyImports(env) : {};
+  const facts =
+    doctorAuthorized || retained.some(Boolean) ? readClientCredentialFacts(env) : undefined;
   const claimed = located.map(
-    (source, index) => retained[index] && Boolean(recorded[`identity:${source.identityKey}`]),
+    (source, index) =>
+      retained[index] && Boolean(facts?.legacyImports[`identity:${source.identityKey}`]),
   );
-  const canonical =
-    doctorAuthorized || claimed.some(Boolean)
-      ? located.map((source) => readCanonicalIdentity(env, source.identityKey))
-      : [];
-  const settled = canonical.every((state) => state === "readable");
+  const settled = facts !== undefined && canonicalDeviceIdentitiesReadable(facts);
   const sources = located.map((entry, index) => {
     const source: LegacyDeviceIdentitySource = Object.assign(entry, {
       consumed: claimed[index] && settled,
       hasLegacy: false,
-      hasInvalidCanonical: doctorAuthorized && canonical[index] === "invalid",
+      hasInvalidCanonical: doctorAuthorized && facts?.canonical[entry.identityKey] === "invalid",
     });
     source.hasLegacy = doctorAuthorized && hasLegacyDeviceIdentityPath(source);
     return source;

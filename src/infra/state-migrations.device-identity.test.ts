@@ -5,7 +5,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Compilable, Kysely } from "kysely";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hasLegacyStateSources } from "../state/state-upgrade-databases.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
@@ -23,9 +23,16 @@ import {
 import { readStoredDeviceIdentity } from "./device-identity-store.js";
 import { deriveDeviceIdFromPublicKey } from "./device-identity.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import * as nodeSqlite from "./node-sqlite.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { hasLegacyDeviceIdentityPath } from "./state-migrations.device-identity-repair.js";
+
+// Pass-through: counts credential-store opens so the boot read's cost stays observable.
+vi.mock("./node-sqlite.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./node-sqlite.js")>();
+  return { ...actual, openNodeSqliteDatabase: vi.fn(actual.openNodeSqliteDatabase) };
+});
 import {
   detectLegacyDeviceIdentity,
   migrateLegacyDeviceIdentity,
@@ -528,6 +535,21 @@ describe("legacy device identity Doctor migration", () => {
       await expect(fsp.readFile(sourcePath)).resolves.toEqual(bytes);
     },
   );
+
+  it("settles every retained identity with one credential-store open per detection", async () => {
+    for (const filename of ["device.json", "node-device.json", "share-device.json"]) {
+      await writeLegacy({ filename });
+    }
+    expect((await migrate()).warnings).toEqual([]);
+    const opened = vi.mocked(nodeSqlite.openNodeSqliteDatabase);
+    opened.mockClear();
+    expect(bootGateSeesWork()).toBe(false);
+    const storePath = resolveClientCredentialStorePath(env);
+    const credentialOpens = opened.mock.calls.filter(([target]) =>
+      String(target).includes(storePath),
+    );
+    expect(credentialOpens).toHaveLength(1);
+  });
 
   it.each([
     ["Doctor claim", ".doctor-importing"],

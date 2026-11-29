@@ -28,7 +28,7 @@ import {
 } from "./kysely-sync.js";
 import {
   canonicalDeviceIdentitiesReadable,
-  readRecordedLegacyImports,
+  readClientCredentialFacts,
 } from "./state-migrations.device-identity-repair.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import { readLegacyMigrationSourceSnapshot } from "./state-migrations.source-snapshot.js";
@@ -60,12 +60,9 @@ function consumedProfiles(stateDir: string, env = process.env): string[] {
   if (retained.length === 0) {
     return [];
   }
-  const childEnv = { ...env, OPENCLAW_STATE_DIR: stateDir };
-  const recorded = readRecordedLegacyImports(childEnv);
-  const claimed = retained.filter((source) => recorded[`auth:${source.profile}`]);
-  return claimed.length > 0 && canonicalDeviceIdentitiesReadable(childEnv)
-    ? claimed.map((source) => source.profile)
-    : [];
+  const facts = readClientCredentialFacts({ ...env, OPENCLAW_STATE_DIR: stateDir });
+  const claimed = retained.filter((source) => facts.legacyImports[`auth:${source.profile}`]);
+  return canonicalDeviceIdentitiesReadable(facts) ? claimed.map((source) => source.profile) : [];
 }
 
 /** Detect the retired device-auth store only when an explicit Doctor flow opts in. */
