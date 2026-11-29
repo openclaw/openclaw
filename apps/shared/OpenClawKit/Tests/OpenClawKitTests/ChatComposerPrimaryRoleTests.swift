@@ -51,6 +51,18 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
         XCTAssertEqual(self.role(abortableElsewhere: true), .stop)
     }
 
+    func testLiveTalkControlOrderKeepsStopTrailing() {
+        let running = self.role(abortableElsewhere: true, live: true)
+        let idle = self.role(live: true)
+        let detached = self.role(abortableElsewhere: true)
+
+        XCTAssertEqual([running.leadingPhoneRole(isTalkLive: true), running].compactMap(\.self), [.talk, .stop])
+        XCTAssertEqual([idle.leadingPhoneRole(isTalkLive: true), idle].compactMap(\.self), [.talk])
+        // In the detached composer, the existing compact Talk button precedes the primary slot.
+        XCTAssertNil(detached.leadingPhoneRole(isTalkLive: false))
+        XCTAssertEqual(detached, .stop)
+    }
+
     func testRunningReplyShowsStopUntilASendableDraftExists() {
         XCTAssertEqual(self.role(reply: true), .stop)
         XCTAssertEqual(self.role(draft: true, canSend: true, reply: true), .send)

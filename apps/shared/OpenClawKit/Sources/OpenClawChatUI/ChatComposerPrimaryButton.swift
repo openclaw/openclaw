@@ -8,6 +8,9 @@ extension OpenClawChatComposer {
     var cleanTrailingControl: some View {
         #if os(iOS)
         let role = self.phonePrimaryRole
+        if let leadingRole = role.leadingPhoneRole(isTalkLive: self.talkControl?.isEnabled == true) {
+            self.cleanPhonePrimaryButton(role: leadingRole)
+        }
         self.cleanPhonePrimaryButton(role: role)
             .onChange(of: self.replyMarkEnded) { _, ended in
                 if ended { self.primaryReplyMark = nil }
@@ -21,9 +24,6 @@ extension OpenClawChatComposer {
                 }
                 self.primaryReplyMark = nil
             }
-        if role == .stop, self.talkControl?.isEnabled == true {
-            self.cleanPhonePrimaryButton(role: .talk)
-        }
         #else
         if Self.showsCompactTalkControl(
             hasDraftToSend: self.viewModel.hasDraftToSend,

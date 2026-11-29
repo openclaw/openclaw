@@ -12,6 +12,11 @@ enum ChatComposerPrimaryRole: Equatable {
     case send
     case stop
 
+    /// Live End Talk sits before Stop, which owns the trailing primary slot.
+    func leadingPhoneRole(isTalkLive: Bool) -> Self? {
+        self == .stop && isTalkLive ? .talk : nil
+    }
+
     /// The one place that maps composer state to the primary button. Sending a message that asks
     /// for a reply goes straight from Send to Stop; the message itself shows that it is sending.
     static func resolve(

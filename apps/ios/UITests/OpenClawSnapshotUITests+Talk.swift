@@ -79,6 +79,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(talk.count, 1)
         XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
         XCTAssertFalse(row.buttons["chat-camera-flip"].exists)
+        XCTAssertLessThan(talk.firstMatch.frame.midX, stop.frame.midX)
+        let primaryX = stop.frame.midX
         self.attachScreenshot(named: "talk-live-running")
 
         talk.firstMatch.tap()
@@ -88,6 +90,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(detachedStop.exists)
         XCTAssertTrue(detachedStop.isEnabled)
         XCTAssertEqual(start.label, "Start voice conversation")
+        XCTAssertLessThan(start.frame.midX, detachedStop.frame.midX)
+        XCTAssertEqual(detachedStop.frame.midX, primaryX, accuracy: 1)
         self.attachScreenshot(named: "talk-ended-running")
 
         start.tap()
@@ -99,6 +103,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(talk.count, 1)
         XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
         XCTAssertFalse(row.buttons["chat-camera-flip"].exists)
+        XCTAssertEqual(talk.firstMatch.frame.midX, primaryX, accuracy: 1)
         self.attachScreenshot(named: "talk-live-idle")
     }
 
