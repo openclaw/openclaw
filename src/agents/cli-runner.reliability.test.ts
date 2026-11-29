@@ -82,9 +82,7 @@ const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
 const runPreparedCliAgent = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgentCore);
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunCore);
 
-vi.mock("../plugins/hook-runner-global.js", () => ({
-  getGlobalHookRunner: vi.fn(() => null),
-}));
+vi.mock("../plugins/hook-runner-global.js", { spy: true });
 
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
