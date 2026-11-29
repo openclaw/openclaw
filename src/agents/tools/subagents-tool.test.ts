@@ -16,7 +16,9 @@ import { createWorkerGatewayToolProxies } from "../../worker/worker-gateway-tool
 import { getAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "../subagents/registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import { settledCompletions } from "../subagents/registry/subagent-requester-settle-identity.js";
 import { createToolSurfacePresentationForTest } from "../tool-surface-plan.test-support.js";
 import { createSubagentsTool } from "./subagents-tool.js";
 
@@ -173,6 +175,25 @@ describe("subagents native run contract", () => {
     });
     expect(owner.listeners.size).toBe(0);
     expect(entry.delivery.status).toBe("pending");
+  });
+  it("reports a stopped child as killed, as the sessions_yield completion does", async () => {
+    const pending = wait();
+    // The registry records a stop as an error outcome with the killed ended reason.
+    entry.endedReason = SUBAGENT_ENDED_REASON_KILLED;
+    entry.execution = {
+      status: "terminal",
+      endedAt: 100,
+      outcome: { status: "error", error: "subagent run terminated" },
+    };
+    publish();
+    expect((await pending).details).toMatchObject({
+      reason: "completed",
+      completed: [entry.runId],
+      runs: [{ runId: entry.runId, outcome: { status: "killed" } }],
+    });
+    expect(settledCompletions([entry])).toEqual([
+      expect.objectContaining({ runId: entry.runId, outcome: "killed" }),
+    ]);
   });
   it("rechecks wait ownership without disclosing revoked results and reports suspended delivery", async () => {
     const pending = wait();

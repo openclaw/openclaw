@@ -21,6 +21,7 @@ import {
 import {
   SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
   SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
 } from "../registry/subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
 import {
@@ -70,7 +71,7 @@ const NEXT_ACTION =
 /** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
 async function formatChildStatus(child: SubagentRunRecord, budget: number): Promise<string> {
   const outcome = child.execution.outcome;
-  const killed = child.endedReason === SUBAGENT_ENDED_REASON_KILLED;
+  const killed = subagentWorkerOutcomeStatus(child.endedReason, outcome) === "killed";
   const interrupted = child.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART;
   const status = killed
     ? "killed"

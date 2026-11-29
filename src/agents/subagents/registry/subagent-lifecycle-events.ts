@@ -13,13 +13,16 @@ export type SubagentLifecycleEndedReason =
   | typeof SUBAGENT_ENDED_REASON_GATEWAY_RESTART
   | typeof SUBAGENT_ENDED_REASON_KILLED;
 
+/** The ended status every subagent projection reports: a stop wins over the recorded outcome. */
 export function subagentWorkerOutcomeStatus(
   reason: SubagentLifecycleEndedReason | undefined,
   outcome: SubagentRunOutcome | undefined,
 ) {
-  return reason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART
-    ? "unknown"
-    : (outcome?.status ?? "unknown");
+  return reason === SUBAGENT_ENDED_REASON_KILLED
+    ? SUBAGENT_ENDED_OUTCOME_KILLED
+    : reason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART
+      ? "unknown"
+      : (outcome?.status ?? "unknown");
 }
 
 export const SUBAGENT_ENDED_OUTCOME_OK = "ok" as const;

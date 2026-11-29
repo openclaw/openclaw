@@ -29,10 +29,7 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
-import {
-  SUBAGENT_ENDED_REASON_KILLED,
-  subagentWorkerOutcomeStatus,
-} from "../registry/subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -212,7 +209,8 @@ async function runSubagentAnnounceFlowBound(
       }
     }
     const failedTerminalOutcome = outcome.status === "error";
-    const killed = params.endedReason === SUBAGENT_ENDED_REASON_KILLED;
+    const workerStatus = subagentWorkerOutcomeStatus(params.endedReason, outcome);
+    const killed = workerStatus === "killed";
     const allowFailedOutputCapture =
       !killed && (!failedTerminalOutcome || (!params.roundOneReply && !params.fallbackReply));
     if (failedTerminalOutcome && !params.terminalReply) {
@@ -347,7 +345,6 @@ async function runSubagentAnnounceFlowBound(
     const { childSessionCurrent } = preparedReply;
 
     const taskLabel = params.label || params.task || "task";
-    const workerStatus = subagentWorkerOutcomeStatus(params.endedReason, outcome);
     const statusLabel = killed
       ? describeChildrenEndedWithoutResult([taskLabel])
       : {
@@ -478,7 +475,9 @@ async function runSubagentAnnounceFlowBound(
             childSessionKey: params.childSessionKey,
             childSessionId: announceSessionId,
             taskLabel,
-            status: workerStatus,
+            // The internal event contract has no killed status: keep the recorded producer
+            // status, and let statusLabel name the stop.
+            status: killed ? outcome.status : workerStatus,
             statusLabel,
             result: findings,
             ...(childResultText ? {} : { noVisibleResult: true }),
@@ -500,7 +499,6 @@ async function runSubagentAnnounceFlowBound(
             subagentCompletionForOutcome(
               { runId: params.childRunId, sessionKey: params.childSessionKey, label: params.label },
               workerStatus,
-              killed,
             ),
           ].filter((completion) => completion !== undefined),
           requesterSessionOrigin: targetRequesterOrigin,
