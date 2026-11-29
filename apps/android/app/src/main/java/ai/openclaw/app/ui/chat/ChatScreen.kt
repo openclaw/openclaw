@@ -351,7 +351,7 @@ private data class ChatBrowserPresentation(
 
 private fun sessionEditorDraft(
   owner: ChatComposerOwner,
-  expectedInput: String,
+  expectedInput: ChatDraftTextGuard,
   editorText: String?,
   editorAttachments: List<SessionEditorAttachment>,
 ): ChatDraft =
@@ -359,7 +359,7 @@ private fun sessionEditorDraft(
     text = editorText.orEmpty(),
     placement = ChatDraftPlacement.Replace,
     owner = owner,
-    expectedExistingText = expectedInput,
+    expectedInput = expectedInput,
     acceptsEmptyText = true,
     attachments = editorAttachments.toPendingAttachments(),
   )
@@ -828,7 +828,7 @@ internal fun ChatScreen(
         mainSessionKey = mainSessionKey,
       ) ?: return@LaunchedEffect
     val merged =
-      mergeChatDraft(draft = claimed, currentInput = input, currentOwner = composerOwner) ?: return@LaunchedEffect
+      mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
     // Rewind/fork replace the composer wholesale; an attachment staged during the
     // in-flight round-trip is accepted collateral rather than a draft revision field.
@@ -1052,7 +1052,7 @@ internal fun ChatScreen(
         outboxPresentationRestored &&
         currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
     onRewindMessage = { entryId ->
-      val expectedInput = inputDrafts[composerOwner].orEmpty()
+      val expectedInput = inputDrafts.captureForRestore(composerOwner)
       scope.launch {
         val result = viewModel.rewindChatAtEntry(entryId) ?: return@launch
         viewModel.setChatDraft(sessionEditorDraft(composerOwner, expectedInput, result.editorText, result.editorAttachments))
@@ -1062,7 +1062,7 @@ internal fun ChatScreen(
       scope.launch {
         val result = viewModel.forkChatAtEntry(entryId) ?: return@launch
         val newOwner = composerOwner.copy(sessionKey = result.sessionKey)
-        val expectedInput = inputDrafts[newOwner].orEmpty()
+        val expectedInput = inputDrafts.captureForRestore(newOwner)
         viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
         viewModel.setChatDraft(sessionEditorDraft(newOwner, expectedInput, result.editorText, result.editorAttachments))
       }

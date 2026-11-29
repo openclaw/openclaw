@@ -12,7 +12,6 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
-import { resolveStateDir } from "../config/paths.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
@@ -308,7 +307,7 @@ export async function prepareUpdate(params: {
         } catch {
           return await fail(
             "package-not-writable",
-            `The global package at ${params.runningRoot} is not writable. Update it as its owning user.`,
+            `The global package at ${params.runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
           );
         }
       }
@@ -323,7 +322,6 @@ export async function prepareUpdate(params: {
         kind: install.kind,
         target,
         prefix,
-        stateDir: resolveStateDir(env),
         node,
         env,
       });
@@ -640,6 +638,8 @@ export async function runPluginMaintenance(params: {
     params.env,
     args,
     params.timeoutMs,
+    // The maintenance CLI must unwind package work and release its lease before the next boot.
+    5_000,
   );
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
@@ -705,6 +705,7 @@ async function runReleaseCommand(
   env: NodeJS.ProcessEnv,
   args: string[],
   timeoutMs: number,
+  killGraceMs?: number,
 ) {
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
@@ -712,7 +713,7 @@ async function runReleaseCommand(
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
-    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true },
+    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
   let parsed: unknown;
   try {

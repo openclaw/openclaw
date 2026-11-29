@@ -99,9 +99,7 @@ export function getSessionControllerMailbox(
     cap: 20,
     dropPolicy: "summarize",
     droppedCount: 0,
-    summaryEntries: [],
-    activeSummarySources: new Set(),
-    summaryElisions: [],
+    summarySources: [],
     recentSources: new Map(),
   };
   owner.mailbox = mailbox;

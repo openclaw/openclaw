@@ -5,6 +5,7 @@ import { createDeferred as deferred } from "../../../../test/helpers/promise.js"
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { formatCompactMs } from "../../lib/format.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import {
   createApplicationGateway,
@@ -309,6 +310,23 @@ describe("WorktreesPage lifecycle", () => {
     expect(newWorktreeButton?.getAttribute("aria-expanded")).toBe("false");
     newWorktreeButton?.click();
     expect(request.mock.calls.map(([method]) => method)).not.toContain("worktrees.create");
+  });
+
+  it("distinguishes scheduled cleanup from a stopped cleanup that can be retried safely", async () => {
+    const receipt = { reason: "Save the inner repository first.", attempts: 1 };
+    const retryAt = Date.UTC(2032, 0, 2, 12);
+    const request = listRequest([
+      worktree("kept", { cleanup: { ...receipt, state: "preserved", nextAttemptAt: null } }),
+      worktree("scheduled", { cleanup: { ...receipt, state: "retrying", nextAttemptAt: retryAt } }),
+    ]);
+    const page = await createWorktreesPage(request).ready();
+    expect(page.element.textContent).toContain("Cleanup stopped");
+    expect(page.element.textContent).toContain(receipt.reason);
+    expect(page.element.textContent).toContain(`Will retry after ${formatCompactMs(retryAt)}`);
+    vi.mocked(showConfirmDialog).mockResolvedValue(true);
+    page.button("Retry cleanup").click();
+    await waitForCall(request, "worktrees.remove", { id: "kept", retryPreserved: true });
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
   });
 
   it("serializes list refreshes and row mutations", async () => {

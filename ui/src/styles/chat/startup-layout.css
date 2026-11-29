@@ -1147,10 +1147,24 @@ openclaw-chat-sidebar-region,
   grid-area: divider;
 }
 
-/* Keep the centered grab area inside its own gutter, below the moving panel. */
+/* Keep the full grab area outside panel content; only the hairline meets the panel. */
 .sidebar-column__divider::before,
 .sidebar-column__divider[orientation="horizontal"]::before {
   inset: 0;
+}
+
+.sidebar-column__divider::after {
+  inset-inline: auto 0;
+  transform: none;
+}
+
+.sidebar-region--left .sidebar-column__divider::after {
+  inset-inline: 0 auto;
+}
+
+.sidebar-column__divider[orientation="horizontal"]::after {
+  inset-block: auto 0;
+  transform: none;
 }
 
 .sidebar-region--narrow.sidebar-region--open:not(.sidebar-region--expanded) {
@@ -1640,26 +1654,4 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     var(--sidebar-rail-surface) var(--desktop-header-height),
     transparent var(--desktop-header-height)
   );
-}
-
-/* The separator belongs to the visible panel header, not the hidden resize gutter. */
-.sidebar-region--desktop.sidebar-region--open:not(
-    .sidebar-region--bottom,
-    .sidebar-region--narrow,
-    .sidebar-region--expanded-side
-  )
-  [data-region-header="side"]::before {
-  content: "";
-  position: absolute;
-  top: calc((var(--desktop-header-height) - 18px) / 2);
-  inset-inline-start: 0;
-  width: 1px;
-  height: 18px;
-  background: var(--rail-divider-color);
-  pointer-events: none;
-}
-
-.sidebar-region--desktop.sidebar-region--left [data-region-header="side"]::before {
-  inset-inline-start: auto;
-  inset-inline-end: 0;
 }

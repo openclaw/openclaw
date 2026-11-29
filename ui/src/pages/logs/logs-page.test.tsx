@@ -161,6 +161,12 @@ it("exports the retained buffer and warns only after old rows are evicted", asyn
   await poll();
   expectExport(retained);
   expect(page.text()).toContain(TRUNCATION_NOTICE);
+  // A later 500-line receipt crosses the physical end of the buffer.
+  lines.push(...Array.from({ length: 2000 }, (_, i) => `later ${i}`));
+  for (let i = 0; i < 4; i++) {
+    await poll();
+  }
+  expectExport(lines.slice(-2000));
 });
 
 it.each([false, true])("clears truncation on replacement (server reset: %s)", async (reset) => {
@@ -346,8 +352,12 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
   expect(page.query(".logs-refresh-status")).toBeNull();
   expectRetainedControls();
   if (loaded) {
+    input.value = "recovered";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
     page.expectRows(["recovered"], true);
     await poll();
+    expect(page.disabled("Export filtered")).toBe(true);
     page.expectRows([], false);
     expect(page.text()).toContain("Couldn’t view logs. Ask an admin to grant read access.");
   }
