@@ -672,9 +672,6 @@ async function recordConfirmedTranscript(input: {
   threadId: string | number | null | undefined;
 }): Promise<void> {
   const { params } = input;
-  if (params.skipDestinationHistory) {
-    return;
-  }
   // An adapter that moved the send into another thread invalidates the caller's route.
   const threadChanged =
     input.threadId != null &&
