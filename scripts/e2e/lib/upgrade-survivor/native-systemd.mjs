@@ -15,11 +15,13 @@ import {
   prepareNativeRuntimePath,
 } from "./native-systemd-contract.mjs";
 
-const args = process.argv.slice(2);
-const system = args[0] === "--system";
-if (system) args.shift();
-const [candidateArg, artifactsArg, ...baselines] = args;
-const selectedBaselines = candidateArg === "--plan" ? args.slice(1) : baselines;
+const cliArgs = process.argv.slice(2);
+const system = cliArgs[0] === "--system";
+if (system) {
+  cliArgs.shift();
+}
+const [candidateArg, artifactsArg, ...baselines] = cliArgs;
+const selectedBaselines = candidateArg === "--plan" ? cliArgs.slice(1) : baselines;
 const plan = planNativeUpgradeSurvivor({
   baselines: selectedBaselines.length ? selectedBaselines : system ? ["2026.11.11"] : undefined,
 });
@@ -101,7 +103,9 @@ try {
     const prefix = system ? `${runtime}/global` : `${home}/npm`;
     const cli = `${prefix}/bin/openclaw`;
     const packageRoot = `${prefix}/lib/node_modules/openclaw`;
-    if (system) assert(!fs.existsSync("/root/.openclaw"), "Root state exists before proof");
+    if (system) {
+      assert(!fs.existsSync("/root/.openclaw"), "Root state exists before proof");
+    }
     const env = {
       HOME: home,
       USER: user,
@@ -206,7 +210,9 @@ try {
         { timeout: 900_000, ...(system ? { env: { ...process.env, PATH: env.PATH } } : {}) },
       );
       const baseline = JSON.parse(fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8"));
-      if (system) assert.equal(fs.statSync(packageRoot).uid, 0, "Global install is not root-owned");
+      if (system) {
+        assert.equal(fs.statSync(packageRoot).uid, 0, "Global install is not root-owned");
+      }
       assert.equal(baseline.version, row.version);
       record.baselineIdentity = baseline;
       oracle("seed", "seed", [packageRoot]);
@@ -385,6 +391,7 @@ try {
           )
         : undefined;
       let update;
+      let monitorError;
       try {
         update = (
           system
@@ -421,8 +428,9 @@ try {
         );
         record.updateExitCode = update.status;
         record.update = JSON.parse(update.stdout);
-        if (!system)
+        if (!system) {
           assert.equal(update.status, 0, `Published updater failed: ${record.update.reason}`);
+        }
         record.afterRpc = probe("after");
         record.after = unit("after-unit");
         assertUnit(record.after);
@@ -465,6 +473,27 @@ try {
         }
         record.rootStateCreated = fs.existsSync("/root/.openclaw");
         if (system) {
+          record.candidateNextActionPrinted = null;
+          try {
+            const printedOutput = `${update.stdout}\n${fs.readFileSync(path.join(cellDir, "update.stderr"), "utf8")}`;
+            const nextActions = fs
+              .readdirSync(cellDir)
+              .filter((name) => /^admission-\d+\.stdout$/u.test(name))
+              .map(
+                (name) => JSON.parse(fs.readFileSync(path.join(cellDir, name), "utf8")).nextAction,
+              )
+              .filter((nextAction) => typeof nextAction === "string");
+            record.candidateNextActions = nextActions;
+            if (nextActions.length > 0) {
+              record.candidateNextActionPrinted = nextActions.every(
+                (nextAction) =>
+                  printedOutput.includes(nextAction) ||
+                  printedOutput.includes(JSON.stringify(nextAction)),
+              );
+            }
+          } catch (error) {
+            record.nextActionObservationError = String(error);
+          }
           try {
             const observations = fs
               .readFileSync(samples, "utf8")
@@ -477,9 +506,13 @@ try {
             record.availabilitySamples = observations.length;
             assert(observations.length > 0, "Availability monitor produced no evidence");
             for (const { at, ok } of observations) {
-              if (!ok && outageStart === undefined) outageStart = lastHealthy ?? at;
+              if (!ok && outageStart === undefined) {
+                outageStart = lastHealthy ?? at;
+              }
               if (ok) {
-                if (outageStart !== undefined) record.downtimeMs += at - outageStart;
+                if (outageStart !== undefined) {
+                  record.downtimeMs += at - outageStart;
+                }
                 outageStart = undefined;
                 lastHealthy = at;
               }
@@ -490,11 +523,16 @@ try {
             }
           } catch (error) {
             record.monitorError = String(error);
-            if (!record.error) throw error;
+            if (!record.error) {
+              monitorError = error instanceof Error ? error : new Error(String(error));
+            }
           } finally {
             save(path.join(artifacts, "summary.json"), summary);
           }
         }
+      }
+      if (monitorError) {
+        throw monitorError;
       }
     } catch (error) {
       record.error = String(error);
