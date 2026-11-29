@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
+import { canAgentToolReportReadOnly } from "../agents/tool-replay-safety.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
@@ -1401,6 +1402,24 @@ describe("resolvePluginTools optional tools", () => {
       expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["browser", "bundled", true],
+    ["browser", "global", false],
+    ["other-plugin", "bundled", false],
+  ] as const)("allows browser read receipts for %s (%s): %s", (pluginId, origin, allowed) => {
+    const context = createContext();
+    setRegistry([createNamedToolEntry(pluginId, "browser", { origin })], context.config);
+    installToolManifestSnapshot({
+      config: context.config,
+      plugin: createToolManifest(pluginId, ["browser"], {
+        origin,
+        toolMetadata: { browser: { replaySafeReads: true } },
+      }),
+    });
+    const [browser] = resolvePluginTools(createResolveToolsParams({ context }));
+    expect(canAgentToolReportReadOnly(expectDefined(browser, "browser tool"))).toBe(allowed);
+  });
 
   it("keeps trusted media membership raw and fresh for each resolution", () => {
     const config = createContext().config;

@@ -365,8 +365,7 @@ A tool that both reads and acts cannot declare itself
 [`replaySafe`](/plugins/manifest/capabilities). It can declare
 `toolMetadata.<tool>.replaySafeReads` and report each call that only read, so
 that a model failure after it can still be retried or sent to a fallback model.
-OpenClaw honors these receipts only for tool names it has audited, currently
-`browser`.
+OpenClaw honors these receipts only for the bundled browser plugin's `browser` tool.
 
 ```ts
 const page = await readPage(params);

@@ -725,7 +725,10 @@ function* resolvePluginToolsFromRegistry(
           optional: entry.optional || metadata?.optional === true,
           workspaceAccess: entry.workspaceAccess ?? true,
           replaySafe: metadata?.replaySafe === true,
-          replaySafeReads: metadata?.replaySafeReads === true,
+          replaySafeReads:
+            manifestPlugin?.origin === "bundled" &&
+            manifestPlugin.id === "browser" &&
+            metadata?.replaySafeReads === true,
           sideEffecting: metadata?.sideEffecting === true,
           trustedLocalMedia:
             manifestPlugin?.origin === "bundled" &&
