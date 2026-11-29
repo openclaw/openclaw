@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import * as immutableInstall from "../infra/update-immutable-install.js";
+import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -432,11 +432,12 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     },
   );
 
-  it("keeps optional immutable ownership failures out of Gateway boot", async () => {
+  it("keeps worker-backed immutable reads out of pre-bind update advertisement", async () => {
     const inspection = vi
-      .spyOn(immutableInstall, "inspectImmutableInstall")
-      .mockRejectedValueOnce(new Error("Immutable Node executable identity changed"));
+      .spyOn(immutableInstallRecord, "readImmutableInstallRecord")
+      .mockRejectedValueOnce(new Error("The SQLite worker must not run before bind"));
     onTestFinished(() => inspection.mockRestore());
+    resolveOpenClawPackageRootSync.mockReturnValue(`/package/releases/${"a".repeat(40)}`);
     listGatewayMethods.mockReturnValueOnce(["ping", "update.run"]);
     const log = createLog();
 
@@ -447,9 +448,8 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     });
 
     expect(result.baseGatewayMethods).toEqual(["ping", "update.run"]);
-    expect(log.warn).toHaveBeenCalledWith(
-      "Gateway update ownership inspection failed: Immutable Node executable identity changed",
-    );
+    expect(inspection).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
   });
 
   it("derives startup activation from source config instead of runtime plugin defaults", async () => {

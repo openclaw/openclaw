@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
-import { inspectImmutableInstall } from "../infra/update-immutable-install.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
   collectRegisteredEmbeddingProviderIds,
@@ -234,18 +233,7 @@ export async function prepareGatewayPluginBootstrap(params: {
       : new Set<string>();
 
   const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-  let installOwner = await readInstallOwner(installRoot);
-  if (!installOwner && installRoot) {
-    try {
-      installOwner =
-        (await inspectImmutableInstall(installRoot, { allowExternalOwner: true }))?.installOwner ??
-        null;
-    } catch (error) {
-      params.log.warn(
-        `Gateway update ownership inspection failed: ${formatErrorMessageWithCode(error)}`,
-      );
-    }
-  }
+  const installOwner = await readInstallOwner(installRoot);
   const baseMethods = listGatewayMethods().filter(
     (method) => method !== "update.run" || !installOwner,
   );
