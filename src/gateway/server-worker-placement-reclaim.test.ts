@@ -36,7 +36,7 @@ function expectPartial(events: unknown[], text: string, runId: string) {
     expect.objectContaining({
       message: expect.objectContaining({
         role: "assistant",
-        content: [expect.objectContaining({ type: "text", text })],
+        openclawDisplayContent: [expect.objectContaining({ type: "text", text })],
         openclawAbort: { aborted: true, origin: "rpc", runId },
       }),
     }),
