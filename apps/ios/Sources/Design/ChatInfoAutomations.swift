@@ -120,7 +120,10 @@ struct ChatInfoAutomations: View {
             if !Task.isCancelled { self.automations = self.automations.replaced(by: automations) }
         }
         .sheet(item: self.$detail, onDismiss: { self.attempt += 1 }, content: { job in
-            if let gatewayID = self.visit.catalogGatewayID, gatewayID == self.app.chatTranscriptCacheGatewayID {
+            let fixture = self.app.isLocalChatFixtureEnabled
+            if let gatewayID = fixture ? ScreenshotFixtureMode.gatewayID : self.visit.catalogGatewayID,
+               fixture || gatewayID == self.app.chatTranscriptCacheGatewayID
+            {
                 NavigationStack {
                     AutomationsScreen(gatewayID: gatewayID, initialJobID: job.id)
                         .id(self.app.operatorAuthorityGeneration)

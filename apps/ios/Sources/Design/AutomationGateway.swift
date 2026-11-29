@@ -9,6 +9,9 @@ struct AutomationGateway {
     let canManage: Bool
 
     @MainActor static func connected(_ app: NodeAppModel, gatewayID: String?) async -> Self? {
+        if app.isLocalChatFixtureEnabled, gatewayID == ScreenshotFixtureMode.gatewayID {
+            return Self(request: { try ScreenshotFixtureMode.automationResponse($0, $1) }, canManage: true)
+        }
         guard let gatewayID, app.isOperatorGatewayConnected,
               let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return nil }
         let session = app.operatorSession
