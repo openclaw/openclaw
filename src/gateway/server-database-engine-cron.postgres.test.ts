@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
@@ -580,151 +580,165 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     },
   );
 
-  it(
-    "drains accepted cron finalization before graceful stop and preserves it on restart",
-    { timeout: 90_000 },
-    async ({ signal }) => {
-      await using resources = new AsyncDisposableStack();
-      const prompt = "Report the gracefully retained one-shot result.";
-      const summary = "Gracefully retained one-shot completed.";
-      const completeResponse = createDeferred<() => void>();
-      const requests: string[] = [];
-      const providerServer = createServer((request, response) => {
-        void (async () => {
-          if (request.method !== "POST" || request.url !== "/v1/responses") {
-            response.writeHead(404).end();
-            return;
-          }
-          requests.push(await readRequestText(request));
-          const complete = () =>
-            writeOpenAiResponsesText(response, {
-              text: summary,
-              messageId: "graceful-one-shot-message",
-              responseId: "graceful-one-shot-response",
-            });
-          if (requests.length === 1) {
-            completeResponse.resolve(complete);
-          } else {
-            // Complete duplicates so replay produces an observable extra request.
-            complete();
-          }
-        })().catch((error: unknown) => {
-          response.writeHead(500).end(String(error));
-        });
-      });
+  describe("graceful stop", () => {
+    let resources: AsyncDisposableStack;
+    let providerServer: ReturnType<typeof createServer>;
+    let initial: Awaited<ReturnType<typeof startCronGateway>>;
+
+    beforeEach(async ({ signal }) => {
+      resources = new AsyncDisposableStack();
+      providerServer = createServer();
       const providerUrl = await listenLoopback(providerServer);
       resources.defer(() => closeHttpServer(providerServer));
-      const { instance, current, gateway, anchor, applicationName, ownedBackends } =
-        await startCronGateway(resources, signal, providerUrl);
-      const firstChild = instance.child!;
-      const job = await gateway.request<{ id: string }>("cron.add", {
-        name: "gracefully-retained-one-shot",
-        agentId: "main",
-        enabled: true,
-        deleteAfterRun: false,
-        // Automatic dispatch stays disabled until this manual run is finalized.
-        schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: prompt },
-        delivery: { mode: "none" },
-      });
-      const run = await gateway.request<{ runId: string }>("cron.run", {
-        id: job.id,
-        mode: "force",
-      });
-      expect(run).toMatchObject({ enqueued: true, runId: expect.any(String) });
-      const complete = await withinTest(completeResponse.promise, signal);
-      const receipts = await queryRows<{ receipt_id: string; status: string }>(
-        `SELECT receipt_id, status FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE request_run_id = $1`,
-        [run.runId],
-      );
-      expect(receipts).toEqual([{ receipt_id: expect.any(String), status: "running" }]);
-      const locker = new pg.Client({ connectionString: connection });
-      resources.defer(() => locker.end());
-      await locker.connect();
-      await locker.query("BEGIN");
-      const lock = resources.use(new AsyncDisposableStack());
-      lock.defer(() => locker.query("ROLLBACK").then(() => undefined));
-      await locker.query(
-        `SELECT receipt_id FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE receipt_id = $1 FOR UPDATE`,
-        [receipts[0]!.receipt_id],
-      );
-      const lockerPid = (await locker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid"))
-        .rows[0]!.pid;
-      const blockedBackends = () =>
-        queryRows<{ pid: number }>(
-          "SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND query ILIKE '%UPDATE%cron_run_receipts%' AND $2 = ANY(pg_blocking_pids(pid)) ORDER BY pid",
-          [applicationName, lockerPid],
+      // The first cold boot is fixture setup. The restart stays inside the lifecycle deadline.
+      initial = await startCronGateway(resources, signal, providerUrl);
+    });
+    afterEach(() => resources.disposeAsync());
+
+    it(
+      "drains accepted cron finalization before graceful stop and preserves it on restart",
+      { timeout: 90_000 },
+      async ({ signal }) => {
+        const prompt = "Report the gracefully retained one-shot result.";
+        const summary = "Gracefully retained one-shot completed.";
+        const completeResponse = createDeferred<() => void>();
+        const requests: string[] = [];
+        providerServer.on("request", (request, response) => {
+          void (async () => {
+            if (request.method !== "POST" || request.url !== "/v1/responses") {
+              response.writeHead(404).end();
+              return;
+            }
+            requests.push(await readRequestText(request));
+            const complete = () =>
+              writeOpenAiResponsesText(response, {
+                text: summary,
+                messageId: "graceful-one-shot-message",
+                responseId: "graceful-one-shot-response",
+              });
+            if (requests.length === 1) {
+              completeResponse.resolve(complete);
+            } else {
+              // Complete duplicates so replay produces an observable extra request.
+              complete();
+            }
+          })().catch((error: unknown) => {
+            response.writeHead(500).end(String(error));
+          });
+        });
+        const { instance, current, gateway, anchor, applicationName, ownedBackends } = initial;
+        const firstChild = instance.child!;
+        const job = await gateway.request<{ id: string }>("cron.add", {
+          name: "gracefully-retained-one-shot",
+          agentId: "main",
+          enabled: true,
+          deleteAfterRun: false,
+          // Automatic dispatch stays disabled until this manual run is finalized.
+          schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: prompt },
+          delivery: { mode: "none" },
+        });
+        const run = await gateway.request<{ runId: string }>("cron.run", {
+          id: job.id,
+          mode: "force",
+        });
+        expect(run).toMatchObject({ enqueued: true, runId: expect.any(String) });
+        const complete = await withinTest(completeResponse.promise, signal);
+        const receipts = await queryRows<{ receipt_id: string; status: string }>(
+          `SELECT receipt_id, status FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE request_run_id = $1`,
+          [run.runId],
         );
-      complete();
-      await expect
-        .poll(blockedBackends, { timeout: 15_000 })
-        .toEqual([{ pid: expect.any(Number) }]);
-      const blocked = await blockedBackends();
-      expect(blocked).toHaveLength(1);
-      const exited = once(firstChild, "exit");
-      // SIGINT enters shutdown without a restart-intent read queued behind the held write.
-      // Signal the command directly; the fixture adapter's kill cancels its whole tree.
-      process.kill(firstChild.pid!, "SIGINT");
-      // Readiness shares the retiring HTTP transport, so its draining 503 can be missed.
-      // Deliberately cross transport retirement while the accepted finalizer is held:
-      // its database owner and original process must survive until the lock is released.
-      await expect
-        .poll(() => instance.logs(), { timeout: 15_000 })
-        .toContain("restart trace: restart.close.http-server ");
-      expect(await blockedBackends()).toEqual(blocked);
-      expect(firstChild.exitCode).toBeNull();
-      expect(firstChild.signalCode).toBeNull();
-      expect(() => process.kill(firstChild.pid!, 0)).not.toThrow();
-      await lock.disposeAsync();
-      expect(await withinTest(exited, signal)).toEqual([0, null]);
-      await expect.poll(ownedBackends).toEqual([]);
-      expect(
-        await queryRows<{ request_run_id: string; status: string }>(
-          `SELECT request_run_id, status FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE receipt_id = $1`,
+        expect(receipts).toEqual([{ receipt_id: expect.any(String), status: "running" }]);
+        const locker = new pg.Client({ connectionString: connection });
+        resources.defer(() => locker.end());
+        await locker.connect();
+        await locker.query("BEGIN");
+        const lock = resources.use(new AsyncDisposableStack());
+        lock.defer(() => locker.query("ROLLBACK").then(() => undefined));
+        await locker.query(
+          `SELECT receipt_id FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE receipt_id = $1 FOR UPDATE`,
           [receipts[0]!.receipt_id],
-        ),
-      ).toEqual([{ request_run_id: run.runId, status: "ok" }]);
-      await disconnectGatewayClient(gateway);
-      await instance.stopGateway();
-      instance.env.OPENCLAW_SKIP_CRON = "0";
-      await instance.startGateway();
-      expect(instance.child?.pid).not.toBe(firstChild.pid);
-      const restarted = await connectGatewayClient({
-        url: instance.url,
-        token: instance.gatewayToken,
-        clientDisplayName: "vitest-postgres-cron-after-stop",
-        signal,
-      });
-      resources.defer(() => disconnectGatewayClient(restarted));
-      await expect(restarted.request("cron.status", {})).resolves.toMatchObject({ enabled: true });
-      await expect(restarted.request("cron.get", { id: job.id })).resolves.toMatchObject({
-        id: job.id,
-        enabled: false,
-      });
-      await expect(
-        restarted.request("cron.runs", { id: job.id, limit: 10 }),
-      ).resolves.toMatchObject({
-        entries: [{ runId: run.runId, status: "ok", completionStatus: "succeeded", summary }],
-      });
-      await disconnectGatewayClient(restarted);
-      const lastChild = instance.child!;
-      const stopped = once(lastChild, "exit");
-      process.kill(lastChild.pid!, "SIGINT");
-      expect(await withinTest(stopped, signal)).toEqual([0, null]);
-      await instance.stopGateway();
-      await expect.poll(ownedBackends).toEqual([]);
-      expect(await readPostgresAnchor(current)).toEqual(anchor);
-      expect(requests).toHaveLength(1);
-      const runs = await queryRows<{ status: string; detail_json: string }>(
-        `SELECT status, detail_json FROM ${quoteIdentifier(anchor.namespace)}.task_runs WHERE runtime = 'cron' AND source_id = $1`,
-        [job.id],
-      );
-      expect(runs).toEqual([{ status: "succeeded", detail_json: expect.any(String) }]);
-      expect(JSON.parse(runs[0]!.detail_json)).toMatchObject({ runId: run.runId });
-    },
-  );
+        );
+        const lockerPid = (await locker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid"))
+          .rows[0]!.pid;
+        const blockedBackends = () =>
+          queryRows<{ pid: number }>(
+            "SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND query ILIKE '%UPDATE%cron_run_receipts%' AND $2 = ANY(pg_blocking_pids(pid)) ORDER BY pid",
+            [applicationName, lockerPid],
+          );
+        complete();
+        await expect
+          .poll(blockedBackends, { timeout: 15_000 })
+          .toEqual([{ pid: expect.any(Number) }]);
+        const blocked = await blockedBackends();
+        expect(blocked).toHaveLength(1);
+        const exited = once(firstChild, "exit");
+        // SIGINT enters shutdown without a restart-intent read queued behind the held write.
+        // Signal the command directly; the fixture adapter's kill cancels its whole tree.
+        process.kill(firstChild.pid!, "SIGINT");
+        // Readiness shares the retiring HTTP transport, so its draining 503 can be missed.
+        // Deliberately cross transport retirement while the accepted finalizer is held:
+        // its database owner and original process must survive until the lock is released.
+        await expect
+          .poll(() => instance.logs(), { timeout: 15_000 })
+          .toContain("restart trace: restart.close.http-server ");
+        expect(await blockedBackends()).toEqual(blocked);
+        expect(firstChild.exitCode).toBeNull();
+        expect(firstChild.signalCode).toBeNull();
+        expect(() => process.kill(firstChild.pid!, 0)).not.toThrow();
+        await lock.disposeAsync();
+        expect(await withinTest(exited, signal)).toEqual([0, null]);
+        await expect.poll(ownedBackends).toEqual([]);
+        expect(
+          await queryRows<{ request_run_id: string; status: string }>(
+            `SELECT request_run_id, status FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE receipt_id = $1`,
+            [receipts[0]!.receipt_id],
+          ),
+        ).toEqual([{ request_run_id: run.runId, status: "ok" }]);
+        await disconnectGatewayClient(gateway);
+        await instance.stopGateway();
+        instance.env.OPENCLAW_SKIP_CRON = "0";
+        await instance.startGateway();
+        expect(instance.child?.pid).not.toBe(firstChild.pid);
+        const restarted = await connectGatewayClient({
+          url: instance.url,
+          token: instance.gatewayToken,
+          clientDisplayName: "vitest-postgres-cron-after-stop",
+          signal,
+        });
+        resources.defer(() => disconnectGatewayClient(restarted));
+        await expect(restarted.request("cron.status", {})).resolves.toMatchObject({
+          enabled: true,
+        });
+        await expect(restarted.request("cron.get", { id: job.id })).resolves.toMatchObject({
+          id: job.id,
+          enabled: false,
+        });
+        await expect(
+          restarted.request("cron.runs", { id: job.id, limit: 10 }),
+        ).resolves.toMatchObject({
+          entries: [{ runId: run.runId, status: "ok", completionStatus: "succeeded", summary }],
+        });
+        await disconnectGatewayClient(restarted);
+        const lastChild = instance.child!;
+        const stopped = once(lastChild, "exit");
+        process.kill(lastChild.pid!, "SIGINT");
+        expect(await withinTest(stopped, signal)).toEqual([0, null]);
+        await instance.stopGateway();
+        await expect.poll(ownedBackends).toEqual([]);
+        expect(await readPostgresAnchor(current)).toEqual(anchor);
+        expect(requests).toHaveLength(1);
+        const runs = await queryRows<{ status: string; detail_json: string }>(
+          `SELECT status, detail_json FROM ${quoteIdentifier(anchor.namespace)}.task_runs WHERE runtime = 'cron' AND source_id = $1`,
+          [job.id],
+        );
+        expect(runs).toEqual([{ status: "succeeded", detail_json: expect.any(String) }]);
+        expect(JSON.parse(runs[0]!.detail_json)).toMatchObject({ runId: run.runId });
+      },
+    );
+  });
 
   it(
     "recovers completed and interrupted one-shots after their Gateway process is killed",
