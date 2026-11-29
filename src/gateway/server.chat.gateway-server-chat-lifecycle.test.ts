@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { type RawData, WebSocket } from "ws";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -399,7 +400,7 @@ describe("gateway server chat lifecycle", () => {
             frame.event === "agent" &&
             frame.payload?.runId === runId &&
             frame.payload?.stream === "lifecycle" &&
-            frame.payload?.data?.phase === "finishing",
+            asOptionalRecord(frame.payload?.data)?.phase === "finishing",
         );
         void liveFinishing.catch(() => undefined);
         try {
