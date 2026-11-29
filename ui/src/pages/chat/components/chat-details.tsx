@@ -18,6 +18,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
 import type { MobileDetailsBindings } from "../chat-details-mobile-host-content.tsx";
+import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
@@ -35,7 +36,6 @@ import {
 import { ChatDetailsLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
 import "../../../styles/chat/details.css";
-import { resolveDetailsSession } from "./chat-details-people-data.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
