@@ -55,6 +55,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   scopes: readonly string[];
   /** The only answer to what this turn may do; scopes above are its operator ceiling. */
   grant: TurnGrant;
+  /** In-memory scheduling provenance only; never used to decide authority. */
+  originStartGrant?: "operator.cron";
   /** Live original-source restriction on a participant child or completion turn. */
   participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   /** Original access dependency; null is proven independent, undefined is unclassified. */
