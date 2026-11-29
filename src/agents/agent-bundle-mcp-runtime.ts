@@ -32,7 +32,11 @@ import {
 } from "./mcp-catalog-listing.js";
 import { MCP_ELICITATION_TIMEOUT_MS } from "./mcp-client-elicitation.js";
 import { applyMcpConnectionOverride } from "./mcp-connection-resolver.js";
-import { buildMcpClientProtocol, summarizeServerCapabilities } from "./mcp-metadata.js";
+import {
+  buildMcpClientCapabilities,
+  buildMcpClientProtocol,
+  summarizeServerCapabilities,
+} from "./mcp-metadata.js";
 import { createMcpRequestLifecycle } from "./mcp-request-lifecycle.js";
 import {
   mcpGetPromptResultSchema,
@@ -223,15 +227,16 @@ function createServerMcpRuntime(
       clearServerFailures();
       return result;
     } catch (error) {
-      if (error instanceof McpSdkCompatibilityError) {
-        // The server completed this request. Only the local result conversion failed.
-        clearServerFailures();
-        throw error;
-      }
       const {
         lifecycle: { isMcpHttpSessionExpired },
-        errors: { redactMcpDiagnosticError },
+        errors: { getMcpSessionInputRefusal, redactMcpDiagnosticError },
       } = await loadBundleMcpRuntimeModules();
+      const refusal = nativeContext ? undefined : getMcpSessionInputRefusal(error);
+      if (refusal || error instanceof McpSdkCompatibilityError) {
+        // The server responded. A refusal or a local conversion failure leaves sibling tools available.
+        clearServerFailures();
+        throw refusal ?? error;
+      }
       if (currentSession !== session || session.retiring) {
         throw error;
       }
@@ -312,6 +317,9 @@ function createServerMcpRuntime(
           agentDir: params.agentDir,
           prepareDataDir: loaded.prepareDataDirsByServer?.[serverName]?.dataDir,
           requesterScope: params.requesterScope,
+          modernClientCapabilities: nativeContext
+            ? undefined
+            : buildMcpClientCapabilities(mcpAppsEnabled, "modern"),
         });
       const resolved = resolveTransport();
       if (!resolved) {
@@ -343,7 +351,9 @@ function createServerMcpRuntime(
           },
           {
             ...buildMcpClientProtocol(transport, mcpAppsEnabled, nativeContext, legacy),
-            ...(nativeContext ? { inputRequired: { autoFulfill: false } } : {}),
+            // An input_required result ends an ordinary session call. Only native views
+            // with an existing manual continuation contract opt into receiving that result.
+            inputRequired: { autoFulfill: false },
             jsonSchemaValidator: schemaValidator,
             ...(nativeContext
               ? {}

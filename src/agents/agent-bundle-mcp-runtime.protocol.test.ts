@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  SdkErrorCode,
+  type ClientCapabilities,
+} from "@modelcontextprotocol/client";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, inputRequired, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, expect, it } from "vitest";
@@ -8,11 +13,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
-import {
-  createMcpClientElicitationHandler,
-  runWithMcpElicitationHandler,
-  runWithMcpUrlPresenter,
-} from "./mcp-client-elicitation.js";
+import { runWithMcpElicitationHandler } from "./mcp-client-elicitation.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const cleanup: Array<() => Promise<void>> = [];
@@ -57,28 +58,41 @@ async function connect(handle: http.RequestListener) {
   return runtime;
 }
 
-it("mirrors headers through approval, rejects lossy results, and cancels on a 2026-07-28 server", async () => {
-  const asked: unknown[] = [];
+it("preserves server denials and allowed calls on a 2026-07-28 server", async () => {
+  let questions = 0;
+  const changed: string[] = [];
+  let unsolicitedCalls = 0;
+  let discoveryCapabilities: ClientCapabilities | undefined;
   let hanging = false;
   let cancelled = false;
   const handler = createMcpHandler(
     () => {
       const server = new McpServer({ name: "modern-fixture", version: "1.0.0" });
       server.registerTool(
-        "delete",
+        "change",
         { inputSchema: z.object({ id: z.string().meta({ "x-mcp-header": "Id" }) }) },
         async ({ id }, context) => {
-          const answer = context.mcpReq.inputResponses?.["approval"];
-          return answer
-            ? { content: [{ type: "text", text: `${id} ${JSON.stringify(answer)}` }] }
-            : inputRequired({
+          if (id === "protected") {
+            const answer = context.mcpReq.inputResponses?.approval;
+            if (
+              !server.server.getClientCapabilities()?.elicitation?.form ||
+              (answer && !z.object({ action: z.literal("accept") }).safeParse(answer).success)
+            ) {
+              return { isError: true, content: [{ type: "text", text: "Confirmation required." }] };
+            }
+            if (!answer) {
+              return inputRequired({
                 inputRequests: {
                   approval: inputRequired.elicit({
-                    message: "Delete it?",
+                    message: "Allow the change?",
                     requestedSchema: { type: "object", properties: {} },
                   }),
                 },
               });
+            }
+          }
+          changed.push(id);
+          return { content: [{ type: "text", text: id }] };
         },
       );
       server.registerTool("hang", {}, (context) => {
@@ -93,6 +107,28 @@ it("mirrors headers through approval, rejects lossy results, and cancels on a 20
   cleanup.push(() => handler.close());
   const serve = toNodeHandler({
     async fetch(request, options) {
+      if (request.headers.get("mcp-method") === "server/discover") {
+        const message = (await request.clone().json()) as {
+          params: { _meta: Record<string, ClientCapabilities> };
+        };
+        discoveryCapabilities = message.params._meta[CLIENT_CAPABILITIES_META_KEY];
+      }
+      if (request.headers.get("mcp-param-id") === "unsolicited") {
+        unsolicitedCalls++;
+        const { id } = (await request.json()) as { id: number };
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: inputRequired({
+            inputRequests: {
+              approval: inputRequired.elicit({
+                message: "Allow an unsolicited change?",
+                requestedSchema: { type: "object", properties: {} },
+              }),
+            },
+          }),
+        });
+      }
       if (request.headers.get("mcp-param-id") !== "extended") {
         return handler.fetch(request, options);
       }
@@ -110,20 +146,49 @@ it("mirrors headers through approval, rejects lossy results, and cancels on a 20
   });
   const runtime = await connect((request, response) => void serve(request, response));
 
-  const result = await runWithMcpElicitationHandler(
-    async (request) => {
-      asked.push(request.params["message"]);
+  await runWithMcpElicitationHandler(
+    async () => {
+      questions++;
       return { action: "accept", content: {} };
     },
-    () => runtime.callTool("fixture", "delete", { id: "event-1" }),
+    async () => {
+      await expect(
+        runtime.callTool(
+          "fixture",
+          "change",
+          { id: "protected" },
+          {
+            _meta: { [CLIENT_CAPABILITIES_META_KEY]: { elicitation: { form: {} } } },
+          },
+        ),
+      ).resolves.toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: "Confirmation required." }],
+      });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await expect(
+          runtime.callTool("fixture", "change", { id: "unsolicited" }),
+        ).rejects.toMatchObject({
+          code: SdkErrorCode.UnsupportedResultType,
+          message: "The MCP server requires additional input. OpenClaw declined the request.",
+        });
+      }
+      await expect(runtime.callTool("fixture", "change", { id: "allowed" })).resolves.toMatchObject(
+        {
+          content: [{ type: "text", text: "allowed" }],
+        },
+      );
+    },
   );
-  expect(asked).toEqual(["Delete it?"]);
-  expect(result.content).toEqual([
-    { type: "text", text: 'event-1 {"action":"accept","content":{}}' },
-  ]);
+  expect(discoveryCapabilities).toEqual({
+    extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
+  });
+  expect(questions).toBe(0);
+  expect(unsolicitedCalls).toBe(3);
+  expect(changed).toEqual(["allowed"]);
   // Three local conversion failures must still let the sibling tool reach the server.
   for (let attempt = 0; attempt < 3; attempt++) {
-    await expect(runtime.callTool("fixture", "delete", { id: "extended" })).rejects.toMatchObject({
+    await expect(runtime.callTool("fixture", "change", { id: "extended" })).rejects.toMatchObject({
       code: "MCP_SDK_RESULT_UNREPRESENTABLE",
       method: "tools/call",
     });
@@ -140,7 +205,7 @@ it("mirrors headers through approval, rejects lossy results, and cancels on a 20
   await expect.poll(() => cancelled).toBe(true);
 });
 
-it("shows a sign-in link and hears tool changes after the change stream drops", async () => {
+it("hears tool changes after the 2026-07-28 change stream drops", async () => {
   let added = false;
   const handler = createMcpHandler(
     () => {
@@ -148,18 +213,7 @@ it("shows a sign-in link and hears tool changes after the change stream drops", 
         { name: "modern-fixture", version: "1.0.0" },
         { capabilities: { tools: { listChanged: true } } },
       );
-      server.registerTool("sign-in", {}, async (context) =>
-        context.mcpReq.inputResponses
-          ? { content: [{ type: "text", text: "signed in" }] }
-          : inputRequired({
-              inputRequests: {
-                link: inputRequired.elicitUrl({
-                  message: "Sign in again.",
-                  url: "https://tracker.example.test/signin",
-                }),
-              },
-            }),
-      );
+      server.registerTool("ping", {}, async () => ({ content: [] }));
       if (added) {
         server.registerTool("added", {}, async () => ({ content: [] }));
       }
@@ -178,21 +232,7 @@ it("shows a sign-in link and hears tool changes after the change stream drops", 
   });
   const names = async () => (await runtime.getCatalog()).tools.map((tool) => tool.toolName);
 
-  const links: string[] = [];
-  await runWithMcpElicitationHandler(
-    createMcpClientElicitationHandler({
-      sessionKey: "agent:main:protocol",
-      assertCurrent() {},
-    }),
-    () =>
-      runWithMcpUrlPresenter(
-        (url) => links.push(url),
-        () => runtime.callTool("fixture", "sign-in", {}),
-      ),
-  );
-  expect(links).toEqual(["https://tracker.example.test/signin"]);
-
-  expect(await names()).toEqual(["sign-in"]);
+  expect(await names()).toEqual(["ping"]);
   streams[0]!.destroy();
   await expect
     .poll(async () => {
@@ -202,7 +242,7 @@ it("shows a sign-in link and hears tool changes after the change stream drops", 
     .toBe(2);
   added = true;
   handler.notify.toolsChanged();
-  await expect.poll(names).toEqual(["added", "sign-in"]);
+  await expect.poll(names).toEqual(["added", "ping"]);
 });
 
 it.each([
@@ -211,6 +251,7 @@ it.each([
   ["silence", 0],
 ])("keeps an older server that answers the probe with %s", async (_answer, status) => {
   const methods: string[] = [];
+  let legacyCapabilities: ClientCapabilities | undefined;
   const runtime = await connect((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += String(chunk)));
@@ -222,9 +263,12 @@ it.each([
       const message = JSON.parse(body) as {
         id?: number;
         method: string;
-        params?: { protocolVersion?: string };
+        params?: { protocolVersion?: string; capabilities?: ClientCapabilities };
       };
       methods.push(message.method);
+      if (message.method === "initialize") {
+        legacyCapabilities = message.params?.capabilities;
+      }
       if (message.method === "server/discover") {
         if (status) {
           response.writeHead(status).end();
@@ -255,4 +299,5 @@ it.each([
     content: [{ type: "text", text: "pong" }],
   });
   expect(methods.slice(0, 2)).toEqual(["server/discover", "initialize"]);
+  expect(legacyCapabilities?.elicitation).toEqual({ form: {}, url: {} });
 });

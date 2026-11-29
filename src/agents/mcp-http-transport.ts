@@ -1,4 +1,6 @@
 import {
+  CLIENT_CAPABILITIES_META_KEY,
+  type ClientCapabilities,
   SSEClientTransport,
   SseError,
   type SSEClientTransportOptions,
@@ -411,7 +413,11 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
-  constructor(url: URL, options: StreamableHTTPClientTransportOptions = {}) {
+  constructor(
+    url: URL,
+    options: StreamableHTTPClientTransportOptions = {},
+    private readonly modernClientCapabilities?: ClientCapabilities,
+  ) {
     super();
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
@@ -487,7 +493,28 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   }
 
   async send(message: JSONRPCMessage, options?: Parameters<Transport["send"]>[1]): Promise<void> {
-    await this.transport.send(message, options);
+    // The SDK shares capabilities between eras. Use the actual transport version when
+    // projecting the modern envelope, including the probe before negotiation completes.
+    if (
+      this.modernClientCapabilities &&
+      "method" in message &&
+      (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
+    ) {
+      return this.transport.send(
+        {
+          ...message,
+          params: {
+            ...message.params,
+            _meta: {
+              ...message.params?._meta,
+              [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+            },
+          },
+        },
+        options,
+      );
+    }
+    return this.transport.send(message, options);
   }
 
   /** Uses a fresh request signal because failed initialization makes the SDK's signal unusable. */

@@ -99,8 +99,7 @@ export function createMcpClientElicitationHandler(params: {
         value.mode === "url"
           ? compileStructuredInputUrl({
               url: value.url,
-              // Protocol 2026-07-28 URL requests carry no id; the compiler only needs one to exist.
-              elicitationId: value.elicitationId ?? randomUUID(),
+              elicitationId: value.elicitationId,
               message: value.message,
               fallbackMessage: "MCP server needs input",
               protocolName: "MCP",

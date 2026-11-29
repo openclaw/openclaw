@@ -244,9 +244,9 @@ If the provider rotates tokens or the authorization state gets stuck, run `openc
 
 `streamable-http` is an additional transport option alongside `sse` and `stdio`. It uses HTTP streaming for bidirectional communication with remote MCP servers.
 
-On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that answers it gets MCP protocol `2026-07-28`. Any other server gets the `initialize` handshake of protocol `2025-11-25` or earlier, including one that answers the probe with an error or not at all. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. `stdio` and `sse` servers always use the `initialize` handshake.
+On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that offers `2026-07-28` can use that protocol. Older servers get the `initialize` handshake for `2025-11-25` or earlier, including servers that reject an unfamiliar discovery request or leave it unanswered. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. `stdio` and `sse` servers always use the `initialize` handshake.
 
-Some servers, including Google's hosted Workspace servers, ask for form approval only on `2026-07-28`. Form approvals also need the [MCP Apps host](/cli/mcp/apps). OpenAI rich forms (`openai/elicitation/create`) are server-initiated requests, which `2026-07-28` does not have, so a server that uses them must ask through a standard form there.
+Ordinary session tools return completed actions and server refusals on `2026-07-28`. A request for additional input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
 
 | Field                       | Description                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------- |

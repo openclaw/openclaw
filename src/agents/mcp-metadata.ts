@@ -14,13 +14,22 @@ const MCP_APPS_CLIENT_EXTENSION = "io.modelcontextprotocol/ui";
 const MCP_APP_RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 const MCP_HTTP_PROBE_TIMEOUT_MS = 5_000;
 
-export function buildMcpClientCapabilities(mcpAppsEnabled: boolean): ClientCapabilities {
-  return mcpAppsEnabled
+export function buildMcpClientCapabilities(
+  mcpAppsEnabled: boolean,
+  era: "legacy" | "modern" = "legacy",
+): ClientCapabilities {
+  const appExtensions = mcpAppsEnabled
+    ? { [MCP_APPS_CLIENT_EXTENSION]: { mimeTypes: [MCP_APP_RESOURCE_MIME_TYPE] } }
+    : undefined;
+  if (era === "modern") {
+    return appExtensions ? { extensions: appExtensions } : {};
+  }
+  return appExtensions
     ? {
         elicitation: { form: {}, url: {} },
         extensions: {
           "openai/elicitation": { form: {} },
-          [MCP_APPS_CLIENT_EXTENSION]: { mimeTypes: [MCP_APP_RESOURCE_MIME_TYPE] },
+          ...appExtensions,
         },
       }
     : { elicitation: { url: {} } };
