@@ -240,7 +240,8 @@ and whether the other calendars shown in Google Calendar are read too.
       names on its Attendees line, source keys from its Source Context), and run
       `node scripts/gcal-normalize.mjs match --account <address> --input <folder>/events.json --id <event id> --candidates <folder>/candidates.json`.
       A page fits when its time falls within the event (from 30 minutes before
-      its start to its end) and it has the event's title or one of its other
+      its start to just before its end; a page that starts as the event ends
+      is the next meeting's) and it has the event's title or one of its other
       attendees, or when it names the source key; a page with only a date
       needs that day and the title, and a page that names another `gcal:`
       source key is never this event's. The best fit is the `match`: the

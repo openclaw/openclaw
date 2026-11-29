@@ -294,6 +294,11 @@ it("finds the Granola meeting page an event already has, and refuses to guess be
     match: { id: "page-granola", basis: "time + title + attendees" },
     ambiguous: [],
   });
+  // A page that starts as the event ends is the next meeting, however alike the titles.
+  expect(
+    (await matchOf([{ ...granola, occurred_at: "2026-11-24T09:30:00-08:00", attendees: [] }]))
+      .match,
+  ).toBeNull();
   // A retitled recording still matches on time and a shared attendee (Bo by his address's name).
   expect(
     (await matchOf([{ ...granola, title: "Acme call", attendees: ["Bo Park"] }])).match,

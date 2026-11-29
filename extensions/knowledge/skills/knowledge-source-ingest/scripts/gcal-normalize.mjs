@@ -514,7 +514,9 @@ function timeFit(occurredAt, event) {
   if (!Number.isFinite(ms)) {
     return null;
   }
-  return ms >= event.start.ms - EARLY_MS && ms <= (event.end?.ms ?? event.start.ms) ? "time" : null;
+  // The end is exclusive: a page that starts as this event ends is the next meeting's.
+  const end = event.end && event.end.ms > event.start.ms ? event.end.ms : event.start.ms + 1;
+  return ms >= event.start.ms - EARLY_MS && ms < end ? "time" : null;
 }
 
 /**

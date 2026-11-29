@@ -215,7 +215,7 @@ relationship to it, so their Timeline shows when and how often you meet.
 
 A meeting page that already fits the event is enriched instead of duplicated:
 one whose time falls within the event (from 30 minutes before its start to
-its end), that has the event's title or at least one of its other
+just before its end), that has the event's title or at least one of its other
 attendees, and that belongs to no other calendar event. When two pages fit equally well, the scribe changes neither and
 records the event for review on its checkpoint page.
 
