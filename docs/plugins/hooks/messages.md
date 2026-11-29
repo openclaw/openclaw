@@ -98,6 +98,12 @@ rendered as a media caption.
 per-turn model/usage/context snapshot. Durable delivery, recovered replay, and
 replies without exact run correlation omit it.
 
+Host notices carry boolean markers, so a plugin can recognize one without
+matching its English text. For example, `isInputUnconfirmedNotice` marks the
+notice sent when a run did not confirm it read a steered message; a run sends
+at most one. Returning a payload with new `text` replaces the wording and keeps
+the marker.
+
 Message hook contexts expose stable correlation fields when available:
 `ctx.sessionKey`, `ctx.runId`, `ctx.messageId`, `ctx.senderId`, `ctx.trace`,
 `ctx.traceId`, `ctx.spanId`, `ctx.parentSpanId`, and `ctx.callDepth`. Inbound

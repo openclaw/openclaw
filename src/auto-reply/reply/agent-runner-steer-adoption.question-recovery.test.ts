@@ -302,7 +302,8 @@ describe("question response custody through reply adoption", () => {
             // The runtime error is a diagnostic; channels deliver this result to the sender.
             expect(result).toMatchObject({
               isError: true,
-              text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+              isInputUnconfirmedNotice: true,
+              text: "The assistant could not confirm it read that message. It was not sent again; check the conversation before retrying.",
             });
           }
           expect(adopted).toHaveBeenCalledOnce();

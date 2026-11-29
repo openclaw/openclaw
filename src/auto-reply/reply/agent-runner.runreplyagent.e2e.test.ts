@@ -1269,7 +1269,7 @@ describe("runReplyAgent active steering", () => {
 
     await expect(run()).resolves.toMatchObject({
       isError: true,
-      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+      text: "The assistant could not confirm it read that message. It was not sent again; check the conversation before retrying.",
     });
 
     expect(onAdopted).toHaveBeenCalledOnce();
@@ -1318,7 +1318,7 @@ describe("runReplyAgent active steering", () => {
     });
     await expect(run()).resolves.toMatchObject({
       isError: true,
-      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+      text: "The assistant could not confirm it read that message. It was not sent again; check the conversation before retrying.",
     });
     await followupRun.controllerInput?.settlement.promise;
     const successor = createReplyOperation({

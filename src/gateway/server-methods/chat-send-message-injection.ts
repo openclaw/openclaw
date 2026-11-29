@@ -53,6 +53,7 @@ import {
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
@@ -593,10 +594,10 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
           // An accepted refresh steer is not a completed status turn, even if
           // its transcript receipt is unconfirmed. Retrying must not replay it.
           status: progressRefresh ? "accepted" : indeterminate ? "error" : "ok",
-          ...(indeterminate ? { summary: indeterminate } : {}),
+          ...(indeterminate ? { summary: AGENT_INPUT_UNCONFIRMED_MESSAGE } : {}),
         },
         ...(!progressRefresh && indeterminate
-          ? { error: errorShape(ErrorCodes.UNAVAILABLE, indeterminate) }
+          ? { error: errorShape(ErrorCodes.UNAVAILABLE, AGENT_INPUT_UNCONFIRMED_MESSAGE) }
           : {}),
       },
     });
@@ -607,7 +608,9 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         runId: clientRunId,
         sessionKey,
         agentId,
-        errorMessage: indeterminate,
+        // The runtime's error describes its receipt transport; the audit
+        // terminal above keeps it, and the chat needs only the outcome.
+        errorMessage: AGENT_INPUT_UNCONFIRMED_MESSAGE,
       });
     } else {
       broadcastChatFinal({

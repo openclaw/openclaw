@@ -98,6 +98,9 @@ export type ReplyPayload = {
   isFallbackNotice?: boolean;
   /** Marks this payload as transient status, not assistant answer content. */
   isStatusNotice?: boolean;
+  /** Marks the notice that a run ended without confirming it read a steered message.
+   *  Stable for `reply_payload_sending` hooks that replace the text. */
+  isInputUnconfirmedNotice?: boolean;
   /** Channel-specific payload data (per-channel envelope). */
   channelData?: Record<string, unknown>;
 };

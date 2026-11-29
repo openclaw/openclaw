@@ -27,7 +27,6 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
-import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -51,6 +50,10 @@ import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
 import { prepareSteeringDelivery } from "./steering-delivery-preparation.js";
 import type { TypingSignaler } from "./typing-mode.js";
+import {
+  buildUnconfirmedInputNotice,
+  claimUnconfirmedInputNotice,
+} from "./unconfirmed-input-notice.js";
 
 type ActiveReplySteerFallbackReason =
   | ReplyMessageInjectionRejectionReason
@@ -454,10 +457,9 @@ export async function runActiveReplySteer(
       diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
-      return markReplyPayloadForSourceSuppressionDelivery({
-        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
-        isError: true,
-      });
+      return claimUnconfirmedInputNotice(injectionTarget)
+        ? markReplyPayloadForSourceSuppressionDelivery(buildUnconfirmedInputNotice())
+        : "handled";
     }
     if (finalization.aborted) {
       if (replyOperationRunState) {

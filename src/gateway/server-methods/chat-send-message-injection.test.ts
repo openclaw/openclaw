@@ -49,6 +49,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
@@ -255,8 +256,9 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
     expect(params.session.entry?.updatedAt).toBeGreaterThan(1);
   });
 
-  it("reports indeterminate question input without claiming success or falling back", async () => {
-    const errorMessage = "Could not confirm the question response; do not replay it.";
+  it("reports indeterminate input without claiming success, falling back or leaking the runtime error", async () => {
+    const errorMessage =
+      "Codex accepted steering but did not confirm transcript consumption | Codex steering transcript consumption confirmation timed out";
     vi.mocked(finalizeReplyMessageInjectionAttempt).mockResolvedValueOnce({
       status: "indeterminate",
       outcome: { status: "indeterminate", errorMessage },
@@ -267,9 +269,16 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
     params.context.chatRunState.hasAbortMarker = () => false;
     await expect(finalizeAcceptedChatSendMessageInjection(params)).resolves.toBe(true);
     expect(broadcastChatError).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: "run-1", errorMessage }),
+      expect.objectContaining({ runId: "run-1", errorMessage: AGENT_INPUT_UNCONFIRMED_MESSAGE }),
     );
     expect(broadcastChatFinal).not.toHaveBeenCalled();
+    const dedupe = vi.mocked(setGatewayDedupeEntry).mock.calls.at(-1)?.[0];
+    expect(dedupe?.entry).toMatchObject({
+      ok: false,
+      payload: { status: "error", summary: AGENT_INPUT_UNCONFIRMED_MESSAGE },
+      error: { message: AGENT_INPUT_UNCONFIRMED_MESSAGE },
+    });
+    expect(JSON.stringify(dedupe)).not.toContain("Codex");
     expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
       expect.objectContaining({
         terminal: {
@@ -663,7 +672,7 @@ describe("gateway steer contract after the injection-start fence", () => {
       expect(operation.phase).toBe("running");
       expect(params.persistUserTurnTranscriptBestEffort).toHaveBeenCalledOnce();
       expect(broadcastChatError).toHaveBeenCalledWith(
-        expect.objectContaining({ runId: "run-1", errorMessage }),
+        expect.objectContaining({ runId: "run-1", errorMessage: AGENT_INPUT_UNCONFIRMED_MESSAGE }),
       );
       expect(broadcastChatFinal).not.toHaveBeenCalled();
       expect(params.context.logGateway.warn).not.toHaveBeenCalled();

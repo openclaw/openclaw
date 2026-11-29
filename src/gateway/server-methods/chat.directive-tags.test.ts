@@ -67,6 +67,7 @@ import { testing as controllerTesting } from "../../sessions/session-controller.
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -2052,8 +2053,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
             queueMessage: vi.fn(async () => {}),
           });
         expect(beginSuccessor).toThrow(ReplyRunAlreadyActiveError);
-        const errorMessage = "receipt timed out";
-        delivery.resolve({ transcriptCommit: "unconfirmed", errorMessage });
+        delivery.resolve({ transcriptCommit: "unconfirmed", errorMessage: "receipt timed out" });
         await withinTest(Promise.all([first.ownerSettlement, steerSettlement]), signal);
         successor = beginSuccessor();
 
@@ -2061,7 +2061,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
           expect(context.dedupe.get("chat:idem-steer-unconfirmed")?.payload).toEqual({
             runId: "idem-steer-unconfirmed",
             status: "error",
-            summary: errorMessage,
+            summary: AGENT_INPUT_UNCONFIRMED_MESSAGE,
           });
         });
         expect(successor.result).toBeNull();

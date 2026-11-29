@@ -437,7 +437,12 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     );
   };
   const replyAdmission = state.replyOperationRunState.admission;
-  const replyAcceptedByActiveRun = replyAdmission?.status === "accepted";
+  // Unconfirmed steered input belongs to the active run, which reports it with
+  // at most one notice; a silent steer is not a missing answer.
+  const replyAcceptedByActiveRun =
+    replyAdmission?.status === "accepted" ||
+    (replyAdmission?.status === "skipped" &&
+      replyAdmission.reason === "question-response-indeterminate");
   const queueCapRejected =
     replyAdmission?.status === "skipped" && replyAdmission.reason === "queue-cap";
   const missingReplyNoticeAllowed =

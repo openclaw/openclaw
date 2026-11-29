@@ -46,11 +46,13 @@ export type NormalizedOutboundPayload = {
   hookContent?: string;
   /** Preserves the status/answer distinction through delivery hooks. */
   isStatusNotice?: boolean;
+  /** Lets delivery hooks recognize the unconfirmed-input notice without matching its text. */
+  isInputUnconfirmedNotice?: boolean;
 };
 
 export type OutboundPayloadJson = Omit<
   NormalizedOutboundPayload,
-  "mediaUrls" | "hookContent" | "isStatusNotice"
+  "mediaUrls" | "hookContent" | "isStatusNotice" | "isInputUnconfirmedNotice"
 > &
   Pick<ReplyPayload, "isError" | "mediaUrls"> & { mediaUrl: string | null };
 
@@ -284,6 +286,7 @@ export function projectOutboundPayloadPlanForOutbound(
       ...(entry.hasChannelData ? { channelData: payload.channelData } : {}),
       ...(payload.location ? { location: payload.location } : {}),
       ...(payload.isStatusNotice === true ? { isStatusNotice: true } : {}),
+      ...(payload.isInputUnconfirmedNotice === true ? { isInputUnconfirmedNotice: true } : {}),
     });
   }
   return normalizedPayloads;
@@ -347,6 +350,7 @@ export function summarizeOutboundPayloadForTransport(
     ...(payload.location ? { location: payload.location } : {}),
     ...(text || !spokenText ? {} : { hookContent: spokenText }),
     ...(payload.isStatusNotice === true ? { isStatusNotice: true } : {}),
+    ...(payload.isInputUnconfirmedNotice === true ? { isInputUnconfirmedNotice: true } : {}),
   };
 }
 
