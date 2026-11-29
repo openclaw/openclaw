@@ -8,7 +8,8 @@ import {
   getWindowsPowerShellExePath,
 } from "../infra/windows-install-roots.js";
 import "./test-helpers/schtasks-base-mocks.js";
-import { resolveTaskScriptPath } from "./schtasks-layout.js";
+import { installScheduledTask } from "./schtasks-install.js";
+import { resolveStartupEntryPath, resolveTaskScriptPath } from "./schtasks-layout.js";
 import {
   launchFallbackTaskScript,
   resolveFallbackRuntime,
@@ -17,8 +18,11 @@ import {
 } from "./schtasks-runtime.js";
 import {
   createSpawnChild,
+  inspectPortUsageMock,
   makeSpawnSyncResult,
   resetSchtasksBaseMocks,
+  schtasksRegistration,
+  schtasksResponses,
   withWindowsEnv,
   type SpawnSyncResult,
 } from "./test-helpers/schtasks-fixtures.js";
@@ -160,7 +164,7 @@ describe("Windows Startup launcher", () => {
     });
   });
 
-  it.each(["stop", "restart"] as const)(
+  it.each(["stop", "restart", "reinstall"] as const)(
     "%s extinguishes the installed supervisor tree without touching another checkout",
     async (action) => {
       await withWindowsEnv("openclaw-win-supervisor-stop-", async ({ env }) => {
@@ -192,6 +196,9 @@ describe("Windows Startup launcher", () => {
               stdout: JSON.stringify(processes.filter(({ ProcessId }) => alive.has(ProcessId))),
             });
           }
+          if (args?.includes("-EncodedCommand")) {
+            return makeSpawnSyncResult({ status: 1, stdout: "-2147024894" });
+          }
           if (executable.endsWith("taskkill.exe")) {
             const pid = Number(args?.[(args?.indexOf("/PID") ?? -1) + 1]);
             alive.delete(pid);
@@ -207,10 +214,41 @@ describe("Windows Startup launcher", () => {
           pid: 4242,
         });
 
-        await (action === "stop" ? stopStartupEntry : restartStartupEntry)(env, new PassThrough());
+        if (action === "reinstall") {
+          const startup = resolveStartupEntryPath(env);
+          await fs.mkdir(path.dirname(startup), { recursive: true });
+          await fs.writeFile(startup, "@echo off\r\n");
+          schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+          schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+          inspectPortUsageMock.mockResolvedValue({
+            port: 18790,
+            status: "free",
+            listeners: [],
+            hints: [],
+          });
+          await installScheduledTask({
+            env,
+            stdout: new PassThrough(),
+            programArguments: [
+              "C:\\node.exe",
+              "C:\\openclaw\\dist\\index.js",
+              "gateway",
+              "--port",
+              "18790",
+            ],
+            environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_GATEWAY_PORT: "18790" },
+          });
+          expect(spawn.mock.calls[0]?.[1]).toContain("18790");
+          await fs.access(startup);
+        } else {
+          await (action === "stop" ? stopStartupEntry : restartStartupEntry)(
+            env,
+            new PassThrough(),
+          );
+        }
 
         expect(alive).toEqual(new Set([6161]));
-        expect(spawn).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
+        expect(spawn).toHaveBeenCalledTimes(action === "stop" ? 0 : 1);
       });
     },
   );
