@@ -102,8 +102,11 @@ it.each([
       const sessionIds = new Set<string | undefined>();
       for (const sessionKey of sessionKeys) {
         const result = await runLocalTurn(sessionKey);
-        expect(result?.payloads?.[0]?.text).toBe("OK");
-        sessionIds.add(result?.meta.agentMeta?.sessionId);
+        if (!result || !("meta" in result)) {
+          throw new Error("expected an embedded run result");
+        }
+        expect(result.payloads[0]?.text).toBe("OK");
+        sessionIds.add(result.meta.agentMeta?.sessionId);
       }
       expect(requests).toBe(sessionKeys.length);
       // Peers that differ only by case keep separate sessions.
