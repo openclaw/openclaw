@@ -57,11 +57,8 @@ it("takes one read transaction when the writer commits again after invalidating 
     payload: { ...defaultPayload(source), role: "gateway" },
   });
   try {
-    // Virtual time: the first copy "takes" one second, each retry wait 10 ms.
-    vi.useFakeTimers({ toFake: ["performance"] });
     let commits = 0;
     vi.spyOn(policy, "waitForSnapshotRetrySync").mockImplementation(() => {
-      vi.advanceTimersByTime(10);
       if (commits === 1) {
         commitFromAnotherConnection(source);
         commits += 1;
@@ -74,12 +71,10 @@ it("takes one read transaction when the writer commits again after invalidating 
         // The writer checkpoints a commit into the main file during the copy.
         await writer.commit();
         commits += 1;
-        vi.advanceTimersByTime(1000);
       }
       return result;
     });
     const fallback = await prepareSqliteReadOnlyCopyInProcess(source, staging);
-    vi.useRealTimers();
     // The follow-up commit lands during the watch, so no second raw copy is made.
     expect(raw).toHaveBeenCalledTimes(1);
     expect(commits).toBe(2);
@@ -113,8 +108,33 @@ it("takes one read transaction when the writer commits again after invalidating 
     }
     expect(fs.readdirSync(staging)).toEqual([]);
   } finally {
-    vi.useRealTimers();
     owner.release();
+  }
+});
+
+it("takes main's read transaction after ten copies when the writer stays quiet during the watch", async () => {
+  const source = path.join(tempDirs.make("sqlite-exhausted-copies-"), "openclaw.sqlite");
+  const writer = await startWriter(source, { idle: true });
+  vi.spyOn(policy, "waitForSnapshotRetrySync").mockImplementation(() => {});
+  const copy = copies.copySqliteFile;
+  const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
+    const result = await copy(...args);
+    if (args[1].endsWith("database.sqlite.partial")) {
+      await writer.commit(); // checkpoints during every copy, never during a watch
+    }
+    return result;
+  });
+  const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
+  expect(raw).toHaveBeenCalledTimes(10);
+  raw.mockRestore();
+  try {
+    using db = new sqlite.DatabaseSync(prepared.location, { readOnly: true });
+    expect(db.prepare("SELECT generation FROM snapshot_pair ORDER BY id").all()).toEqual([
+      { generation: 11 },
+      { generation: 11 },
+    ]);
+  } finally {
+    expect(prepared.cleanup()).toBe(true);
   }
 });
 

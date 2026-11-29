@@ -45,58 +45,44 @@ function isCommit(before: Buffer, after: Buffer): boolean {
 }
 
 /**
- * True when a commit lands before the deadline. Polls at the snapshot retry backoff
- * cadence. A writer that committed once and then died or went idle never answers,
- * so its caller keeps the byte-neutral copy. No mapping, lock or write touches the family.
+ * True when a commit lands within the snapshot retry backoff (10, 20, 40, then 80 ms
+ * polls; 550 ms in all). A writer that committed once and then died or went idle never
+ * answers, so its caller keeps the byte-neutral copy. No mapping, lock or write touches
+ * the family.
  */
-function observeSqliteWalCommit(
-  pathname: string,
-  wait: (step: number) => void,
-  pending: () => boolean,
-): boolean {
+function observeSqliteWalCommit(pathname: string, wait: (step: number) => void): boolean {
   let before = readIndexHeader(pathname);
-  for (let step = 0; ; step += 1) {
-    wait(Math.min(step, MAX_SNAPSHOT_ATTEMPTS - 2));
-    if (!pending()) {
-      return false;
-    }
+  for (let step = 0; step + 1 < MAX_SNAPSHOT_ATTEMPTS; step += 1) {
+    wait(step);
     const current = readIndexHeader(pathname);
     if (before && current && isCommit(before, current)) {
       return true;
     }
     before ??= current;
   }
+  return false;
 }
 
 /**
- * A copy-retry predicate: the first failure on a qualifying family watches for one
- * more commit for as long as that failed copy took. A writer that commits that often
- * would invalidate the next copy too; one that does not lets the next copy succeed, so
- * the wait costs at most one copy's time and no IO. Later failures, and families that
- * cannot be read, keep every byte retry.
+ * A copy-retry predicate: the first failure on a qualifying family watches once for
+ * one more commit within the retry backoff. Later failures, and families that cannot
+ * be read, keep every byte retry.
  */
 export function stopWhileWalCommits<E>(
   pathname: string,
   qualifies: (error: E) => boolean,
   wait: (step: number) => void = waitForSnapshotRetrySync,
-  now: () => number = performance.now.bind(performance),
 ) {
-  // Each call ends one failed attempt, so the previous call (or creation) starts the next.
-  let attemptStarted = now();
   let observed = false;
   return (error: E) => {
-    const failed = now();
-    const copyTook = failed - attemptStarted;
     try {
       if (observed || !qualifies(error)) {
         return false;
       }
       observed = true;
-      return observeSqliteWalCommit(pathname, wait, () => now() < failed + copyTook);
+      return observeSqliteWalCommit(pathname, wait);
     } catch {
       return false;
-    } finally {
-      attemptStarted = now();
     }
   };
 }

@@ -17,9 +17,12 @@ const COMMIT_AND_VANISH = `
   process.kill(process.pid, "SIGKILL");
 `;
 
+// POSIX reports the signal, Windows a nonzero exit code; neither is a clean close.
+const vanished = (child: ReturnType<typeof spawnSync>) =>
+  expect(child.error === undefined && child.status !== 0).toBe(true);
+
 function commitAndVanish(source: string) {
-  const child = spawnSync(process.execPath, ["-e", COMMIT_AND_VANISH, source]);
-  expect(child.signal).toBe("SIGKILL");
+  vanished(spawnSync(process.execPath, ["-e", COMMIT_AND_VANISH, source]));
 }
 
 function abandonedFamily() {
@@ -35,24 +38,10 @@ const flipByte = (file: string, offset: number) => {
   fs.writeFileSync(file, bytes);
 };
 
-// A virtual clock: each poll advances it 100 ms; the first copy "took" copyMs.
-function observe(source: string, wait: (step: number) => void, copyMs = 1000) {
-  let clock = 0;
-  const poll = (step: number) => {
-    clock += 100;
-    wait(step);
-  };
-  const stop = stopWhileWalCommits(
-    source,
-    () => true,
-    poll,
-    () => clock,
-  );
-  clock = copyMs;
-  return stop(undefined);
-}
+const observe = (source: string, wait: (step: number) => void) =>
+  stopWhileWalCommits(source, () => true, wait)(undefined);
 
-it("stops retrying when a commit lands before the bound", () => {
+it("stops retrying when a commit lands within the retry backoff", () => {
   const source = abandonedFamily();
   const wait = vi.fn((step: number) => {
     if (step === 3) {
@@ -63,49 +52,18 @@ it("stops retrying when a commit lands before the bound", () => {
   expect(wait).toHaveBeenCalledTimes(4);
 });
 
-it.each([1000, 3000])("watches an untouched family as long as a %i ms copy took", (copyMs) => {
+it("waits out the retry backoff without reading a commit into an untouched family", () => {
   const source = abandonedFamily();
   const before = ["", "-wal", "-shm"].map((suffix) => fs.readFileSync(`${source}${suffix}`));
   const wait = vi.fn();
-  expect(observe(source, wait, copyMs)).toBe(false);
-  expect(wait).toHaveBeenCalledTimes(copyMs / 100);
-  // Polls back off like copy retries and settle at the longest retry delay.
-  expect(wait).toHaveBeenLastCalledWith(MAX_SNAPSHOT_ATTEMPTS - 2);
+  expect(observe(source, wait)).toBe(false);
+  // The same polls as the copy retry backoff: 10, 20, 40, then 80 ms.
+  expect(wait.mock.calls.map(([step]) => step)).toEqual(
+    Array.from({ length: MAX_SNAPSHOT_ATTEMPTS - 1 }, (_, step) => step),
+  );
   expect(["", "-wal", "-shm"].map((suffix) => fs.readFileSync(`${source}${suffix}`))).toEqual(
     before,
   );
-});
-
-it("ignores a commit that lands after the bound", () => {
-  const source = abandonedFamily();
-  const wait = vi.fn((step: number) => {
-    if (step === 1) {
-      commitAndVanish(source); // at 350 ms on the virtual clock; the bound ends at 300 ms
-    }
-  });
-  expect(observe(source, wait, 150)).toBe(false);
-});
-
-it("bounds the watch by the qualifying copy, not by earlier failed attempts", () => {
-  const source = abandonedFamily();
-  let clock = 0;
-  const wait = vi.fn((step: number) => {
-    clock += 100;
-    if (step === 3) {
-      commitAndVanish(source);
-    }
-  });
-  const stop = stopWhileWalCommits(
-    source,
-    (error: string) => error === "live",
-    wait,
-    () => clock,
-  );
-  clock = 1000; // a long first attempt fails without qualifying
-  expect(stop("idle")).toBe(false);
-  clock = 1100; // the qualifying copy took 100 ms
-  expect(stop("live")).toBe(false);
-  expect(wait).toHaveBeenCalledTimes(1);
 });
 
 it("does not mistake another opener's index rebuild for a commit", () => {
@@ -145,7 +103,7 @@ it("does not count a truncating checkpoint as a commit", () => {
         `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]); db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); process.kill(process.pid, "SIGKILL");`,
         source,
       ]);
-      expect(child.signal).toBe("SIGKILL");
+      vanished(child);
     }
   });
   expect(observe(source, wait)).toBe(false);
@@ -168,17 +126,9 @@ it("never counts a torn index header as evidence", () => {
 it("observes only the first qualifying failure and keeps retrying on unreadable families", () => {
   const source = abandonedFamily();
   const wait = vi.fn(() => commitAndVanish(source));
-  let clock = 0;
-  const stop = stopWhileWalCommits(
-    source,
-    (error: string) => error === "live",
-    wait,
-    () => clock,
-  );
-  clock = 1000;
+  const stop = stopWhileWalCommits(source, (error: string) => error === "live", wait);
   expect(stop("idle")).toBe(false); // does not qualify: no observation spent
   expect(wait).not.toHaveBeenCalled();
-  clock = 2000; // the next copy took 1000 ms
   expect(stop("live")).toBe(true);
   expect(stop("live")).toBe(false); // later failures keep main's retries
   expect(wait).toHaveBeenCalledTimes(1);

@@ -731,13 +731,13 @@ copies that leave source SHM unchanged. WAL copies capture a bounded prefix
 within one verified WAL generation, so appended commits do not require a quiet database.
 When a writer's commit invalidates a copy of a complete WAL family, inspection
 watches the WAL index commit header with plain reads (no lock, no mapping) for
-as long as that copy took. If another commit lands, the family
-takes one read transaction at once instead of copying again; the same happens
-when a writer checkpoints during every copy attempt. That writer keeps the WAL
-index current, so SQLite may update reader slots but not the commit header that
-update captures compare. A writer that commits once and then stops or crashes
-is not observed and gets another byte copy, so families without a live index
-stay byte-neutral. The wait costs at most one copy's time and no extra copy.
+the existing retry backoff, about half a second. If another commit lands, the
+family takes one read transaction at once instead of copying again; the same
+happens when a writer checkpoints during every copy attempt. That writer keeps
+the WAL index current, so SQLite may update reader slots but not the commit
+header that update captures compare. A writer that commits once and then stops
+or crashes is not observed and gets another byte copy, so families without a
+live index stay byte-neutral.
 Incomplete WAL families and crash journals are recovered privately without
 creating missing source sidecars. Inspection budgets include database
 and journal sizes, cold startup, and repeated IO passes for every discovered
