@@ -278,6 +278,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
   serviceTarget: string;
   plistPath: string;
   actionHint: string;
+  onBootstrapAttempted?: () => void;
   onMutation?: (mode: "enable" | "bootstrap") => void;
   skipEnable?: boolean;
   preserveAutoStart?: boolean;
@@ -344,8 +345,11 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     }
   }
   const teardownDeadline = performance.now() + LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_TIMEOUT_MS;
+  let onFirstAttempt = params.onBootstrapAttempted;
   for (;;) {
     params.assertCurrent?.();
+    onFirstAttempt?.();
+    onFirstAttempt = undefined;
     const boot = await execLaunchctl(
       ["bootstrap", params.domain, params.plistPath],
       params.deadline,

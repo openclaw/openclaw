@@ -99,7 +99,8 @@ done
     const bootstrapRetryLoop = `bootstrap_retry_count="${RELOAD_BOOTSTRAP_RETRY_COUNT}"
 while :; do
   if launchctl bootstrap "$domain" "$plist_path"; then
-    status=0
+    launchctl kickstart "$service_target"
+    status=$?
     break
   else
     # Capture inside the else: after a completed if with a false condition,

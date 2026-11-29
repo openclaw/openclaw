@@ -212,7 +212,8 @@ function executeLaunchctlMock(file: string, args: string[]) {
   } else {
     return commandResult();
   }
-  Object.assign(state, { serviceLoaded: true, serviceRunning: true });
+  state.serviceLoaded = true;
+  state.serviceRunning = call[0] !== "bootstrap" || state.bootstrapStartsService;
   return commandResult();
 }
 

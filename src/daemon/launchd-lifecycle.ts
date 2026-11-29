@@ -160,7 +160,9 @@ export async function repairLaunchAgentBootstrap(args: {
   }
   return { ok: true as const, status: "already-loaded" as const };
 }
-type LaunchAgentRestoreResult = { loaded: true } | { loaded: false; detail: string };
+type LaunchAgentRestoreResult =
+  | { loaded: true; stopped?: boolean }
+  | { loaded: false; detail: string };
 
 function writeLaunchAgentActionLine(
   stdout: NodeJS.WritableStream,
@@ -190,7 +192,16 @@ async function ensureLaunchAgentLoadedAfterFailure(params: {
   const probe = await execLaunchctl(["print", params.serviceTarget], params.deadline);
   params.assertCurrent?.();
   if (probe.code === 0) {
-    return { loaded: true };
+    try {
+      const { runtime } = parseLaunchctlJob(probe.stdout || probe.stderr, params.serviceTarget);
+      return {
+        loaded: true,
+        stopped: !runtime.pid && (runtime.state === "not running" || runtime.state === "waiting"),
+      };
+    } catch {
+      // A successful print still confirms registration when its output is unfamiliar.
+      return { loaded: true };
+    }
   }
   try {
     await bootstrapLaunchAgentOrThrow({
@@ -211,15 +222,21 @@ async function ensureLaunchAgentLoadedAfterFailure(params: {
 async function rethrowLaunchAgentActivationFailure(
   params: Parameters<typeof ensureLaunchAgentLoadedAfterFailure>[0],
   error: unknown,
+  action: "start" | "restart",
 ): Promise<never> {
   if (hasCommandProcessCleanupError(error)) {
     throw error;
   }
   const restored = await ensureLaunchAgentLoadedAfterFailure(params);
   const failure = error instanceof Error ? error.message : String(error);
+  const loaded = `LaunchAgent ${params.serviceTarget} is loaded`;
+  const loadedMessage =
+    restored.loaded && restored.stopped
+      ? `${loaded}, but OpenClaw couldn't start it. Fix the error above and retry the ${action} command.`
+      : `${loaded}. Run openclaw gateway status --deep to inspect startup.`;
   throw new Error(
     restored.loaded
-      ? `${failure}\nLaunchAgent ${params.serviceTarget} is loaded; launchd can retry its KeepAlive job. Run openclaw gateway status --deep to inspect startup.`
+      ? `${failure}\n${loadedMessage}`
       : [
           failure,
           `LaunchAgent ${params.serviceTarget} is not loaded and could not be restored: ${restored.detail}`,
@@ -269,12 +286,28 @@ async function prepareLaunchAgentActivation(
     retryPendingTeardown: preserveDefinition,
     deadline,
   };
-  const load = (options: { skipEnable?: boolean; retryPendingTeardown?: boolean } = {}) =>
-    bootstrapLaunchAgentOrThrow({
+  const finishKickstart = (result: Awaited<ReturnType<typeof execLaunchctl>>) => {
+    if (result.code !== 0) {
+      throw new Error(`launchctl kickstart failed: ${result.stderr || result.stdout}`.trim());
+    }
+    reportMutation("kickstart");
+  };
+  const bootstrapAndStart = async (options: {
+    skipEnable?: boolean;
+    retryPendingTeardown?: boolean;
+    onBootstrapAttempted?: () => void;
+  }) => {
+    await bootstrapLaunchAgentOrThrow({
       ...bootstrap,
       actionHint: `openclaw gateway ${action}`,
       ...options,
     });
+    // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
+    if (action === "start" || preserveDefinition) {
+      assertCurrent?.();
+      finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
+    }
+  };
   return {
     serviceEnv,
     label,
@@ -292,38 +325,24 @@ async function prepareLaunchAgentActivation(
       }
       return result.code === 0;
     },
-    bootstrap: load,
+    bootstrapAndStart,
     async kickstart(skipEnable?: boolean) {
       assertCurrent?.();
       if (action === "restart") {
         onRestartAttempted?.();
       }
-      let start = await execLaunchctl(
+      const start = await execLaunchctl(
         ["kickstart", ...(action === "restart" ? ["-k"] : []), serviceTarget],
         deadline,
       );
-      if (action === "restart" && start.code === 0) {
-        reportMutation("kickstart");
-        return;
-      }
       if (await needsLaunchAgentBootstrap(start, serviceTarget, assertCurrent, deadline)) {
-        await load({ skipEnable });
-        // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
-        if (action === "restart" && !preserveDefinition) {
-          return;
-        }
-        assertCurrent?.();
-        start = await execLaunchctl(["kickstart", serviceTarget], deadline);
-      }
-      if (start.code !== 0) {
-        throw new Error(`launchctl kickstart failed: ${start.stderr || start.stdout}`.trim());
-      }
-      if (action === "restart") {
-        reportMutation("kickstart");
+        await bootstrapAndStart({ skipEnable });
+      } else {
+        finishKickstart(start);
       }
     },
     rethrow: (error: unknown, retryPendingTeardown = preserveDefinition) =>
-      rethrowLaunchAgentActivationFailure({ ...bootstrap, retryPendingTeardown }, error),
+      rethrowLaunchAgentActivationFailure({ ...bootstrap, retryPendingTeardown }, error, action),
   };
 }
 
@@ -339,7 +358,6 @@ export async function startLaunchAgent(params: GatewayServiceControlArgs): Promi
   } catch (error) {
     await activation.rethrow(error);
   }
-  activation.reportMutation("kickstart");
 
   writeLaunchAgentActionLine(stdout, "Started LaunchAgent", activation.serviceTarget);
 }
@@ -457,7 +475,10 @@ export async function restartLaunchAgent(
       if (bootout.code === 0) {
         reportMutation("bootout");
       }
-      await activation.bootstrap({ retryPendingTeardown: true });
+      await activation.bootstrapAndStart({
+        retryPendingTeardown: true,
+        onBootstrapAttempted: params.onRestartAttempted,
+      });
     } else {
       await activation.kickstart();
     }

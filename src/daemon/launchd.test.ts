@@ -44,6 +44,7 @@ import {
   readLaunchAgentProgramArguments,
   repairLaunchAgentBootstrap,
   restartLaunchAgent,
+  stageLaunchAgent,
   startLaunchAgent,
   stopLaunchAgent,
   uninstallLaunchAgent,
@@ -518,6 +519,53 @@ describe("launchd install", () => {
     },
   );
 
+  it.each(["matching", "staged", "staged demand-only"] as const)(
+    "uses the %s command on the next restart",
+    async (definition) => {
+      const programArguments = ["/usr/bin/node", "/checkout/dist/index.js", "gateway"];
+      const args = { ...defaultLaunchAgentFixture(ENV), programArguments };
+      await installLaunchAgent(args);
+      state.printOutput = [
+        "state = running",
+        "pid = 4242",
+        "program = /usr/bin/node",
+        "arguments = {",
+        ...programArguments.map((arg) => `\t${arg}`),
+        "}",
+      ].join("\n");
+      if (definition !== "matching") {
+        await stageLaunchAgent({
+          ...args,
+          programArguments: [
+            "/usr/bin/node",
+            "/state/git-install/openclaw-launcher.mjs",
+            "gateway",
+          ],
+        });
+      }
+      state.bootstrapStartsService = definition !== "staged demand-only";
+      state.launchctlCalls.length = 0;
+      const onRestartAttempted = vi.fn(() => {
+        expect(launchctlCommandNames()).not.toContain("bootstrap");
+      });
+
+      await restartLaunchAgent(control({ preserveDefinition: true, onRestartAttempted }));
+      expect(onRestartAttempted).toHaveBeenCalledOnce();
+      expect(state.serviceRunning).toBe(true);
+
+      const commands = launchctlCommandNames();
+      if (definition !== "matching") {
+        expect(commands).toContain("bootout");
+        expect(commands).toContain("bootstrap");
+        expect(state.launchctlCalls).not.toContainEqual(["kickstart", "-k", SERVICE_ID]);
+      } else {
+        expect(commands).toContain("kickstart");
+        expect(commands).not.toContain("bootout");
+        expect(commands).not.toContain("bootstrap");
+      }
+    },
+  );
+
   it("publishes the rewritten plist before restart bootstrap", async () => {
     state.serviceLoaded = false;
     setGatewayPlist(["node", "gateway.js"], { OPENCLAW_SERVICE_VERSION: "2026.4.24" });
@@ -873,7 +921,7 @@ describe("launchd install", () => {
           preserveAutoStart: true,
         }),
       ),
-    ).rejects.toThrow("is loaded; launchd can retry its KeepAlive job");
+    ).rejects.toThrow(`LaunchAgent ${SERVICE_ID} is loaded. Run openclaw gateway status --deep`);
 
     expect(state.serviceLoaded).toBe(true);
     expect(state.launchctlCalls.some(([command]) => command === "bootstrap")).toBe(true);
@@ -884,6 +932,7 @@ describe("launchd install", () => {
   it.each([
     ["start", "stopped", "", true],
     ["start", "bootstrap-kickstart", "Could not find service", true],
+    ["restart", "demand-only", "Operation not permitted", true],
     ["restart", "loaded", "", true],
     ["restart", "stopped", "", true],
     ["restart", "stopped", "Input/output error", false],
@@ -892,10 +941,10 @@ describe("launchd install", () => {
     async (action, phase, detail, preserveDefinition) => {
       if (phase !== "loaded") {
         await stopLaunchAgent(control());
-        expect(state.serviceLoaded).toBe(false);
       }
       state.kickstartError = detail;
-      state.kickstartFailuresRemaining = phase === "bootstrap-kickstart" ? 2 : 1;
+      state.bootstrapStartsService = phase !== "demand-only";
+      state.kickstartFailuresRemaining = phase === "loaded" || phase === "stopped" ? 1 : 2;
       state.kickstartUnloadsService = phase === "bootstrap-kickstart";
       const activate = action === "start" ? startLaunchAgent : restartLaunchAgent;
       const result = activate(control({ preserveDefinition }));
@@ -906,7 +955,9 @@ describe("launchd install", () => {
         expect(state.serviceRunning).toBe(true);
       } else {
         await expect(result).rejects.toThrow(
-          /launchctl kickstart failed:[\s\S]*LaunchAgent .* is loaded; launchd can retry/,
+          phase === "demand-only"
+            ? `LaunchAgent ${SERVICE_ID} is loaded, but OpenClaw couldn't start it. Fix the error above and retry the restart command.`
+            : `LaunchAgent ${SERVICE_ID} is loaded. Run openclaw gateway status --deep`,
         );
         await expect(result).rejects.toThrow(`launchctl kickstart failed: ${detail}`.trim());
       }
