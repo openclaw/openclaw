@@ -9,6 +9,7 @@ import {
   isOpenClawMessageToolMirrorAssistantMessage,
   isTranscriptOnlyOpenClawAssistantMessage,
 } from "../../shared/transcript-only-openclaw-assistant.js";
+import type { TranscriptMessageAppendResult } from "./session-accessor.sqlite-contract.js";
 import type {
   CustomMessageReport,
   PreparedTranscriptReport,
@@ -16,6 +17,19 @@ import type {
 } from "./session-accessor.sqlite-transcript-reports.types.js";
 import { SessionEntryNavigation, type SessionNavigationEntry } from "./session-entry-navigation.js";
 import type { SessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
+
+export function assistantReportUpdate(
+  append: TranscriptMessageAppendResult<unknown> | undefined,
+  lifecycleRevision: string | undefined,
+) {
+  return append?.appended
+    ? {
+        messageId: append.messageId,
+        messageSeq: append.anchor ? append.anchor.activeMessagePosition + 1 : undefined,
+        lifecycleRevision,
+      }
+    : undefined;
+}
 
 type ReportNavigationEntry = SessionNavigationEntry & {
   seq: number;
@@ -56,24 +70,25 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     leafEntryId: string | null,
     customType: string,
     readEvent: (seq: number) => Record<string, unknown> | undefined,
-  ): Record<string, unknown>[] | undefined {
+  ): Iterable<Record<string, unknown>> | undefined {
     if (leafEntryId === null) {
       return [];
     }
     if (!this.byId.has(leafEntryId)) {
       return undefined;
     }
-    const events: Record<string, unknown>[] = [];
-    for (const entry of this.getBranch(leafEntryId)) {
-      if (entry.type !== "custom") {
-        continue;
+    const branch = this.getBranch(leafEntryId);
+    return (function* () {
+      for (const entry of branch) {
+        if (entry.type !== "custom") {
+          continue;
+        }
+        const event = readEvent(entry.seq);
+        if (event?.customType === customType) {
+          yield event;
+        }
       }
-      const event = readEvent(entry.seq);
-      if (event?.customType === customType) {
-        events.push(event);
-      }
-    }
-    return events;
+    })();
   }
 }
 

@@ -319,6 +319,20 @@ describe("buildMcpToolSchema", () => {
     });
   });
 
+  it("keeps required-only root and allOf constraints", () => {
+    const [entry] = buildMcpToolSchema([
+      {
+        name: "required_only",
+        parameters: { required: ["root"], allOf: [{ required: ["branch"] }] },
+      } as never,
+    ]);
+    expect(entry?.inputSchema).toEqual({
+      type: "object",
+      properties: {},
+      required: ["root", "branch"],
+    });
+  });
+
   it("passes a plain object schema through unchanged", () => {
     const parameters = {
       type: "object",

@@ -348,7 +348,8 @@ function flattenTopLevelUnionSchema(
     ...rest,
     type: "object",
     properties: mergedProps,
-    required: [...required].filter((key) => Object.hasOwn(mergedProps, key)),
+    // JSON Schema permits required keys without a corresponding properties entry.
+    required: [...required],
   };
   if (additional.published !== undefined) {
     flattened.additionalProperties = additional.published;

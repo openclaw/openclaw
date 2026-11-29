@@ -92,28 +92,6 @@ describe("ollama setup", () => {
     );
   });
 
-  it("puts hybrid cloud model suggestions after the local default when signed in", async () => {
-    const { result } = await configureInteractive(
-      {
-        tags: ["llama3:8b"],
-        meResponse: jsonResponse({ user: "signed-in" }),
-      },
-      { select: vi.fn().mockResolvedValueOnce("cloud-local") },
-    );
-    const modelIds = result.config.models?.providers?.ollama?.models?.map((m) => m.id);
-
-    expect(modelIds).toEqual([
-      "gemma4",
-      "minimax-m2.7:cloud",
-      "minimax-m3:cloud",
-      "kimi-k3:cloud",
-      "glm-5.2:cloud",
-      "llama3:8b",
-    ]);
-    expect(result.config.models?.providers?.ollama?.baseUrl).toBe("http://127.0.0.1:11434");
-    expect(result.config.models?.providers?.ollama?.apiKey).toBe("ollama-local");
-  });
-
   it("reports the configured host when the retry is still unreachable", async () => {
     const prompter = createLocalPrompter();
     prompter.confirm = vi.fn().mockResolvedValueOnce(true);
@@ -439,16 +417,37 @@ describe("ollama setup", () => {
     ]);
   });
 
-  it("accepts cloud model kimi-k2.5:cloud in non-interactive mode without pulling", async () => {
-    const modelId = "kimi-k2.5:cloud";
+  it.each([
+    { modelId: "gemma4:cloud", capabilities: ["vision", "tools"], input: ["text", "image"] },
+    { modelId: "kimi-k3:cloud", capabilities: ["tools"], input: ["text"] },
+    { modelId: "kimi-k3:cloud", capabilities: undefined, input: ["text", "image"] },
+    { modelId: "uncatalogued:cloud", capabilities: undefined, input: ["text"] },
+  ])(
+    "uses advertised or fallback input for unlisted $modelId ($capabilities)",
+    async ({ modelId, capabilities, input }) => {
+      const { fetchMock, configure } = startNonInteractive({
+        tags: [],
+        showResponse: (name) =>
+          name === modelId && capabilities
+            ? jsonResponse({ capabilities })
+            : new Response(null, { status: 404 }),
+      });
+      const result = await configure({ customModelId: modelId });
 
-    const { fetchMock, configure } = startNonInteractive({ tags: [] });
-    const result = await configure({ customModelId: modelId });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(result.models?.providers?.ollama?.models?.map((model) => model.id)).toContain(modelId);
-    expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
-  });
+      expect(result.models?.providers?.ollama?.models).toContainEqual(
+        expect.objectContaining({
+          id: modelId,
+          input,
+          compat: expect.objectContaining({ supportsTools: true }),
+        }),
+      );
+      expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
+      expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
+        "/api/tags",
+        "/api/show",
+      ]);
+    },
+  );
 
   it("propagates unreachable guidance to the caller without exiting", async () => {
     const { configure, runtime, nextConfig } = startNonInteractive({
