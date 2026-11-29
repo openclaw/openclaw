@@ -1336,6 +1336,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.c149ec0ef7adff0b","source":"Apply Patch"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.497ed58ec96dcd63","source":"Ask User"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.425fcb0191cc35d9","source":"Attach"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.23fe03d69349cf47","source":"Automations"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.f04aa0254a05efce","source":"Background Shell"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.ae63aa5208fe9090","source":"Bash"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.382b241a70e0473b","source":"Browser"},
