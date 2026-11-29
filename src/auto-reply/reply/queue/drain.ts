@@ -1,5 +1,6 @@
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
+import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
@@ -325,7 +326,9 @@ export function rememberFollowupDrainCallback(
             mailbox.dispatchEnabled = false;
             // The retiring turn may wake this mailbox from its own async context.
             return runWithSessionControllerCleanup(() =>
-              executeClaim(claim, runFollowup, admissionSessionRebind),
+              runWithoutSessionActorStorage(() =>
+                executeClaim(claim, runFollowup, admissionSessionRebind),
+              ),
             );
           }),
         "session:mailbox-turn",
