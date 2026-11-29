@@ -6,7 +6,7 @@ import type {
   SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
 
-export type ChatTerminalProducer = {
+type ChatTerminalProducer = {
   sessionId: string;
   sessionKey: string;
   handoff: (settle: (producerCompleted: Promise<unknown>) => Promise<void>) => boolean;

@@ -1,5 +1,6 @@
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import {
   getRpcSourceIdentity,
   isRpcSourceQueued,
@@ -33,10 +34,6 @@ type AccessLossStopReason = "access-removed" | "access-reduced";
  * person's access (AGENTS.md "Decide authority once"). Only permission writers call it, after
  * their write commits. It selects work by the requester that admission recorded when the work
  * started, and never reads roles, membership or admission, so it cannot become a re-check.
- *
- * It returns once the runs have stopped; the writer's reply never waits for their partial
- * replies. The notice follows those saves in the background, or at the Stop acknowledgment bound
- * when a save does not settle.
  *
  * Accepted edge: admission records the requester after awaited preparation. A run admitted with
  * the old access in the same instant as the write is not recorded yet, so it finishes.
@@ -74,73 +71,66 @@ export async function stopWorkStartedBy(
   await commands.settle().catch((error: unknown) => {
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  void context
-    .trackExecution(() => recordStoppedRuns(context, profileId, stopped))
-    .catch((error: unknown) => {
-      context.logGateway.warn(`Could not record stopped runs: ${formatErrorMessage(error)}`);
-    });
-}
-
-/** Posts one notice per session after the stopped runs' partial replies are saved. */
-async function recordStoppedRuns(
-  context: GatewayRequestContext,
-  profileId: string,
-  stopped: Array<StoppedRun | undefined>,
-) {
-  const settled = Promise.all(
-    stopped.map((run) =>
-      run?.saved.then(
-        () => run,
-        (error: unknown) => {
-          context.logGateway.warn(
-            `Could not stop run ${run.runId} after access loss: ${formatErrorMessage(error)}`,
-          );
-          return undefined;
-        },
-      ),
-    ),
-  );
-  // A save that never settles still gets its notice at the bound; the run itself has stopped.
-  const counted = await waitForChatAbortAcknowledgment(settled).catch(() => stopped);
-  const bySession = new Map<string, StoppedRun & { runs: number }>();
-  for (const run of counted) {
-    if (run) {
-      bySession.set(run.sessionKey, {
-        ...run,
-        runs: (bySession.get(run.sessionKey)?.runs ?? 0) + 1,
-      });
+  const bySession = new Map<
+    string,
+    {
+      agentId?: string;
+      sessionId: string;
+      lifecycleRevision?: string | null;
+      runs: number;
+      saves: Promise<void>[];
+    }
+  >();
+  for (const session of stopped) {
+    if (!session) {
+      continue;
+    }
+    let group = bySession.get(session.sessionKey);
+    if (!group) {
+      group = { ...session, runs: 0, saves: [] };
+      bySession.set(session.sessionKey, group);
+    }
+    group.runs++;
+    if (session.deferredSave) {
+      group.saves.push(session.deferredSave);
     }
   }
-  for (const [stoppedKey, { agentId, sessionId, lifecycleRevision, runs }] of bySession) {
+  for (const [stoppedKey, group] of bySession) {
     // A stopped run recorded this profile when it started, so its display entry exists.
     const name = getResidentUserProfileDisplay(profileId).displayName ?? "a former member";
-    const notice = await injectGatewayAssistantMessage(context, {
-      sessionKey: stoppedKey,
-      agentId,
-      message: accessLossStopText(runs, name),
-      literal: true,
-      // A reset or replacement since the stop gets no notice about the old conversation.
-      expectedSessionId: sessionId,
-      expectedLifecycleRevision: lifecycleRevision,
-    });
-    if (!notice.ok) {
-      context.logGateway.warn(
-        `Could not record stopped runs in ${stoppedKey}: ${notice.error.message}`,
-      );
+    const warn = (message: string) =>
+      context.logGateway.warn(`Could not record stopped runs in ${stoppedKey}: ${message}`);
+    const recordNotice = async () => {
+      const notice = await injectGatewayAssistantMessage(context, {
+        sessionKey: stoppedKey,
+        agentId: group.agentId,
+        message: accessLossStopText(group.runs, name),
+        literal: true,
+        // A conversation reset or replaced since the stop gets no notice about the old one.
+        expectedSessionId: group.sessionId,
+        expectedLifecycleRevision: group.lifecycleRevision,
+      });
+      if (!notice.ok) {
+        warn(notice.error.message);
+      }
+    };
+    // A producer can retain execution after cancellation. Only its session notice waits for it,
+    // and a save that never settles still gets its notice at the Stop acknowledgment bound.
+    if (group.saves.length) {
+      void context
+        .trackExecution(() =>
+          runWithRetainedGatewayRootWork(() =>
+            waitForChatAbortAcknowledgment(Promise.all(group.saves))
+              .catch(() => undefined)
+              .then(recordNotice),
+          ),
+        )
+        .catch((error: unknown) => warn(formatErrorMessage(error)));
+    } else {
+      await recordNotice();
     }
   }
 }
-
-/** A run that stopped; `saved` settles once its partial output and children settle. */
-type StoppedRun = {
-  runId: string;
-  sessionKey: string;
-  sessionId: string;
-  agentId?: string;
-  /** The conversation lifecycle the run stopped in; undefined skips that fence. */
-  lifecycleRevision?: string | null;
-  saved: Promise<void>;
-};
 
 /** The ordinary exact-run Stop: partial output, its children, then transcript settlement. */
 async function stopRun(
@@ -148,7 +138,7 @@ async function stopRun(
   runId: string,
   active: RpcSourceRef,
   stopReason: AccessLossStopReason,
-): Promise<StoppedRun | undefined> {
+) {
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   const cfg = context.getRuntimeConfig();
   const session = await prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
@@ -179,30 +169,30 @@ async function stopRun(
       return deferAbortedPartialPersistence(snapshot, context);
     },
   });
-  if (!aborted) {
-    if (failure) {
-      throw failure.error;
-    }
-    if (descendants?.status === "error") {
-      throw new Error(descendants.error);
-    }
-    return undefined;
+  if (aborted) {
+    await Promise.all([
+      // The writer's reply never waits for the producer's own save; the notice does.
+      snapshot && persistAbortedPartials({ context, snapshots: [snapshot], awaitDeferred: false }),
+      waitForChatAbortTerminalPersistence(active),
+    ]);
   }
-  const saved = Promise.all([
-    snapshot && persistAbortedPartials({ context, snapshots: [snapshot] }),
-    waitForChatAbortTerminalPersistence(active),
-  ]).then(() => {
-    if (failure) {
-      throw failure.error;
-    }
-    if (descendants?.status === "error") {
-      throw new Error(descendants.error);
-    }
-  });
-  void saved.catch(() => {});
-  const lifecycleRevision =
-    session.ok && session.value.entry?.sessionId === sessionId
-      ? (session.value.entry.lifecycleRevision ?? null)
-      : undefined;
-  return { runId, sessionKey, sessionId, agentId, lifecycleRevision, saved };
+  if (failure) {
+    throw failure.error;
+  }
+  if (descendants?.status === "error") {
+    throw new Error(descendants.error);
+  }
+  return aborted
+    ? {
+        sessionKey,
+        sessionId,
+        agentId,
+        // The conversation lifecycle this run stopped in; undefined skips that fence.
+        lifecycleRevision:
+          session.ok && session.value.entry?.sessionId === sessionId
+            ? (session.value.entry.lifecycleRevision ?? null)
+            : undefined,
+        deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined,
+      }
+    : undefined;
 }

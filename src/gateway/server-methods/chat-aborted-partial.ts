@@ -7,7 +7,6 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { RpcSourceAdapter } from "../../sessions/session-controller.rpc-sources.js";
-import type { ChatTerminalProducer } from "../../sessions/session-controller.rpc-sources.types.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import {
   loadGatewaySessionEntryReadOnlyInWorker,
@@ -174,11 +173,7 @@ export function captureAbortedPartial(params: {
       throw new Error("Aborted partial transcript session changed before persistence");
     }
     const producer = params.resolveTerminalProducer?.();
-    const settlement: {
-      /** The producer's handed-off write; it settles after the producer finishes. */
-      deferred?: Promise<void>;
-      producer?: ChatTerminalProducer;
-    } = {
+    const settlement: { producer: typeof producer; deferred?: Promise<void> } = {
       producer:
         producer?.sessionId === params.sessionId && producer.sessionKey === params.sessionKey
           ? producer
@@ -227,10 +222,9 @@ export function deferAbortedPartialPersistence(
     return undefined;
   }
   let revoked = false;
-  let persisted: Promise<void> | undefined;
   try {
     const accepted = snapshot.settlement.producer.handoff((producerCompleted) => {
-      persisted = context.trackExecution(async () => {
+      const save = context.trackExecution(async () => {
         const producerError = await producerCompleted;
         if (revoked || isCliPartialOutputRejected(producerError)) {
           return;
@@ -264,10 +258,10 @@ export function deferAbortedPartialPersistence(
           }
         }
       });
-      return persisted;
+      snapshot.settlement.deferred = save;
+      return save;
     });
     if (accepted) {
-      snapshot.settlement.deferred = persisted;
       return () => {
         revoked = true;
       };
