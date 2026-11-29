@@ -10,13 +10,10 @@ import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-
 import type {
   EventFrame,
   SessionsCatalogListResult,
+  SessionsResolveResult,
   ToolsInvokeResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { assertGatewayAgentsAdmitted } from "../../test/helpers/gateway-agent-admission.js";
-import {
-  verifyCodexNativeSubagentBridgeProbe,
-  withCodexNativeThreadReader,
-} from "../../test/helpers/gateway-codex-harness-native-subagent.js";
 import {
   createCodexHarnessLiveInstance,
   createCodexHarnessWorkspace as createLiveWorkspace,
@@ -51,7 +48,6 @@ import {
   validateLongOutput,
   type LongOutputMarkers,
 } from "../../test/helpers/openai-long-context-live.js";
-import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { isLiveTestEnabled } from "../agents/live-test-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
@@ -59,7 +55,6 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
-import { splitCommandArgs } from "../utils/shell-argv.js";
 import type { GatewayClient } from "./client.js";
 import {
   connectTestGatewayClient,
@@ -67,7 +62,6 @@ import {
 } from "./gateway-cli-backend.live-helpers.js";
 import { requireSuccessfulNativeCommandCompactionEvidence } from "./gateway-codex-harness.command-evidence.live-helpers.js";
 import {
-  buildCodexHarnessAppServerArgs,
   buildCodexHarnessLargeOutputCommand,
   CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES,
   EXPECTED_CODEX_STATUS_COMMAND_TEXT,
@@ -450,7 +444,7 @@ async function writeLiveGatewayConfig(params: {
   port: number;
   token: string;
   workspace: string;
-}): Promise<OpenClawConfig> {
+}): Promise<void> {
   const parsedModel = parseModelKey(params.modelKey);
   const appServerArgs = buildCodexCompactionAppServerArgs(params.compactionMode);
   const cfg: OpenClawConfig = {
@@ -527,7 +521,6 @@ async function writeLiveGatewayConfig(params: {
       : {}),
   };
   await fs.writeFile(params.configPath, `${JSON.stringify(cfg, null, 2)}\n`);
-  return cfg;
 }
 
 async function requestAgentTextWithEvents(params: {
@@ -535,7 +528,6 @@ async function requestAgentTextWithEvents(params: {
   client: GatewayClient;
   eventPrefix?: string;
   eventPrefixes?: readonly string[];
-  includeAllSessions?: boolean;
   message: string;
   sessionKey: string;
 }): Promise<CodexHarnessAgentResult> {
@@ -1798,6 +1790,59 @@ async function verifyCodexSubagentProbe(params: {
   }
 }
 
+async function verifyManagedCodexDelegation(params: {
+  client: GatewayClient;
+  sessionKey: string;
+}): Promise<void> {
+  const label = `bridge-${randomBytes(4).toString("hex")}`;
+  const parent = await requestAgentTextWithEvents({
+    ...params,
+    acceptYieldedTimeout: true,
+    eventPrefix: "codex_app_server.",
+    message: [
+      `Use sessions_spawn exactly once with label ${label}, mode run, and cleanup keep.`,
+      "Ask the child to choose a fresh UUID and reply with just that UUID.",
+      "Wait for the child's result, then reply with just the UUID it returned. Do not generate it yourself.",
+    ].join("\n"),
+  });
+  recordCodexAttemptIdentity({
+    events: parent.events,
+    runId: parent.runId,
+    sessionKey: params.sessionKey,
+  });
+  const child = await params.client.request<SessionsResolveResult>("sessions.resolve", {
+    label,
+    spawnedBy: params.sessionKey,
+  });
+  if (!child.ok) {
+    throw new Error(`No unique managed child for ${label}`);
+  }
+  expect(child.key).toContain(":subagent:");
+  const replies = async (sessionKey: string) => {
+    const history = await params.client.request<{ messages: unknown[] }>("chat.history", {
+      sessionKey,
+      limit: 30,
+    });
+    return extractAssistantTexts(history.messages).map((text) => text.trim());
+  };
+  await expect
+    .poll(
+      async () => {
+        const [childReplies, parentReplies] = await Promise.all([
+          replies(child.key),
+          replies(params.sessionKey),
+        ]);
+        return childReplies.some(
+          (text) =>
+            /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(text) &&
+            parentReplies.includes(text),
+        );
+      },
+      { timeout: CODEX_HARNESS_REQUEST_TIMEOUT_MS, interval: 1_000 },
+    )
+    .toBe(true);
+}
+
 async function verifyCodexSessionDeletion(params: {
   client: GatewayClient;
   events: EventFrame[];
@@ -2296,7 +2341,7 @@ describeLive("gateway live (Codex harness)", () => {
 
   it(
     "runs gateway agent turns through the plugin-owned Codex app-server harness",
-    async (context) => {
+    async () => {
       const modelKey = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL;
       const token = `test-${randomUUID()}`;
       const instance = await createCodexHarnessLiveInstance(token, CODEX_HARNESS_AUTH_MODE);
@@ -2361,29 +2406,9 @@ describeLive("gateway live (Codex harness)", () => {
 
       try {
         instance.state.applyEnv();
-        const configuredNativeArgs =
-          buildCodexCompactionAppServerArgs(CODEX_HARNESS_COMPACTION_MODE) ??
-          splitCommandArgs(instance.env.OPENCLAW_CODEX_APP_SERVER_ARGS ?? "", {
-            allowUnclosedQuotes: true,
-          });
-        const nativeProbeArgs =
-          configuredNativeArgs.length > 0
-            ? configuredNativeArgs
-            : buildCodexHarnessAppServerArgs([]);
-        if (CODEX_HARNESS_SUBAGENT_PROBE) {
-          // This reader supports the fixture's local stdio launch, not an
-          // arbitrary custom binary or proxy that could select another home.
-          // Docker lanes pin the plain PATH `codex` CLI, which shares the fixture home.
-          expect(["", "codex"]).toContain(instance.env.OPENCLAW_CODEX_APP_SERVER_BIN?.trim() ?? "");
-          expect(nativeProbeArgs.slice(0, 3)).toEqual(["app-server", "--listen", "stdio://"]);
-          expect(
-            nativeProbeArgs.slice(3).every((arg, index) => index % 2 === 1 || arg === "-c"),
-          ).toBe(true);
-          expect(nativeProbeArgs.slice(3).length % 2).toBe(0);
-        }
         const workspace = instance.state.workspaceDir;
         await createLiveWorkspace(workspace);
-        const probeConfig = await writeLiveGatewayConfig({
+        await writeLiveGatewayConfig({
           configPath,
           modelKey,
           port,
@@ -2471,50 +2496,7 @@ describeLive("gateway live (Codex harness)", () => {
             if (CODEX_HARNESS_SUBAGENT_PROBE) {
               logCodexLiveStep("subagent-probe:start", { sessionKey });
               await verifyCodexSubagentProbe({ client: activeClient, sessionKey });
-              logCodexLiveStep("native-subagent-bridge-probe:start", { sessionKey });
-              // The ordinary harness is agent-scoped. Do not route its child reads
-              // through the user-home codex_threads tool or the native session catalog.
-              const codexPackagePath = bundledPluginFileAt(
-                path.resolve(import.meta.dirname, "../.."),
-                "codex",
-                "package.json",
-              );
-              const codexCommand = createRequire(codexPackagePath).resolve(
-                "@openai/codex/bin/codex.js",
-              );
-              await withCodexNativeThreadReader(
-                {
-                  command: process.execPath,
-                  args: [codexCommand, ...nativeProbeArgs],
-                  codexHome: path.join(
-                    resolveAgentDir(probeConfig, "dev", instance.env),
-                    "codex-home",
-                  ),
-                  stateDir: instance.stateDir,
-                  cwd: workspace,
-                  env: instance.env,
-                  requestTimeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
-                },
-                (readNativeThread) =>
-                  verifyCodexNativeSubagentBridgeProbe(
-                    {
-                      annotate: context.annotate,
-                      client: activeClient,
-                      events: gatewayEvents,
-                      sessionKey,
-                    },
-                    {
-                      requestTimeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
-                      observedCodexThreadIds,
-                      readNativeThread,
-                      logCodexLiveStep,
-                      requestAgentTextWithEvents,
-                      recordCodexAttemptIdentity,
-                      requestCodexCommandText,
-                      requestAgentText,
-                    },
-                  ),
-              );
+              await verifyManagedCodexDelegation({ client: activeClient, sessionKey });
               logCodexLiveStep("subagent-probe:done");
               if (CODEX_HARNESS_SUBAGENT_ONLY) {
                 return;
