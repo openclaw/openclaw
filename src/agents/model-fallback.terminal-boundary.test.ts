@@ -10,7 +10,11 @@ import {
   encodeSessionTranscriptWorkerError,
   sessionHistoryCleanupError,
 } from "../config/sessions/session-history-worker-errors.js";
-import { SqliteTranscriptMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import {
+  SessionEntryLifecycleUpsertConflictError,
+  SqliteSessionMutationConflictError,
+  SqliteTranscriptMutationConflictError,
+} from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
@@ -164,6 +168,16 @@ it.each([
     false,
   ],
   ["transcript conflict", transcriptConflict, false],
+  [
+    "session mutation conflict",
+    () => new SqliteSessionMutationConflictError("session-entry.patch"),
+    false,
+  ],
+  [
+    "session entry lifecycle upsert conflict",
+    () => new SessionEntryLifecycleUpsertConflictError("agent:main:subagent:test"),
+    false,
+  ],
   ["session read failure through worker cleanup transport", transportedSessionReadFailure, false],
   [
     "transcript admission identity change",

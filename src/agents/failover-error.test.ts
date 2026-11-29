@@ -4,6 +4,10 @@ import { diagnosticErrorFailureKind } from "../infra/diagnostic-error-metadata.j
 import { attachErrorDiagnostic, formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
+import {
+  SessionEntryLifecycleUpsertConflictError,
+  SqliteSessionMutationConflictError,
+} from "../config/sessions/session-mutation-conflict-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import {
@@ -637,6 +641,19 @@ describe("isNonProviderRuntimeCoordinationError", () => {
     for (const candidate of [error, new Error("lane task error", { cause: error })]) {
       expectCoordination(candidate);
       expect(describeFailoverError(candidate).reason).toBeUndefined();
+    }
+  });
+
+  it("treats SQLite session-entry conflicts as runtime coordination (#208432)", () => {
+    const sessionMutation = new SqliteSessionMutationConflictError("session-entry.patch");
+    const lifecycleUpsert = new SessionEntryLifecycleUpsertConflictError("agent:main:subagent:test");
+    for (const error of [sessionMutation, lifecycleUpsert]) {
+      for (const candidate of [error, new Error("worker task error", { cause: error })]) {
+        expect(isNonProviderRuntimeCoordinationError(candidate)).toBe(true);
+        expectCoordination(candidate);
+        expectReason(candidate, null);
+        expect(describeFailoverError(candidate).reason).toBeUndefined();
+      }
     }
   });
 
