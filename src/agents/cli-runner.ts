@@ -11,10 +11,7 @@ import {
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { sleep } from "../utils/sleep.js";
-import {
-  hasAcceptedSessionSpawn,
-  hasCompletionMessageSessionSpawn,
-} from "./accepted-session-spawn.js";
+import { hasCompletionMessageSessionSpawn } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
@@ -61,13 +58,14 @@ import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
+import { stopFallbackAfterToolEffects } from "./cli-runner/tool-effect-fallback.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
 import { runWithCliTurn } from "./cli-runner/turn-admission.js";
-import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
+import type { PreparedCliRunContext } from "./cli-runner/types.js";
 import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
-import { recordModelFallbackStop } from "./failover-error.js";
+import type { RunCliAgentInternalParams } from "./embedded-agent-runner/run/internal-params.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
@@ -84,18 +82,6 @@ import {
 } from "./tools/gateway-caller-context.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
-
-// A turn that ends without a final answer cannot authorize replaying the tool effects it completed.
-function stopFallbackAfterToolEffects(
-  error: unknown,
-  output: Pick<CliOutput, "toolSummary" | "acceptedSessionSpawns">,
-): void {
-  const completedToolEffects =
-    (output.toolSummary?.calls ?? 0) > 0 || hasAcceptedSessionSpawn(output.acceptedSessionSpawns);
-  if (completedToolEffects && error instanceof Error) {
-    recordModelFallbackStop(error);
-  }
-}
 
 /** Checks whether a Claude CLI session binding has reached its transcript file. */
 export async function isCliBindingFlushed(
@@ -126,12 +112,14 @@ export async function isCliBindingFlushed(
   return false;
 }
 
-export function runCliAgent(paramsInput: RunCliAgentParams): Promise<EmbeddedAgentRunResult> {
+export function runCliAgent(
+  paramsInput: RunCliAgentInternalParams,
+): Promise<EmbeddedAgentRunResult> {
   return runWithCliTurn(paramsInput, runCliAgentInternal);
 }
 
 async function runCliAgentInternal(
-  params: RunCliAgentParams,
+  params: RunCliAgentInternalParams,
   diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
 ): Promise<EmbeddedAgentRunResult> {
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration!);

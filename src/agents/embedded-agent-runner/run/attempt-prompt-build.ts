@@ -28,6 +28,7 @@ import {
   appendModelIdentitySystemPrompt,
   buildModelIdentityPromptLine,
 } from "../../system-prompt-model-identity.js";
+import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { log } from "../logger.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
 import {
@@ -56,6 +57,7 @@ import {
 } from "./attempt-prompt-helpers.js";
 import { applyResolvedToolPromptFinalizer } from "./attempt-prompt-support.js";
 import { composeSystemPromptWithHookContext } from "./attempt-thread-helpers.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { buildMcpDiagnosticPromptFragments } from "./mcp-diagnostic-prompt.js";
 import {
   buildRuntimeContextCustomMessage,
@@ -69,7 +71,7 @@ type OrphanRepairPlan = ReturnType<typeof resolveOrphanRepairPlan>;
 
 export async function prepareEmbeddedAttemptPromptAssembly(input: {
   attempt: Omit<
-    EmbeddedRunAttemptParams,
+    EmbeddedRunAttemptInternalParams,
     | "authStorage"
     | "authProfileStore"
     | "modelRegistry"
@@ -261,6 +263,11 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     activeToolNames: callableToolNames,
     finalize: attempt.finalizePromptForResolvedTools,
   });
+  const runtimeContextFragments = attempt.resolveRuntimeContextForTools?.({
+    messageToolAvailable: callableToolNames.some(
+      (toolName) => normalizeToolPolicyName(toolName) === "message",
+    ),
+  });
   let effectiveTranscriptPrompt = attempt.transcriptPrompt ?? promptBeforeResolvedToolFinalization;
   if (attempt.suppressNextUserMessagePersistence && !effectiveTranscriptPrompt.trim()) {
     effectiveTranscriptPrompt = promptBeforeResolvedToolFinalization;
@@ -351,6 +358,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     promptBuildPrependContext,
     promptBuildAppendContext,
     effectiveTranscriptPrompt,
+    ...(runtimeContextFragments ? { runtimeContextFragments } : {}),
     originContext,
     transcriptLeafId,
   };
@@ -379,6 +387,7 @@ type PromptAssemblyContext = {
   promptBuildAppendContext?: string;
   effectivePrompt: string;
   effectiveTranscriptPrompt: string;
+  runtimeContextFragments?: RuntimeContextFragment[];
   originContext?: ReturnType<typeof buildInterSessionPromptContext>;
 };
 
@@ -465,6 +474,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const eventFragments: RuntimeContextFragment[] = [
     ...buildAgentInternalEventContext(attempt.internalEvents),
     ...(attempt.runtimeContextFragments ?? []),
+    ...(input.prompt.runtimeContextFragments ?? []),
     ...(input.systemPromptRuntimeContextFragments ?? []),
     ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
     ...(input.prompt.originContext
