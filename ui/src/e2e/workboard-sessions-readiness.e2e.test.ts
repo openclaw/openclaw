@@ -40,7 +40,11 @@ suite.define(() => {
           createdAt: 1,
           updatedAt: 1,
         };
-        const boards = [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }];
+        const summary = { total: 0, active: 0, archived: 0, byStatus: {} };
+        const boards = [
+          { ...board, ...summary },
+          { id: "prints", name: board.name, ...summary },
+        ];
         const person = {
           identity: { type: "profile", id: "print-reviewer" },
           label: "Morgan · Exhibition accessibility and bilingual print review",
@@ -70,7 +74,8 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "workboard/sessions");
         const toolbar = page.locator(".workboard-sessions .workboard-toolbar");
         const boardPicker = toolbar.getByRole("button", {
-          name: "Filter by board: Gallery print reviews",
+          name: "Filter by board: Gallery print reviews (sessions)",
+          exact: true,
         });
         const peoplePicker = toolbar.getByRole("button", { name: /^People filter:/ });
         await expect.poll(() => peoplePicker.isEnabled()).toBe(true);
@@ -90,6 +95,11 @@ suite.define(() => {
               .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
           ).toBe(true);
         }
+        await boardPicker.tap();
+        await page
+          .getByRole("option", { name: "Gallery print reviews (prints)", exact: true })
+          .tap();
+        await expect.poll(() => new URL(page.url()).pathname).toBe("/workboard/prints");
       },
     );
   });

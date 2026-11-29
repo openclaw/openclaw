@@ -9,7 +9,7 @@ import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { formatDateTimeMs } from "../../lib/format.ts";
-import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
+import { workboardBoardLabel } from "../../lib/workboard/board-presentation.ts";
 import { agentDisplayName } from "./agent-filter.ts";
 import type { SessionsBoardController } from "./sessions-board-controller.ts";
 import { RelativeTime } from "./view-card-time.tsx";
@@ -142,7 +142,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
         : undefined,
       boardOptions: [
         { value: "__all__", label: t("workboard.allBoards") },
-        ...props.boards.map((board) => ({ value: board.id, label: workboardBoardName(board) })),
+        ...props.boards.map((board) => ({ value: board.id, label: workboardBoardLabel(board) })),
       ],
       writable: host.connection.connected && host.connection.canWrite && !controller.busy,
       hasDock: controller.hasDock,
