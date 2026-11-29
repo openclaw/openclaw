@@ -50,7 +50,7 @@ describe("legacy MCP server config migrate", () => {
             canonical: command({ cwd: "/canonical", workingDirectory: "/legacy" }),
           },
         },
-        nodeHost: { mcp: { servers: { legacy: command({ workingDirectory: "/node-legacy" }) } } },
+        nodeHost: { mcp: { servers: { legacy: { workingDirectory: "/node-legacy" } } } },
       },
       expected: {
         mcp: {
@@ -59,7 +59,7 @@ describe("legacy MCP server config migrate", () => {
             canonical: command({ cwd: "/canonical" }),
           },
         },
-        nodeHost: { mcp: { servers: { legacy: command({ cwd: "/node-legacy" }) } } },
+        nodeHost: { mcp: { servers: { legacy: { cwd: "/node-legacy" } } } },
       },
       paths: ["mcp.servers", "nodeHost.mcp.servers"],
       message: "use camelCase spellings and cwd",
