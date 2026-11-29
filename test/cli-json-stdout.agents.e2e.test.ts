@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
+import { resolveNodeCompilerArgs } from "../scripts/lib/vitest-node-args.mts";
 import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
@@ -106,6 +107,7 @@ describe("cli json stdout contract", () => {
       const result = spawnSync(
         resolveTestNodeExecPath(),
         [
+          ...resolveNodeCompilerArgs(),
           path.resolve("openclaw.mjs"),
           "agents",
           "add",
