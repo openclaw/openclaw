@@ -148,6 +148,35 @@ it("uses the channel picker and clears the account filter when the channel chang
   expect(onPairingFilterChange).toHaveBeenCalledWith("telegram", null);
 });
 
+it("distinguishes matching account names in the chosen channel without changing filter IDs", async () => {
+  const onPairingFilterChange = vi.fn();
+  const props = createProps({ pairingChannelFilter: "whatsapp", onPairingFilterChange });
+  props.channels.pairingSnapshot!.accounts = [
+    { ...personal, accountId: "east", accountLabel: "Help desk" },
+    { ...personal, accountId: "west", accountLabel: "Help desk" },
+    personal,
+    { ...personal, channel: "telegram", accountId: "remote" },
+    { ...personal, accountId: "on-call", accountLabel: undefined },
+  ];
+  const container = renderInto(props);
+  const picker = container.querySelectorAll<SelectPicker>("openclaw-select-picker").item(1);
+  await openPicker(picker);
+  expect(
+    [...picker.querySelectorAll('[role="option"]')].map((option) => [
+      option.querySelector(".picker-select__label")?.textContent,
+      option.querySelector(".picker-select__description")?.textContent,
+    ]),
+  ).toEqual([
+    ["All accounts", undefined],
+    ["Help desk", "east"],
+    ["Help desk", "west"],
+    ["Personal", undefined],
+    ["on-call", undefined],
+  ]);
+  await choosePickerValue(picker, "west");
+  expect(onPairingFilterChange).toHaveBeenCalledWith("whatsapp", "west");
+});
+
 it("disables every request action while one mutation is active", () => {
   const props = createProps({
     channels: { pairingBusy: { requestId: request.requestId, action: "approve" } },

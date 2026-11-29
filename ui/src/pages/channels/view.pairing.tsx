@@ -1,7 +1,7 @@
 import { createMemo, Errored, For, Loading, Show } from "solid-js";
 // DM sender access request queue shared by the Channels hub and detail panels.
 import type { ChannelsPairingAccount, ChannelsPairingRequest } from "../../api/types.ts";
-import { Picker } from "../../components/select-picker.ts";
+import { Picker, type PickerOption } from "../../components/select-picker.ts";
 import "../../components/modal-dialog.tsx";
 import { ChannelPicker } from "../../components/solid/channel-picker.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
@@ -38,11 +38,21 @@ function renderFilters(props: ChannelsProps) {
       new Map(accounts().map((account) => [account.channel, account.channelLabel])).entries(),
     ).toSorted((left, right) => left[1].localeCompare(right[1])),
   );
-  const accountsForChannel = createMemo(() =>
-    props.pairingChannelFilter
-      ? accounts().filter((account) => account.channel === props.pairingChannelFilter)
-      : accounts(),
-  );
+  const accountOptions = createMemo(() => {
+    const options: PickerOption[] = [
+      { value: "", label: t("channels.pairing.allAccounts") },
+      ...accounts()
+        .filter((account) => account.channel === props.pairingChannelFilter)
+        .map((account) => ({ value: account.accountId, label: accountName(account) })),
+    ];
+    const byLabel = Map.groupBy(options, (option) => option.label);
+    for (const option of options) {
+      if (option.value && option.value !== option.label && byLabel.get(option.label)!.length > 1) {
+        option.description = option.value;
+      }
+    }
+    return options;
+  });
   return (
     <div class="channels-pairing-filters">
       <label>
@@ -63,13 +73,8 @@ function renderFilters(props: ChannelsProps) {
           params={{
             label: t("channels.pairing.accountFilter"),
             value: props.pairingAccountFilter ?? "",
-            options: [
-              { value: "", label: t("channels.pairing.allAccounts") },
-              ...accountsForChannel().map((account) => ({
-                value: account.accountId,
-                label: accountName(account),
-              })),
-            ],
+            options: accountOptions(),
+            showSelectedDescription: true,
             disabled: !props.pairingChannelFilter,
             onChange: (value) =>
               props.onPairingFilterChange(props.pairingChannelFilter, value || null),
