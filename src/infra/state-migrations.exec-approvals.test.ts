@@ -503,7 +503,11 @@ it.each([
   } else if (name === "hard link") {
     await fsp.link(copy, sourcePath);
   } else if (name === "over-limit file") {
-    await fsp.writeFile(sourcePath, legacy + " ".repeat(4 * 1024 * 1024));
+    const oversized = legacy + " ".repeat(4 * 1024 * 1024);
+    await fsp.writeFile(sourcePath, oversized);
+    // Record these exact bytes as retained so only the size limit can make planning reject them.
+    const sha = createHash("sha256").update(oversized).digest("hex");
+    database().prepare("UPDATE migration_sources SET source_sha256 = ?").run(sha);
   } else if (name === "directory") {
     await fsp.mkdir(sourcePath);
   } else {
