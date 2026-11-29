@@ -540,6 +540,7 @@ export class ChatComposerCapabilityHost {
         busy: this.library.busy,
         error: this.library.error,
         canWrite: canWriteLibrary,
+        canRead: (skillId) => this.library.canRead(skillId),
         onReload: () => {
           if (current()) {
             void this.library.load(true);

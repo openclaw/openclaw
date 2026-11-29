@@ -4,6 +4,7 @@ import type {
   SkillsLibraryListResult,
   SkillsLibraryReadResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { createControlUiChatHistoryMessage } from "../test-helpers/control-ui-chat-history-fixtures.ts";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
@@ -99,6 +100,108 @@ async function focusFirstAction(page: Page, action: Locator) {
 }
 
 suite.define(() => {
+  it.each(["success", "failure"] as const)(
+    "reads another pinned skill while removal is pending (%s)",
+    async (outcome) => {
+      await suite.withPage(
+        { viewport: { width: 760, height: 820 }, colorScheme: "light" },
+        async ({ page }) => {
+          const gateway = await installMockGateway(page, {
+            sessionKey,
+            sessions: [
+              {
+                key: sessionKey,
+                sessionId: "synthetic-release-review",
+                displayName: "Release review",
+              },
+            ],
+            historyMessages: [
+              createControlUiChatHistoryMessage(
+                "user",
+                "Can we prepare the release notes and review the support checklist?",
+                1700000000000,
+              ),
+              createControlUiChatHistoryMessage(
+                "assistant",
+                "The release notes are ready for review. The support checklist is pinned to this conversation.",
+                1700000003000,
+              ),
+            ],
+            operatorScopes: ["operator.read", "operator.write"],
+            methodResponses: {
+              "skills.library.list": projection([alice, team]),
+              "skills.library.read": team,
+            },
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          await gateway.waitForRequest("sessions.messages.subscribe", {
+            match: { key: sessionKey },
+          });
+          const menu = await openSkills(page);
+          const pinned = (id: string) => menu.locator('[data-value="library-selected:' + id + '"]');
+          await pinned(alice.entry.skillId).click();
+          await gateway.deferNext("skills.library.activate");
+          await menu.getByRole("menuitem", { name: "Remove from session" }).click();
+          expect((await gateway.waitForRequest("skills.library.activate")).params).toEqual({
+            sessionKey,
+            skillId: alice.entry.skillId,
+            action: "detach",
+          });
+          const other = pinned(team.entry.skillId);
+          await other.waitFor();
+          // An unresolved write must not make the accepted selection vanish early.
+          expect(await pinned(alice.entry.skillId).isVisible()).toBe(true);
+          expect(await other.isEnabled()).toBe(true);
+          await other.click();
+          const remove = menu.getByRole("menuitem", { name: "Remove from session" });
+          expect(await remove.isDisabled()).toBe(true);
+          const bounds = await remove.boundingBox();
+          if (!bounds) {
+            throw new Error("Missing remove action");
+          }
+          await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+          expect(await gateway.getRequests("skills.library.activate")).toHaveLength(1);
+          await menu.getByRole("menuitem", { name: "Read skill" }).click();
+          const content = page.getByLabel("SKILL.md", { exact: true });
+          await content.waitFor();
+          expect(await content.inputValue()).toBe(team.content);
+          const details = page.locator(".skill-library-dialog details");
+          await details.locator("summary").click();
+          const identifier = details.getByText(team.entry.skillId, { exact: true });
+          expect(await identifier.isVisible()).toBe(true);
+          if (outcome === "success") {
+            await gateway.setMethodResponse("skills.library.list", projection([team]));
+            await gateway.resolveDeferred("skills.library.activate", activation([team]));
+            await page
+              .getByRole("status")
+              .filter({ hasText: /updated for the next reply/u })
+              .waitFor();
+          } else {
+            await gateway.rejectDeferred("skills.library.activate", {
+              code: "UNAVAILABLE",
+              message: "Selection could not be saved.",
+            });
+          }
+          expect(await identifier.isVisible()).toBe(true);
+          expect(await content.inputValue()).toBe(team.content);
+          await page
+            .locator(".skill-library-dialog select")
+            .selectOption("references/checklist.md");
+          expect(
+            await page.getByLabel("references/checklist.md", { exact: true }).inputValue(),
+          ).toContain("Confirm the behavior");
+          await page.getByRole("button", { name: "Close", exact: true }).click();
+          await openSkills(page);
+          await expect
+            .poll(() => pinned(alice.entry.skillId).count())
+            .toBe(outcome === "success" ? 0 : 1);
+          expect(await pinned(team.entry.skillId).isEnabled()).toBe(true);
+          expect(await gateway.getRequests("skills.library.activate")).toHaveLength(1);
+        },
+      );
+    },
+  );
+
   it("keeps Alice's private pin while Bob browses with operator access", async () => {
     await suite.withPage({ viewport: { width: 375, height: 844 } }, async ({ page }) => {
       const commands = [

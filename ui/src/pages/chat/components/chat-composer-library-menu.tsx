@@ -69,7 +69,7 @@ export function composerLibraryMenuItems(
         class: "agent-chat__capability-menu-item",
         icon: <Icon name="book" />,
         details: menuChevron(),
-        disabled: busy,
+        disabled: !library.canRead(pin.skillId),
         closeOnSelect: false,
       },
     );
@@ -110,7 +110,7 @@ export function composerLibraryMenuItems(
       label: `${pin.slug} ${pin.ownerLabel}`,
       class: "agent-chat__capability-menu-item",
       icon: skillIcon(),
-      disabled: busy,
+      disabled: !library.canRead(pin.skillId),
       closeOnSelect: false,
       details: menuChevron(),
       content: (
@@ -196,14 +196,14 @@ export function handleComposerLibrarySelection(
     changeView("libraries");
   } else if (value === "library-reload") {
     library?.onReload();
-  } else if (library && !library.loading && !library.busy) {
+  } else if (library) {
     const skillId = value.slice(value.indexOf(":") + 1);
     const pin = library.result?.session?.selections.find((entry) => entry.skillId === skillId);
-    if (value.startsWith("library-selected:") && pin) {
+    if (value.startsWith("library-selected:") && pin && library.canRead(pin.skillId)) {
       changeView(`library:${pin.skillId}`);
-    } else if (value.startsWith("library-read:") && pin) {
+    } else if (value.startsWith("library-read:") && pin && library.canRead(pin.skillId)) {
       library.onRead(pin.skillId, pin.revision);
-    } else if (library.canWrite) {
+    } else if (library.canWrite && !library.busy && !library.loading) {
       if (value.startsWith("library-attach:")) {
         const attachable = library.result?.session?.attachable.find(
           (entry) => entry.skillId === skillId,
