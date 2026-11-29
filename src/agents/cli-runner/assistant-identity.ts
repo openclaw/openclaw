@@ -11,7 +11,10 @@ export function cliInterimAssistantItemId(
   return `${cliAssistantItemId(runId)}:interim:${nativeIdentity.cliSessionId}:${nativeIdentity.externalId}`;
 }
 
-/** The usage-only row of a turn whose answer was delivered by the message tool. */
+/**
+ * The usage-only row of a turn whose answer was delivered by the message tool. The runner and
+ * the command transcript fallback share it, so a turn is accounted once whichever writes first.
+ */
 export function cliTurnUsageItemId(runId: string): string {
-  return `${cliAssistantItemId(runId)}:usage`;
+  return `cli-usage:${runId}`;
 }

@@ -499,6 +499,7 @@ export function buildCliRunResult(params: {
   bindingFlushOk?: boolean;
   assistantTranscriptOwned?: boolean;
   assistantTranscriptIdempotencyKey?: string;
+  turnUsagePersisted?: true;
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
@@ -515,6 +516,7 @@ export function buildCliRunResult(params: {
     preparedContextAgentMeta,
     preparedReply,
     sessionBindingDisabled,
+    turnUsagePersisted,
     usedHistoryPrompt,
     userTurnHandled,
   } = params;
@@ -708,6 +710,7 @@ export function buildCliRunResult(params: {
         usage: output.usage,
         ...(output.usage ? { lastCallUsage: output.usage } : {}),
         ...(output.diagnosticUsage ? { diagnosticUsage: output.diagnosticUsage } : {}),
+        ...(turnUsagePersisted ? { turnUsagePersisted } : {}),
         ...output.nativeCompaction,
         ...(persistedCliSessionId
           ? {

@@ -121,6 +121,8 @@ it("keeps the turn usage when a message-tool send delivered the reply", async ()
   );
   // One hidden, contentless row carries the whole turn; the delivered send stays the answer.
   expect(messages).toMatchObject([{ role: "assistant", content: [], display: false }]);
+  // The command transcript fallback reads this receipt and skips its own usage row.
+  expect(result.meta.agentMeta?.turnUsagePersisted).toBe(true);
   expect(requireRecord(messages[0], "usage row").usage).toMatchObject({
     input: 6,
     output: 77,
