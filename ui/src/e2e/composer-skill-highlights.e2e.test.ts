@@ -1,4 +1,7 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -8,6 +11,67 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("keeps skill highlights in the sent chat bubble without changing the message", async () => {
+    await suite.withPage(
+      { viewport: { width: 1200, height: 720 }, colorScheme: "light" },
+      async ({ page }) => {
+        const skill = {
+          name: "agent_transcript",
+          description: "Review a conversation transcript",
+          scope: "both",
+          source: "skill",
+          skillDisplayName: "Agent Transcript",
+          skillReferenceable: true,
+          skillModelVisible: true,
+        };
+        const gateway = await installMockGateway(page, {
+          methodResponses: {
+            "chat.metadata": { commands: [skill], models: [] },
+            "commands.list": { commands: [skill] },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const composer = page.locator(".agent-chat__composer-combobox");
+        await composer.locator("textarea").fill("Use $agent");
+        await page.getByRole("option", { name: /Agent Transcript/u }).click();
+        const rich = composer.locator("[data-composer-editor]");
+        await rich.locator(".chat-composer-skill").waitFor();
+        const rest =
+          "to explain this PR. Leave `$agent_transcript`, \\$agent_transcript and $HOME literal.";
+        await page.keyboard.insertText(rest);
+        const message = `Use $agent_transcript ${rest}`;
+        await page.getByRole("button", { name: "Send message" }).click();
+        expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({ message });
+
+        const bubble = page.locator(".chat-group.user .chat-bubble", {
+          hasText: "to explain this PR",
+        });
+        await bubble.waitFor();
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const frame = await takeControlUiScreenshotFrame(page, bubble, [bubble], {
+            elements: [bubble],
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, "skill-transcript.png"), frame.png);
+        }
+        const references = bubble.locator(".chat-skill-reference");
+        await expect.poll(() => references.allTextContents()).toEqual(["Agent Transcript"]);
+        expect(await bubble.locator("code").textContent()).toBe("$agent_transcript");
+        expect(await bubble.locator(".chat-text").textContent()).toContain(
+          "$agent_transcript and $HOME literal",
+        );
+
+        await gateway.setMethodResponse("chat.startup", {
+          sessionId: "session:agent:main:main",
+          messages: [{ role: "user", content: message }],
+          metadata: { commands: [skill] },
+        });
+        await page.reload();
+        await expect.poll(() => references.allTextContents()).toEqual(["Agent Transcript"]);
+      },
+    );
+  });
+
   it("picks a skill and sends its canonical name from mobile New Session", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

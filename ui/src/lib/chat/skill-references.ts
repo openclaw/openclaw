@@ -1,10 +1,15 @@
 import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { listen } from "../reactive/listener.ts";
-import { getSkillDisplayName, SLASH_COMMANDS, subscribeSlashCommands } from "./commands.ts";
+import {
+  getSkillDisplayName,
+  SLASH_COMMANDS,
+  subscribeSlashCommands,
+  type SlashCommandDef,
+} from "./commands.ts";
+import { SKILL_REFERENCE_TOKEN } from "./skill-reference-token.ts";
 
 export { subscribeSlashCommands } from "./commands.ts";
 
-const skillToken = /\$([-a-zA-Z0-9_:]*)/gu;
 const lowerCase = /[a-z]/u;
 
 export type ComposerSkillReference = { start: number; end: number; name: string; label: string };
@@ -14,12 +19,13 @@ export type ComposerSkillReference = { start: number; end: number; name: string;
 export function readComposerSkillReferences(
   value: string,
   editingAt?: number,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
 ): ComposerSkillReference[] {
   if (!value.includes("$") || value.trimStart().startsWith("/")) {
     return [];
   }
   const references: ComposerSkillReference[] = [];
-  for (const match of value.matchAll(skillToken)) {
+  for (const match of value.matchAll(SKILL_REFERENCE_TOKEN)) {
     const name = match[1]!.replace(/:+$/gu, "");
     const start = match.index;
     const end = start + name.length + 1;
@@ -38,10 +44,10 @@ export function readComposerSkillReferences(
     }
     const lookup = name.toLowerCase().replaceAll("_", "-");
     const command =
-      SLASH_COMMANDS.find(
+      commands.find(
         (item) => item.source === "skill" && item.skillReferenceable === true && item.name === name,
       ) ??
-      SLASH_COMMANDS.find(
+      commands.find(
         (item) =>
           item.source === "skill" &&
           item.skillReferenceable === true &&
@@ -79,7 +85,7 @@ export function createNativeSkillProbe(
       inspected = value;
       insertion = undefined;
       literalEnd = -1;
-      for (const match of value.matchAll(skillToken)) {
+      for (const match of value.matchAll(SKILL_REFERENCE_TOKEN)) {
         if (lowerCase.test(match[1]!)) {
           literalEnd = undefined;
           break;

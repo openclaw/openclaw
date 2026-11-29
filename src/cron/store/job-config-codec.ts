@@ -14,6 +14,7 @@ import {
 
 export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Record<string, unknown> {
   const {
+    requiresOperatorSource,
     streamSandbox: rawStreamSandbox,
     streamOperatorSource: rawStreamOperatorSource,
     runtimeAuthority: _runtimeAuthority,
@@ -53,6 +54,10 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
       : {}),
     ...(payload && storedToolsAllow
       ? { payload: { ...payload, toolsAllow: storedToolsAllow } }
+      : {}),
+    // Older readers must quarantine the script rather than force-run it with ambient authority.
+    ...(requiresOperatorSource && payload
+      ? { payload: { ...payload, kind: "operatorScript", toolsAllow: storedToolsAllow } }
       : {}),
     // Follow the command-schedule envelope: older readers quarantine an unknown kind
     // instead of silently running an Access-constrained job with inherited Access.
@@ -116,6 +121,9 @@ export function decodeStoredCronJobConfig(
       ? { streamOperatorSource: decodeCronStreamOperatorSource(jobJson.streamOperatorSource) }
       : {}),
     ...(ownerProfileId ? { ownerProfileId } : {}),
+    ...(payload?.kind === "operatorScript"
+      ? { payload: { ...payload, kind: "script" }, requiresOperatorSource: true }
+      : {}),
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
