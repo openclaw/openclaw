@@ -2,4 +2,4 @@
 # thread normalizer. Coverage is the reader against a stand-in Composio CLI (allowlisted slugs,
 # paging, saved-file answers, failure classes), the normalizer's prefilter, quoting and digests,
 # and the start dialog's Mail fields.
-258
+262
