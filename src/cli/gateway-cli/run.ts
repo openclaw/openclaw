@@ -76,6 +76,10 @@ import {
   INVALID_TAILSCALE,
   INVALID_WS_LOG,
 } from "./run-flag-checks.js";
+import {
+  createConfiguredGatewayHealthProbe,
+  isGatewayHealthzResponse,
+} from "./run-health-probe.js";
 import { runGatewayLoop } from "./run-loop.js";
 import {
   extractGatewayMiskeys,
@@ -84,10 +88,6 @@ import {
   toOptionString,
 } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
-import {
-  createConfiguredGatewayHealthProbe,
-  isGatewayHealthzResponse,
-} from "./run-supervised-health.js";
 import {
   createGatewayZombieDetectionLog,
   EXIT_CONFIG_ERROR,

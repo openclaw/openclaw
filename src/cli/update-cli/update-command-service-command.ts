@@ -15,6 +15,7 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { runCommandWithTimeout, type CommandOptions } from "../../process/exec.js";
+import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
 import type { DaemonActionResponse } from "../daemon-cli/response.js";
 import type { GatewayRestartSnapshot } from "../daemon-cli/restart-health.types.js";
 import { resolveNodeRunner, type UpdateCommandOptions } from "./shared.js";
@@ -325,6 +326,11 @@ export async function runUpdatedInstallGatewayCommand(
     });
   };
   const childStartedAtMs = Date.now();
+  // The successor may need the same state database before this child returns.
+  // Release and recheck before delegation suspends the parent's mutation fence.
+  // The child owner then verifies its own lease and binds the spawned process.
+  await releaseOpenClawStateDatabaseCustody();
+  assertCurrent();
   const res = executor
     ? await withUpdateCommandExecutorChild(executor, params.result.root!, runChild)
     : await runChild();
