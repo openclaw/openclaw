@@ -466,8 +466,17 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
             let processEnd = source.length;
             if (stableNonDelimiter || mayCloseTopLevelBlock) {
               processEnd = source.length;
-            } else if (stableCode && heldCodeSpan && !mayResolveHeldReasoning) {
+            } else if (stableCode && heldCodeSpan) {
               processEnd = heldCodeSpan[1];
+              // A block ends at its closing line. Only cross its line ending for an
+              // adjacent close; the next Markdown line may still become a table header.
+              if (
+                mayResolveHeldReasoning &&
+                ownership?.regions.some((region) => region.block && region.end === processEnd)
+              ) {
+                processEnd +=
+                  /^(?:\r\n?|\n)(?=<\/)/u.exec(source.slice(processEnd))?.[0].length ?? 0;
+              }
               while (processEnd < source.length) {
                 const char = source.charAt(processEnd);
                 if (char === "\r" || char === "\n" || char === "<" || char === "`") {
@@ -476,19 +485,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
                 processEnd += 1;
               }
             } else {
-              let nextBacktick = source.indexOf("`", holdStart);
-              if (mayResolveHeldReasoning) {
-                // A completed code span cannot hold the reasoning close that follows it.
-                // Keep holding at the first delimiter whose ownership can still change.
-                for (const [start, end] of codeSpans) {
-                  if (nextBacktick < start || end === source.length) {
-                    break;
-                  }
-                  if (nextBacktick < end) {
-                    nextBacktick = source.indexOf("`", end);
-                  }
-                }
-              }
+              const nextBacktick = source.indexOf("`", holdStart);
               if (nextBacktick !== -1) {
                 processEnd = nextBacktick;
               }
