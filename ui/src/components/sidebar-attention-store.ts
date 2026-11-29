@@ -3,14 +3,14 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
-import { hasOperatorReadAccess, isRestrictedSessionGuest } from "../app/operator-access.ts";
+import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
-import { isCronJobActiveFailure } from "../lib/cron-status.ts";
+import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
@@ -28,11 +28,7 @@ import {
   type SidebarAttentionDismissals,
   type SidebarAttentionDismissal,
 } from "./sidebar-attention-dismissals.ts";
-import {
-  buildScopeUpgradeInboxEntry,
-  buildSidebarInboxEntries,
-  type SidebarInboxEntry,
-} from "./sidebar-attention-entries.ts";
+import { buildSidebarInboxEntries, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import type { OpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
 import {
@@ -47,7 +43,10 @@ type SidebarAttentionOwner = {
 };
 
 type SidebarCronJob = Pick<CronCompactJob, "id" | "enabled"> & {
-  state: Pick<CronJob["state"], "lastRunStatus" | "lastStatus" | "autoDisabled">;
+  state: Pick<
+    CronJob["state"],
+    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult"
+  >;
 };
 
 function isSidebarCronJob(job: unknown): job is SidebarCronJob {
@@ -60,15 +59,23 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
   ) {
     return false;
   }
-  const { lastRunStatus, lastStatus, autoDisabled } = job.state;
+  const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult } = job.state;
   return (
     [lastRunStatus, lastStatus].every(
       (value) => value === undefined || value === "ok" || value === "error" || value === "skipped",
     ) &&
+    (lastMeaningfulResult === undefined ||
+      (isRecord(lastMeaningfulResult) &&
+        typeof lastMeaningfulResult.outcome === "string" &&
+        ["progress", "done", "blocked", "needs_attention"].includes(lastMeaningfulResult.outcome) &&
+        typeof lastMeaningfulResult.summary === "string" &&
+        typeof lastMeaningfulResult.atMs === "number" &&
+        Number.isFinite(lastMeaningfulResult.atMs))) &&
     (autoDisabled === undefined ||
       (isRecord(autoDisabled) &&
         (autoDisabled.reason === "consecutive-failures" ||
-          autoDisabled.reason === "schedule-errors") &&
+          autoDisabled.reason === "schedule-errors" ||
+          autoDisabled.reason === "account-unavailable") &&
         typeof autoDisabled.atMs === "number" &&
         Number.isFinite(autoDisabled.atMs) &&
         autoDisabled.atMs >= 0 &&
@@ -275,13 +282,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const overlay = this.sources.overlays.snapshot;
     const update = resolveSidebarUpdateAttention(this.sources);
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
-    // Expected guest permissions are not a browser-repair incident. Profile keeps the explicit request.
-    const scopeUpgrade = isRestrictedSessionGuest(gateway.hello?.auth ?? null)
-      ? null
-      : buildScopeUpgradeInboxEntry({
-          scopes: gateway.hello?.auth?.scopes,
-          state: this.sources.scopeUpgrade.state,
-        });
     const attention = buildSidebarAttentionEntries({
       modelAuthStatus: this.#modelAuthStatus,
       modelAuthAgentId: this.#modelAuthAgentId,
@@ -295,8 +295,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ...(this.#openClawIdAttention?.items(now) ?? []),
       ],
       outbox,
-      mentions: this.mentions.snapshot.items,
-      scopeUpgrade,
+      // Keep the Gateway snapshot intact for rollback; every Inbox surface sees the same count.
+      mentions: this.mentions.snapshot.items.filter(
+        (item) => !this.mentions.snapshot.dismissing.includes(item.id),
+      ),
       update,
     });
   }
@@ -334,7 +336,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       return;
     }
     if (payload.action !== "removed") {
-      (isCronJobActiveFailure(job) ? this.#failedCronJobIds : this.#healthyCronJobIds).add(job.id);
+      (resolveCronJobAttention(job) ? this.#failedCronJobIds : this.#healthyCronJobIds).add(job.id);
     }
     this.onChange();
   }
@@ -395,10 +397,20 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 // Publish membership only after the shared inventory has validated every wire page.
                 // Runtime events need job IDs and failure state, never the table's sorted rows.
                 this.#clearCronJobs();
-                for (const { id, enabled, lastRunStatus, autoDisabled } of inventory.jobs) {
-                  const failed = isCronJobActiveFailure({
+                for (const {
+                  id,
+                  enabled,
+                  lastRunStatus,
+                  autoDisabled,
+                  lastMeaningfulResult,
+                } of inventory.jobs) {
+                  const failed = resolveCronJobAttention({
                     enabled,
-                    state: { lastRunStatus: lastRunStatus ?? undefined, autoDisabled },
+                    state: {
+                      lastRunStatus: lastRunStatus ?? undefined,
+                      autoDisabled,
+                      lastMeaningfulResult,
+                    },
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
                 }
@@ -665,7 +677,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   };
 
   syncDismissals(): void {
-    // The eager facade can run before this controller's Gateway subscription.
     // Retire old-account health and dismissal state before publishing its storage refresh.
     this.#synchronizeGateway();
     this.#dismissed = loadDismissals(this.#dismissalKey);

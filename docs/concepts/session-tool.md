@@ -49,7 +49,7 @@ resume the work before selecting a user. Cron retains its own authority rules.
 | `subagents`          | List or cancel background work in this session tree                         |
 | `session_status`     | Show a `/status`-style card and optionally set a per-session model override |
 
-These tools are still subject to the active tool profile and allow/deny policy. `tools.profile: "coding"` includes the full session orchestration set. `tools.profile: "messaging"` includes session self-service, discovery, recall, cross-session messaging, external-conversation tools, and the complete spawn lifecycle (`sessions_spawn`, `sessions_yield`, and `subagents`). The UI-only task-suggestion tools `suggest_task` and `dismiss_task` remain coding-profile tools.
+These tools are still subject to the active tool profile and allow/deny policy. `tools.profile: "coding"` includes the full session orchestration set. `tools.profile: "messaging"` includes session self-service, discovery, recall, cross-session messaging, external-conversation tools, and the complete spawn lifecycle (`sessions_spawn`, `sessions_yield`, and `subagents`). The task-suggestion tools `suggest_task` and `dismiss_task` require a client that supports task suggestions, such as the Gateway-backed TUI, and remain in the coding profile.
 
 Group, provider, sandbox, and per-agent policies can still remove those tools after the profile stage. Use `/tools` from the affected session to inspect the effective tool list.
 
@@ -94,7 +94,13 @@ requesting session as its parent. It inherits that turn's sandbox requirement, t
 policy, and permission mode, so it is never less contained than the turn that
 created it. Agent targets, spawn depth, and child limits follow the same
 `subagents` admission rules. Unlike a visible spawn, the session is not registered
-as a supervised run.
+as a supervised run. Its `sessions_send` reports are visible updates, not private
+subagent coordination. This distinction is recorded when the session is created;
+older sessions without that marker keep their existing classification. Create a
+new independent session to use visible reports. Supervised `sessions_spawn`
+coordination remains private. Later `sessions_send` messages from its creator
+are peer messages, so an exact `NO_REPLY` returns `status: "no_reply"`; the
+opening `message` still requires a result.
 
 For an admitted, authenticated channel sender whose account and sender ID have no
 linked profile, `sessions_create` ignores a supplied `user` and uses the same
@@ -112,7 +118,7 @@ creation and renaming. Tool policy still applies.
 Use `sessions_spawn` for actual delegated helpers. Hidden children are the default;
 `visible: true` remains available for deliberately supervised child work the user
 needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-up
-proposals: it records a card and starts nothing until accepted. An explicit request
+proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
 
 ## Listing and reading sessions
@@ -124,6 +130,8 @@ and `running` indicate current work; `done` (success), `failed` (error),
 `timeout` (time limit), and `killed` (cancellation) describe the last run's
 outcome. A run outcome does not establish that the overall task is complete
 or that the session is unusable.
+
+A report from another conversation is context for the current request, not a new instruction.
 
 For unfinished work, read `sessions_history` and consider continuing the existing
 session with `sessions_send` before spawning a replacement. Use `mode: "followup"`
@@ -153,7 +161,7 @@ Use the returned `sessionId` as `expectedSessionId` when the `sessions` tool arc
 
 For conservative cleanup, combine explicit `hasBoard: false` with `updatedAt`, pin/archive state, visible parent/child links, and current run status. Confirm the session actually completed the associated work through permitted history/search and verify any PR is merged at its source; a title or PR mention alone is not proof. Preserve running or queued sessions, active descendants, pending inputs, and ambiguous work. Inventory rows and `activeOnly` are observations, not atomic archival preconditions: refresh candidates and active work immediately before archiving with the listed `sessionId` as `expectedSessionId`. This metadata does not grant archival permission or change existing session access checks.
 
-`sessions_history` fetches the conversation transcript for a specific session. By default, tool results are excluded; pass `includeTools: true` to see them. Use `limit` for the newest bounded tail. Pass `offset: 0` when you need pagination metadata, then pass returned `nextOffset` values to page backward through older OpenClaw transcript windows without reading raw transcript files. When an eligible bound external CLI transcript contributes messages, history returns a merged snapshot instead of a numeric offset page—even with an explicit `offset`. The Gateway treats these as terminal snapshots (`hasMore: false`); oversized snapshots remain byte-bounded, so terminal does not imply complete. Local offset paging applies when no external import survives. Unanchored reads stay the current reset-relative view. An explicit `messageId` that remains in that current view, including a pre-reset row kept after reset, keeps current-view behavior. An explicit `messageId` for a retained active-path row outside the current view opens that original closed interval and does not mix later post-reset turns; a missing or off-path `messageId` returns empty history rather than the newest messages.
+`sessions_history` fetches the conversation transcript for a specific session. Default recall keeps calls but omits tool-result messages. Use `includeTools: true` for results, or `conversationOnly: true` to omit structured calls, results, and empty thinking. Conversation-only takes precedence and keeps message anchors. `limit` bounds the tail. Pass `offset: 0` when you need pagination metadata, then pass returned `nextOffset` values to page backward through older OpenClaw transcript windows without reading raw transcript files. When an eligible bound external CLI transcript contributes messages, history returns a merged snapshot instead of a numeric offset page—even with an explicit `offset`. The Gateway treats these as terminal snapshots (`hasMore: false`); oversized snapshots remain byte-bounded, so terminal does not imply complete. Local offset paging applies when no external import survives. Unanchored reads stay the current reset-relative view. An explicit `messageId` that remains in that current view, including a pre-reset row kept after reset, keeps current-view behavior. An explicit `messageId` for a retained active-path row outside the current view opens that original closed interval and does not mix later post-reset turns; a missing or off-path `messageId` returns empty history rather than the newest messages.
 
 Display history limits raw pages to 8 MiB before loading message bodies. A larger
 message returns an error instead of exhausting a transcript worker. If an anchored
@@ -198,7 +206,7 @@ The returned view is intentionally bounded:
 - returned messages are capped at 80 KB; older rows can be dropped or an oversized row replaced with `[sessions_history omitted: message too large]`
 - the tool reports summary flags such as `truncated`, `droppedMessages`, `contentTruncated`, `contentRedacted`, `bytes`, and pagination metadata
 
-This is structured history, not the plain-text rendering used by [`/subagents log`](/tools/subagents#slash-command). `sessions_history` does not apply that command's assistant prose sanitizer: reasoning tags, `<relevant-memories>` / `<relevant_memories>` markup, plain-text tool-call XML (including malformed MiniMax XML), downgraded tool markers, and model control tokens can remain in returned message text. `includeTools` controls tool-result messages, not those embedded text forms.
+Unlike [`/subagents log`](/tools/subagents#slash-command), recall preserves readable reasoning and embedded text: reasoning tags, `<relevant-memories>` / `<relevant_memories>` markup, tool-call XML (including malformed MiniMax XML), downgraded tool markers, and model control tokens. Tool filtering applies to structured history, not markup in prose.
 
 Use the returned **session key** (like `"main"`) with `sessions_history`, `sessions_send`, and `session_status`. To reopen a search hit, also pass its `messageId` and `sessionId` to `sessions_history`; see [Session search](/concepts/session-search). Outside anchored recall, use the durable `sessionId` as the lifecycle identity described above.
 
@@ -251,6 +259,16 @@ individually when more detail is needed. Duplicate targets that pass these check
 reject the batch before mutation. To archive an eligible current session, use a single patch;
 its archive is deferred until the run finishes, while a batch reports that
 current-session target as failed and continues with the others.
+
+To snooze an eligible session, pass `snoozedUntil` as a future Unix timestamp in
+milliseconds, or `null` to wake it early. When an agent snoozes its own session,
+its final reply stays in the transcript. A newer user message accepted after the
+request cancels the pending snooze, even if it steers the same run or is queued.
+If the write returns an error, OpenClaw checks the snooze time once without
+retrying. A matching time or newer user choice needs no notice. Otherwise,
+the original chat says whether the time isn’t set or couldn’t be confirmed.
+When the deadline passes, the session returns to the Active sidebar; the deadline
+does not start an agent run.
 
 Use `sessions_create` for independent sessions. For deliberately supervised child work, use `sessions_spawn` with `visible: true`. Pass `group` to place that child in a sidebar group atomically; omit `group` or pass an empty string to leave it ungrouped. The spawn path enforces the parent's tool policy, sandbox, concurrency limits, and run timeout.
 

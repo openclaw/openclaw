@@ -42,7 +42,6 @@ import type { ChatDetailsProps } from "./components/chat-details-types.ts";
 import { createChatSelectionAttachment } from "./components/chat-selection-attachment.ts";
 import { showChatAnnotationEditor } from "./components/chat-selection-popup.tsx";
 import type { SidebarContent, SidebarOpenResult } from "./components/chat-sidebar-content-types.ts";
-import type { ChatTaskSuggestionTrayProps } from "./components/chat-task-suggestions.tsx";
 import { getTranscriptState, type ChatThreadProps } from "./components/chat-thread-interactions.ts";
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
@@ -63,13 +62,13 @@ export type ChatProps = Omit<
   | "agents"
   | "queuedMessageAction"
   | "onRetryQueuedMessage"
-  | "onDiscardQueuedMessage"
   | "onDismissPendingInput"
   | "onSteerNow"
   | "onFocusComposer"
   | "commentAttachments"
   | "commentsDisabled"
   | "onAddToChat"
+  | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
   | "onOpenSidebar"
@@ -85,7 +84,6 @@ export type ChatProps = Omit<
     | "onOpenSidebar"
   > &
   ChatDetailsProps &
-  ChatTaskSuggestionTrayProps &
   ChatPlacementStartupNoticeProps & {
     catalogPreviewImage?: SessionsCatalogReadResult["previewImage"];
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
@@ -149,13 +147,14 @@ export type ChatProps = Omit<
     sessionSuggestions?: readonly SessionSuggestion[];
     sessionSuggestionLiveResolutions?: ReadonlyMap<string, boolean>;
     sessionSuggestionRole?: SessionSharingRole;
-    sessionSuggestionBusyIds?: ReadonlySet<string>;
+    sessionSuggestionBusyIds?: Pick<ReadonlySet<string>, "has">;
     sessionSuggestionsArchived?: boolean;
     onCloseSessionSuggestion?: (id: string) => void;
     canResolveSessionSuggestions?: boolean;
     onResolveSessionSuggestion?: (
       suggestion: SessionSuggestion,
       resolution: SessionSuggestionResolution,
+      beforeHide?: (composer: HTMLTextAreaElement | null) => void,
     ) => void;
     detailsEnabled?: boolean;
     hideComposerSessionCards?: boolean;
@@ -306,11 +305,22 @@ export function createChatViewFrame(
         }
       : undefined,
     onRetryQueuedMessage: props.connected && canCompose ? props.onQueueRetry : undefined,
-    onDiscardQueuedMessage: props.onQueueRemove,
+    onDiscardQueuedMessage: props.onDiscardQueuedMessage ?? props.onQueueRemove,
     onDismissPendingInput: dismissPendingInput,
     onSteerNow:
       props.connected && props.canSteerNow && historyState
         ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
+        : undefined,
+    resolveHomeAgentSelection:
+      props.canSend && !props.suggestionComposer
+        ? (sourceNode) => {
+            const dock = props.applicationContext?.assistantDock;
+            return dock?.canAttachHomeSelection(sourceNode)
+              ? (selection) => {
+                  dock.attachHomeSelection(selection.text);
+                }
+              : undefined;
+          }
         : undefined,
     onCompanionSelection:
       props.canSend && !props.suggestionComposer && props.onCompanionStageAttachment

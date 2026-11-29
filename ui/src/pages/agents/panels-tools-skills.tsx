@@ -10,15 +10,6 @@ import {
   latest,
   onSettled,
 } from "solid-js";
-import {
-  createRuntimeToolMatcher,
-  createToolPolicyMatcher,
-} from "../../../../src/agents/tool-policy-match.js";
-import {
-  normalizeToolList,
-  normalizeToolPolicyName,
-  resolveToolProfilePolicy,
-} from "../../../../src/agents/tool-policy-shared.js";
 import type { ToolsCatalogResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -26,9 +17,9 @@ import {
   SettingsSection,
   SettingsRow,
   SettingsSegmented,
-  SettingsToggle,
   SettingsLoadingSkeleton,
 } from "../../components/solid/settings-ui.tsx";
+import { Switch } from "../../components/solid/switch.tsx";
 import { GitHubIdentity } from "../../features/github-connections/github-identity-view.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { resolveAgentConfig } from "../../lib/agents/display.ts";
@@ -37,6 +28,7 @@ import {
   resolveToolSections,
   type AgentToolEntry,
 } from "../../lib/agents/tool-catalog.ts";
+import { agentToolSettingsPolicy } from "../../lib/agents/tool-settings-policy.ts";
 import { resolveAgentConfigEntryTarget } from "../../lib/config/config-state-model.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
@@ -121,38 +113,11 @@ export function AgentTools(
     return Array.isArray(tools.allow) && tools.allow.length > 0;
   };
   const hasConfig = () => params.canReadConfig && params.configForm !== null;
-  const canEdit = () => hasConfig() && params.canUpdateConfig && !hasAgentAllow();
+  const canEdit = () =>
+    hasConfig() && params.canUpdateConfig && !hasAgentAllow() && !params.rawDraftPending;
   const editable = () => canEdit() && !params.configLoading && !params.configSaving;
-  const alsoAllow = createMemo(() => {
-    const tools = agentTools();
-    return hasAgentAllow() ? [] : Array.isArray(tools.alsoAllow) ? tools.alsoAllow : [];
-  });
-  const configuredDeny = createMemo(() => {
-    const tools = agentTools();
-    return Array.isArray(tools.deny) ? tools.deny : [];
-  });
-  const deny = () => (hasAgentAllow() ? [] : configuredDeny());
-  const basePolicy = createMemo(() =>
-    hasAgentAllow()
-      ? { allow: agentTools().allow ?? [], deny: configuredDeny() }
-      : resolveToolProfilePolicy(profile()),
-  );
-  const matchesBase = createMemo(() => createToolPolicyMatcher(basePolicy()));
-  const matchesAllow = createMemo(() => createRuntimeToolMatcher(alsoAllow()));
-  // Write implies patch access only in allow lists; denials match the named tool.
-  const matchesDeny = createMemo(() => createRuntimeToolMatcher(deny(), false));
-
-  const resolveAllowed = (toolId: string) => {
-    const baseAllowed = matchesBase()(toolId);
-    const extraAllowed = matchesAllow()(toolId);
-    const denied = matchesDeny()(toolId);
-    const allowed = (baseAllowed || extraAllowed) && !denied;
-    return {
-      allowed,
-      baseAllowed,
-      denied,
-    };
-  };
+  const catalogPolicy = (catalog: ToolsCatalogResult | null) =>
+    agentToolSettingsPolicy(globalTools(), agentTools(), catalog);
   // Admission and retirement must not wait behind the async preview they replace.
   const effectiveScope = createMemo(() =>
     latest(() => params.effectiveRequest?.scope ?? params.agentId),
@@ -218,30 +183,21 @@ export function AgentTools(
     );
   }
 
-  const handleToolsUpdate = (targetIds: string[], nextEnabled: boolean) => {
-    const nextAllow = new Set(normalizeToolList(alsoAllow()));
-    const nextDeny = new Set(normalizeToolList(deny()));
-    for (const toolId of targetIds) {
-      const baseAllowed = resolveAllowed(toolId).baseAllowed;
-      const normalized = normalizeToolPolicyName(toolId);
-      if (nextEnabled) {
-        nextDeny.delete(normalized);
-        if (!baseAllowed) {
-          nextAllow.add(normalized);
-        }
-      } else {
-        nextAllow.delete(normalized);
-        nextDeny.add(normalized);
-      }
-    }
-    params.onOverridesChange(params.agentId, [...nextAllow], [...nextDeny]);
-  };
+  function updateTools(
+    policy: ReturnType<typeof agentToolSettingsPolicy>,
+    ids: string[],
+    enabled: boolean,
+  ) {
+    const { alsoAllow, deny } = policy.change(ids, enabled);
+    params.onOverridesChange(params.agentId, alsoAllow, deny);
+  }
 
   function Configuration(props: {
     catalog: ToolsCatalogResult | null;
     pending?: boolean;
     failed?: boolean;
   }) {
+    const policy = createMemo(() => catalogPolicy(props.catalog));
     const profileOptions = createMemo(() => {
       i18nRevision();
       return resolveToolProfileOptions(props.catalog);
@@ -250,7 +206,7 @@ export function AgentTools(
       resolveToolSections(props.catalog).flatMap((section) => section.tools.map((tool) => tool.id)),
     );
     const enabledCount = createMemo(
-      () => toolIds().filter((toolId) => resolveAllowed(toolId).allowed).length,
+      () => toolIds().filter((toolId) => policy().resolve(toolId).allowed).length,
     );
     return (
       <>
@@ -265,6 +221,7 @@ export function AgentTools(
                   .join("."),
               ],
               [hasGlobalAllow(), "agentTools.globalAllowlist", "tools.allow"],
+              [params.rawDraftPending, "configView.rawDraftBlocksApply", undefined],
               [props.failed, "agentTools.catalogFallback", undefined],
             ] as const
           }
@@ -311,7 +268,7 @@ export function AgentTools(
                     <AgentPanelAction
                       label={t(enabled ? "agentTools.enableAll" : "agentTools.disableAll")}
                       disabled={!editable() || (props.pending ?? false)}
-                      onClick={() => handleToolsUpdate(toolIds(), enabled)}
+                      onClick={() => updateTools(policy(), toolIds(), enabled)}
                     />
                   )}
                 </For>
@@ -371,6 +328,7 @@ export function AgentTools(
   }
 
   function Catalog(props: { catalog: ToolsCatalogResult | null }) {
+    const policy = createMemo(() => catalogPolicy(props.catalog));
     const toolSections = createMemo(() => {
       i18nRevision();
       return resolveToolSections(props.catalog);
@@ -410,7 +368,7 @@ export function AgentTools(
                 section().tools.toSorted((left, right) => left.label.localeCompare(right.label)),
               );
               const enabledSectionCount = createMemo(
-                () => section().tools.filter((tool) => resolveAllowed(tool.id).allowed).length,
+                () => section().tools.filter((tool) => policy().resolve(tool.id).allowed).length,
               );
               const previewTools = createMemo(() => sortedTools().slice(0, 4));
               const remainingPreviewCount = () => sortedTools().length - previewTools().length;
@@ -482,17 +440,23 @@ export function AgentTools(
                             toolTargets.set(summary, { anchorId, details, summary, group });
                           };
                           const anchorId = () => toToolAnchorId(tool().id);
-                          const resolved = createMemo(() => resolveAllowed(tool().id));
+                          const resolved = createMemo(() => policy().resolve(tool().id));
                           const defaultProfiles = () => tool().defaultProfiles ?? [];
                           const sourceLabel = () =>
                             buildToolPresentation(section(), tool()).sourceLabel;
+                          const globalStatus = () =>
+                            resolved().blocked
+                              ? t("agentTools.blockedGlobally")
+                              : resolved().inherited
+                                ? t("agentTools.allowedGlobally")
+                                : undefined;
                           const policyState = createMemo(() => {
-                            const policy = resolved();
+                            const { denied, allowed, baseAllowed } = resolved();
                             return t(
-                              policy.denied
+                              denied
                                 ? "agentTools.disabledByOverride"
-                                : policy.allowed
-                                  ? policy.baseAllowed
+                                : allowed
+                                  ? baseAllowed
                                     ? "agentTools.enabledByProfile"
                                     : "agentTools.enabledByOverride"
                                   : "agentTools.notIncluded",
@@ -527,14 +491,17 @@ export function AgentTools(
                                   <div class="agent-tool-sub" title={tool().description}>
                                     {tool().description}
                                   </div>
+                                  <Show when={globalStatus()} keyed>
+                                    {(label) => <span class="settings-row__value">{label}</span>}
+                                  </Show>
                                 </div>
-                                <Show when={canEdit()}>
+                                <Show when={canEdit() && !resolved().blocked}>
                                   <span
                                     class="agent-tool-toggle"
                                     onClick={(event: Event) => event.stopPropagation()}
                                     onKeyDown={(event: KeyboardEvent) => event.stopPropagation()}
                                   >
-                                    <SettingsToggle
+                                    <Switch
                                       checked={resolved().allowed}
                                       disabled={!editable()}
                                       ariaLabel={t(
@@ -544,7 +511,7 @@ export function AgentTools(
                                         { name: tool().label },
                                       )}
                                       onChange={(checked) =>
-                                        handleToolsUpdate([tool().id], checked)
+                                        updateTools(policy(), [tool().id], checked)
                                       }
                                     />
                                   </span>
@@ -552,7 +519,7 @@ export function AgentTools(
                               </summary>
                               <div class="agent-tool-details">
                                 {renderAgentPanelFacts([
-                                  ["agentTools.access", policyState()],
+                                  globalStatus() ? null : ["agentTools.access", policyState()],
                                   [
                                     "agentTools.source",
                                     tool().optional
