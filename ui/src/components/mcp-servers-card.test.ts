@@ -253,29 +253,16 @@ it.each(["initial", "load", "patch refusal"])(
 );
 it("starts the selected connector and keeps a usable link when the popup is blocked", async () => {
   const { card, request, open, connection } = await mountLoginCard();
-  request.mockImplementation(async (method) => {
-    switch (method) {
-      case "mcp.authLogin":
-        return { done: false, status: "running" };
-      case "wizard.next":
-        return browserStep;
-      case "wizard.cancel":
-      case "wizard.status":
-        return { status: "cancelled" };
-      default:
-        throw new Error(`Unexpected request: ${method}`);
-    }
-  });
+  request
+    .mockResolvedValueOnce({ done: false, status: "running" })
+    .mockResolvedValueOnce(browserStep)
+    .mockResolvedValue({ status: "cancelled" });
   expect([request.mock.calls, open.mock.calls]).toEqual([[], []]);
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
   expectNamedAction(card, "Sign in to docs", "Sign in");
   actionButton(card, "Sign in").click();
-  await waitForFast(() =>
-    expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer"),
-  );
-  await vi.dynamicImportSettled();
-  flush();
+  await waitForFast(() => expect(card.querySelector(".wizard-step__external-link")).not.toBeNull());
   expect(request).toHaveBeenCalledWith(
     "mcp.authLogin",
     { sessionId: loginSessionId, serverName: "docs" },
@@ -286,6 +273,7 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
     "browser sign-in recovery link",
   );
   expect(link).toMatchObject({ href: loginUrl, target: "_blank" });
+  expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer");
   connection.publish({
     ...connection.gateway.snapshot,
     lastError: "Unrelated connection notice",
