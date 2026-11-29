@@ -1,13 +1,6 @@
 import { PluginHostObject } from "../plugins/plugin-instance-owned-values.js";
 import { resolveCoreToolFacts } from "./tool-catalog.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
-import type { ToolSearchCatalogToolExecutor } from "./tool-search-types.js";
-
-/** Only the subscribed lifecycle records accepted reads. Neither identity crosses guest JSON. */
-export const completedCatalogReadResults = new WeakMap<
-  Parameters<ToolSearchCatalogToolExecutor>[0],
-  object
->();
 
 type AgentToolReplaySafety = "bounded-read";
 

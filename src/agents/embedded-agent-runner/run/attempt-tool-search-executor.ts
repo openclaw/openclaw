@@ -17,8 +17,8 @@ import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscri
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
-import { completedCatalogReadResults } from "../../tool-replay-safety.js";
 import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
+import { completedCatalogReadResults } from "../../tool-search-read-receipts.js";
 import { retainToolSearchImplementation } from "../../tool-search-scheduling.js";
 import type { ToolSearchCatalogToolExecutor } from "../../tool-search.js";
 import { isToolUsageWrapper } from "../../tool-usage.js";

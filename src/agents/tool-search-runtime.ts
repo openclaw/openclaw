@@ -36,7 +36,7 @@ import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
 } from "./tool-execution-error.js";
-import { completedCatalogReadResults, isAgentToolReplaySafe } from "./tool-replay-safety.js";
+import { isAgentToolReplaySafe } from "./tool-replay-safety.js";
 import { isToolResultError, resolveToolResultFailureKind } from "./tool-result-error.js";
 import {
   resolveToolResultBudget,
@@ -62,6 +62,7 @@ import type {
   UnknownToolErrorOptions,
 } from "./tool-search-protocol.js";
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
+import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
 import {
   formatCatalogInputError,
   formatCatalogOutputError,
