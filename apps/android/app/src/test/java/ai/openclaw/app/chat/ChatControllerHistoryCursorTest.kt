@@ -118,8 +118,9 @@ class ChatControllerHistoryCursorTest {
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
       assertEquals(listOf(null, "older", null, "fresh-cursor"), cursors)
       assertEquals(listOf("reading-here", "a"), controller.messages.value.map { it.entryId })
-      assertEquals(readingRow.id, controller.messages.value.first().id)
-      assertEquals("updated", controller.messages.value.last().content.single().text)
+      val (olderRow, refreshedRow) = controller.messages.value
+      assertEquals(readingRow.id, olderRow.id)
+      assertEquals("updated", refreshedRow.content.single().text)
       assertTrue(controller.historyPaging.value.olderComplete)
     }
 
