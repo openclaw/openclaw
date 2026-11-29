@@ -327,6 +327,9 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it("surfaces typed periodic rate-limit details in non-direct chats", async () => {
+    // The wall-clock reset now parses as a provider deadline (Claude CLI usage limits).
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T12:00:00Z"));
     const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
     const payload = await rejectedPayload(
       new FailoverError(periodicLimitMessage, {
@@ -339,8 +342,8 @@ describe("executeAgentTurn: provider failures", () => {
     );
     expect(payload.isError).toBe(true);
     expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload.text).toContain("weekly limit");
-    expect(payload.text).toContain("resets 6pm");
+    expect(payload.text).toContain("anthropic/claude-opus-4-1 is rate-limited");
+    expect(payload.text).toContain("retry in 6 hours");
     expect(payload.text).not.toContain("few minutes");
   });
 

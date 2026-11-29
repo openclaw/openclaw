@@ -1265,6 +1265,7 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/auto-reply/reply/agent-runner-execution-auth-failures.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-admission.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-commentary.test.ts",
+  "src/auto-reply/reply/agent-runner-execution-cli-failed-progress.test.ts",
   "src/auto-reply/reply/agent-runner-execution-compaction.test.ts",
   "src/auto-reply/reply/agent-runner-execution-lifecycle.test.ts",
   "src/auto-reply/reply/agent-runner-execution-probes.test.ts",

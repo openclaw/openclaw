@@ -14,6 +14,47 @@ import type { RunCliAgentParams } from "./types.js";
 
 const failedTurnProgress = new WeakMap<object, string>();
 
+/**
+ * Progress recorded per run, so the failure reply can include it even when a
+ * later fallback attempt (often failing instantly on the same limit) is the
+ * error that reaches the reply layer. Bounded: entries of runs that recovered
+ * are never taken and age out.
+ */
+const MAX_RUN_PROGRESS_ENTRIES = 64;
+const runFailedTurnProgress = new Map<string, string[]>();
+
+/** Records one failed attempt's progress under its run. */
+export function recordCliRunFailedTurnProgress(runId: string, text: string): void {
+  const existing = runFailedTurnProgress.get(runId);
+  runFailedTurnProgress.delete(runId);
+  runFailedTurnProgress.set(runId, existing ? [...existing, text] : [text]);
+  while (runFailedTurnProgress.size > MAX_RUN_PROGRESS_ENTRIES) {
+    const oldest = runFailedTurnProgress.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    runFailedTurnProgress.delete(oldest);
+  }
+}
+
+/** Takes (and forgets) the progress every failed CLI attempt of a run streamed. */
+export function takeCliRunFailedTurnProgress(runId: string | undefined): string | undefined {
+  if (!runId) {
+    return undefined;
+  }
+  const texts = runFailedTurnProgress.get(runId);
+  runFailedTurnProgress.delete(runId);
+  const joined = texts?.join("\n\n").trim();
+  return joined || undefined;
+}
+
+/** Reply text for a failed turn: what was already done, then the failure notice. */
+export function prependCliFailedTurnProgress(progressText: string, failureText: string): string {
+  const notice = failureText.trim();
+  const block = `Progress before the turn was interrupted:\n${progressText.trim()}`;
+  return notice ? `${block}\n\n${notice}` : block;
+}
+
 /** Attaches streamed progress text from a failed attempt to its error. */
 export function attachCliFailedTurnProgress<T>(
   error: T,
@@ -56,6 +97,7 @@ export async function persistCliFailedTurnProgress(
   if (!progressText) {
     return;
   }
+  recordCliRunFailedTurnProgress(runParams.runId, progressText);
   await persistCliAssistantTranscript({
     runParams,
     text: formatCliFailedTurnProgress(progressText, formatErrorMessage(error)),

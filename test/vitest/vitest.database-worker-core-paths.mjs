@@ -718,6 +718,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/agent-runner-execution-cli-commentary.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-completed.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-delegation.test.ts",
+  "src/auto-reply/reply/agent-runner-execution-cli-failed-progress.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-progress.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-sessions.test.ts",
   "src/auto-reply/reply/agent-runner-execution-command-events.test.ts",

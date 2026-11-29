@@ -3,6 +3,10 @@ import {
   classifyOAuthRefreshFailure,
   classifyOAuthRefreshFailureError,
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import {
+  prependCliFailedTurnProgress,
+  takeCliRunFailedTurnProgress,
+} from "../../agents/cli-runner/failed-turn-progress.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
@@ -122,6 +126,12 @@ export async function handleAgentExecutionError(params: {
           ? await params.resolveVisibleReplyDelivery()
           : false,
     });
+    // Narration a failed CLI attempt streamed is the only record of work it did.
+    // An empty failure text is a deliberate silent outcome; keep it silent.
+    const failedTurnProgress = takeCliRunFailedTurnProgress(params.runId);
+    if (failedTurnProgress && payload.text.trim()) {
+      payload.text = prependCliFailedTurnProgress(failedTurnProgress, payload.text);
+    }
     return {
       kind: "final",
       payload: markAgentRunFailureReplyPayload(payload),
