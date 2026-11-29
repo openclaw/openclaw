@@ -10,15 +10,14 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { installLogsViewport } from "./logs-layout.test-support.ts";
 import { LogsView, type LogsProps } from "./view.tsx";
 
-const raw = '{"level":"info","message":"matched line"}';
+type LogsTestProps = Omit<LogsProps, "entries">;
 
-function createProps(overrides: Partial<LogsProps> = {}): LogsProps {
+function createProps(overrides: Partial<LogsTestProps> = {}): LogsTestProps {
   return {
     completion: null,
     refreshDisabled: false,
     status: { error: null, hasLoaded: false, stale: false, awaitingGateway: false },
     file: null,
-    entries: [{ id: 0, raw, level: "info" }],
     filterText: "",
     levelFilters: { trace: true, debug: true, info: true, warn: true, error: true, fatal: true },
     autoFollow: true,
