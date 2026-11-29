@@ -21,7 +21,7 @@ export function PendingDecisions(props: {
   onReject: (requestId: string) => void;
 }) {
   const disabled = () =>
-    props.devices.inventorySaving ||
+    props.devices.inventorySaving?.() ||
     !props.devices.connected ||
     !props.devices.canManagePairing ||
     props.devices.devicesDeciding.some((decision) => decision.requestId === props.requestId);
@@ -52,12 +52,15 @@ export function PendingDecisions(props: {
 /** What one device can do, shown only once its row is open. */
 export function DeviceEntryActions(props: {
   devices: DevicesProps;
+  deviceId?: string;
   desktopEnvironment?: string;
   onEditAlias?: () => void;
   onRemove?: () => void;
 }) {
-  const disabled = () =>
-    props.devices.inventorySaving || !props.devices.connected || !props.devices.canManagePairing;
+  const disabled = (deviceId?: string) =>
+    props.devices.inventorySaving?.(deviceId) ||
+    !props.devices.connected ||
+    !props.devices.canManagePairing;
   const deniedTitle = () =>
     props.devices.connected && !props.devices.canManagePairing
       ? t("devices.readOnly.pairingRequiredTooltip")
@@ -84,7 +87,7 @@ export function DeviceEntryActions(props: {
             <button
               class="btn btn--sm device-entry__alias"
               data-device-action="editAlias"
-              disabled={disabled()}
+              disabled={disabled(props.deviceId)}
               title={deniedTitle()}
               onClick={() => onEditAlias()()}
             >

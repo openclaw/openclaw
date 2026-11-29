@@ -77,7 +77,7 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
               ? t("devices.readOnly.pairingRequiredTooltip")
               : ""
           }
-          disabled={props.inventorySaving || !props.connected || !props.canManagePairing}
+          disabled={props.inventorySaving?.() || !props.connected || !props.canManagePairing}
           onClick={() => props.onInventoryCleanup(stale().map(toRemovalRequest))}
         >
           {t("devices.inventory.cleanupStale", { count: String(stale().length) })}
@@ -333,6 +333,7 @@ function InventoryEntry(props: {
     >
       <DeviceEntryActions
         devices={props.devices}
+        deviceId={props.entry.id}
         desktopEnvironment={desktopEnvironment()}
         onEditAlias={
           props.entry.device
@@ -595,7 +596,9 @@ function TokenRow(props: {
   revocable: boolean;
 }) {
   const disabled = () =>
-    props.devices.inventorySaving || !props.devices.connected || !props.devices.canManagePairing;
+    props.devices.inventorySaving?.() ||
+    !props.devices.connected ||
+    !props.devices.canManagePairing;
   const detail = createMemo(() => {
     const when = formatRelativeTimestamp(
       props.tokenSummary.rotatedAtMs ??

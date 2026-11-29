@@ -25,18 +25,19 @@ export function createInventoryPresentation(options: {
   let lifetime = Promise.withResolvers<void>();
   const presentation = createMemo(() => {
     const scope = options.scope();
-    const [saving, setSaving] = createOptimistic(false);
+    const [saving, setSaving] = createOptimistic<boolean | readonly string[]>(false);
     return { ...scope, saving, setSaving };
   });
   const present = action(function* (
     view: ReturnType<typeof presentation>,
     pending: Promise<unknown>,
     retired: Promise<void>,
+    removalIds?: readonly string[],
   ) {
     const isCurrent = () => retired === lifetime.promise && options.isCurrent(view);
     try {
       if (isCurrent()) {
-        view.setSaving(true);
+        view.setSaving(removalIds ?? true);
         affects(options.read);
       }
       yield Promise.race([pending, retired]);
@@ -51,19 +52,24 @@ export function createInventoryPresentation(options: {
     }
   });
   return {
-    saving: () => presentation().saving(),
+    saving(deviceId?: string) {
+      const pending = presentation().saving();
+      return typeof pending === "boolean"
+        ? pending
+        : deviceId === undefined || pending.includes(deviceId);
+    },
     retire(this: void) {
       lifetime.resolve();
       lifetime = Promise.withResolvers<void>();
     },
-    run<T>(task: () => Promise<T>) {
+    run<T>(task: () => Promise<T>, removalIds?: readonly string[]) {
       const view = presentation();
       const retired = lifetime.promise;
       const result = task();
       const presented = (async () => {
         // Owner publication must settle before joining the optimistic transition.
         await Promise.resolve();
-        await present(view, result, retired);
+        await present(view, result, retired, removalIds);
       })();
       // Rotation consumes the original result even when presentation has retired.
       return { result, presented };

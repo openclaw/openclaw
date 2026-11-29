@@ -31,7 +31,10 @@ export type DevicesDialogHost = {
   gatewayClient: () => GatewayBrowserClient | null;
   gatewayUrl: () => string;
   runPageTask: <T>(task: (pageState: DevicesPageDataState) => T | Promise<T>) => Promise<T>;
-  runInventoryTask: (task: (pageState: DevicesPageDataState) => unknown) => Promise<void>;
+  runInventoryTask: (
+    task: (pageState: DevicesPageDataState) => unknown,
+    removalIds?: readonly string[],
+  ) => Promise<void>;
   rotateDevice: (
     params: Parameters<typeof rotateDeviceToken>[1],
   ) => Promise<RotatedDeviceTokenOutcome | null>;
@@ -134,10 +137,12 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
               }),
         },
         () =>
-          host.runInventoryTask((pageState) =>
-            prompt.kind === "entry"
-              ? removeInventoryEntry(pageState, prompt.entry)
-              : removeStaleInventoryEntries(pageState, prompt.entries),
+          host.runInventoryTask(
+            (pageState) =>
+              prompt.kind === "entry"
+                ? removeInventoryEntry(pageState, prompt.entry)
+                : removeStaleInventoryEntries(pageState, prompt.entries),
+            prompt.kind === "entry" ? [prompt.entry.id] : prompt.entries.map((entry) => entry.id),
           ),
       );
     },

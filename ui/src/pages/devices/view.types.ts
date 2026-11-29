@@ -24,7 +24,7 @@ export type DevicesProps = Omit<
   execApprovalsRead: DevicePolicyRead;
   inventoryRead: () => void;
   inventoryScope: object;
-  inventorySaving?: boolean;
+  inventorySaving?: (deviceId?: string) => boolean;
   onReloadInventory: () => void;
   presence: PresenceEntry[];
   gatewayVersion: string | null;

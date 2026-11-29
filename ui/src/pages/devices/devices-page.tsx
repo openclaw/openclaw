@@ -101,7 +101,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     gatewayClient: () => gatewayBinding.client,
     gatewayUrl: () => context.gateway.connection.gatewayUrl,
     runPageTask,
-    runInventoryTask: (task) => inventoryActions.run(() => runPageTask(task)).presented,
+    runInventoryTask: (task, removalIds) =>
+      inventoryActions.run(() => runPageTask(task), removalIds).presented,
     rotateDevice: (params) =>
       inventoryActions.run(() => runPageTask((pageState) => rotateDeviceToken(pageState, params)))
         .result,
@@ -725,7 +726,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       <SettingsWorkspace>
         <DevicesView
           {...view()}
-          inventorySaving={inventoryActions.saving()}
+          inventorySaving={inventoryActions.saving}
           execApprovalsSaving={policyActions.approvalsSaving() || view().execApprovalsSaving}
         />
       </SettingsWorkspace>

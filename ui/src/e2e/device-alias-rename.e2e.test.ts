@@ -75,6 +75,78 @@ suite.define(() => {
     );
   });
 
+  it.each(["success", "failure"])(
+    "can edit another device during removal (%s)",
+    async (outcome) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const tablet = {
+          deviceId: "workshop-tablet",
+          displayName: "Workshop tablet",
+          roles: [],
+          tokens: [],
+        };
+        const desktop = pairedDevice();
+        const gateway = await installMockGateway(page, {
+          methodResponses: {
+            "device.pair.list": { pending: [], paired: [tablet, desktop] },
+            "node.list": { nodes: [] },
+            "system-presence": [],
+            "environments.list": { environments: [] },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/devices");
+        const row = (id: string) => page.locator(`details[data-device-id="${id}"]`);
+        const a = row(tablet.deviceId);
+        const b = row(desktop.deviceId);
+        await a.locator(":scope > summary").click();
+        await b.locator(":scope > summary").click();
+        const removal = "device.pair.remove";
+        const rename = "device.pair.rename";
+        const before = await gateway.deferNext(removal);
+        await a.getByRole("button", { name: "Remove…", exact: true }).click();
+        const dialog = page.locator("openclaw-modal-dialog").last();
+        await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+        expect((await gateway.waitForRequest(removal, { after: before })).params).toEqual({
+          deviceId: tablet.deviceId,
+        });
+        const alias = { name: "Edit alias", exact: true };
+        await expect.poll(() => a.getByRole("button", alias).isDisabled()).toBe(true);
+        expect(await a.getByRole("button", { name: "Remove…", exact: true }).isDisabled()).toBe(
+          true,
+        );
+        await b.getByRole("button", alias).click();
+        const input = dialog.getByRole("textbox");
+        await input.fill("Editing desk");
+        expect(await dialog.getByRole("button", { name: "Save" }).isEnabled()).toBe(true);
+        expect(await gateway.getRequests(rename)).toHaveLength(0);
+        const remaining = outcome === "success" ? [desktop] : [tablet, desktop];
+        if (outcome === "success") {
+          await gateway.setMethodResponse("device.pair.list", { paired: remaining, pending: [] });
+          await gateway.resolveDeferred(removal, { deviceId: tablet.deviceId });
+          await a.waitFor({ state: "detached" });
+        } else {
+          await gateway.rejectDeferred(removal, { message: "Fixture removal declined" });
+          await page.getByText("Fixture removal declined", { exact: true }).waitFor();
+        }
+        expect(await input.inputValue()).toBe("Editing desk");
+        await gateway.setMethodResponse("device.pair.list", {
+          paired: remaining.map((d) =>
+            d.deviceId === DEVICE_ID ? pairedDevice("Editing desk") : d,
+          ),
+          pending: [],
+        });
+        await dialog.getByRole("button", { name: "Save" }).click();
+        expect((await gateway.waitForRequest(rename)).params).toEqual({
+          deviceId: DEVICE_ID,
+          label: "Editing desk",
+        });
+        await b.locator(":scope > summary").getByText("Editing desk", { exact: true }).waitFor();
+        expect(await gateway.getRequests(removal)).toHaveLength(1);
+        expect(await gateway.getRequests(rename)).toHaveLength(1);
+      });
+    },
+  );
+
   it("retries a rejected alias rename and retains unsaved edits until client replacement", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const rename = { deviceId: DEVICE_ID, label: "Office node" };
