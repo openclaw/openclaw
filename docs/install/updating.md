@@ -225,7 +225,7 @@ not repeat the same update command. Replace the package manually:
      finishes. On a slow install the unit can reach systemd's start limit, and a
      plain `restart` is then refused; `reset-failed` clears that.
    - The Gateway may be unavailable for part of the install. In test runs this
-     lasted about 9 seconds with a fast install and up to about 2 minutes with a
+     lasted 9 to 30 seconds with a fast install and up to about 2 minutes with a
      4-minute install, and no failed start in the partly written package reached
      config, database, migration or plugin work.
    - If the install is interrupted, run the same install and restart commands
