@@ -231,6 +231,32 @@ it("redacts sensitive request and response headers before persistence", async ()
   });
 });
 
+it("masks a short request credential in echoed bodies only for that exchange", async () => {
+  registerSecretValueForRedaction("mint");
+  const body = JSON.stringify({ error: "model 'local-mint' not found" });
+  for (const [flowId, headers] of [
+    ["credential", { Authorization: "Bearer mint", Accept: "model" }],
+    ["ordinary", { Accept: "mint" }],
+  ] as const) {
+    captureHttp({
+      url: "http://localhost/api/chat",
+      method: "POST",
+      flowId,
+      requestHeaders: new Headers(headers),
+      requestBody: body,
+      response: new Response(body, { status: 404 }),
+    });
+  }
+  await vi.waitFor(() =>
+    expect(events.filter((event) => event.kind === "response")).toHaveLength(2),
+  );
+  for (const flowId of ["credential", "ordinary"]) {
+    expect(
+      events.filter((event) => event.flowId === flowId).map((event) => event.dataText),
+    ).toEqual(Array(2).fill(flowId === "credential" ? body.replace("mint", "***") : body));
+  }
+});
+
 it("redacts registered values from every persisted WebSocket field", () => {
   const secret = 'mattermost-"capture\\secret\nline';
   registerSecretValueForRedaction(secret);

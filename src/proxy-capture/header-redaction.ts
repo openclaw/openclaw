@@ -18,6 +18,7 @@ function isSensitiveCaptureHeaderName(name: string): boolean {
 export function redactedCaptureHeaders(
   headers: HeadersLike | Record<string, string | string[] | undefined> | undefined,
   additionalSensitiveNames?: Iterable<string>,
+  onSensitiveHeader?: (name: string, value: string) => void,
 ): Record<string, string> | undefined {
   if (!headers) {
     return undefined;
@@ -30,6 +31,11 @@ export function redactedCaptureHeaders(
   for (const [name, value] of entries) {
     // Innocuous names still need value redaction for registered secrets.
     if (additionalSensitive.has(name.trim().toLowerCase()) || isSensitiveCaptureHeaderName(name)) {
+      if (onSensitiveHeader && value !== undefined) {
+        for (const item of Array.isArray(value) ? value : [value]) {
+          onSensitiveHeader(name, item);
+        }
+      }
       redacted[name] = REDACTED_CAPTURE_HEADER_VALUE;
       continue;
     }
