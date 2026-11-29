@@ -38,11 +38,6 @@ export function resolveSubagentEntryForToken(
     const entry = numericOrder[Number.parseInt(trimmed, 10) - 1];
     return entry ? { entry } : fail(`Invalid subagent index: ${trimmed}`);
   }
-  if (trimmed.includes(":")) {
-    const entry = latest.find((run) => run.childSessionKey === trimmed);
-    return entry ? { entry } : fail(`Unknown subagent session: ${trimmed}`);
-  }
-  const lowered = normalizeLowercaseStringOrEmpty(trimmed);
   const match = (entries: SubagentRunRecord[], ambiguity: string) => {
     if (entries.length > 1) {
       return fail(`${ambiguity}: ${trimmed}`);
@@ -50,6 +45,20 @@ export function resolveSubagentEntryForToken(
     const entry = entries[0];
     return entry ? { entry } : undefined;
   };
+  if (trimmed.includes(":")) {
+    const entry = latest.find((run) => run.childSessionKey === trimmed);
+    if (entry) {
+      return { entry };
+    }
+    // A worker resumed by a requester notification can have a colon-delimited run ID.
+    return (
+      match(
+        latest.filter((run) => run.runId === trimmed || run.taskRunId === trimmed),
+        "Ambiguous subagent run id",
+      ) ?? fail(`Unknown subagent session: ${trimmed}`)
+    );
+  }
+  const lowered = normalizeLowercaseStringOrEmpty(trimmed);
   const matchLabel = (prefix: boolean) => {
     const matches = (value: string | undefined) => {
       const label = normalizeLowercaseStringOrEmpty(value);
@@ -71,7 +80,7 @@ export function resolveSubagentEntryForToken(
     matchLabel(false) ??
     matchLabel(true) ??
     match(
-      latest.filter((entry) => entry.runId.startsWith(trimmed)),
+      latest.filter((entry) => entry.runId.startsWith(trimmed) || entry.taskRunId === trimmed),
       "Ambiguous run id prefix",
     ) ??
     fail(`Unknown subagent id: ${trimmed}`)
@@ -90,6 +99,6 @@ export function buildSubagentsHelp() {
     "- /session idle <duration|off>",
     "- /session max-age <duration|off>",
     "",
-    "Ids: use the list index (#), runId/session prefix, label, or full session key.",
+    "Ids: use the list index (#), label, full session key, current run ID, or original spawn ID.",
   ].join("\n");
 }
