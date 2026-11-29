@@ -357,6 +357,10 @@ describe("detailed notification content", () => {
     expect(renderNotificationCopy(intent, "detailed").body).toBe(
       "Open OpenClaw to review an approval for research.\nCommand: pnpm test --filter gateway",
     );
+    // Commands keep their shell syntax; they are not read as Markdown.
+    expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(
+      "Command: echo `date` *.log",
+    );
     expect(
       approvalNotificationIntent({
         approvalId: "a1",

@@ -3,6 +3,34 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { NotificationSummarySource } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
 
+const mocks = vi.hoisted(() => ({
+  run: vi.fn(async (_params: Record<string, unknown>) => ({ text: "Fixed it." })),
+}));
+
+// mock-isolation: The utility route, session entry and transcript are fixtures; the summary
+// composes them and must make exactly one completion attempt.
+vi.mock("../agents/utility-model.js", () => ({
+  resolveUtilityModelRefForAgent: () => "fixture/small",
+}));
+vi.mock("../config/sessions/session-accessor.entry.js", () => ({
+  loadSessionEntryReadOnly: () => ({ sessionId: "session-1" }),
+}));
+vi.mock("../config/sessions/transcript.js", () => ({
+  readRecentUserAssistantTextForSession: async () => [{ role: "user", text: "Fix login." }],
+}));
+vi.mock("./session-activity-summary-authority.js", () => ({
+  createActivitySummaryAuthority: () => ({ prepare: async () => ({}), release: () => {} }),
+}));
+vi.mock("../agents/utility-completion.js", () => ({
+  prepareUtilityCompletionForAgent: async () => ({
+    provider: "fixture",
+    model: "small",
+    useUtilityModel: true,
+  }),
+  hasAvailableUtilityCompletionAuth: async () => true,
+  runUtilityCompletion: mocks.run,
+}));
+
 const source: NotificationSummarySource = {
   kind: "agent-finished",
   sessionKey: "agent:research:main",
@@ -57,6 +85,22 @@ describe("notification summaries", () => {
 
     await expect(summarize(source)).resolves.toBeUndefined();
     expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes one utility attempt, without the fallback chain", async () => {
+    const summarize = createNotificationSummarizer({ getRuntimeConfig: () => cfg });
+
+    await expect(summarize(source)).resolves.toBe("Fixed it.");
+    expect(mocks.run).toHaveBeenCalledTimes(1);
+    const params = mocks.run.mock.calls[0]![0];
+    expect(params).not.toHaveProperty("useUtilityModel");
+    expect(params).toMatchObject({
+      provider: "fixture",
+      model: "small",
+      purpose: "notification-summary",
+    });
+    expect(String(params.systemPrompt)).toContain("Never include tool output");
+    expect(JSON.parse(String(params.prompt))).toEqual({ request: "Fix login.", reply: "Done." });
   });
 
   it("redacts secrets the model echoes", async () => {

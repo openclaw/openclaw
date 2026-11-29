@@ -13,7 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
-import { redactSensitiveText } from "../logging/redact.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
@@ -107,9 +107,11 @@ const QUESTION_DETAIL_MAX_LENGTH = 160;
 export function sanitizeNotificationDetail(
   value: string | undefined,
   maxLength = NOTIFICATION_DETAIL_MAX_LENGTH,
+  /** Literal text such as a command keeps its syntax instead of being read as Markdown. */
+  literal = false,
 ): string | undefined {
   const text = sanitizeExecApprovalDisplayText(
-    redactSensitiveText(flattenMarkdownToPlainText(value ?? ""))
+    redactToolPayloadText(literal ? (value ?? "") : flattenMarkdownToPlainText(value ?? ""))
       .replace(/\s+/gu, " ")
       .trim(),
   );
@@ -374,7 +376,7 @@ export function approvalRequestDetail(request: unknown): string | undefined {
   const source = isRecord(request) ? request : undefined;
   const command = normalizeOptionalString(source?.command);
   if (command) {
-    return sanitizeNotificationDetail(`Command: ${command}`);
+    return sanitizeNotificationDetail(`Command: ${command}`, undefined, true);
   }
   return sanitizeNotificationDetail(normalizeOptionalString(source?.title));
 }

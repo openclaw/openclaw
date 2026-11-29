@@ -51,6 +51,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     { createActivitySummaryAuthority },
     { resolveSessionStoreIdentity },
     { hasAvailableUtilityCompletionAuth, prepareUtilityCompletionForAgent, runUtilityCompletion },
+    { assertOperatorModelAllowed },
   ] = await Promise.all([
     import("../agents/utility-model.js"),
     import("../config/sessions/paths.js"),
@@ -59,6 +60,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     import("./session-activity-summary-authority.js"),
     import("./session-store-key.js"),
     import("../agents/utility-completion.js"),
+    import("../agents/admitted-run-context.js"),
   ]);
   const { agentId } = resolveSessionStoreIdentity({
     cfg,
@@ -102,8 +104,14 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
         ? (await readRecentUserAssistantTextForSession({ ...scope, role: "user", limit: 1 }))[0]
             ?.text
         : undefined;
+    // One attempt: the utility fallback chain would retry, so only the owner's policy check stays.
+    const { useUtilityModel: _chain, ...single } = prepared;
+    assertOperatorModelAllowed(admission.operatorAuthority, {
+      provider: single.provider,
+      model: single.model,
+    });
     const result = await runUtilityCompletion({
-      ...prepared,
+      ...single,
       operatorAuthority: admission.operatorAuthority,
       purpose: "notification-summary",
       sessionId: entry.sessionId,
