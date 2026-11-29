@@ -46,6 +46,7 @@ function createOllamaFetchMock(params: {
   pullResponse?: Response;
   tagsError?: Error;
   meResponse?: Response;
+  showUnavailable?: boolean;
 }) {
   return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = requestUrl(input);
@@ -56,6 +57,7 @@ function createOllamaFetchMock(params: {
       return jsonResponse({ models: (params.tags ?? []).map((name) => ({ name })) });
     }
     if (url.endsWith("/api/show")) {
+      if (params.showUnavailable) return new Response(null, { status: 404 });
       const body = JSON.parse(requestBodyText(init?.body)) as { model?: string };
       const contextWindow = body.model ? params.show?.[body.model] : undefined;
       const capabilities = body.model
@@ -645,28 +647,40 @@ describe("ollama setup", () => {
   });
 
   it.each([
-    { modelId: "kimi-k3:cloud", input: ["text", "image"] },
-    { modelId: "uncatalogued:cloud", input: ["text"] },
-  ])("saves input for $modelId without pulling", async ({ modelId, input }) => {
-    const fetchMock = createOllamaFetchMock({ tags: [] });
-    vi.stubGlobal("fetch", fetchMock);
-    const runtime: RuntimeEnv = createRuntimeSpies();
+    { modelId: "gemma4:cloud", capabilities: ["tools", "vision"], input: ["text", "image"] },
+    { modelId: "kimi-k3:cloud", capabilities: ["tools"], input: ["text"] },
+    { modelId: "kimi-k3:cloud", capabilities: undefined, input: ["text", "image"] },
+    { modelId: "uncatalogued:cloud", capabilities: undefined, input: ["text"] },
+  ])(
+    "inspects $modelId ($capabilities) without pulling",
+    async ({ modelId, input, capabilities }) => {
+      const fetchMock = createOllamaFetchMock({
+        tags: [],
+        capabilities: { [modelId]: capabilities },
+        showUnavailable: !capabilities,
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const runtime: RuntimeEnv = createRuntimeSpies();
 
-    const result = await configureOllamaNonInteractive({
-      nextConfig: {},
-      opts: {
-        customBaseUrl: "http://127.0.0.1:11434",
-        customModelId: modelId,
-      },
-      runtime,
-    });
+      const result = await configureOllamaNonInteractive({
+        nextConfig: {},
+        opts: {
+          customBaseUrl: "http://127.0.0.1:11434",
+          customModelId: modelId,
+        },
+        runtime,
+      });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(result.models?.providers?.ollama?.models).toContainEqual(
-      expect.objectContaining({ id: modelId, input }),
-    );
-    expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
-  });
+      expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
+        "/api/tags",
+        "/api/show",
+      ]);
+      expect(result.models?.providers?.ollama?.models).toContainEqual(
+        expect.objectContaining({ id: modelId, input }),
+      );
+      expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
+    },
+  );
 
   it("propagates unreachable guidance to the caller without exiting", async () => {
     const fetchMock = createOllamaFetchMock({
