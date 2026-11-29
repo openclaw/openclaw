@@ -112,27 +112,26 @@ const MATRIX = PAYLOAD_KINDS.flatMap((kind) =>
 );
 
 describe("scheduled occurrence admission", () => {
-  it("does not start the trigger or payload if the recorded human owner is gone", async () => {
-    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+  it.each([false, true])("checks the recorded owner (warm=%s)", async (prepareProfileCatalog) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog }, async () => {
       const { state, seen } = harness();
+      const owner = ensureProfileForEmail("owner@example.test");
       const job: CronStoredJob = {
         ...makeCronJob({ payload: payloadFor("command") }),
-        ownerProfileId: "deleted-profile",
+        ownerProfileId: owner.id,
         trigger: { script: "return { fire: true }" },
       };
-      await expect(executeJobCore(state, job)).resolves.toMatchObject({
+      const result = await executeJobCore(state, job);
+      expect(result.status, result.error).toBe("ok");
+      await expect(
+        executeJobCore(state, { ...job, ownerProfileId: "deleted-profile" }),
+      ).resolves.toMatchObject({
         status: "error",
         error: expect.stringContaining(
           "I did not run this automation. The automation's human owner no longer exists.",
         ),
         executionStarted: false,
       });
-      expect(seen).toEqual([]);
-
-      const owner = ensureProfileForEmail("owner@example.test");
-      await expect(
-        executeJobCore(state, { ...job, ownerProfileId: owner.id }),
-      ).resolves.toMatchObject({ status: "ok" });
       expect(seen.map(({ executor }) => executor)).toEqual([
         "evaluateCronTrigger",
         "runCommandJob",

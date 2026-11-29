@@ -4,7 +4,7 @@ import { isCronWithinActiveHours } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import {
-  assertCronHumanOwner,
+  assertCronOccurrenceHumanOwner,
   CronHumanOwnerUnavailableError,
   resolveCronOwnerTransferRecoveryError,
 } from "../human-owner.js";
@@ -259,7 +259,7 @@ export async function executeJobCore(
       }
     }
     try {
-      assertCronHumanOwner(job);
+      await assertCronOccurrenceHumanOwner(job);
     } catch (error) {
       if (!(error instanceof CronHumanOwnerUnavailableError)) {
         throw error;
