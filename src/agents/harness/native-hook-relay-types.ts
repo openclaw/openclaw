@@ -65,6 +65,21 @@ export type InvokeNativeHookRelayParams = {
   requireGeneration?: boolean;
 };
 
+/**
+ * In-process callbacks a relay invocation owner reports progress through.
+ *
+ * Deliberately not part of InvokeNativeHookRelayParams: those params cross the
+ * bridge as JSON, and admission is observable only to the caller that holds the
+ * invocation. A locator token proves the caller reached the right bridge; it does
+ * not prove the callback belongs to the run that bridge currently serves, so the
+ * parent needs the owner's own admission signal before it attributes anything
+ * about this invocation to that run.
+ */
+export type NativeHookRelayInvocationHooks = {
+  /** Called once generation, thread, and turn admission accepted this callback. */
+  onAdmitted?: () => void;
+};
+
 export type InvokeNativeHookRelayBridgeParams = InvokeNativeHookRelayParams & {
   signal?: AbortSignal;
   registrationTimeoutMs?: number;

@@ -64,6 +64,7 @@ import type {
   InvokeNativeHookRelayParams,
   NativeHookRelayEvent,
   NativeHookRelayInvocation,
+  NativeHookRelayInvocationHooks,
   NativeHookRelayProcessResponse,
 } from "./native-hook-relay-types.js";
 import { NATIVE_HOOK_RELAY_EVENTS } from "./native-hook-relay-types.js";
@@ -235,7 +236,6 @@ function registerNativeHookRelayInternal(
       ...(params.requester ? { requester: params.requester } : {}),
       ...(params.approvalContext ? { approvalContext: params.approvalContext } : {}),
       allowedEvents,
-      preToolUseLoopDetection: params.preToolUseLoopDetection !== false,
       requirePreToolUse: params.requirePreToolUse,
       expiresAtMs,
       preToolUseFailureProjections: new Map(),
@@ -476,6 +476,7 @@ function normalizeRelayKey(
 export async function invokeNativeHookRelay(
   params: InvokeNativeHookRelayParams,
   invocationSignal?: AbortSignal,
+  hooks?: NativeHookRelayInvocationHooks,
 ): Promise<NativeHookRelayProcessResponse> {
   const provider = readNativeHookRelayProvider(params.provider);
   const relayId = readNonEmptyString(params.relayId, "relayId");
@@ -534,6 +535,7 @@ export async function invokeNativeHookRelay(
     normalized,
     startedAt,
   );
+  let admitted = false;
   try {
     const { registration: effectiveRegistration, assertExecutionAdmissionCurrent } =
       await resolveNativeHookRelayInvocationBinding(
@@ -546,6 +548,11 @@ export async function invokeNativeHookRelay(
     if (event === "pre_tool_use" || event === "permission_request") {
       effectiveRegistration.assertActive?.();
     }
+    // The invocation owner accepted this callback for the run it is serving.
+    // Everything attributed to the run from here on is attributable to a
+    // callback that run admitted; nothing before this point is.
+    admitted = true;
+    hooks?.onAdmitted?.();
     recordNativeHookRelayInvocation(normalized);
     const lifetime = readRelayLifetime(registration);
     if (
@@ -585,7 +592,10 @@ export async function invokeNativeHookRelay(
     // A caller that abandoned this invocation is a transport failure the parent
     // observed directly, and the only record that a child hook was attempted.
     // The owning run's own signal is not a transport event and projects nothing.
-    if (invocationSignal?.aborted) {
+    // An abandon before admission is not this run's tool call at all: a retired
+    // command holding a discovered locator token reaches this far, so projecting
+    // its failure would report a successor run's call as failed.
+    if (admitted && invocationSignal?.aborted) {
       projectFailure(nativeHookRelayTransportFailureDisposition("client-disconnected"));
     }
     throw error;
@@ -691,6 +701,7 @@ export async function dispatchNativeHookRelayHttpCallback(
     return;
   }
   if (!registration || !bridge?.remoteEnabled) {
+    log.warn("native hook remote callback refused", { relayId, status: 403 });
     res.writeHead(403).end();
     return;
   }

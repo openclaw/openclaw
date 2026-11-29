@@ -145,6 +145,40 @@ function openNativeHookRelayBridgeRequest(
   return { destroy: () => req.destroy(), failed };
 }
 
+/**
+ * Open an authenticated request that promises a body it never finishes sending.
+ *
+ * This is the shape a retired command takes when it has discovered the current
+ * locator token but carries an identity the invocation owner would reject: the
+ * bridge has authenticated it and matched the live registration, yet nothing
+ * about the run it belongs to has been read, let alone admitted.
+ */
+function openUnadmittedNativeHookRelayBridgeRequest(record: {
+  hostname: string;
+  port: number;
+  token: string;
+}): { destroy: () => void; sent: Promise<void>; failed: Promise<void> } {
+  const req = httpRequest({
+    hostname: record.hostname,
+    method: "POST",
+    path: "/invoke",
+    port: record.port,
+    headers: {
+      authorization: `Bearer ${record.token}`,
+      "content-type": "application/json",
+      "content-length": 512,
+    },
+  });
+  const failed = new Promise<void>((resolve) => {
+    req.on("error", () => resolve());
+    req.on("close", () => resolve());
+  });
+  const sent = new Promise<void>((resolve) => {
+    req.write("{", () => resolve());
+  });
+  return { destroy: () => req.destroy(), sent, failed };
+}
+
 async function registerRelayWithHangingBeforeToolCall(params: {
   relayId: string;
   onPreToolUseFailure: (failure: unknown) => void;
@@ -280,6 +314,51 @@ describe("native hook relay bridge client disconnect", () => {
         durationMs: expect.any(Number),
       });
     });
+  });
+
+  it("does not charge disconnects the invocation owner never admitted", async () => {
+    const onPreToolUseFailure = vi.fn();
+    const relayId = `codex-unadmitted-${randomUUID()}`;
+    registerNativeHookRelay({
+      provider: "codex",
+      relayId,
+      agentId: "agent-1",
+      sessionId: "session-1",
+      runId: "run-1",
+      onPreToolUseFailure,
+    });
+    let record: Awaited<ReturnType<typeof readNativeHookRelayBridgeRecord>>;
+    await vi.waitFor(
+      async () => {
+        record = await readNativeHookRelayBridgeRecord({ relayId });
+        expect(record?.relayId).toBe(relayId);
+      },
+      { timeout: 5_000 },
+    );
+    if (!record) {
+      throw new Error(`Expected a bridge record for ${relayId}`);
+    }
+    for (let attempt = 0; attempt < TRANSPORT_FAILURE_THRESHOLD; attempt += 1) {
+      const request = openUnadmittedNativeHookRelayBridgeRequest(record);
+      await request.sent;
+      request.destroy();
+      await request.failed;
+      await vi.waitFor(() => {
+        expect(
+          loggedMessages(subsystemLogger.debug).filter(
+            (message) => message === "native hook relay bridge request ended before admission",
+          ).length,
+        ).toBe(attempt + 1);
+      });
+    }
+    // Three unadmitted disconnects are the exact count that would latch the relay
+    // terminal if the locator token alone were treated as run ownership, so a zero
+    // streak here is also the proof that no terminal state could have been set.
+    expect(readTransportFailureCount(relayId)).toBe(0);
+    expect(loggedMessages(subsystemLogger.warn)).not.toContain(
+      "native hook relay bridge client disconnected",
+    );
+    expect(onPreToolUseFailure).not.toHaveBeenCalled();
   });
 });
 

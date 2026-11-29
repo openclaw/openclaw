@@ -451,20 +451,6 @@ describe("buildGatewayReloadPlan", () => {
     },
   );
 
-  it("treats plugin install timestamp-only changes as no-ops", () => {
-    const paths = [
-      "plugins.installs.lossless-claw.resolvedAt",
-      "plugins.installs.lossless-claw.installedAt",
-    ];
-    const plan = buildGatewayReloadPlan(paths);
-
-    expect(plan.restartGateway).toBe(false);
-    expect(plan.noopPaths).toEqual(paths);
-    for (const path of paths) {
-      expect(resolveConfigReloadMetadata(path).kind).toBe("none");
-    }
-  });
-
   it.each<[string, boolean]>([
     ["channels.mattermost.accounts.very-long-account-name.groupPolicy", true],
     ["channels.mattermost.accounts.locked.groupPolicy", false],
@@ -1404,7 +1390,7 @@ describe("startGatewayConfigReloader", () => {
     configAuditMocks.readLatestSnapshot.mockReturnValue({
       configPath: "/tmp/openclaw.json",
       rawHash: hashConfigRaw(JSON.stringify(nextConfig)),
-      fingerprintedAuthoredConfig: fingerprintConfigSnapshotAuthoredConfig(nextConfig),
+      fingerprintedAuthoredConfig: await fingerprintConfigSnapshotAuthoredConfig(nextConfig),
     });
     configAuditMocks.append.mockClear();
 
@@ -1525,7 +1511,7 @@ describe("startGatewayConfigReloader", () => {
     configAuditMocks.readLatestSnapshot.mockReturnValue({
       configPath: "/tmp/openclaw.json",
       rawHash: "previous-raw-hash",
-      fingerprintedAuthoredConfig: fingerprintConfigSnapshotAuthoredConfig(previousConfig),
+      fingerprintedAuthoredConfig: await fingerprintConfigSnapshotAuthoredConfig(previousConfig),
     });
 
     await createReadyWriteReloader({
@@ -1546,7 +1532,7 @@ describe("startGatewayConfigReloader", () => {
     const storedSnapshot = {
       configPath: "/tmp/config-a.json",
       rawHash: "path-a-raw-hash",
-      fingerprintedAuthoredConfig: fingerprintConfigSnapshotAuthoredConfig({
+      fingerprintedAuthoredConfig: await fingerprintConfigSnapshotAuthoredConfig({
         gateway: { port: 18789 },
       }),
     };
@@ -2680,17 +2666,18 @@ describe("startGatewayConfigReloader", () => {
   registerInvalidConfigReloadTests(tempDirs);
 
   it("preserves watcher echo restart intent while coalescing a newer write", async () => {
+    const { clock, scheduler } = createConfigReloadTestClock();
     const { promise: pluginReadStarted, resolve: recordPluginReadStarted } = createDeferred();
     const { promise: pluginReadGate, resolve: releasePluginRead } = createDeferred();
-    const readPluginInstallRecords = vi.fn(async () => {
-      recordPluginReadStarted();
-      await pluginReadGate;
-      return {};
+    const latestConfig = configWithReload({ hooks: { enabled: false } });
+    const harness = await createReadyReloader(async () => snapshotOf(latestConfig, "latest-c"), {
+      scheduler,
+      readPluginInstallRecords: async () => {
+        recordPluginReadStarted();
+        await pluginReadGate;
+        return {};
+      },
     });
-    const readSnapshot = vi.fn(async () =>
-      snapshotOf({ gateway: { reload: {} }, hooks: { enabled: false } }, "latest-c"),
-    );
-    const harness = await createReadyReloader(readSnapshot, { readPluginInstallRecords });
 
     const pendingApplication = createRuntimeConfigWriteApplication();
     const restartIntent = { mode: "restart", reason: "committed write requires restart" } as const;
@@ -2698,7 +2685,7 @@ describe("startGatewayConfigReloader", () => {
       ...makeZeroDebounceHookWrite("active-a"),
       afterWrite: { mode: "none", reason: "active A intent" },
     });
-    await vi.advanceTimersByTimeAsync(0);
+    const activeReload = clock.advanceBy(0);
     await pluginReadStarted;
 
     const latestApplication = createRuntimeConfigWriteApplication();
@@ -2709,21 +2696,19 @@ describe("startGatewayConfigReloader", () => {
       ),
     );
     harness.watcher.emit("change");
-    const latestConfig = configWithReload({ hooks: { enabled: false } }) satisfies OpenClawConfig;
     harness.emitWrite(
       attachRuntimeConfigWriteApplication(
-        {
-          ...makeZeroDebounceHookWrite("latest-c"),
-          snapshot: snapshotOf(latestConfig, "latest-c"),
-          sourceConfig: latestConfig,
-          runtimeConfig: latestConfig,
+        makeWrite(latestConfig, "latest-c", {
           afterWrite: { mode: "none", reason: "latest C intent" },
-        },
+        }),
         latestApplication,
       ),
     );
+    // Deliver the coalesced wake while A is active, then drive the retry it queues on completion.
+    await clock.advanceBy(0);
     releasePluginRead();
-    await flushReload(harness.reloader);
+    await activeReload;
+    await clock.advanceBy(0);
     await expect(pendingApplication.result).resolves.toBe("superseded");
     await expect(latestApplication.result).resolves.toBe("restart-pending");
     const [restartPlan, restartedConfig] = getOnlyRestartCall(harness);

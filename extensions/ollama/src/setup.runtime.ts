@@ -455,7 +455,10 @@ export async function configureOllamaNonInteractive(params: {
         )[0],
         "selected Ollama setup model",
       );
-    discoveredModelsByName.set(name, model);
+    // Older daemons may not know an unlisted Cloud tag. Keep its setup defaults on failure.
+    if (!model.showInspectionFailed || !requestedCloudModel || availableDefaultModelId) {
+      discoveredModelsByName.set(name, model);
+    }
     return model;
   };
 
@@ -487,13 +490,10 @@ export async function configureOllamaNonInteractive(params: {
     );
   }
 
-  if (!requestedCloudModel) {
-    const selectedModel = await inspectAvailableModel(defaultModelId);
-    if (isOllamaEmbeddingOnlyModel(selectedModel)) {
-      throw new Error(
-        `Ollama model ${defaultModelId} only supports embeddings. Choose a chat model instead.`,
-      );
-    }
+  if (isOllamaEmbeddingOnlyModel(await inspectAvailableModel(defaultModelId))) {
+    throw new Error(
+      `Ollama model ${defaultModelId} only supports embeddings. Choose a chat model instead.`,
+    );
   }
 
   const config = applyOllamaProviderConfig(

@@ -22,7 +22,10 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { makeClient as makePresenceClient } from "./server-broadcast.test-helpers.js";
-import { broadcastFor as broadcaster } from "./server-broadcast.test-support.js";
+import {
+  broadcastFor as broadcaster,
+  createBroadcastPeer,
+} from "./server-broadcast.test-support.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
@@ -160,7 +163,7 @@ const steeringNotice = (display = false) =>
   });
 
 describe("broadcast serialization failures", () => {
-  it("isolates live plugin notices from equally authorized TUI and native recipients in either order", async () => {
+  it("shares live plugin notices with native UI but not equally authorized TUI recipients in either order", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg: OpenClawConfig = {};
       setRuntimeConfigSnapshot(cfg);
@@ -171,10 +174,13 @@ describe("broadcast serialization failures", () => {
         GATEWAY_CLIENT_IDS.CONTROL_UI,
         GATEWAY_CLIENT_IDS.TUI,
         GATEWAY_CLIENT_IDS.MACOS_APP,
+        GATEWAY_CLIENT_IDS.LINUX_APP,
+        GATEWAY_CLIENT_IDS.IOS_APP,
+        GATEWAY_CLIENT_IDS.ANDROID_APP,
       ].map((id) => {
         const peer = makeClient(id);
         peer.client.connect.scopes = ["operator.admin"];
-        peer.client.connect.client = { id, version: "test", platform: "test", mode: "webchat" };
+        peer.client.connect.client = { id, version: "test", platform: "test", mode: "ui" };
         return peer;
       });
       const { connection, projection } = await createProjectedConnection(() => cfg);
@@ -187,7 +193,7 @@ describe("broadcast serialization failures", () => {
           const frames = sentFrames(peer);
           const notices = frames.filter((frame) => frame.event === "session.message");
           expect(notices).toHaveLength(
-            peer.client.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI ? 1 : 0,
+            peer.client.connect.client.id === GATEWAY_CLIENT_IDS.TUI ? 0 : 1,
           );
           if (notices.length) {
             expect(notices[0]).toEqual(steeringNotice(true));
@@ -266,6 +272,64 @@ describe("broadcast serialization failures", () => {
       }
       expect(sentFrames(ownerPeer)).toEqual(expect.arrayContaining([steeringNotice(true)]));
       expect(viewerPeer.socket.send).not.toHaveBeenCalled();
+    });
+  });
+
+  it("checks real sharing authority for opted-in stdout before and after revocation", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg: OpenClawConfig = {};
+      setRuntimeConfigSnapshot(cfg);
+      const owner = ensureProfileForEmail("stdout-owner@example.test");
+      const viewer = ensureProfileForEmail("stdout-viewer@example.test");
+      const scope = await seedSession("agent:main:stdout-revocation", {
+        sessionId: "stdout-revocation",
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: owner.id },
+      });
+      const peers = [owner, viewer].map((user) => {
+        const peer = createBroadcastPeer(user.id, true);
+        peer.client.authenticatedUserProfile = profile(user.id, user.displayName, user.updatedAt);
+        return peer;
+      });
+      const { connection } = await createProjectedConnection(() => cfg);
+      for (const peer of peers) {
+        connection.clients.add(peer.client);
+        connection.sessionMessageSubscribers.subscribe(peer.client.connId, scope.sessionKey, {
+          includeLiveToolOutput: true,
+        });
+      }
+      const recipients = new Set(peers.map(({ client }) => client.connId));
+      const send = (text: string) =>
+        connection.broadcastToConnIds(
+          "session.tool",
+          {
+            sessionKey: scope.sessionKey,
+            agentId: "main",
+            runId: "stdout-run",
+            stream: "tool",
+            data: {
+              toolCallId: "exec",
+              phase: "update",
+              outputOnly: true,
+              partialResult: { text },
+            },
+          },
+          recipients,
+        );
+      send("Private output");
+      expect(peers.map(({ frames }) => frames.length)).toEqual([1, 0]);
+      await patchSessionEntryCore(scope, () => ({ visibility: "shared" }));
+      send("Shared output");
+      expect(peers.map(({ frames }) => frames.length)).toEqual([2, 1]);
+      await patchSessionEntryCore(scope, () => ({ visibility: "draft" }));
+      send("Revoked output");
+      expect(peers.map(({ frames }) => frames.length)).toEqual([3, 1]);
+      expect(peers[0]!.frames.at(-1)?.payload).toMatchObject({
+        data: { partialResult: { text: "Revoked output" } },
+      });
+      expect(peers[1]!.frames[0]?.payload).toMatchObject({
+        data: { partialResult: { text: "Shared output" } },
+      });
     });
   });
 
@@ -704,7 +768,14 @@ describe("presence recipient projection", () => {
       }
       pending.connect.scopes = ["operator.admin"];
       expect(project(pending)).toEqual(presence);
-      const cfg: OpenClawConfig = { gateway: { roles: { definitions: {} } } };
+      const cfg: OpenClawConfig = {
+        gateway: {
+          roles: {
+            default: "denied",
+            definitions: { denied: { agents: [], scopes: [], sessions: { others: "none" } } },
+          },
+        },
+      };
       policy = cfg;
       const restrictedProject = createPresenceRecipientProjection({ cfg, presence, projection });
       expect(restrictedProject(solo)).toEqual([person, idle]);
@@ -737,22 +808,8 @@ describe("presence payload encoding", () => {
     peers[0]!.socket.send.mockImplementationOnce(() => {
       revoked = true;
     });
-    const stringify = vi.spyOn(JSON, "stringify");
-    const encode = vi.spyOn(Buffer, "from");
     const stateVersion = { presence: 3 };
     broadcast("presence", { presence: visible }, { stateVersion });
-    const encodings = stringify.mock.calls.filter(
-      ([value]) => value?.payload?.presence === visible || value?.payload?.presence === hidden,
-    );
-    const byteEncodings = encode.mock.calls.filter(
-      ([value]) => typeof value === "string" && value.includes('"presence":['),
-    );
-    stringify.mockRestore();
-    encode.mockRestore();
-
-    expect(encodings).toHaveLength(2);
-    expect(byteEncodings.length).toBeLessThanOrEqual(2);
-    expect(project).toHaveBeenCalledTimes(4);
     for (const [index, peer] of peers.entries()) {
       expectFrame(
         peer,

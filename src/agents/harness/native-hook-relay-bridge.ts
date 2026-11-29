@@ -43,6 +43,7 @@ import {
 import type {
   InvokeNativeHookRelayParams,
   NativeHookRelayEvent,
+  NativeHookRelayInvocationHooks,
   NativeHookRelayProcessResponse,
   NativeHookRelayProvider,
   NativeHookRelayTransportFailureCause,
@@ -53,6 +54,7 @@ import {
   normalizePositiveInteger,
   readNativeHookRelayEvent,
   readNonEmptyString,
+  readOptionalNonEmptyString,
 } from "./native-hook-relay-utils.js";
 
 const MAX_NATIVE_HOOK_BRIDGE_BODY_BYTES = 5_000_000;
@@ -68,6 +70,7 @@ const { relays, relayBridges, pendingOperations } = nativeHookRelayState;
 type InvokeNativeHookRelay = (
   params: InvokeNativeHookRelayParams,
   signal?: AbortSignal,
+  hooks?: NativeHookRelayInvocationHooks,
 ) => Promise<NativeHookRelayProcessResponse>;
 
 type NativeHookRelayBridgeRenewalResult = "renewed" | "unavailable" | "ownership-changed";
@@ -101,6 +104,7 @@ export function registerNativeHookRelayBridge(
     pending: listening.promise,
     cancelStartup: () =>
       listening.reject(new Error(NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR)),
+    remoteToolUses: new Set(),
   };
   server.on("request", (req, res) => {
     void handleNativeHookRelayBridgeRequest(req, res, {
@@ -295,15 +299,15 @@ export function unregisterNativeHookRelayBridge(
  * Accounts for one bridge request so a client that walks away, or an invocation
  * that outlives the server deadline, is not a non-event.
  *
- * Before this existed, a child whose socket died mid-invocation left the parent
- * awaiting a promise nobody would ever read, wrote the eventual response into a
- * closed socket, and logged nothing — so the dispatcher never learned that a
- * child hook had been attempted at all. Disconnect detection itself belongs to
- * the request abort signal; this only attributes and records the failure.
+ * Disconnect cancellation and remote outcome logs belong to the existing request
+ * owner. This tracker adds a server-side ceiling and attributes transport failure
+ * only after the invocation owner accepts the callback for this run.
  */
 type NativeHookRelayBridgeRequestTracker = {
   signal: AbortSignal;
   observe: (payload: InvokeNativeHookRelayParams) => void;
+  admit: () => void;
+  charged: () => boolean;
   dispose: () => void;
 };
 
@@ -316,6 +320,8 @@ function trackNativeHookRelayBridgeRequest(
   let event: NativeHookRelayEvent | undefined;
   let toolName: string | undefined;
   let toolCallId: string | undefined;
+  let admitted = false;
+  let charged = false;
   const fail = (cause: NativeHookRelayTransportFailureCause, message: string) => {
     if (controller.signal.aborted) {
       return;
@@ -323,6 +329,18 @@ function trackNativeHookRelayBridgeRequest(
     if (!isCurrentNativeHookRelayBridgeRequest(auth)) {
       // Settle the retired invocation without charging its same-ID successor.
       controller.abort(new Error(NATIVE_HOOK_RELAY_TRANSPORT_FAILED_ERROR));
+      return;
+    }
+    if (!admitted) {
+      // A current locator token is not invocation ownership. Do not charge an
+      // incomplete body or stale generation/thread/turn to the current run.
+      log.debug("native hook relay bridge request ended before admission", {
+        relayId: auth.relayId,
+        cause,
+        ...(event ? { event } : {}),
+        elapsedMs: Date.now() - startedAt,
+      });
+      controller.abort(new Error("native hook relay bridge invocation abandoned"));
       return;
     }
     const elapsedMs = Date.now() - startedAt;
@@ -339,6 +357,7 @@ function trackNativeHookRelayBridgeRequest(
       ...(toolName ? { toolName } : {}),
       ...(toolCallId ? { toolCallId } : {}),
     });
+    charged = true;
     controller.abort(new Error(NATIVE_HOOK_RELAY_TRANSPORT_FAILED_ERROR));
   };
   const onClientDisconnected = () => {
@@ -393,6 +412,10 @@ function trackNativeHookRelayBridgeRequest(
         // Metadata is only used to attribute the failure to a tool call.
       }
     },
+    admit: () => {
+      admitted = true;
+    },
+    charged: () => charged,
     dispose: () => {
       clearTimeout(deadline);
       requestAbort.removeEventListener("abort", onClientDisconnected);
@@ -409,6 +432,8 @@ export async function handleNativeHookRelayBridgeRequest(
   let tracker: NativeHookRelayBridgeRequestTracker | undefined;
   const fail = (statusCode: number, error: string) =>
     writeNativeHookRelayBridgeJson(res, statusCode, { ok: false, error });
+  let event: unknown;
+  let toolUseId: string | undefined;
   try {
     if (req.method !== "POST" || (!auth.remote && req.url !== "/invoke")) {
       fail(404, "not found");
@@ -439,6 +464,7 @@ export async function handleNativeHookRelayBridgeRequest(
         ).toString("utf8");
     const payload = readNativeHookRelayBridgePayload(JSON.parse(body));
     tracked.observe(payload);
+    event = payload.event;
     if (payload.provider !== auth.provider || payload.relayId !== auth.relayId) {
       fail(403, "native hook relay bridge target mismatch");
       return;
@@ -451,19 +477,34 @@ export async function handleNativeHookRelayBridgeRequest(
       fail(410, NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR);
       return;
     }
+    if (auth.remote && (event === "pre_tool_use" || event === "post_tool_use")) {
+      // Codex runs each tool hook once per tool use and the remote client never
+      // retries, so a second callback for the same tool use is a replay.
+      toolUseId = isJsonObject(payload.rawPayload)
+        ? readOptionalNonEmptyString(payload.rawPayload.tool_use_id)
+        : undefined;
+      const key = `${event}:${toolUseId}`;
+      if (!toolUseId || auth.bridge.remoteToolUses.has(key)) {
+        fail(409, "Native hook callback already received");
+        return;
+      }
+      auth.bridge.remoteToolUses.add(key);
+    }
     const result = await runInDetachedAsyncContext(() =>
-      auth.invokeRelay({ ...payload, requireGeneration: true }, tracked.signal),
+      auth.invokeRelay({ ...payload, requireGeneration: true }, tracked.signal, {
+        onAdmitted: tracked.admit,
+      }),
     );
     writeNativeHookRelayBridgeJson(res, 200, { ok: true, result });
   } catch (error) {
     if (requestAbort.signal.aborted) {
       return;
     }
-    // A deadline abort is this bridge's own transport verdict on a still-connected
-    // child; name it so the child escalates instead of fail-closed denying. The
+    // Only an admitted callback can charge transport failure to this run. An
+    // unadmitted request stays a recoverable refusal, not a terminal marker. The
     // latched terminal refusal crosses a remote callback as the same fixed marker.
     const message =
-      tracker?.signal.aborted || (auth.remote && isNativeHookRelayTransportFailedError(error))
+      tracker?.charged() || (auth.remote && isNativeHookRelayTransportFailedError(error))
         ? NATIVE_HOOK_RELAY_TRANSPORT_FAILED_ERROR
         : auth.remote
           ? "Native hook callback failed"
@@ -474,6 +515,20 @@ export async function handleNativeHookRelayBridgeRequest(
   } finally {
     tracker?.dispose();
     requestAbort.cleanup();
+    if (auth.remote) {
+      // Remote callbacks cross a network boundary: record every outcome.
+      const fields = {
+        relayId: auth.relayId,
+        event: typeof event === "string" ? event : undefined,
+        toolUseId,
+        status: requestAbort.signal.aborted ? "aborted" : res.statusCode,
+      };
+      if (fields.status === 200) {
+        log.info("native hook remote callback", { consoleMessage: false, ...fields });
+      } else {
+        log.warn("native hook remote callback refused", fields);
+      }
+    }
   }
 }
 
