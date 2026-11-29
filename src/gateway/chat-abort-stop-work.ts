@@ -8,7 +8,10 @@ import {
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
-import { waitForChatAbortTerminalPersistence } from "./chat-abort-lifecycle-internal.js";
+import {
+  waitForChatAbortAcknowledgment,
+  waitForChatAbortTerminalPersistence,
+} from "./chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
@@ -99,11 +102,16 @@ export async function stopWorkStartedBy(
         warn(notice.error.message);
       }
     };
-    // A producer can retain execution after cancellation. Only its session notice waits for it.
+    // A producer can retain execution after cancellation. Only its session notice waits for it,
+    // and a producer that never finishes still gets its notice at the Stop acknowledgment bound.
     if (saves.length) {
       void context
         .trackExecution(() =>
-          runWithRetainedGatewayRootWork(() => Promise.all(saves).then(recordNotice)),
+          runWithRetainedGatewayRootWork(() =>
+            waitForChatAbortAcknowledgment(Promise.all(saves))
+              .catch(() => undefined)
+              .then(recordNotice),
+          ),
         )
         .catch((error: unknown) => warn(formatErrorMessage(error)));
     } else {
