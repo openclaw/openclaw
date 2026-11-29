@@ -1,8 +1,9 @@
 // Live smoke test for Moonshot OpenAI-compatible completions behavior.
 import { type Model, streamSimple } from "openclaw/plugin-sdk/llm";
-import { createMoonshotThinkingWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
+import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it } from "vitest";
 import { buildMoonshotProvider, MOONSHOT_DEFAULT_MODEL_ID } from "../../extensions/moonshot/api.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createSingleUserPromptMessage,
   extractNonEmptyAssistantText,
@@ -15,9 +16,6 @@ const MOONSHOT_MODEL = process.env.MOONSHOT_MODEL?.trim() || MOONSHOT_DEFAULT_MO
 const LIVE = isLiveTestEnabled(["MOONSHOT_LIVE_TEST"]);
 
 const describeLive = LIVE && MOONSHOT_KEY ? describe : describe.skip;
-
-// Prefer instant mode where the model allows it. The provider owns always-thinking requests.
-const streamMoonshot = createMoonshotThinkingWrapper(streamSimple, "disabled");
 
 describeLive("moonshot live", () => {
   it("returns assistant text", async () => {
@@ -34,6 +32,20 @@ describeLive("moonshot live", () => {
       contextWindow: catalogModel?.contextWindow ?? 256000,
       maxTokens: catalogModel?.maxTokens ?? 8192,
     });
+    const entry = await loadBundledPluginFacade<{
+      default: Parameters<typeof registerSingleProviderPlugin>[0];
+    }>({ pluginId: "moonshot", artifactBasename: "index.js" });
+    const plugin = await registerSingleProviderPlugin(entry.default);
+    const streamMoonshot = plugin.wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: "off",
+      streamFn: streamSimple,
+    });
+    if (!streamMoonshot) {
+      throw new Error("Moonshot provider did not register a stream wrapper");
+    }
 
     let lastContent: unknown = null;
     let text = "";
