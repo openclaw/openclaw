@@ -92,16 +92,12 @@ without it entering the chat, the transcript, or the model's context.
 
 ## Required manual steps
 
-Use `requiredAction` instead of `questions` when the task is blocked on a
-specific, observed external step only the human can perform while the current
-run waits—for example, completing a browser challenge or a manual device step
-in an already selected surface.
-The existing question panel shows the reason, instructions, and an optional
-**Open link** action while the original agent turn waits.
-Code mode includes this handoff guidance when the built-in `ask_user` tool is
-available, even when full tool descriptions are deferred. The agent should use
-the handoff for these external steps instead of ending the task with manual
-sign-in instructions.
+If a tool fails to start, try supported recovery within the task's permissions
+and finish independent work. Use `requiredAction` instead of `questions` for an
+observed step only the human can perform, such as a browser sign-in. The panel
+shows the reason, instructions, and optional **Open link** while the run waits.
+Code Mode includes this guidance when `ask_user` is available, even if full tool
+descriptions are deferred.
 
 Do not invent an approval or manual prerequisite for work the user has already
 authorized. An inactive [Goal](/tools/goal) stops automatic pursuit, not the
@@ -118,11 +114,11 @@ successful completion, and it grants no additional authority. The agent
 continues from the conversation's recorded progress only when the prerequisite
 is actually satisfied, without repeating completed or uncertain side effects.
 
-**Stop this task**, **Skip**, and expiry return `status: "action_unresolved"`
-with `declined`, `cancelled`, or `expired`. Dependent work stays blocked; the
-agent reports the outcome instead of using a best-judgment fallback or repeatedly
-requesting the same handoff. Free-text answers are disabled for this fixed manual
-step. A failed recheck must remain a blocker, not a successful recovery.
+For `status: "action_unresolved"`, follow `nextAction`: **Stop this task**
+(`declined`) ends the task; **Skip** (`cancelled`) or expiry (`expired`) leaves
+dependent work blocked but allows independent work on an active request. A new
+composer message replaces the request without satisfying the step. Do not
+repeat the handoff. Manual steps do not accept free-text answers.
 
 Reuse existing approval and native permission cards when they already own the
 interruption; this is not another approval prompt. An incorrect denial must be
