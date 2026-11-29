@@ -21,6 +21,7 @@ import {
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import { settlePreparedCliRun } from "./cli-run-settlement.js";
+import { cliBackendLog } from "./log.js";
 
 const admissions: Array<ReturnType<typeof prepareSystemAgentRunAdmission>> = [];
 const sessions = new Set<CliBackendLiveSessionHandle>();
@@ -626,6 +627,65 @@ describe("generic plugin-owned live session registry", () => {
       }
     },
   );
+
+  it("releases the owner for an immediate retry after a failed cleanup", async () => {
+    const warn = vi.spyOn(cliBackendLog, "warn");
+    const failure = new Error("artifact cleanup failed");
+    const cleanup = vi.fn(async () => {
+      throw failure;
+    });
+    const original = await createOwner({ cleanup });
+    original.register();
+    original.capability.remove(original.session);
+    original.exited.resolve();
+    const successor = await createOwner({ sessionId: original.sessionId });
+
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
+    // The failed retirement is terminal: the same owner retries in-process.
+    await vi.waitFor(() => expect(() => successor.register()).not.toThrow());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
+    expect(getCliLiveSessionApprovalGrants(successor.context)?.size).toBe(0);
+    expect(successor.capability.current()).toBe(successor.session);
+  });
+
+  it("keeps the owner blocked while the retired child is still running", async () => {
+    const cleanup = vi.fn(async () => {});
+    const original = await createOwner({ deferExit: true, cleanup });
+    original.register();
+    // The child has not exited: the pending retirement is never terminal.
+    original.capability.remove(original.session);
+    const successor = await createOwner({ sessionId: original.sessionId });
+
+    expect(() => successor.register()).toThrow("cleanup has not settled");
+    expect(cleanup).not.toHaveBeenCalled();
+
+    original.exited.resolve();
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(() => successor.register()).not.toThrow());
+  });
+
+  it("withholds the owner when the retired child exit was never observed", async () => {
+    const warn = vi.spyOn(cliBackendLog, "warn");
+    const cleanup = vi.fn(async () => {});
+    const original = await createOwner({ deferExit: true, cleanup });
+    original.register();
+    const successor = await createOwner({ sessionId: original.sessionId });
+
+    original.capability.remove(original.session);
+    // waitForExit() rejects: the retired child's exit was never observed, so
+    // there is no positive terminal evidence. The chain has stopped, but the
+    // owner must NOT be re-admitted on a non-observation.
+    original.exited.reject(new Error("exit observation lost"));
+
+    // Let the retirement chain settle (its warn is emitted either way).
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(
+      () => successor.register(),
+      "an unobserved child exit must not release the owner",
+    ).toThrow("cleanup has not settled");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("did not observe child exit"));
+  });
 
   it.each([
     "agent-error",

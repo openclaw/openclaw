@@ -43,7 +43,26 @@ type CliLiveSessionRecord = {
 };
 
 const liveSessions = new Map<string, CliLiveSessionRecord>();
-const retiredSessionCleanup = new Map<string, Promise<void>>();
+
+/**
+ * Terminal evidence for one retired owner. A pending child observation, an
+ * in-flight cleanup, an absent entry, or a stale record is never proof of a
+ * terminal state; only a settled retirement chain whose child exit was actually
+ * observed is.
+ */
+type RetiredCliSession = {
+  cleanupPromise: Promise<void>;
+  /** Set once the retired child was observed to exit (waitForExit resolved). */
+  childExited: boolean;
+  /**
+   * Set once retirement reached a terminal state, success or failure — but only
+   * when the child exit was observed first. A rejected `waitForExit()` leaves
+   * this false, so the owner is never released without positive terminal proof.
+   */
+  cleanupSettled: boolean;
+};
+
+const retiredSessionCleanup = new Map<string, RetiredCliSession>();
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 function buildCliLiveRegistryKey(owner: CliLiveSessionOwner): string {
@@ -106,7 +125,7 @@ export async function restartCliLiveSession(
   assertActive();
   const key = buildCliLiveSessionKey(context);
   const record = liveSessions.get(key);
-  const pendingCleanup = retiredSessionCleanup.get(key);
+  const pendingCleanup = retiredSessionCleanup.get(key)?.cleanupPromise;
   await runCliCleanup(
     context.params,
     "cli-live-session-close",
@@ -145,7 +164,7 @@ async function closeRecord(
 /** Retire warm processes and join resources already waiting for their exit. */
 export async function disposeAllCliLiveSessions(): Promise<void> {
   const results = await Promise.allSettled([
-    ...retiredSessionCleanup.values(),
+    ...Array.from(retiredSessionCleanup.values(), (retired) => retired.cleanupPromise),
     ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
   ]);
   const failure = results.find((result) => result.status === "rejected");
@@ -413,8 +432,21 @@ export function createCliLiveSessionCapability(params: {
     },
     register: (handle) => {
       assertActive();
-      if (retiredSessionCleanup.has(ownerKey)) {
-        throw new Error("Previous CLI live session cleanup has not settled.");
+      const retired = retiredSessionCleanup.get(ownerKey);
+      if (retired) {
+        // Only positive terminal evidence releases the owner: the retired child
+        // exit must have been observed AND the cleanup step must have reached a
+        // terminal state (success, or a failure after that observed exit). A
+        // rejected waitForExit() observes no exit at all, so the owner stays
+        // withheld even though the chain has stopped; the warn below the chain
+        // keeps the reason visible instead of silently re-admitting a process
+        // whose termination was never proven.
+        if (!retired.cleanupSettled || !retired.childExited) {
+          throw new Error("Previous CLI live session cleanup has not settled.");
+        }
+        if (retiredSessionCleanup.get(ownerKey) === retired) {
+          retiredSessionCleanup.delete(ownerKey);
+        }
       }
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");
@@ -479,20 +511,55 @@ export function createCliLiveSessionCapability(params: {
       record.approvalGrants.clear();
       retiringSessionHandles.add(handle);
       // Native runtime artifacts remain process-owned until its child exits.
-      record.cleanupPromise = Promise.resolve()
+      const retirement: RetiredCliSession = {
+        cleanupPromise: Promise.resolve(),
+        childExited: false,
+        cleanupSettled: false,
+      };
+      retirement.cleanupPromise = Promise.resolve()
         .then(() => handle.waitForExit())
-        .then(() => record.cleanup?.())
-        .finally(() => {
-          // A failed cleanup fails the turns that join it, not every later turn. Process owners
-          // reject only after their own hard deadline; a retained rejection can never settle.
-          retiringSessionHandles.delete(handle);
-          if (retiredSessionCleanup.get(ownerKey) === record.cleanupPromise) {
-            retiredSessionCleanup.delete(ownerKey);
-          }
-        });
+        .then(() => {
+          retirement.childExited = true;
+          return record.cleanup?.();
+        })
+        .then(
+          () => {
+            retirement.cleanupSettled = true;
+            retiringSessionHandles.delete(handle);
+            if (retiredSessionCleanup.get(ownerKey) === retirement) {
+              retiredSessionCleanup.delete(ownerKey);
+            }
+          },
+          (error: unknown) => {
+            if (retirement.childExited) {
+              // The child exit WAS observed; only the artifact cleanup that
+              // follows it failed. That is terminal evidence, so the owner may
+              // retry in-process (the reason stays visible through the warn
+              // path below) and the retirement entry is released like the
+              // success path so a follow-up restart() does not join a rejected
+              // chain.
+              retirement.cleanupSettled = true;
+              retiringSessionHandles.delete(handle);
+              if (retiredSessionCleanup.get(ownerKey) === retirement) {
+                retiredSessionCleanup.delete(ownerKey);
+              }
+            } else {
+              // waitForExit() rejected: no exit was observed, so there is no
+              // positive terminal evidence and the owner must NOT be released.
+              // Keep the entry so register()/restart() still refuse to replace
+              // a process whose termination was never proven. Surface the
+              // reason here because no register() call can report it.
+              cliBackendLog.warn(
+                `cli live session retirement did not observe child exit: provider=${params.context.backendResolved.id}`,
+              );
+            }
+            throw error;
+          },
+        );
+      record.cleanupPromise = retirement.cleanupPromise;
       // A fresh prepared context must still join the retired owner while cleanup is pending.
-      retiredSessionCleanup.set(ownerKey, record.cleanupPromise);
-      void record.cleanupPromise.catch((error: unknown) => {
+      retiredSessionCleanup.set(ownerKey, retirement);
+      void retirement.cleanupPromise.catch((error: unknown) => {
         cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
       });
     },

@@ -12,7 +12,12 @@ import { enterAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
 import { releaseProcessStdin } from "../release-stdin.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
+import {
+  awaitSettledWithinGrace,
+  createStallTolerantGrace,
+  GRACEFUL_CANCEL_TIMEOUT_MS,
+  ROOT_EXIT_OUTPUT_GRACE_MS,
+} from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 import {
   closeFds,
@@ -95,6 +100,10 @@ export function runServiceChildGroupAnchor(): void {
     if (!start || state === "closed") {
       return;
     }
+    // Stall tolerance, not a latency budget: a late timer is credited back
+    // (cancellation-policy.ts), so a blocked loop cannot retire this scope
+    // without a receipt. hardKill always wins.
+    const grace = createStallTolerantGrace({ deadline });
     if (start.treeOwnership === "linux-subreaper") {
       // Never exchange owner death for descendant extinction. Startup failure
       // before admission has no application root; every admitted scope must drain.
@@ -111,10 +120,7 @@ export function runServiceChildGroupAnchor(): void {
         reason,
         ...(descendantsReaped ? { descendantsReaped: true } : {}),
       });
-      const acknowledged = await Promise.race([
-        retirementReady.promise,
-        delay(Math.max(0, deadline - monotonicNow())).then(() => false),
-      ]);
+      const acknowledged = await awaitSettledWithinGrace(grace, retirementReady.promise);
       finish(acknowledged ? 0 : 1);
       return;
     }
@@ -129,8 +135,10 @@ export function runServiceChildGroupAnchor(): void {
     // crossing cancellation cannot destroy the host's unread closing receipt.
     const requiresAcknowledgement = start.acknowledgeClosing === true;
     closingSequence = requiresAcknowledgement ? sequence + 1 : undefined;
-    const remainingMs = deadline - monotonicNow();
-    if (remainingMs > 0) {
+    // The deadline is a stall tolerance, not a latency budget: a late timer is
+    // credited back (cancellation-policy.ts) so a blocked loop cannot retire
+    // without a receipt; hardKill still always wins.
+    if (grace.remaining() > 0) {
       void send({ type: "closing", reason }).then(
         () => {
           // --no-restart can retain an old host across replacement of these workers.
@@ -142,12 +150,8 @@ export function runServiceChildGroupAnchor(): void {
         () => retirementReady.resolve(false),
       );
     }
-    if (
-      remainingMs <= 0 ||
-      !(await Promise.race([retirementReady.promise, delay(remainingMs).then(() => false)])) ||
-      monotonicNow() >= deadline ||
-      hardKill
-    ) {
+    const settled = await awaitSettledWithinGrace(grace, retirementReady.promise);
+    if (hardKill || !settled) {
       process.kill(0, "SIGKILL");
       return;
     }
