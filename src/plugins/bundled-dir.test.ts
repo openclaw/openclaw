@@ -6,6 +6,7 @@ import * as openClawRoot from "../infra/openclaw-root.js";
 import { captureEnv } from "../test-utils/env.js";
 import {
   isForeignBundledPluginRoot,
+  isPackageBundledPluginDirectory,
   resolveBundledDirFromPackageRoot,
   resolveBundledPluginsDir,
   resolveSourceCheckoutDependencyDiagnostic,
@@ -89,6 +90,18 @@ afterEach(() => {
   process.execArgv.length = 0;
   process.execArgv.push(...originalExecArgv);
   cleanupTrackedTempDirs(tempDirs);
+});
+
+it("distinguishes the distributed plugin from a native package nested beneath it", () => {
+  const packageRoot = createOpenClawRoot(["dist/extensions/stock/node_modules/other"]);
+  const rootDir = path.join(packageRoot, "dist/extensions/stock");
+  expect(isPackageBundledPluginDirectory({ packageRoot, rootDir })).toBe(true);
+  expect(
+    isPackageBundledPluginDirectory({
+      packageRoot,
+      rootDir: path.join(rootDir, "node_modules/other"),
+    }),
+  ).toBe(false);
 });
 
 describe("resolveBundledPluginsDir", () => {

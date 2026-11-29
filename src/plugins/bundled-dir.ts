@@ -182,6 +182,21 @@ export function isPluginInPackageBundledRoots(params: {
     );
 }
 
+/** A package's native verifier must belong to a distributed plugin, not a nested dependency. */
+export function isPackageBundledPluginDirectory(params: {
+  rootDir: string;
+  packageRoot: string;
+}): boolean {
+  const directory = safeRealpathSync(params.rootDir);
+  return (
+    directory !== null &&
+    isPluginInPackageBundledRoots(params) &&
+    trustedBundledPluginRootsForPackageRoot(params.packageRoot).some(
+      (root) => safeRealpathSync(root) === path.dirname(directory),
+    )
+  );
+}
+
 /** Recognizes compiled bundle ownership only; this never confers plugin trust. */
 export function isForeignBundledPluginRoot(
   rootDir: string,

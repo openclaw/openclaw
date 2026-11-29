@@ -5,7 +5,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { textResult } from "../agents/tools/tool-results.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { isPluginInPackageBundledRoots } from "./bundled-dir.js";
+import { isPackageBundledPluginDirectory } from "./bundled-dir.js";
 import type { OpenClawPluginApi } from "./plugin-api.types.js";
 import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
 import { getPluginLoadedEntry } from "./plugin-runtime-artifact-binding.js";
@@ -101,7 +101,7 @@ export function resolveHostToolOperation(
               operationRoot &&
               entrySource &&
               operationSource &&
-              isPluginInPackageBundledRoots({ packageRoot, rootDir: operationRoot }) &&
+              isPackageBundledPluginDirectory({ packageRoot, rootDir: operationRoot }) &&
               isPathInside(operationRoot, entrySource) &&
               isPathInside(operationRoot, operationSource),
             );
