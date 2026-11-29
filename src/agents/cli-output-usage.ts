@@ -19,6 +19,8 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   // Latest usage of each top-level Claude call since the last result. The host ends a turn
   // after a final source reply with a result that carries no usage; these sum to its total.
   const callUsage = new Map<string, CliUsage>();
+  // Turn usage accounted by earlier results of this run; interim results keep the run active.
+  let accountedUsage: CliUsage | undefined;
   // Snapshots of one call only grow: message_start and assistant frames carry a partial
   // output count and message_delta the final one, so keep the largest of each counter.
   const recordCallUsage = (callId: string | undefined, next: CliUsage | undefined) => {
@@ -102,8 +104,13 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       }
       if (isClaudeTerminalResult) {
         if (!nextUsage && callUsage.size > 0) {
-          diagnosticUsage = sumCliUsage(callUsage.values());
+          // Calls since the previous result are not in its total, so add them to it.
+          diagnosticUsage = sumCliUsage([
+            ...(accountedUsage ? [accountedUsage] : []),
+            ...callUsage.values(),
+          ]);
         }
+        accountedUsage = nextUsage ?? diagnosticUsage ?? accountedUsage;
         callUsage.clear();
       }
     } else if (

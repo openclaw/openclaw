@@ -311,6 +311,18 @@ describe("parseCliJsonl", () => {
       cacheWrite: 73910,
       cacheWrite1h: 73910,
     });
+    // An interim result keeps the run active; its total stays when a later call is added.
+    const interim = {
+      type: "result",
+      result: "held",
+      usage: { input_tokens: 1000 },
+      openclaw_interim_result: true,
+    };
+    expect(parse(...callFrames, interim, ...secondCall)).toMatchObject({
+      input: 5418,
+      output: 534,
+      cacheWrite: 36955,
+    });
   });
 
   it("captures the last Claude session_id when an ephemeral id precedes the canonical one", () => {
