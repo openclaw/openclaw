@@ -355,7 +355,6 @@ const enSessionOrganization = {
     cloneTitle: "Clone from GitHub",
     cloneLabel: "Repository URL",
     cloneSubmit: "Clone",
-    details: "Project details",
     sourceHeading: "Source",
     sourceType: "Type",
     sourceRepository: "Repository",

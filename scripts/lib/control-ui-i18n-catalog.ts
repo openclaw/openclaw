@@ -421,7 +421,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         publicLinkDescription: sharingCopy.publicLinkDescription,
         linkUnavailable: sharingCopy.linkUnavailable,
         permissions: sharingCopy.permissions,
-        creator: registerChatSessionEnglish.catalog.chat.sessionSharing.creator,
         canRead: sharingCopy.canRead,
         canSuggest: sharingCopy.canSuggest,
         canSend: sharingCopy.canSend,

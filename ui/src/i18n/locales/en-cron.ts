@@ -204,8 +204,6 @@ const enCron = {
       descriptionPlaceholder: "What this is for",
       promptPlaceholder: "Describe what OpenClaw should do…",
       repeat: "Repeat",
-      repeatInterval: "Interval",
-      repeatOnce: "Once",
       repeatOnExit: "On exit",
       repeatStream: "Stream source",
       onExitHelp: "Runs when a watched command exits. The schedule cannot be edited here.",
