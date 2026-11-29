@@ -16,7 +16,7 @@ import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-bindin
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth-runtime-config.js";
 import { resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { runSystemAgentWithInference } from "../commands/system-agent-with-inference.js";
-import { readConfigFileSnapshot } from "../config/config.js";
+import { mutateConfigFile, readConfigFileSnapshot } from "../config/config.js";
 import * as configModule from "../config/config.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -575,4 +575,51 @@ it("approved setup's live check uses the published SecretRef key", async () => {
   expect(route?.route?.modelLabel).toBe("fixture/test-model");
   // The verified route projection keeps the reference, never resolved key bytes.
   expect(JSON.stringify(route)).not.toContain(key);
+});
+
+it("standalone setup keeps a plain provider key working beside a fail-closed Gateway ref", async () => {
+  const cfg = (await readSnapshot()).sourceConfig;
+  cfg.models!.providers!.fixture!.apiKey = key;
+  // Only the Gateway service environment resolves this token; preparing it fails closed here.
+  cfg.gateway = {
+    mode: "local",
+    auth: { mode: "token", token: { source: "env", provider: "default", id: "ABSENT_GW_TOKEN" } },
+  };
+  await saveConfig(cfg);
+  clearSecretsRuntimeSnapshot();
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(async (params) => {
+    const auth = await directAuth({ runConfig: params.config, agentDir: params.agentDir });
+    params.onSuccessfulAuthBinding?.({
+      agentHarnessId: "openclaw",
+      ...modelTransport,
+      authFingerprint: fingerprintResolvedProviderAuth(auth),
+    });
+    return probeResult;
+  });
+  const runtime = createNonExitingRuntime();
+  const error = vi.spyOn(runtime, "error");
+
+  await runSystemAgentWithInference({ message: "status" }, runtime);
+
+  expect(error).not.toHaveBeenCalled();
+  expect(vi.mocked(runSystemAgent)).toHaveBeenCalledTimes(1);
+});
+
+it("standalone setup still verifies the SecretRef key after a session config write", async () => {
+  clearSecretsRuntimeSnapshot();
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+  await runSystemAgentWithInference({ message: "status" }, createNonExitingRuntime());
+
+  await mutateConfigFile({
+    base: "source",
+    mutate: (draft) => {
+      draft.agents!.entries!.main!.name = "Main";
+    },
+  });
+
+  await expect(verifySetupInference({ runtime: createNonExitingRuntime() })).resolves.toMatchObject(
+    { ok: true, modelRef: "fixture/test-model" },
+  );
+  const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+  expect(saved.models?.providers?.fixture?.apiKey).toEqual(secretRef);
 });

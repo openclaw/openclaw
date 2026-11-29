@@ -420,7 +420,7 @@ async function verifyCurrentSetupInference(runtime: RuntimeEnv): Promise<{
     );
   }
   const { verifySetupInferenceConfig } = await import("./setup-inference.js");
-  // Pass the snapshot so this view borrows the published runtime's resolved keys, as the gate did.
+  // This exact snapshot view may borrow the published runtime's resolved SecretRef keys.
   const verification = await verifySetupInferenceConfig({
     config: beforeConfig,
     configSnapshot: before,

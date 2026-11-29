@@ -2,13 +2,15 @@ import { readConfigFileSnapshot } from "../config/config.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 
 /**
- * Publish resolved secrets for a standalone setup command, as Gateway startup does, so setup's
- * inference check sees the provider keys turns use. Setup reads route credentials only from a
- * published, source-matched snapshot. An unavailable unrelated owner is isolated, not fatal.
- * A running owner's snapshot (Gateway) is already published and is never replaced here.
+ * Publish resolved config secrets for a standalone setup command, so its inference checks see
+ * the provider keys turns use: setup reads route credentials only from a published,
+ * source-matched snapshot. A process that already published config refs (a Gateway) keeps its
+ * snapshot. Publishing is best effort: if preparation fails (for example a fail-closed
+ * gateway.auth ref that only the service environment resolves), nothing is published and the
+ * checks behave as before, reporting a missing key only when the route needs one.
  */
 export async function activateStandaloneSetupSecrets(): Promise<void> {
-  if (getActiveSecretsRuntimeConfigSnapshot()) {
+  if (getActiveSecretsRuntimeConfigSnapshot()?.configRefsPrepared) {
     return;
   }
   const snapshot = await readConfigFileSnapshot();
@@ -16,11 +18,14 @@ export async function activateStandaloneSetupSecrets(): Promise<void> {
     return;
   }
   const secretsRuntime = await import("../secrets/runtime.js");
-  secretsRuntime.activateSecretsRuntimeSnapshotWithSource(
-    await secretsRuntime.prepareSecretsRuntimeSnapshot({
+  let prepared: Awaited<ReturnType<typeof secretsRuntime.prepareSecretsRuntimeSnapshot>>;
+  try {
+    prepared = await secretsRuntime.prepareSecretsRuntimeSnapshot({
       config: snapshot.runtimeConfig ?? snapshot.config,
       allowUnavailableSecretOwners: true,
-    }),
-    snapshot.sourceConfig,
-  );
+    });
+  } catch {
+    return;
+  }
+  secretsRuntime.activateSecretsRuntimeSnapshotWithSource(prepared, snapshot.sourceConfig);
 }
