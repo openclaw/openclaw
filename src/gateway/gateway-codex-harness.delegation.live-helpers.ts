@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -11,6 +12,10 @@ import type {
   EventFrame,
   SessionsResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import {
+  finalizeManagedChild,
+  loadManagedChildSpawner,
+} from "../../scripts/lib/managed-child-process.mts";
 import { assertGatewayAgentsAdmitted } from "../../test/helpers/gateway-agent-admission.js";
 import { withCodexNativeThreadReader } from "../../test/helpers/gateway-codex-harness-native-subagent.js";
 import {
@@ -26,6 +31,7 @@ import {
   connectTestGatewayClient,
   ensurePairedTestGatewayClientIdentity,
 } from "./gateway-cli-backend.live-helpers.js";
+import { extractPayloadText } from "./test-helpers.agent-results.js";
 
 type AuthMode = "api-key" | "codex-auth";
 type Command = (params: {
@@ -83,15 +89,11 @@ export async function verifyManagedCodexDelegation(params: {
     .toBe(true);
 }
 
-async function seedNativeChildResults(params: {
-  instance: Awaited<ReturnType<typeof createCodexHarnessLiveInstance>>;
-  modelKey: string;
-  parentId: string;
-  authMode: AuthMode;
-  thinking: string;
-  timeoutMs: number;
-}) {
-  const { instance, modelKey } = params;
+async function prepareNativeHome(
+  instance: Awaited<ReturnType<typeof createCodexHarnessLiveInstance>>,
+  authMode: AuthMode,
+  timeoutMs: number,
+) {
   const codexPackage = bundledPluginFileAt(
     path.resolve(import.meta.dirname, "../.."),
     "codex",
@@ -101,7 +103,7 @@ async function seedNativeChildResults(params: {
   const cwd = instance.state.workspaceDir;
   const codexHome = path.join(instance.state.agentDir("dev"), "codex-home");
   await fs.mkdir(codexHome, { recursive: true, mode: 0o700 });
-  if (params.authMode === "codex-auth") {
+  if (authMode === "codex-auth") {
     const stagedHome = instance.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
     await fs.copyFile(
       path.join(stagedHome, "auth.json"),
@@ -121,10 +123,10 @@ async function seedNativeChildResults(params: {
       TMPDIR: instance.env.TMPDIR,
       CODEX_HOME: codexHome,
     },
-    timeoutMs: params.timeoutMs,
+    timeoutMs,
     killProcessTree: true,
   };
-  if (params.authMode === "api-key") {
+  if (authMode === "api-key") {
     const apiKey = instance.env.OPENAI_API_KEY?.trim();
     if (!apiKey) {
       throw new Error("Native takeover proof requires the live API key");
@@ -135,6 +137,22 @@ async function seedNativeChildResults(params: {
     );
     expect(login.code).toBe(0);
   }
+  return { codex, cwd, codexHome, nativeOptions };
+}
+
+async function seedNativeChildResults(params: {
+  instance: Awaited<ReturnType<typeof createCodexHarnessLiveInstance>>;
+  nativeHome: Awaited<ReturnType<typeof prepareNativeHome>>;
+  modelKey: string;
+  parentId: string;
+  thinking: string;
+  timeoutMs: number;
+}) {
+  const {
+    instance,
+    modelKey,
+    nativeHome: { codex, cwd, codexHome, nativeOptions },
+  } = params;
   const token = randomBytes(4).toString("hex");
   const results = [`FIRST-${token}`, `SECOND-${token}`];
   // Seed an existing V2 family natively. Gateway turns must keep their managed delegation policy.
@@ -176,7 +194,6 @@ async function seedNativeChildResults(params: {
     .find((event) => event?.type === "thread.started")?.thread_id;
   expect(parentId).toBe(params.parentId);
   return {
-    codex,
     results,
     reader: {
       command: process.execPath,
@@ -324,13 +341,14 @@ export async function runNativeChildTakeoverProbe({
     modelKey: string;
     token: string;
     compactionMode: { kind: "off" };
-    nativeControlCommand?: string;
+    nativeControl?: { transport: "unix"; url: string; homeScope: "user" };
   }) => Promise<void>;
 }) {
   const token = `test-${randomUUID()}`;
   const instance = await createCodexHarnessLiveInstance(token, authMode);
   let client: GatewayClient | undefined;
   const events: EventFrame[] = [];
+  let stopNativeServer: (() => Promise<void>) | undefined;
   try {
     instance.state.applyEnv();
     const workspace = instance.state.workspaceDir;
@@ -343,11 +361,37 @@ export async function runNativeChildTakeoverProbe({
       token,
       compactionMode: { kind: "off" as const },
     };
-    await configure(config);
+    const nativeHome = await prepareNativeHome(instance, authMode, timeoutMs);
+    const socket = instance.state.path("codex.sock");
+    const url = `unix://${socket}`;
+    await configure({ ...config, nativeControl: { transport: "unix", url, homeScope: "user" } });
+    // Both Gateway clients need the same writer, including when an ordinary turn follows review.
+    const spawn = await loadManagedChildSpawner();
+    const startNativeServer = async () => {
+      const child = spawn(process.execPath, [nativeHome.codex, "app-server", "--listen", url], {
+        cwd: workspace,
+        env: nativeHome.nativeOptions.baseEnv,
+        stdio: "ignore",
+        detached: process.platform !== "win32",
+      });
+      stopNativeServer = async () => {
+        await finalizeManagedChild(child, "SIGTERM", {
+          platform: process.platform,
+          runTaskkill: spawnSync,
+        });
+        await fs.rm(socket, { force: true });
+      };
+      await expect
+        .poll(async () => (await fs.stat(socket).catch(() => undefined))?.isSocket(), {
+          timeout: connectTimeoutMs,
+        })
+        .toBe(true);
+    };
     const deviceIdentity = await ensurePairedTestGatewayClientIdentity({
       displayName: "vitest-native-child-takeover",
     });
     const connect = async () => {
+      await startNativeServer();
       await instance.startGateway();
       return connectTestGatewayClient({
         url: instance.url,
@@ -362,38 +406,6 @@ export async function runNativeChildTakeoverProbe({
     client = await connect();
     const sessionKey = "agent:dev:live-native-child-takeover";
     await assertGatewayAgentsAdmitted(client, ["dev"]);
-    const runId = randomUUID();
-    const result = await client.request(
-      "agent",
-      { sessionKey, idempotencyKey: runId, message: "Reply exactly PARENT-READY." },
-      { expectFinal: true, timeoutMs },
-    );
-    expect(result.status).toBe("ok");
-    const ready = events
-      .filter((event) => event.event === "agent")
-      .map((event) => asOptionalRecord(event.payload))
-      .find(
-        (event) =>
-          event?.runId === runId &&
-          event.stream === "codex_app_server.lifecycle" &&
-          asOptionalRecord(event.data)?.phase === "thread_ready",
-      );
-    const parentId = asOptionalRecord(ready?.data)?.threadId;
-    if (typeof parentId !== "string") {
-      throw new Error("No native Gateway parent was observed");
-    }
-    await client.stopAndWait();
-    await instance.stopGateway();
-    const seed = await seedNativeChildResults({
-      instance,
-      modelKey,
-      parentId,
-      authMode,
-      timeoutMs,
-      thinking,
-    });
-    await configure({ ...config, nativeControlCommand: seed.codex });
-    client = await connect();
     await command({
       client,
       events,
@@ -401,6 +413,57 @@ export async function runNativeChildTakeoverProbe({
       command: `/model ${modelKey} --runtime codex`,
       expectedText: "Runtime set to codex",
     });
+    const sendParentTurn = async (active: GatewayClient, reply: string) => {
+      const runId = randomUUID();
+      const result = await active.request(
+        "agent",
+        { sessionKey, idempotencyKey: runId, message: `Reply exactly ${reply} and nothing else.` },
+        { expectFinal: true, timeoutMs },
+      );
+      expect(result.status).toBe("ok");
+      expect(extractPayloadText(result.result).trim()).toBe(reply);
+      const ready = events
+        .filter((event) => event.event === "agent")
+        .map((event) => asOptionalRecord(event.payload))
+        .find(
+          (event) =>
+            event?.runId === runId &&
+            event.stream === "codex_app_server.lifecycle" &&
+            asOptionalRecord(event.data)?.phase === "thread_ready",
+        );
+      const parentId = asOptionalRecord(ready?.data)?.threadId;
+      if (typeof parentId !== "string") {
+        throw new Error("No native Gateway parent was observed");
+      }
+      return parentId;
+    };
+    const replies = async (active: GatewayClient) => {
+      const history = await active.request<{ messages: unknown[] }>("chat.history", {
+        sessionKey,
+        limit: 100,
+      });
+      return extractAssistantTexts(history.messages).map((text) => text.trim());
+    };
+    const nonce = randomBytes(4).toString("hex");
+    const first = `PARENT-FIRST-${nonce}`;
+    const second = `PARENT-SECOND-${nonce}`;
+    const parentId = await sendParentTurn(client, first);
+    expect(await sendParentTurn(client, second)).toBe(parentId);
+    const earlierReplies = await replies(client);
+    expect(earlierReplies).toEqual(expect.arrayContaining([first, second]));
+    await client.stopAndWait();
+    await instance.stopGateway();
+    await stopNativeServer?.();
+    stopNativeServer = undefined;
+    const seed = await seedNativeChildResults({
+      instance,
+      modelKey,
+      parentId,
+      nativeHome,
+      timeoutMs,
+      thinking,
+    });
+    client = await connect();
     await command({
       client,
       events,
@@ -418,11 +481,30 @@ export async function runNativeChildTakeoverProbe({
       timeoutMs,
       log,
     });
+    const after = `PARENT-AFTER-${nonce}`;
+    expect(
+      await sendParentTurn(client, after),
+      "normal post-refusal turn must use the original parent",
+    ).toBe(parentId);
+    const retained = await replies(client);
+    expect(retained).toContain(after);
+    expect(retained, "earlier assistant replies must survive in Gateway chat.history").toEqual(
+      expect.arrayContaining(earlierReplies),
+    );
+    log("native-child-takeover:gateway-history", {
+      parentId,
+      earlierReplies: earlierReplies.length,
+      postRefusalReply: after,
+    });
   } finally {
     try {
       await client?.stopAndWait();
     } finally {
-      await instance.cleanup();
+      try {
+        await instance.cleanup();
+      } finally {
+        await stopNativeServer?.();
+      }
     }
   }
 }

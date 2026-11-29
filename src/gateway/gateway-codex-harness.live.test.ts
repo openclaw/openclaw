@@ -441,7 +441,7 @@ async function writeLiveGatewayConfig(params: {
   compactionMode: CodexCompactionStressMode;
   nativeSupervision?: { command: string };
   sessionCatalogHomes?: string[];
-  nativeControlCommand?: string;
+  nativeControl?: { transport: "unix"; url: string; homeScope: "user" };
   queueMode?: "steer";
   configPath: string;
   modelKey: string;
@@ -471,9 +471,7 @@ async function writeLiveGatewayConfig(params: {
               ? { sessionCatalog: { homes: params.sessionCatalogHomes } }
               : {}),
             appServer: {
-              ...(params.nativeControlCommand
-                ? { command: params.nativeControlCommand, homeScope: "user" as const }
-                : {}),
+              ...params.nativeControl,
               ...(params.nativeSupervision
                 ? { command: params.nativeSupervision.command, homeScope: "user" as const }
                 : {}),
