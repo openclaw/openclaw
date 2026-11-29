@@ -263,7 +263,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
   const newSession: TranslationMap = {};
   for (const [key, value] of Object.entries(registerNewSessionSetupEnglish.catalog.newSession)) {
     newSession[key] = value;
-    if (key === "worktree") {
+    if (key === "browse") {
       for (const workspaceKey of [
         "newWorkspace",
         "newWorkspaceDescription",
@@ -367,24 +367,22 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 "contextAvailableOnDemand",
                 "contextDeferredEstimate",
               ]
-            : name === "contextSystem"
-              ? ["contextFree"]
-              : name === "contextOffline"
-                ? ["contextUnavailable", "contextReserve"]
-                : name === "contextExactCount"
-                  ? [
-                      "contextFreeShort",
-                      "contextReserveShort",
-                      "contextInputShort",
-                      "contextOutputShort",
-                      "contextSearch",
-                      "contextSearchCount",
-                      "contextSearchSkills",
-                      "contextSearchFiles",
-                      "contextSearchTools",
-                      "contextShowAll",
-                    ]
-                  : [];
+            : name === "contextOffline"
+              ? ["contextUnavailable", "contextReserve"]
+              : name === "contextExactCount"
+                ? [
+                    "contextFreeShort",
+                    "contextReserveShort",
+                    "contextInputShort",
+                    "contextOutputShort",
+                    "contextSearch",
+                    "contextSearchCount",
+                    "contextSearchSkills",
+                    "contextSearchFiles",
+                    "contextSearchTools",
+                    "contextShowAll",
+                  ]
+                : [];
         for (const inspectorKey of inspectorKeys) {
           sessionDetails[inspectorKey] = inspectorCopy[inspectorKey];
         }
@@ -469,11 +467,11 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     const hotKeys: Array<keyof typeof panelCopy> =
       key === "nativeStatus"
         ? ["title"]
-        : key === "desktopCloseSearch"
+        : key === "desktopFilter"
           ? ["desktopWorking"]
           : key === "mobileFinished"
             ? ["stopConfirmTitle", "stopConfirmMessage", "stopConfirmAction", "back"]
-            : key === "refresh"
+            : key === "noRunning"
               ? ["stop", "stopping"]
               : [];
     for (const name of hotKeys) {
@@ -614,7 +612,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       skillGroups: registerSkillLibraryEnglish.catalog.skillGroups,
       skillStatus: registerSkillLibraryEnglish.catalog.skillStatus,
       pluginUi: registerPluginManagementEnglish.catalog.pluginUi,
-      labsPage: { ...en.labsPage, swarm: registerLabsEnglish.catalog.labsPage.swarm },
       aboutPage: registerAboutEnglish.catalog.aboutPage,
       dashboardsPage: registerDashboardsEnglish.catalog.dashboardsPage,
       worktrees: registerSessionOrganizationEnglish.catalog.worktrees,
