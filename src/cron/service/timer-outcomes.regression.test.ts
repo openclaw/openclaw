@@ -7,10 +7,12 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { AuthProfileAuthorizationError } from "../../agents/auth-profiles/authorization-contract.js";
 import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveCronConfigurationRefusal } from "../configuration-refusal.js";
+import { CRON_INFERENCE_ACCOUNT_RETIRED_CODE } from "../inference-binding.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
@@ -320,7 +322,7 @@ it.each([
   { path: "session-target", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 },
   { path: "isolated", expr: "*/5 * * * *", resetMs: 20 * 60_000 + 30_000 },
 ] as const)(
-  "persists a $path job ($expr) at its first slot after the provider's reset",
+  "keeps the $path job ($expr) at its first slot after the provider's reset across restart",
   async ({ path, expr, resetMs }) => {
     const store = timerRegressionFixtures.makeStorePath();
     const now = Date.parse("2026-08-03T06:00:00.000Z");
@@ -353,7 +355,18 @@ it.each([
     await onTimer(state);
     expect(run).toHaveBeenCalledOnce();
     const [persisted] = (await loadCronStore(store.storePath)).jobs;
-    expect(persisted?.state.nextRunAtMs).toBe(computeJobNextRunAtMs(persisted!, resetAt - 1));
+    const expectedNext = computeJobNextRunAtMs(job, resetAt - 1);
+    expect(persisted?.state.nextRunAtMs).toBe(expectedNext);
+
+    const missedSlot = computeJobNextRunAtMs(job, now)!;
+    const restarted = createCronServiceState({
+      storePath: store.storePath,
+      nowMs: () => missedSlot + 1_000,
+      runIsolatedAgentJob: run,
+      runSessionEvent: run,
+    });
+    await runMissedJobs(restarted, { deferAgentWork: true });
+    expect((await loadCronStore(store.storePath)).jobs[0]?.state.nextRunAtMs).toBe(expectedNext);
   },
 );
 
@@ -516,6 +529,29 @@ it.each([
     expect(enqueueSessionEvent).not.toHaveBeenCalled();
   },
 );
+
+it("replaces the retained end when a manual failure schedules a retry", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt - 2_000).toISOString() },
+    state: { oneShotEnded: true },
+  });
+  apply({ status: "error", error: "429 rate limit exceeded" }, { scheduleMode: "preserve" });
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
+  expect(job.state.oneShotEnded).toBeUndefined();
+});
+
+it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt + 60_000).toISOString() },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+  });
+  apply(
+    { status: "error", errorClassification: { kind: "permanent" } },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.enabled).toBe(false);
+  expect(job.state.oneShotEnded).toBeUndefined();
+});
 
 it.each([
   { name: "stale", options: { scheduleOwnership: "stale" } },
@@ -743,4 +779,30 @@ it("leaves a newer operator edit alone when a pause result is stale", () => {
   apply(parentPause(), { scheduleOwnership: "stale" });
   expect(job.enabled).toBe(true);
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
+});
+
+it("keeps a job running when only the authorization owner changed, not the account", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
+  // A state database lifecycle change retires the capture, but the account is still there,
+  // so the producer's refusal carries no retired-account code.
+  const refusal = new Error("Automation outcome runs on account openai:work, which was removed", {
+    cause: new AuthProfileAuthorizationError("retired"),
+  });
+  apply({ status: "error", error: refusal.message, ...resolveCronConfigurationRefusal(refusal) });
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
+  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
+});
+
+it("records why a due one-shot ended when its recorded account is gone", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+  });
+  const refusal = Object.assign(new Error("Automation outcome runs on account openai:work"), {
+    code: CRON_INFERENCE_ACCOUNT_RETIRED_CODE,
+  });
+  apply({ status: "error", error: refusal.message, ...resolveCronConfigurationRefusal(refusal) });
+  expect(job.enabled).toBe(false);
+  expect(job.state.autoDisabled?.reason).toBe("account-unavailable");
+  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(1);
 });

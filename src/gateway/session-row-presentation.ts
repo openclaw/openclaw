@@ -42,6 +42,7 @@ import {
   projectPreparedSessionRunState,
   toProjectedSessionSharingTarget,
   prepareLinkedSessionEntryFilter,
+  prepareSessionRowSharing,
   type SessionRowReadView,
 } from "./session-row-prepared-read.js";
 import type * as records from "./session-row-projection-record.js";
@@ -61,8 +62,7 @@ import {
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
-import { prepareProjectedSessionSharing } from "./session-sharing.js";
-import { sessionTitleRequests } from "./session-title-state.js";
+import { isTitlePending } from "./session-title-state.js";
 import { matchesSessionArchiveFilter, resolveSessionChildOwners } from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
@@ -194,15 +194,8 @@ function prepareSessionRowRecipient(
   publication?: PublicationView,
   legacyPins = usesLegacySessionPins,
 ) {
-  const { cfg, policyConfig, rowContext } = projection.state;
-  const sharing = prepareProjectedSessionSharing({
-    cfg: policyConfig,
-    client: client ?? null,
-    memberAccess: (value, id) => projection.memberAccess(value.storePath, value.storeKey, id),
-    isMember: ({ agentId, storePath, storeKey }, identityId) =>
-      projection.describe({ agentId, storePath, key: storeKey })?.membership.has(identityId) ??
-      false,
-  });
+  const { state, sharing } = prepareSessionRowSharing(projection, client);
+  const { cfg, policyConfig, rowContext } = state;
   return {
     cfg,
     policyConfig,
@@ -468,11 +461,7 @@ export function prepareProjectedSessionPresentation(
       facts[15] = run?.active;
       facts[16] = run?.status;
       facts[17] = preparedFacts;
-      facts[18] = sessionTitleRequests.isPending({
-        storePath: record.storeTarget.storePath,
-        sessionKey: record.key,
-        sessionId: record.entry.sessionId,
-      });
+      facts[18] = isTitlePending(record);
       facts[19] = resolveActiveSessionAgentStatus(record.entry.agentStatus, now);
       // Active budgeted goals can stamp budgetLimitedAt from enriched usage at this clock.
       facts[20] =

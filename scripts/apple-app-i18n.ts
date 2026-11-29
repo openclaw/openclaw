@@ -178,11 +178,6 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     'String(localized: "Secure connection is required for this host.")',
     'String(localized: "Use only on a trusted private network.")',
   ],
-  "apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift": [
-    "private struct ExecApprovalPromptMetadataRow: View {\n    let label: LocalizedStringKey",
-    'localized: "about ^[\\(minutes) minute](inflect: true)"',
-    'localized: "about ^[\\(hours) hour](inflect: true)"',
-  ],
   "apps/ios/Sources/Voice/TalkModeManager.swift": [
     'format: String(localized: "Speech error: %@")',
     'format: String(localized: "Speak failed: %@")',
@@ -192,10 +187,8 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     'format: String(localized: "Recognizer error: %@")',
     'self.statusText = String(localized: "Triggered")',
   ],
+  "apps/ios/Sources/Design/CommandCenterTab.swift": ["Text(verbatim: title)"],
   "apps/ios/Sources/Design/CommandCenterSupport.swift": [
-    "Text(verbatim: self.item.title)",
-    'Text(verbatim: "chat")',
-    "Text(verbatim: self.item.detail)",
     "struct CommandEmptyStateRow: View {\n    let icon: String\n    let title: OpenClawTextValue\n    let detail: OpenClawTextValue",
     "private func actionButton(\n        _ title: OpenClawTextValue",
     "self.actionButton(.verbatim(category)",
@@ -246,11 +239,6 @@ const RAW_LOCALIZATION_BYPASSES: Record<string, readonly string[]> = {
     'helperText: "Secure connection is required for this host."',
     'helperText: "Use only on a trusted private network."',
   ],
-  "apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift": [
-    "private struct ExecApprovalPromptMetadataRow: View {\n    let label: String",
-    'return "under a minute"',
-    'return "about 1 minute"',
-  ],
   "apps/ios/Sources/Voice/TalkModeManager.swift": [
     'self.statusText = "',
     'streamingOwner.terminalStatus = "',
@@ -264,10 +252,8 @@ const RAW_LOCALIZATION_BYPASSES: Record<string, readonly string[]> = {
     "Text(self.item.detail)",
     "Text(self.item.priority)",
   ],
+  "apps/ios/Sources/Design/CommandCenterTab.swift": ["Text(title)"],
   "apps/ios/Sources/Design/CommandCenterSupport.swift": [
-    "Text(self.item.title)",
-    'Text("chat")',
-    "Text(self.item.detail)",
     "struct CommandEmptyStateRow: View {\n    let icon: String\n    let title: String",
     "private func actionButton(\n        _ title: String",
   ],
@@ -904,7 +890,15 @@ export async function verifyAppleAppI18n() {
     }
   }
 
-  const macosBuild = await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog);
+  const [existingCatalogSource, nativeInventorySource] = await Promise.all([
+    readFile(path.join(ROOT, MACOS_CATALOG_PATH), "utf8"),
+    readFile(path.join(ROOT, NATIVE_SOURCE_PATH), "utf8"),
+  ]);
+  const macosBuild = buildMacosCatalog(
+    JSON.parse(existingCatalogSource) as Catalog,
+    parseNativeI18nInventory(nativeInventorySource),
+    [],
+  );
   const macosKeys = validateAppleCatalog(MACOS_CATALOG_PATH, macosBuild.catalog);
 
   process.stdout.write(`apple-app-i18n: sourceMacosKeys=${macosKeys}\n`);
@@ -941,6 +935,7 @@ export async function compileMacosLocalizations(outputDir: string) {
   // cannot ship stale localization coverage before that refresh lands.
   await verifyAppleAppI18n();
   const catalog = (await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog)).catalog;
+  validateAppleCatalog(MACOS_CATALOG_PATH, catalog);
   if (!catalog.strings) {
     throw new Error(`invalid Apple string catalog: ${MACOS_CATALOG_PATH}`);
   }
