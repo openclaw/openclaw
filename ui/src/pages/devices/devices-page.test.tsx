@@ -10,12 +10,13 @@ import { t } from "../../i18n/index.ts";
 import {
   beginConfigRead,
   invalidateConfigConnection,
+  setConfigSnapshot,
 } from "../../lib/config/config-state-model.ts";
 import {
   deviceSystemInfo,
   deviceDesktopEnvironments,
 } from "../../test-helpers/devices-fixtures.ts";
-import { openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
+import { getDeviceSettingsRow, openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { missingReadScopeErrorFixture } from "../../test-helpers/gateway-client.ts";
 import { waitForRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -159,11 +160,28 @@ describe("DevicesPage gateway lifecycle", () => {
   });
 
   it("retains inventory and an edited approval policy through a same-client reconnect", async () => {
-    const { client } = clientFor();
+    const host = {
+      security: "deny",
+      ask: "off",
+      askFallback: "deny",
+      autoAllowSkills: false,
+    } as const;
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "exec.approvals.get"
+          ? {
+              hash: "new-base",
+              file: { version: 1 },
+              resolvedDefaults: { ...host, security: "full" },
+            }
+          : responseFor(method),
+      ),
+    );
     const snapshot = gatewaySnapshot(client, true, [], ["operator.admin"]);
     const fixture = gatewayFixture(snapshot);
     const page = mountPage(fixture, {
       nodes: [{ nodeId: "retained", displayName: "Retained Mac" }],
+      gatewayHostDefaults: host,
       execApprovalsSnapshot: {
         path: "/synthetic/exec-approvals.json",
         exists: true,
@@ -172,6 +190,13 @@ describe("DevicesPage gateway lifecycle", () => {
       },
       execApprovalsForm: { version: 1, defaults: { security: "deny" } },
     });
+    const gatewayDefault = () =>
+      getDeviceSettingsRow(page.container, "Gateway command defaults").querySelector(
+        ".settings-row__control",
+      )?.textContent;
+    setConfigSnapshot(page.config, { valid: true, config: {} });
+    page.publishConfig();
+    await waitForSolid(() => expect(gatewayDefault()).toBe("Deny"));
     await waitForSolid(() => {
       openDeviceDisclosures(page.container);
       expect(page.container.querySelector('select[aria-label="Security"]')).not.toBeNull();
@@ -202,6 +227,9 @@ describe("DevicesPage gateway lifecycle", () => {
       page.container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')?.value,
     ).toBe("draft-node");
     fixture.emitSnapshot(snapshot);
+    setConfigSnapshot(page.config, { valid: true, config: {} });
+    page.publishConfig();
+    await waitForSolid(() => expect(gatewayDefault()).toBe("Full"));
     expect(
       page.container.querySelector<HTMLSelectElement>('select[aria-label="Security"]')?.value,
     ).toBe("allowlist");

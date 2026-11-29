@@ -82,6 +82,8 @@ export type SessionRowSelectionPreparationOptions = {
 
 export type SessionRowPreparationOptions = {
   includeAncestors?: boolean;
+  /** Prepare the queried durable entries without acquiring display or placement facts. */
+  metadataOnly?: boolean;
   /** Queries select canonical durable roster keys; private exact reads use the default path. */
   selection?: boolean | SessionRowSelectionPreparationOptions;
 };
