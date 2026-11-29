@@ -4073,6 +4073,7 @@ html.openclaw-native-web-chrome
 }
 
 .sidebar-recent-session__title-row {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -4210,14 +4211,25 @@ html.openclaw-native-web-chrome
   border-radius: 0;
 }
 
-/* A new session's row arrives once the Gateway lists it, without a placeholder.
-   Its title stays transparent while naming runs, then fades in with the name. */
+/* Only listed sessions get a title skeleton; it does not affect row geometry. */
 .sidebar-recent-session--naming {
   animation: sidebar-session-arrive var(--duration-normal) ease-out;
 }
 
 .sidebar-recent-session--naming .sidebar-recent-session__name {
   opacity: 0;
+}
+
+.sidebar-recent-session__title-skeleton {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  translate: 0 -50%;
+  inline-size: min(5.5em, 65%);
+  block-size: 5px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  pointer-events: none;
 }
 
 @keyframes sidebar-session-arrive {
