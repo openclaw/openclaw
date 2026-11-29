@@ -325,7 +325,34 @@ it("keeps the original reader target when another projection commits before rest
   expect(measureRows).toHaveBeenCalledTimes(2);
 });
 
-it("preserves native wheel movement after a projection captures the reader", () => {
+it("restores the saved search position after the empty viewport resets its offset", () => {
+  const { scroller, bubble, instance, anchor } = fixture();
+  scroller.scrollTop = 200;
+  bubble.getBoundingClientRect = () => rect(290 - scroller.scrollTop, 180);
+  anchor.commitRows(new Map([["visible", "row"]]));
+  anchor.project(
+    messages(),
+    { messages: [], showToolCalls: false, search: { query: "missing", empty: true } },
+    scroller,
+    false,
+  );
+  anchor.project(messages("visible"), undefined, null, false);
+  anchor.commitSearchReturn(vi.fn());
+
+  // Replacing the search results resets the viewport before the saved row is restored.
+  scroller.scrollTop = 0;
+  anchor.moveWithReader(-200);
+  anchor.update(instance, measuredRows);
+  expect(scroller.scrollTop).toBe(200);
+  expect(bubble.getBoundingClientRect().top).toBe(90);
+});
+
+const wheelOrderings = ["event-first", "capture-first", "move-first", "idle-first"] as const;
+it.each(wheelOrderings)("keeps wheel movement (%s)", (order) => {
+  const syncFirst = order !== "event-first";
+  if (syncFirst) {
+    vi.useFakeTimers();
+  }
   const { scroller, bubble, anchor } = fixture(2000);
   let headerGrowth = 0;
   bubble.getBoundingClientRect = () => rect(290 + headerGrowth - scroller.scrollTop, 180);
@@ -362,17 +389,39 @@ it("preserves native wheel movement after a projection captures the reader", () 
   updateVirtualizer();
   scroller.dispatchEvent(new Event("scroll"));
   try {
-    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    if (syncFirst && order !== "idle-first") {
+      vi.advanceTimersByTime(1_000);
+      expect(instance.isScrolling).toBe(false);
+    }
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: syncFirst ? -24 : -40 }));
+    if (order === "move-first") {
+      scroller.scrollTop = 176;
+    }
     anchor.messageKeys = messages("visible");
     anchor.capture(scroller, false, true);
     anchor.update(instance, measuredRows);
-    headerGrowth = 30;
-    scroller.scrollTop = 160;
-    scroller.dispatchEvent(new Event("scroll"));
+    if (syncFirst) {
+      // Committed position reconciliation can read the viewport before its scroll event.
+      scroller.scrollTop = 176;
+      if (order === "idle-first") {
+        expect(instance.isScrolling).toBe(true);
+        vi.advanceTimersByTime(1_000);
+        expect(instance.isScrolling).toBe(false);
+      } else {
+        owner.state.syncNativeOffset?.();
+      }
+    } else {
+      headerGrowth = 30;
+      scroller.scrollTop = 160;
+      scroller.dispatchEvent(new Event("scroll"));
+    }
     anchor.update(instance, measuredRows);
-    expect(scroller.scrollTop).toBe(190);
-    expect(bubble.getBoundingClientRect().top).toBe(130);
+    expect(scroller.scrollTop).toBe(syncFirst ? 176 : 190);
+    expect(bubble.getBoundingClientRect().top).toBe(syncFirst ? 114 : 130);
   } finally {
     dispose();
+    if (syncFirst) {
+      vi.useRealTimers();
+    }
   }
 });

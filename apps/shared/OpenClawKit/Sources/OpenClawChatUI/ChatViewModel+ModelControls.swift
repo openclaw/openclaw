@@ -100,6 +100,10 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session) else { return nil }
         return OpenClawChatModelSignInContext(
             agentID: context.agentID,
+            canRemoveSignIn: context.canRemoveSignIn,
+            canStartSignIn: context.canStartSignIn,
+            canSetAPIKey: context.canSetAPIKey,
+            canCheckConnection: context.canCheckConnection,
             request: context.request,
             isCurrent: { [weak self] in
                 guard let self, self.isCurrentSession(session) else { return false }
@@ -441,27 +445,6 @@ extension OpenClawChatViewModel {
             return Self.defaultModelSelectionID
         }
         return self.normalizedModelSelectionID(selectionID) ?? selectionID
-    }
-
-    public func isSelectedModel(_ selectionID: String) -> Bool {
-        Self.modelSelectionMatches(
-            selectionID: selectionID,
-            currentSelectionID: self.modelSelectionID,
-            choices: self.modelChoices)
-    }
-
-    static func modelSelectionMatches(
-        selectionID: String,
-        currentSelectionID: String,
-        choices: [OpenClawChatModelChoice]) -> Bool
-    {
-        if selectionID == self.defaultModelSelectionID {
-            return currentSelectionID == self.defaultModelSelectionID
-        }
-        guard let choice = choices.first(where: { $0.selectionID == selectionID }) else {
-            return currentSelectionID == selectionID
-        }
-        return currentSelectionID == choice.selectionID || currentSelectionID == choice.modelID
     }
 
     public var composerInlineEffortLabel: String {
