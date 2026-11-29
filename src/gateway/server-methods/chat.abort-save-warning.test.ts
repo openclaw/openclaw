@@ -176,6 +176,10 @@ it.each(["run", "session"] as const)(
     await expect(active.adapter.abortedPartialSave).resolves.toContain(
       "could not be saved to history",
     );
+    // The fixture's SQLite trigger, not snapshot preparation, refused the write.
+    expect(context.logGateway.warn).toHaveBeenCalledWith(
+      expect.stringContaining("fixture transcript write failed"),
+    );
     expect(context.broadcast).toHaveBeenCalledWith(
       "chat",
       expect.objectContaining({
@@ -185,10 +189,8 @@ it.each(["run", "session"] as const)(
       }),
       expect.anything(),
     );
-    expect(await loadTranscriptEvents(scope)).not.toContainEqual(
-      expect.objectContaining({
-        message: expect.objectContaining({ idempotencyKey: `${runId}:assistant` }),
-      }),
+    expect(JSON.stringify(await loadTranscriptEvents(scope))).not.toContain(
+      "Already streamed reply",
     );
   },
 );
