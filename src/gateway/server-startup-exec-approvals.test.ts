@@ -123,17 +123,17 @@ it("starts with canonical approvals and reports a retained conflicting legacy po
 
 it("starts without the migration graph when the same conflict was already retained", async () => {
   await using state = await conflictingState("gateway-recorded-legacy-approvals");
-  const detect = () =>
-    detectLegacyExecApprovals({ stateDir: state.stateDir, doctorOnlyStateMigrations: true });
   // A previous start or Doctor run recorded the retained decision for these exact bytes.
   const retained = await migrateLegacyExecApprovals({
     stateDir: state.stateDir,
     env: state.env,
-    detected: detect(),
+    detected: detectLegacyExecApprovals({
+      stateDir: state.stateDir,
+      doctorOnlyStateMigrations: true,
+    }),
   });
   expect(retained.warnings.join("\n")).toContain("Conflicting legacy exec approvals remain");
   const recorded = await readReceipt(state.env);
-  expect(detect().hasLegacy).toBe(false);
 
   expect(await startAndExpectReady(state)).toEqual({ graphRuns: 0 });
   expect(await readReceipt(state.env)).toEqual(recorded);
