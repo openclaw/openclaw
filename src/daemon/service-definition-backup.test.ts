@@ -880,4 +880,25 @@ describe("service definition backup receipts", () => {
       await expect(fs.stat(file)).resolves.toBeDefined();
     }
   });
+
+  it("preserves unresolved reconcile backup pairs when finish did not complete", async () => {
+    const unresolved = await fixture(process.platform === "win32" ? "win32" : "linux");
+    for (const file of unresolved.capture.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+
+    const later = await captureGatewayServiceDefinitionBackup({
+      env: unresolved.env,
+      command: unresolved.command,
+      assertCurrent: () => {},
+    });
+    await later.finish();
+
+    for (const file of unresolved.capture.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+    for (const file of later.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+  });
 });
