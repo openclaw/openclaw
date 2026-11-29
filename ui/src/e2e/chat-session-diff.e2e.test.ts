@@ -134,10 +134,11 @@ async function reviewReads(gateway: MockGatewayControls, ...sessionKeys: string[
   // Exclude only the Environment summary for a session in this scenario, never a Review patch.
   const summaries = (sessionKeys.length ? sessionKeys : [allChanges.sessionKey]).map(
     (sessionKey) => ({
-      ...allChanges,
+      agentId: "main",
       sessionKey,
       scope: "uncommitted",
       summaryOnly: true,
+      poll: true,
     }),
   );
   return (await gateway.getRequests("sessions.diff"))
