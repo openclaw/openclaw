@@ -64,7 +64,7 @@ it("names the exact automations tool instead of an ambiguous automation tool", a
     timeLine: "Current time: 2026-10-26T00:00:00Z",
   });
   expect(commandBody).toContain(
-    "If the `automations` tool is available, use {\"action\":\"record_result\",\"outcome\":\"no_change\"}",
+    'If the `automations` tool is available, use {"action":"record_result","outcome":"no_change"}',
   );
   expect(commandBody).toContain("use that tool, not an MCP or connector automation tool");
   expect(commandBody).not.toContain("If OpenClaw’s automations tool is available");
