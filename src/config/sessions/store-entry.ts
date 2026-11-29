@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
+  matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
   parseThreadSessionSuffix,
   requiresFoldedSessionKeyAliasProof,
@@ -77,6 +78,11 @@ export function isConfirmedLowercasedLegacyAlias(
   if (!requiresFoldedSessionKeyAliasProof(normalizedKey)) {
     return true;
   }
+  const eventId = matrixDmThreadEventId(normalizedKey);
+  if (eventId) {
+    const delivery = deliveryContextFromSession(entry);
+    return delivery?.channel === "matrix" && entryThreadId(entry) === eventId;
+  }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
   const targetMatches = requiresFoldedSessionKeyAliasProof(normalizedBaseKey)
@@ -97,6 +103,14 @@ export function hasMismatchedCaseSensitiveDeliveryProof(
 ): boolean {
   if (!entry || !requiresFoldedSessionKeyAliasProof(normalizedKey)) {
     return false;
+  }
+  const eventId = matrixDmThreadEventId(normalizedKey);
+  if (eventId) {
+    const delivery = deliveryContextFromSession(entry);
+    return (
+      (delivery?.channel !== undefined && delivery.channel !== "matrix") ||
+      (entryThreadId(entry) !== "" && entryThreadId(entry) !== eventId)
+    );
   }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
@@ -121,6 +135,12 @@ export function resolveDeliveryProvenCanonicalSessionKey(
   const normalizedKey = normalizeStoreSessionKey(sessionKey);
   const delivery = deliveryContextFromSession(entry);
   const channel = delivery?.channel?.trim().toLowerCase();
+  if (channel === "matrix" && typeof delivery?.threadId === "string") {
+    const foldedEvent = matrixDmThreadEventId(normalizedKey);
+    if (foldedEvent && foldedEvent === delivery.threadId.toLowerCase()) {
+      return normalizedKey.slice(0, -foldedEvent.length) + delivery.threadId;
+    }
+  }
   const peerId =
     channel && delivery?.to ? normalizeConversationPeerId(channel, delivery.to) : undefined;
   if (!channel || !peerId) {
@@ -145,15 +165,6 @@ export function resolveDeliveryProvenCanonicalSessionKey(
     }
   }
   if (peerStart < 0) {
-    // A Matrix DM may use the main session rather than a room-keyed base.
-    const threadId = entryThreadId(entry);
-    if (
-      channel === "matrix" &&
-      threadId.startsWith("$") &&
-      parsedThread.threadId?.toLowerCase() === threadId.toLowerCase()
-    ) {
-      return normalizeStoreSessionKey(`${baseSessionKey}:thread:${threadId}`);
-    }
     return normalizedKey;
   }
   const storedPeerId = baseSessionKey.slice(peerStart);
