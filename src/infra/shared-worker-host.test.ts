@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { initializeGatewayResourceProfile } from "./gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
@@ -315,15 +315,22 @@ it("charges hosted endpoints once while reserving dedicated same-kind slots", as
   );
 });
 
-it("settles a retried stop that was rejected before the host joined", async () => {
+it("releases a rejected stop's deadline and accepts a retry after the host joins", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
   const agent = carrier("sqlite-store:agent");
   await agent.started;
   // The supervisor could not confirm exit, then the physical join arrived later.
-  agent.endpoint.retiring("cancelled");
-  const first = agent.endpoint.stop();
-  agent.endpoint.rejectStop(new Error("synthetic supervisor loss"));
-  expect(first.read().status).toBe("rejected");
-  agent.endpoint.finish(1, new Error("synthetic join"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    agent.endpoint.retiring("shutdown");
+    const first = agent.endpoint.stop();
+    agent.endpoint.rejectStop(new Error("synthetic supervisor loss"));
+    expect(first.read().status).toBe("rejected");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(agent.endpoint.stopDeadlineAt).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+  await agent.exited;
   expect(agent.endpoint.stop().read().status).toBe("fulfilled");
 });

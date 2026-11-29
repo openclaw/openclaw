@@ -38,6 +38,67 @@ const methodResponses = {
 
 suite.define(() => {
   it.each([
+    [1280, 900],
+    [390, 844],
+  ])(
+    "opens Plugins on a held click while returning from Skills at %i × %i",
+    async (width, height) => {
+      await suite.withPage({ viewport: { width, height } }, async ({ page }) => {
+        const skills = Array.from({ length: 24 }, (_, index) => ({
+          ...methodResponses["skills.status"].skills[0],
+          name: `Skill ${index}`,
+          skillKey: `skill-${index}`,
+        }));
+        await installMockGateway(page, {
+          ...draftAccess,
+          methodResponses: { ...methodResponses, "skills.status": { skills } },
+        });
+        await page.goto(`${suite.server.baseUrl}new`);
+        await page.getByRole("switch", { name: /^Draft:/ }).click();
+        const composer = page.locator(".new-session-page__composer");
+        const menu = composer.locator(".agent-chat__capability-menu");
+        await composer.getByRole("button", { name: "Add attachment" }).click();
+        await menu.locator('[data-value="open-skills"]').click();
+        await menu.locator('[data-value="skill:skill-0"]').waitFor();
+        const panel = menu.locator(".oc-menu");
+        await panel.evaluate(async (element) => {
+          await Promise.all(element.getAnimations().map((animation) => animation.finished));
+          // Hold the return animation until the real mouse button is down.
+          element.addEventListener("transitionrun", (event) => {
+            if (event.target === element) {
+              for (const animation of element.getAnimations()) {
+                if (
+                  animation instanceof CSSTransition &&
+                  animation.transitionProperty === "height"
+                ) {
+                  animation.pause();
+                  animation.currentTime = 0;
+                }
+              }
+            }
+          });
+        });
+        await menu.locator('[data-value="back"]').click();
+        await expect
+          .poll(() =>
+            panel.evaluate((element) =>
+              element.getAnimations().some((animation) => animation.playState === "paused"),
+            ),
+          )
+          .toBe(true);
+        const plugins = menu.locator('[data-value="open-connectors"]');
+        await plugins.hover();
+        await page.mouse.down();
+        await panel.evaluate((element) =>
+          element.getAnimations().forEach((animation) => animation.finish()),
+        );
+        await page.mouse.up();
+        await expect.poll(() => menu.getAttribute("data-view")).toBe("connectors");
+      });
+    },
+  );
+
+  it.each([
     ["desktop", 1280, 900],
     ["mobile", 390, 844],
     ["atomic submission", 555, 1200],
