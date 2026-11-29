@@ -202,9 +202,10 @@ not repeat the same update command. Replace the package manually:
    the existing unit. For npm (omit `--allow-scripts=openclaw` on npm 11.15 and earlier):
 
    ```bash
-   sudo npm install -g openclaw@latest --allow-scripts=openclaw &&
-     sudo systemctl reset-failed openclaw-gateway.service &&
+   sudo npm install -g openclaw@latest --allow-scripts=openclaw && {
+     sudo systemctl reset-failed openclaw-gateway.service
      sudo systemctl restart openclaw-gateway.service
+   }
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
@@ -213,11 +214,11 @@ not repeat the same update command. Replace the package manually:
    leaves the install incomplete. While npm replaces the package, the running
    Gateway can notice the change and restart into the partly written package,
    which fails to start until npm finishes. On a slow install the unit can reach
-   systemd's start limit, and a plain `restart` is then refused;
-   `reset-failed` clears that. Expect the Gateway to be unavailable for part of
-   the install: in test runs about 10 seconds with a fast install and up to
-   about 2 minutes with a 4-minute install. If the install is interrupted, run
-   the same commands again.
+   systemd's start limit, and a plain `restart` is then refused; `reset-failed`
+   clears that. The unit is reset and restarted only after the install succeeds.
+   Expect the Gateway to be unavailable for part of the install: in test runs
+   about 10 seconds with a fast install and up to about 2 minutes with a
+   4-minute install. If the install is interrupted, run the same commands again.
 
 Substitute the actual account, paths, package manager, and unit name. Retain the
 verified backup until the updated service is healthy.
