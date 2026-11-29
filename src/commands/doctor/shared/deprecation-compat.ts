@@ -59,7 +59,7 @@ function compatRecord(
 }
 
 const DIRECT_UPGRADE_REMOVAL_BLOCKER =
-  "Removal blocker: direct upgrades from 2026.6.33–6.35 and 2026.7.33–7.35 are supported (docs/install/updating.md:2230), and those releases accept this input without running this migration.";
+  "Removal blocker: direct upgrades from 2026.6.33–6.35 and 2026.7.33–7.35 are supported (docs/install/updating.md:2230), and those releases accept this input without running this migration. Removable once the update contract routes those releases through a bridge release.";
 
 function julyDeprecatedCompatRecord(
   code: string,
@@ -77,7 +77,7 @@ function julyDeprecatedCompatRecord(
 // doctor fixes, and replacement notes should be revalidated against the current
 // architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  // Restored after the August renewal; this is a new, unrenewed removal window.
+  // Restored after the August renewal; held until a bridge for #174343 state exists.
   {
     code: "doctor-pre-july-retired-state",
     status: "removal-pending",
@@ -92,7 +92,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "canonical SQLite state and byte-preserving archives for obsolete sources",
     docsPath: "/cli/doctor/state-migrations",
     notes:
-      "Temporary fix for the #174343 upgrade dead end, restored by #174489; removal requested by Peter. Removal blocker: #174343 showed the 2026.9.7 bridge failing for a 2026.5.26 state, and docs/install/updating.md promises that current Doctor imports these formats without an intermediate release.",
+      "Temporary fix for the #174343 upgrade dead end, restored by #174489; removal requested by Peter. Removal blocker: #174343 showed the 2026.9.7 bridge failing for a 2026.5.26 state, and docs/install/updating.md promises that current Doctor imports these formats without an intermediate release. Removable once a bridge release completes for that state and the docs drop the direct-import promise.",
   },
   compatRecord("doctor-context-budget-one-knob", "removal-pending", {
     previousRemoveAfter: "2026-11-16",
@@ -193,7 +193,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "agents.defaults.model",
     docsPath: "/gateway/doctor",
     notes:
-      "Removal blocker: maintainer approval. No shipped release schema accepted root defaultModel, so only configs older than July 2026 can hold it; retiring it routes them to the 2026.9.5 bridge.",
+      "Removal blocker: maintainer approval of #207863, which retires this migration. No shipped release schema accepted root defaultModel; configs that still hold it predate July 2026 and already need the 2026.9.5 bridge.",
   }),
   julyDeprecatedCompatRecord("doctor-session-prune-reset-aliases", {
     owner: "config",
