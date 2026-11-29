@@ -397,7 +397,7 @@ These are observations, not statistical speed guarantees.
 - `--reply-account <id>`: delivery account override
 - `--local`: run the embedded agent directly (after plugin registry preload)
 - `--deliver`: send the reply back to the selected channel/target
-- `--timeout <seconds>`: override the execution budget for each model attempt (default `agents.defaults.timeoutSeconds`, 48 hours unless configured); each configured fallback gets a fresh budget, and `0` disables the attempt deadline. Without `--timeout`, the run gets the same default as every other turn: the Gateway's config on the Gateway route, the local config with `--local`. The CLI waits for the run's terminal result across fallback attempts, with cancellation and connection failures still applying. If the CLI process is killed, the accepted run continues and its result is added to the session.
+- `--timeout <seconds>`: override the execution budget for each model attempt (default `agents.defaults.timeoutSeconds`, 48 hours unless configured); each configured fallback gets a fresh budget, and `0` disables the attempt deadline. Without `--timeout`, the run gets the same default as every other turn: the Gateway's config on the Gateway route, the local config with `--local`; a turn into a registered subagent session keeps that subagent's own timeout. The CLI waits for the run's terminal result across fallback attempts, with cancellation and connection failures still applying. If the CLI is killed with `SIGKILL` or its connection drops, the accepted run continues and its result is added to the session.
 - `--json`: output JSON
 
 Model switches preserve the session's requested thinking level. If the selected

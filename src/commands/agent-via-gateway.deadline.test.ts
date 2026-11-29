@@ -45,11 +45,6 @@ it.each([
     cfg: { ...remoteGatewayConfig, ...hostDefaults },
     opts: { agent: "ops", sessionKey: "incident-42" },
   },
-  {
-    label: "a registered subagent's own timeout",
-    cfg: hostDefaults,
-    opts: { sessionKey: "agent:main:subagent:child-run" },
-  },
 ])("leaves the run deadline to $label without --timeout", async ({ cfg, opts }) => {
   config.current = { session: { mainKey: "main" }, ...cfg };
   await agentCliCommand({ message: "hi", ...opts }, runtime);

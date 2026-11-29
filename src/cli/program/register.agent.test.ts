@@ -118,6 +118,15 @@ describe("agent command registration", () => {
     expect(agent).not.toHaveBeenCalled();
   });
 
+  it("leaves agent exec's deadline to the run without --timeout", async () => {
+    await runCli("agent exec fix".split(" "));
+    expect(exec).toHaveBeenCalledWith(
+      "fix",
+      expect.objectContaining({ timeout: undefined }),
+      runtime,
+    );
+  });
+
   it("selects agent creation posture", async () => {
     const options = { name: "beta", bind: ["telegram", "discord:acct"], nonInteractive: true };
     await runCli(
