@@ -41,6 +41,7 @@ import {
   sqliteSnapshotStagingError,
 } from "./sqlite-snapshot-staging.js";
 import { prepareSqliteWalPrefixCopy } from "./sqlite-snapshot-wal-prefix.js";
+import { stopWhileWalCommits } from "./sqlite-wal-commit-observation.js";
 import { assertDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 
 const SQLITE_HEADER_BYTES = 20;
@@ -671,21 +672,16 @@ export async function prepareSqliteReadOnlyCopyInProcess(
     const live = LIVE_WRITER_CHANGES.has(error.reason) && wal && shm && !journal;
     return live && readSourceJournalMode(canonicalPath, expectedSourceIdentity) === "wal";
   };
+  // Stop copying bytes only while later commits show the writer is still live.
+  const stillCommitting = stopWhileWalCommits(canonicalPath, liveWriter);
   try {
-    // One observed commit proves the writer as well as ten; idle families keep retrying.
     return await copyPreparedLocation(
       prepareArtifactPreservingCopy(
         pathname,
         stagingRoot,
         expectedSourceIdentity,
         undefined,
-        (e) => {
-          try {
-            return liveWriter(e);
-          } catch {
-            return false; // An unreadable family keeps today's retry.
-          }
-        },
+        stillCommitting,
       ),
     );
   } catch (error) {
@@ -698,10 +694,10 @@ export async function prepareSqliteReadOnlyCopyInProcess(
       if (!liveWriter(error)) {
         throw error;
       }
-      // Only a live writer can keep checkpointing past a byte copy, and it holds the
-      // WAL index open: one read transaction cannot recover it or change its 96-byte
+      // A commit just observed, or one during every byte copy, shows a live writer holding
+      // the WAL index open: one read transaction cannot recover it or change its 96-byte
       // commit header, only reader slots after it. Idle and crashed families, which a
-      // native open could recover, never churn and keep their byte-neutral copy.
+      // native open could recover, stop committing and keep their byte-neutral copy.
       const prepared = await createOnlineReadOnlyBackup(canonicalPath, stagingRoot);
       try {
         assertPinnedIdentityUnchanged(source);

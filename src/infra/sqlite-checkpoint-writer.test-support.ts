@@ -1,8 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 
-/** A separate process keeps POSIX writer locks independent of snapshot file reads. */
-export async function startSqliteCheckpointWriter(databasePath: string) {
+/**
+ * A separate process keeps POSIX writer locks independent of snapshot file reads.
+ * `idle` commits only on request; `crash()` kills it without closing its connection.
+ */
+export async function startSqliteCheckpointWriter(
+  databasePath: string,
+  { idle = false }: { idle?: boolean } = {},
+) {
   const child = spawn(
     process.execPath,
     [
@@ -15,8 +21,9 @@ export async function startSqliteCheckpointWriter(databasePath: string) {
     db.exec("CREATE TABLE snapshot_pair(id INTEGER PRIMARY KEY, generation INTEGER); INSERT INTO snapshot_pair VALUES(1,0),(2,0); CREATE TABLE snapshot_payload(data BLOB); INSERT INTO snapshot_payload VALUES(zeroblob(33554432)); PRAGMA wal_checkpoint(TRUNCATE);");
     let stopped = false;
     const commit = () => db.exec("BEGIN IMMEDIATE; UPDATE snapshot_pair SET generation=generation+1; COMMIT; PRAGMA wal_checkpoint(PASSIVE);");
+    const idle = process.argv[2] === "idle";
     process.on("message", message => {
-      if (message === "stop") stopped = true;
+      if (message === "stop") { stopped = true; if (idle) step(); }
       else if (message === "commit") { commit(); process.send("committed"); }
     });
     function step() {
@@ -26,9 +33,10 @@ export async function startSqliteCheckpointWriter(databasePath: string) {
     }
     commit();
     process.send("ready");
-    setImmediate(step);
+    if (!idle) setImmediate(step);
   `,
       databasePath,
+      idle ? "idle" : "busy",
     ],
     { stdio: ["ignore", "ignore", "pipe", "ipc"] },
   );
@@ -45,13 +53,23 @@ export async function startSqliteCheckpointWriter(databasePath: string) {
       }),
     ]);
   await message();
+  let crashed = false;
   return {
     async commit() {
       const reply = message();
       child.send("commit");
       await reply;
     },
+    /** SIGKILL leaves the WAL and its index on disk with no holder. */
+    async crash() {
+      crashed = true;
+      child.kill("SIGKILL");
+      await closed;
+    },
     async stop() {
+      if (crashed) {
+        return;
+      }
       child.send("stop");
       const [code] = await closed;
       if (code !== 0) {

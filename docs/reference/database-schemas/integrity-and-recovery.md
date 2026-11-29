@@ -696,11 +696,14 @@ and ownership), the snapshot child checks the exact database's recorded Gateway
 or embedded-writer owner. A verified live process uses the existing online-backup
 owner in one read transaction while writes continue. Native SQLite may update SHM
 read marks; it does not change stored rows or the WAL. An absent, dead, or
-unverifiable owner retains the artifact-preserving copy path. If a live writer
-moves a complete WAL family (main, WAL, and index present) through every copy
-attempt, that path takes one read transaction instead; only a live connection can
-keep checkpointing, so the index is current and its 96-byte commit header stays
-unchanged. Explicit inherited snapshots and offline maintenance/recovery remain
+unverifiable owner retains the artifact-preserving copy path. If a writer
+invalidates a copy of a complete WAL family (main, WAL, and index present) and
+another commit follows within the retry backoff, or the writer moves the family
+through every copy attempt, that path takes one read transaction instead. Only a
+live connection commits, so the index is current and its 96-byte commit header
+stays unchanged. The follow-up commit is read from the index header and WAL with
+plain reads; a rebuilt index resets only its change counter and checksum, so it
+never counts as a commit. Explicit inherited snapshots and offline maintenance/recovery remain
 byte-neutral whenever no writer is active. Snapshot failures
 remain errors with their original diagnostics; they never become empty inventory.
 Migration publication rechecks the current generation inside the same native

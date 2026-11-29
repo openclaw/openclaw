@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -22,6 +23,7 @@ import {
 } from "./sqlite-readonly-location.js";
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
+import * as policy from "./sqlite-snapshot-policy.js";
 import {
   prepareSqliteReadOnlyLocationAwaited as prepareSnapshot,
   prepareSqliteReadOnlyLocation,
@@ -775,7 +777,7 @@ it.each([
   },
 );
 
-it("takes one read transaction once a live WAL writer invalidates a raw copy", async () => {
+it("takes one read transaction when a writer that keeps committing invalidates a raw copy", async () => {
   const root = tempDirs.make("sqlite-live-metadata-");
   const source = path.join(root, "state", "openclaw.sqlite");
   const staging = path.join(root, "staging");
@@ -795,7 +797,7 @@ it("takes one read transaction once a live WAL writer invalidates a raw copy", a
       return result;
     });
     const fallback = await prepareSqliteReadOnlyCopyInProcess(source, staging);
-    // One committed write during the copy proves the writer; more copies add nothing.
+    // The writer commits again within the retry backoff, so no second raw copy is made.
     expect(raw).toHaveBeenCalledTimes(1);
     raw.mockRestore();
     try {
@@ -879,6 +881,54 @@ it("keeps copying bytes when the writer closes right after invalidating the firs
   expect(copiesMade).toBe(2);
   expect(fs.existsSync(`${source}-shm`)).toBe(false);
   expect(prepared.cleanup()).toBe(true);
+});
+
+const familyDigests = (source: string) =>
+  familyBytes(source).map((bytes) => bytes && createHash("sha256").update(bytes).digest("hex"));
+
+// The writer commits once to invalidate the first raw copy, then dies or idles.
+async function copyAfterOneInvalidatingCommit(
+  name: string,
+  after: (writer: Awaited<ReturnType<typeof startSqliteCheckpointWriter>>) => Promise<void>,
+) {
+  const source = path.join(tempDirs.make(name), "openclaw.sqlite");
+  const writer = await startSqliteCheckpointWriter(source, { idle: true });
+  try {
+    vi.spyOn(policy, "waitForSnapshotRetrySync").mockImplementation(() => {});
+    const copy = copies.copySqliteFile;
+    let copiesMade = 0;
+    let settled: (string | null)[] = [];
+    vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
+      const result = await copy(...args);
+      if (args[1].endsWith("database.sqlite.partial") && ++copiesMade === 1) {
+        await writer.commit();
+        await after(writer);
+        settled = familyDigests(source);
+      }
+      return result;
+    });
+    const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
+    expect(prepared.cleanup()).toBe(true);
+    return { copiesMade, settled, family: familyDigests(source) };
+  } finally {
+    await writer.stop();
+  }
+}
+
+it("byte-copies a family whose writer crashes right after invalidating the first copy", async () => {
+  const result = await copyAfterOneInvalidatingCommit("sqlite-crashed-writer-", (writer) =>
+    writer.crash(),
+  );
+  // No commit follows the crash, so no native open rebuilds the abandoned index.
+  expect(result.settled.every(Boolean)).toBe(true);
+  expect(result.family).toEqual(result.settled);
+  expect(result.copiesMade).toBe(2);
+});
+
+it("keeps copying bytes while a live writer idles after invalidating the first copy", async () => {
+  const result = await copyAfterOneInvalidatingCommit("sqlite-idle-writer-", async () => {});
+  expect(result.copiesMade).toBe(2);
+  expect(result.family).toEqual(result.settled);
 });
 
 it("keeps a WAL family without its index byte-neutral when every raw copy changes", async () => {

@@ -729,10 +729,14 @@ Live snapshots use SQLite read transactions and private backups while writers
 continue. Artifact-preserving planning and Doctor checks retain byte-neutral
 copies that leave source SHM unchanged. WAL copies capture a bounded prefix
 within one verified WAL generation, so appended commits do not require a quiet database.
-When a live writer checkpoints during every copy attempt, the WAL family takes
-one read transaction instead of refusing: that writer keeps the WAL index current,
-so SQLite may update reader slots but not the commit header that update captures
-compare. Families without a live index never churn and stay byte-neutral.
+When a writer's commit invalidates a copy of a complete WAL family and another
+commit follows within the retry backoff (about half a second, observed by reading
+the WAL index header without locking or mapping it), the family takes one read
+transaction instead of copying again. The same happens when a writer checkpoints
+during every copy attempt. That writer keeps the WAL index current, so SQLite may
+update reader slots but not the commit header that update captures compare. A
+writer that commits once and then stops or crashes is not observed and gets
+another byte copy, so families without a live index stay byte-neutral.
 Incomplete WAL families and crash journals are recovered privately without
 creating missing source sidecars. Inspection budgets include database
 and journal sizes, cold startup, and repeated IO passes for every discovered
