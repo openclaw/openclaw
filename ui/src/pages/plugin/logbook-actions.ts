@@ -1,14 +1,14 @@
 import { action, affects, createMemo, createOptimistic, refresh } from "solid-js";
 import type { LogbookModel } from "./logbook-state.ts";
 
-type Kind = "capture" | "analyze" | "standup" | "ask";
+type Kind = "capture" | "standup" | "ask";
 
 export function createLogbookActions(model: LogbookModel, getRetired: () => Promise<void>) {
   const statusRead = createMemo(() => model.state.status);
   const standup = createMemo(() => model.state.standup);
   const answer = createMemo(() => model.state.askAnswer);
   const [paused, setPaused] = createOptimistic(() => statusRead()?.capturePaused ?? false);
-  const [actionPending, setActionPending] = createOptimistic(false);
+  const [capturePending, setCapturePending] = createOptimistic(false);
   const [standupPending, setStandupPending] = createOptimistic(false);
   const [askPending, setAskPending] = createOptimistic(false);
   const status = createMemo(() => {
@@ -25,7 +25,7 @@ export function createLogbookActions(model: LogbookModel, getRetired: () => Prom
   ) {
     const read = kind === "standup" ? standup : kind === "ask" ? answer : statusRead;
     const saving =
-      kind === "standup" ? setStandupPending : kind === "ask" ? setAskPending : setActionPending;
+      kind === "standup" ? setStandupPending : kind === "ask" ? setAskPending : setCapturePending;
     try {
       if (isCurrent()) {
         saving(true);
@@ -67,12 +67,11 @@ export function createLogbookActions(model: LogbookModel, getRetired: () => Prom
     status,
     standup,
     answer,
-    actionPending,
+    capturePending,
     standupPending,
     askPending,
     setCapturePaused: (value: boolean) =>
       perform("capture", () => model.setCapturePaused(value), value),
-    analyze: () => perform("analyze", () => model.analyze()),
     createStandup: (update: boolean) => perform("standup", () => model.standup(update)),
     ask: (question: string) =>
       question.trim() ? perform("ask", () => model.ask(question)) : Promise.resolve(),

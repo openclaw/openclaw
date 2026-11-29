@@ -56,5 +56,6 @@ export type LogbookUiState = {
   standupLoading: boolean;
   askAnswer: string | null;
   askLoading: boolean;
-  actionPending: boolean;
+  capturePending: boolean;
+  analysisPending: boolean;
 };
