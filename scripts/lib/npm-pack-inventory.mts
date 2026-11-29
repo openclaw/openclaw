@@ -6,6 +6,7 @@ import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts
 import { resolveNpmRunner, type NpmRunnerParams } from "../npm-runner.mts";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
 
+export const DEFAULT_PACKAGE_PACK_TIMEOUT_MS = 15 * 60 * 1000;
 const NPM_VERSION_TIMEOUT_MS = 10_000;
 const ISOLATED_ENV_KEYS =
   "HOME INIT_CWD OLDPWD PWD USERPROFILE XDG_CACHE_HOME XDG_CONFIG_HOME".split(" ");
