@@ -18,6 +18,7 @@ import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { inferToolMetaFromArgsCore } from "./tool-display.js";
+import { markToolReadCompleted } from "./tool-effect-receipt.js";
 import { registerHeadlessToolSearchCatalog } from "./tool-search-catalog.js";
 import { createToolSearchCatalogRef, createToolSearchTools } from "./tool-search.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
@@ -69,6 +70,19 @@ function failed(
 
 describe("tool terminal outcome observer", () => {
   afterEach(() => resetAdjustedParamsByToolCallIdForTests());
+
+  it("keeps navigation replay-unsafe even when its result carries a completed read receipt", () => {
+    const terminal = createToolTerminalObserver("run")({
+      toolName: "browser",
+      arguments: { action: "navigate" },
+      result: markToolReadCompleted(jsonResult({})),
+      outcome: "success",
+    });
+    expect(terminal).toMatchObject({
+      sideEffectEvidence: true,
+      effectReceipt: { state: "uncertain" },
+    });
+  });
 
   it.each([
     {

@@ -4,8 +4,16 @@ import { getEventListeners } from "node:events";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  captureToolLoop,
+  createTurnSequenceStream,
+  makeCall,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
+import { buildAttemptReplayMetadata } from "../agents/embedded-agent-runner/run/attempt-terminal-evidence.js";
+import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
+import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
 import { createToolTerminalObserver } from "../agents/tool-terminal-outcome.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
@@ -1405,6 +1413,7 @@ describe("resolvePluginTools optional tools", () => {
 
   it.each([
     ["browser", "bundled", "snapshot", "success", "read_completed"],
+    ["browser", "bundled", "text", "success", "read_completed"],
     ["browser", "global", "snapshot", "success", "uncertain"],
     ["other-plugin", "bundled", "snapshot", "success", "uncertain"],
     ["browser", "bundled", "navigate", "success", "uncertain"],
@@ -1415,21 +1424,44 @@ describe("resolvePluginTools optional tools", () => {
         origin,
         factory: () => ({
           ...makeTool("browser"),
+          parameters: { type: "object", properties: { action: { type: "string" } } },
           execute: async () => ({ content: [], details: { onlyRead: true } }),
         }),
       }),
     ]);
-    const [tool] = resolvePluginTools(createResolveToolsParams());
-    const result = await expectDefined(tool, "browser tool").execute("call", { action });
-    const terminal = createToolTerminalObserver("run")({
-      toolName: "browser",
-      arguments: { action },
-      result,
-      replaySafe: false,
-      outcome,
+    const observeToolTerminal = vi.fn(createToolTerminalObserver("run"));
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "run",
+      observeToolTerminal,
     });
-    expect(terminal.effectReceipt.state).toBe(state);
-    expect(terminal.sideEffectEvidence).toBe(state !== "read_completed");
+    try {
+      await captureToolLoop({
+        tools: resolvePluginTools(createResolveToolsParams()),
+        streamFn: createTurnSequenceStream([
+          [{ ...makeCall("browser"), arguments: { action } }],
+          [],
+        ]),
+        // Replacing content exercises the agent loop's result copy before the end event.
+        config: {
+          afterToolCall: async ({ result, isError }) => ({
+            content: result.content,
+            isError: isError || outcome === "failure",
+          }),
+        },
+        onEvent: emit,
+      }).run;
+      await subscription.waitForPendingEvents();
+      const terminal = expectDefined(
+        observeToolTerminal.mock.results[0]?.value,
+        "browser end event",
+      );
+      expect(terminal.effectReceipt.state).toBe(state);
+      expect(terminal.sideEffectEvidence).toBe(state !== "read_completed");
+      const evidence = readSubscriptionCompletionEvidence(subscription);
+      expect(buildAttemptReplayMetadata(evidence).replaySafe).toBe(state === "read_completed");
+    } finally {
+      subscription.unsubscribe();
+    }
   });
 
   it("keeps trusted media membership raw and fresh for each resolution", () => {

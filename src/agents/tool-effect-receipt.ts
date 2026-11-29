@@ -40,6 +40,11 @@ export function markToolExecutionNotStarted<T>(value: T): T {
   return value;
 }
 
+/** Direct browser actions whose successful results may carry a read receipt. */
+export function isBrowserReadReceiptAction(action: unknown): boolean {
+  return action === "snapshot" || action === "text";
+}
+
 /** Attach the host's read receipt to the exact successful result. */
 export function markToolReadCompleted<T extends object>(result: T): T {
   return attachInternalToolResultProvenance(result, READ_COMPLETED_RECEIPT);

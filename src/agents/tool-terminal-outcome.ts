@@ -8,7 +8,11 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
-import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
+import {
+  buildToolEffectReceipt,
+  isBrowserReadReceiptAction,
+  readToolEffectReceipt,
+} from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { readToolResultDetails } from "./tool-result-error.js";
@@ -68,6 +72,7 @@ export function createToolTerminalObserver(
       effectReceipt?.state === "read_completed" &&
       (!executionStarted ||
         observation.toolName !== "browser" ||
+        !isBrowserReadReceiptAction(executedArguments?.action) ||
         observation.outcome !== "success" ||
         mutation.mutatingAction)
     ) {

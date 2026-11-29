@@ -1,7 +1,10 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 /** Invokes current-context plugin tool factories and reports one assembly's timings. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { markToolReadCompleted } from "../agents/tool-effect-receipt.js";
+import {
+  isBrowserReadReceiptAction,
+  markToolReadCompleted,
+} from "../agents/tool-effect-receipt.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
@@ -98,7 +101,7 @@ export function bindPluginToolCallbacks(
       const action = asOptionalRecord(params)?.action;
       const details = asOptionalRecord(result.details);
       if (
-        (action === "snapshot" || action === "text") &&
+        isBrowserReadReceiptAction(action) &&
         details?.onlyRead === true &&
         !isToolResultError(result)
       ) {
