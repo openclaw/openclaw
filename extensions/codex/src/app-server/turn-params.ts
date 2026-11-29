@@ -72,6 +72,24 @@ export function buildCodexHistoryProvenancePrefix(
     : undefined;
 }
 
+/**
+ * Input origin for this turn's constructed tools. Run params carry only an
+ * explicit producer origin, while an ordinary channel turn records its origin on
+ * the admitted input, so tools read that record instead of seeing no origin at
+ * all. A turn with neither fact keeps the origin absent: plugin policy that
+ * requires a verified origin still fails closed.
+ */
+export function resolveCodexAdmittedInputProvenance(
+  params: Pick<EmbeddedRunAttemptParams, "inputProvenance" | "userTurnTranscriptRecorder">,
+): EmbeddedRunAttemptParams["inputProvenance"] {
+  if (params.inputProvenance) {
+    return params.inputProvenance;
+  }
+  const recorder = params.userTurnTranscriptRecorder;
+  const admitted = recorder?.message ?? recorder?.getPendingInputMessage?.();
+  return admitted?.provenance;
+}
+
 export async function buildTurnStartParams(
   params: EmbeddedRunAttemptParams,
   options: {

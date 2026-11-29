@@ -64,6 +64,7 @@ import {
   placeDisabledNativeShellToolsInDirectNamespace,
   type NodeExecAvailabilityRef,
 } from "./shell-dynamic-tools.js";
+import { resolveCodexAdmittedInputProvenance } from "./turn-params.js";
 import { filterCodexVisionTools } from "./vision-tools.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
@@ -218,7 +219,8 @@ export async function buildDynamicTools(
             questionPrompt: { send: params.onToolResult, messageChannel: messageToolProvider },
           }
         : {}),
-      inputProvenance: params.inputProvenance,
+      // Tool factories read the admitted turn's origin, not only an explicit producer origin.
+      inputProvenance: resolveCodexAdmittedInputProvenance(params),
       trustedInternalHandoff: params.trustedInternalHandoff,
       allowGatewaySubagentBinding:
         params.allowGatewaySubagentBinding || isForcedPrivateQaCodexRuntime(),
