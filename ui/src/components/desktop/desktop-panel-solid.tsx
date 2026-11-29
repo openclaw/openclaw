@@ -280,7 +280,7 @@ function DesktopPresentation(props: {
           presentation={platform()}
           openWindowHref={desktop() ? props.presentation?.openWindowHref : undefined}
           genuineEmpty={
-            !props.view.content.loading &&
+            props.view.content.picker.hasInventory &&
             !props.view.content.errorText &&
             !props.view.content.noticeText &&
             !props.view.content.hasTarget &&

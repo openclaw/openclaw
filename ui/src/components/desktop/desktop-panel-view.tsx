@@ -336,7 +336,7 @@ export function DesktopPicker(props: {
             {props.openWindowHref && <DesktopOpenWindow href={props.openWindowHref} />}
           </div>
           <div class="desktop-picker">
-            {props.loading && props.environments.length === 0 ? (
+            {props.loading && props.environments.length === 0 && !props.genuineEmpty ? (
               props.presentation === "desktop" ? (
                 <DesktopStatusSurface heading={t("desktop.loading")} pending />
               ) : (

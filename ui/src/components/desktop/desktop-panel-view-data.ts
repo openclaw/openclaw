@@ -9,7 +9,7 @@ import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 type DesktopViewFacts = {
   host: DesktopPanelInputs;
   surfaceRef: (target: HTMLElement | undefined) => void;
-  environments: EnvironmentSummary[];
+  environments: EnvironmentSummary[] | null;
   currentId: string | null;
   phase: DesktopPanelState;
   loading: boolean;
@@ -78,7 +78,7 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
     sessionSource,
     dockLayout,
   } = facts;
-  const environment = environments.find((entry) => entry.id === currentId);
+  const environment = environments?.find((entry) => entry.id === currentId);
   const automaticPicker = automaticSource && host.embedded && host.sessionKey !== null;
   // Before a session's desktop is found, Retry checks the source; it is not a reconnect.
   const unresolvedSource = automaticPicker && !currentId && !hostSetup;
@@ -114,7 +114,8 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
         knownTarget: host.requestedSource !== null && noticeText === null && errorText === null,
         notice: checkingSource ? (errorText ?? noticeText) : null,
         onDisconnect: actions.onDisconnect,
-        environments,
+        hasInventory: environments !== null,
+        environments: environments ?? [],
         hostSetup,
         onRefresh:
           checkingSource && phase === "inventory-error" ? actions.onRetry : actions.onRefresh,

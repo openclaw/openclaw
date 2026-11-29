@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { preserveDocumentStyle } from "../../test-helpers/preserve-document-style.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -321,6 +321,45 @@ describe("embedded desktop panel presentation", () => {
       await panel.updateComplete;
       expect(observations()).toHaveLength(3);
       expect(connect).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([true, false])(
+    "retains empty results only on the same gateway (document: %s)",
+    async (documentMode) => {
+      const first = createDeferred<unknown>();
+      const refresh = createDeferred<unknown>();
+      const replacement = createDeferred<unknown>();
+      const request = vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(refresh.promise);
+      const panel = await mount(createGatewayClient(request).client, undefined, { documentMode });
+      if (!documentMode) {
+        window.dispatchEvent(
+          new CustomEvent("openclaw:desktop-toggle", { detail: { open: true } }),
+        );
+      }
+      const empty = () => panel.querySelector(".desktop-status")?.textContent;
+      const pending = () => panel.querySelector('[aria-label="Loading desktop sources…"]');
+      await waitForSolid(() => expect(pending()).not.toBeNull());
+      first.resolve({ environments: [] });
+      await waitForSolid(() => expect(empty()).toBe("No desktop sources yet."));
+      clickPanelButton(panel, ".desktop-toolbar button");
+      await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+      expect(empty()).toBe("No desktop sources yet.");
+      expect(pending()).toBeNull();
+
+      panel.client = createGatewayClient(() => replacement.promise).client;
+      await waitForSolid(() => expect(pending()).not.toBeNull());
+      expect(empty()).toBeUndefined();
+      replacement.resolve({ environments: [node] });
+      await waitForSolid(() => expect(panel.textContent).toContain(node.id));
+      refresh.resolve({ environments: [] });
+      await nextEventLoopTurn();
+      await panel.updateComplete;
+      expect(panel.textContent).toContain(node.id);
+      expect(empty()).toBeUndefined();
     },
   );
 

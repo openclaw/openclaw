@@ -41,7 +41,8 @@ export function createDesktopPanel(
   const notify = () => lifecycle.notify();
   let active = false;
   let controls: DesktopPanelControls;
-  let environments: EnvironmentSummary[] = [];
+  // null means this picker's inventory has not been read; [] is a confirmed result.
+  let environments: EnvironmentSummary[] | null = null;
   let loading = false;
   let phase: DesktopPanelState = "picker";
   let currentId: string | null = null;
@@ -74,6 +75,7 @@ export function createDesktopPanel(
     () => currentId,
     (target) => {
       if (usesAutomaticSource()) {
+        environments = null;
         returnToPicker("pending");
         void refreshEnvironments(undefined, target);
       }
@@ -153,6 +155,7 @@ export function createDesktopPanel(
     }
     const gatewayAvailabilityChanged =
       next.client !== previous?.client || next.available !== previous?.available;
+    const supplied = next.suppliedEnvironments;
     // Embedded source props track placement without replacing a picker's explicit choice.
     const contextChanged =
       gatewayAvailabilityChanged ||
@@ -162,7 +165,10 @@ export function createDesktopPanel(
       next.sessionKey !== previous?.sessionKey ||
       next.documentControl !== previous?.documentControl ||
       (next.requestedSource !== previous?.requestedSource &&
-        (!host.embedded || host.suppliedEnvironments !== null || usesAutomaticSource()));
+        (!host.embedded || supplied !== null || usesAutomaticSource()));
+    if (contextChanged && supplied === null) {
+      environments = null;
+    }
     if ((host.documentMode || host.embedded) && contextChanged) {
       // Release input and invalidate pending work before resolving a different session or machine.
       returnToPicker("pending");
@@ -186,26 +192,22 @@ export function createDesktopPanel(
         void refreshEnvironments();
       }
     } else if (gatewayAvailabilityChanged) {
-      if (!host.available && dockLayout.open) {
-        dockLayout.hideWithoutPersisting();
+      if (dockLayout.open && previous) {
         returnToPicker();
-      } else if (host.available && dockLayout.restoreOpenState()) {
+      }
+      if (host.available && (dockLayout.open || dockLayout.restoreOpenState())) {
         void refreshEnvironments();
+      } else if (!host.available && dockLayout.open) {
+        dockLayout.hideWithoutPersisting();
       }
     }
-    if (
-      next.suppliedEnvironments !== previous?.suppliedEnvironments &&
-      host.suppliedEnvironments !== null
-    ) {
-      environments = [...host.suppliedEnvironments];
+    if (supplied !== null && supplied !== previous?.suppliedEnvironments) {
+      environments = [...supplied];
       notify();
       const selected = environments.find((entry) => entry.id === currentId);
       if (currentSource) {
         sessionSource.setDesktopSource(currentSource, selected?.desktopAvailability);
       }
-    }
-    if (!previous && !host.documentMode && !host.embedded && dockLayout.open) {
-      void refreshEnvironments();
     }
     dockLayout.syncReservation();
     host.onFocusTargetChange?.({
@@ -338,7 +340,6 @@ export function createDesktopPanel(
         requestedSource = inventory.selectedSource;
         hostSetup.set(automaticPicker() ? (inventory.hostSetup ?? null) : null);
         environments = inventory.environments;
-        notify();
         refreshed = true;
       }
     } catch (error) {
@@ -422,7 +423,7 @@ export function createDesktopPanel(
     }
     canResize = false;
     hostSetup.clear();
-    const environment = environments.find((candidate) => candidate.id === environmentId);
+    const environment = environments?.find((candidate) => candidate.id === environmentId);
     desktopApps = [...(environment?.worker?.desktopApps ?? [])];
     disconnectConnection(currentId === environmentId);
     const operationId = operation;
