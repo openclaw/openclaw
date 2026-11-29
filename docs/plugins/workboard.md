@@ -97,6 +97,11 @@ Choose **New board**, then **Cards** (the default) or **Sessions**. A Sessions
 board starts with the columns described below. A board's kind is permanent;
 create another board to use the other kind. Existing boards remain Cards boards.
 
+On a Cards board, **Archive card** removes the card from the active view immediately.
+To restore it, turn on **Filters → Show archived**, open the card menu, and choose
+**Restore from archive**. If the change fails, the board shows the error and the
+card returns to its prior filter membership.
+
 Use **Edit board** to change a board's name, icon, and color. **Reset to default**
 clears the icon and color when you save; canceling leaves the saved board unchanged.
 For Sessions boards, this dialog also lets you choose which session types to
@@ -223,7 +228,9 @@ required to match. Values within a field are alternatives. Column names
 and descriptions help people understand the board; `match` rules decide placement.
 
 Drag a session into another column, or ask the Board agent to move it, to pin
-its placement. Pins remain in effect when session facts change. If a pinned
+its placement. When you drag a tile, it appears in the destination with **Moving…**
+while the Gateway saves the pin. If the move is rejected, the board shows the
+last confirmed placement and the error. Pins remain in effect when session facts change. If a pinned
 column is removed, the board applies its rules again. Tile tooltips distinguish
 **by rule** and **pinned**.
 
