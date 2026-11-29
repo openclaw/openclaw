@@ -148,6 +148,51 @@ it("keeps a standalone saved automation in each originating turn even when provi
   expect(result[0]?.key).not.toBe(result[1]?.key);
 });
 
+it("closes the creating turn with its card, after the final answer and before the next prompt", () => {
+  const slots = plan.slots.slice(0, 1);
+  const tool = (call: ReturnType<typeof liveTool>, timestamp: number) => ({
+    ...call,
+    timestamp,
+  });
+  const messages = [
+    makeMessage("prompt", 1, { role: "user", runId: "setup" }),
+    makeMessage("Scheduling it now.", 2, { runId: "setup" }),
+    tool(liveTool("plan-call", "plan", { slots }, { ...plan, slots }), 30),
+    tool(
+      liveTool(
+        "add-call",
+        "add",
+        { planId: plan.planId, slotId: "a" },
+        { automationCreation: { ...created, slotId: "a" } },
+      ),
+      40,
+    ),
+    makeMessage("Done, it runs every morning.", 5, { runId: "setup", stopReason: "stop" }),
+    makeMessage("next prompt", 6, { role: "user", runId: "later" }),
+    makeMessage("later answer", 7, { runId: "later", stopReason: "stop" }),
+  ];
+  const opts = { sessionKey, messages, toolMessages: [], showToolCalls: false };
+  const order = projectTranscriptChain(buildItems(opts), opts)
+    .transcriptItems.flatMap(chatItemGroups)
+    .flatMap((group) => group.messages)
+    .map(({ message }) =>
+      normalizeMessage(message).content.some(
+        (block) => block instanceof AutomationCreationCardBlock,
+      )
+        ? "card"
+        : (message as { content?: unknown }).content,
+    )
+    .filter((entry) => typeof entry === "string");
+  expect(order).toEqual([
+    "prompt",
+    "Scheduling it now.",
+    "Done, it runs every morning.",
+    "card",
+    "next prompt",
+    "later answer",
+  ]);
+});
+
 function mountHistory(
   messages: unknown[],
   overrides: Parameters<typeof threadProps>[3],

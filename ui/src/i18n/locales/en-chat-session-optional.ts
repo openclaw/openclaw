@@ -31,6 +31,11 @@ const catalog = {
     },
     sessionAutomation: {
       created: "Created",
+      pause: "Pause",
+      resume: "Resume",
+      open: "Open automation",
+      pausedSchedule: "Paused · {schedule}",
+      runStarted: "Started {name}",
       removed: "Removed",
       unavailable: "Automation unavailable",
       emptyHint: "Automations attached to this session will appear here.",
