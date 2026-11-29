@@ -143,7 +143,7 @@ describe("chat account selection", () => {
               profileId: "openai:work",
               type: "token",
               status: "static",
-              email: "work@example.com",
+              displayName: "Work subscription",
             },
             { profileId: "openai:billing", type: "api_key", status: "static" },
             { profileId: "openai:gone", type: "token", status: "missing" },
@@ -175,7 +175,8 @@ describe("chat account selection", () => {
     await vi.waitFor(() => expect(request).toHaveBeenCalledWith("users.listModelAccounts", {}));
     const option = (value: string) =>
       view.container.querySelector(`[data-chat-account-option="${value}"]`);
-    expect(option("shared:openai:work")?.textContent).toContain("work@example.com");
+    expect(option("shared:openai:work")?.textContent).toContain("Work subscription");
+    expect(option("shared:openai:work")?.textContent).toContain("Shared subscription");
     expect(option("shared:openai:billing")?.textContent).toContain("Shared API key");
     // The current pin, unusable credentials and other providers' profiles are not offered.
     expect(option("shared:openai:personal")).toBeNull();
