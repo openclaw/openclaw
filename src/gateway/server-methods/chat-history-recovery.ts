@@ -6,6 +6,7 @@ import {
   getSessionControllerEntryForOperation,
 } from "../../sessions/session-controller.state.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
+import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
 import { chatRunBelongsToSelectedAgent } from "../chat-run-owner.js";
 import type { ChatRunState } from "../server-chat-state.js";
 import { resolveSessionHistoryUnavailableMessage } from "../session-history-error.js";
@@ -16,9 +17,9 @@ import {
 } from "../session-runtime-scope.js";
 import type { RespondFn } from "./types.js";
 
-export function resolveEmbeddedAgentRunRecoverySnapshot(
+export function selectEmbeddedAgentRecoveryRun(
   params: SessionRuntimeScope & {
-    chatRunState: Pick<ChatRunState, "resolveBuffer" | "runs" | "registry">;
+    chatRunState: Pick<ChatRunState, "registry">;
     requestedSessionKey: string;
     canonicalSessionKey: string;
     sessionId?: string;
@@ -76,12 +77,30 @@ export function resolveEmbeddedAgentRunRecoverySnapshot(
     })
       ? registration.clientRunId
       : owner.runId;
-  return projectInFlightRunSnapshot({
-    chatRunState: params.chatRunState,
-    runId,
-    startedAtMs: owner.startedAtMs,
-    sessionAbortable: true,
-  });
+  return { runId, startedAtMs: owner.startedAtMs, sessionAbortable: true };
+}
+
+/** Bind the live side before reading history and project it only if its ownership survived the read. */
+export function captureHistoryRunCut(
+  scope: Parameters<typeof selectEmbeddedAgentRecoveryRun>[0] & {
+    chatRunState: ChatRunState;
+  },
+) {
+  const select = (params: typeof scope) =>
+    selectInFlightRun(params) ?? selectEmbeddedAgentRecoveryRun(params);
+  const before = select(scope);
+  const record = before && scope.chatRunState.runs.get(before.runId);
+  const epoch = record?.liveTextEpoch;
+  return (physicalPaths: SessionRuntimeScope["physicalPaths"]) => {
+    const after = select({ ...scope, physicalPaths });
+    const current = after && scope.chatRunState.runs.get(after.runId);
+    // A retirement during the transcript read can duplicate the old live text or
+    // hide it before its row was read. Retry both halves, never subtract matching prose.
+    if (before?.runId !== after?.runId || record !== current || epoch !== current?.liveTextEpoch) {
+      return "run-changed" as const;
+    }
+    return after && projectInFlightRunSnapshot({ chatRunState: scope.chatRunState, ...after });
+  };
 }
 
 export type ChatHistoryMethod =

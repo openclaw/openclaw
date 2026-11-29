@@ -35,7 +35,6 @@ import {
   decodeChatHistoryPageCursor,
   resolveChatHistorySelectorError,
 } from "../chat-history-page-cursor.js";
-import { resolveInFlightRunSnapshot } from "../chat-inflight-snapshot.runtime.js";
 import { resolveClaudeCliBindingSessionId } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
@@ -54,9 +53,9 @@ import { withPreparedSessionResolve } from "../sessions-resolve.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPendingInputs } from "./chat-history-pending-inputs.js";
 import {
-  resolveEmbeddedAgentRunRecoverySnapshot,
   respondChatHistoryUnavailable,
   respondChatHistoryReadError,
+  captureHistoryRunCut,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -217,11 +216,20 @@ export async function handleChatHistoryRequest({
         },
         { cfg, method, respond, signal, deltaCursor, projectMentions },
       );
+    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+    const readInFlightRun = captureHistoryRunCut({
+      ...runtimeScope,
+      chatRunState: context.chatRunState,
+      requestedSessionKey: sessionKey,
+      canonicalSessionKey: canonicalKey,
+      sessionId,
+      agentId: sessionAgentId,
+      defaultAgentId: compatibilityOwnerAgentId,
+    });
     const initialPage = await readPage(maxResponseBytes);
     if (!initialPage) {
       return;
     }
-    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
     const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
@@ -418,20 +426,6 @@ export async function handleChatHistoryRequest({
       if (sessionInfo) {
         sessionInfo.verboseLevel = verboseLevel;
       }
-      const recoveryScope = {
-        ...runtimeScope,
-        physicalPaths: read.physicalPaths,
-        chatRunState: context.chatRunState,
-        requestedSessionKey: sessionKey,
-        canonicalSessionKey: canonicalKey,
-        sessionId,
-        agentId: sessionAgentId,
-        defaultAgentId: compatibilityOwnerAgentId,
-      };
-      // Native controller turns without a visible chat RPC source still need a recovery snapshot.
-      const inFlightRun =
-        resolveInFlightRunSnapshot(recoveryScope) ??
-        resolveEmbeddedAgentRunRecoverySnapshot(recoveryScope);
       if (deltaCursor !== undefined) {
         return async () => {
           if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliBindingSessionId(entry)) {
@@ -506,8 +500,9 @@ export async function handleChatHistoryRequest({
                 applyActiveRun(sessionInfo, current);
               }
             }
-            if (!hasCompatibleQueue(sessionInfo)) {
-              return "queue-changed" as const;
+            const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
+            if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+              return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
             const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
@@ -533,8 +528,9 @@ export async function handleChatHistoryRequest({
           });
         };
       }
-      if (!hasCompatibleQueue(sessionInfo)) {
-        return "queue-changed" as const;
+      const inFlightRun = readInFlightRun(read.physicalPaths);
+      if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+        return "run-changed" as const;
       }
       const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
         snapshot: inFlightRun,
@@ -621,11 +617,10 @@ export async function handleChatHistoryRequest({
     return typeof publish === "function" ? publish() : publish;
   };
   try {
-    // A run can finish between the queue snapshot and row publication. Read the
-    // same selection once more so its transcript, receipts and terminal run agree.
+    // Re-read the same selection once so its transcript, live tail and queue receipts agree.
     for (let attempt = 0; attempt < 2; attempt++) {
       signal?.throwIfAborted();
-      if ((await readSelectedHistory()) !== "queue-changed") {
+      if ((await readSelectedHistory()) !== "run-changed") {
         return;
       }
     }

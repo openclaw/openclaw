@@ -576,6 +576,27 @@ it("preserves independent unkeyed preamble occurrences through steer then histor
   expect(renderedText(state)).toEqual([...expected, "Steer prompt", text]);
 });
 
+it.each([6, 8])(
+  "retires only live text covered by a concurrent history commit (seq %s)",
+  async (seq) => {
+    const runId = "active-run";
+    const saved = message("assistant", "Same answer.", { id: "saved", seq: 2, runId });
+    const result = activeSnapshot(runId, "", [saved]);
+    result.inFlightRun!.retiredThroughSeq = 7;
+    const { state, response } = delayed(result);
+    state.chatRunId = runId;
+    const loading = loadChatHistory(state);
+    assistant(state, runId, "Same answer.", { seq, replace: true });
+    response.resolve(result);
+    await loading;
+    expect(renderedText(state)).toEqual(
+      seq === 6 ? ["Same answer."] : ["Same answer.", "Same answer."],
+    );
+    assistant(state, runId, "New reply.", { seq: 9, replace: true });
+    expect(renderedText(state)).toEqual(["Same answer.", "New reply."]);
+  },
+);
+
 it.each([
   ["missed replacement", "", "Saved.", "New.", true],
   ["shorter replacement", "Same.\n\nSame.", "Same.\n\nSame.", "Same.", true],

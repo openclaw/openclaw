@@ -246,11 +246,17 @@ export function applyHistoryRun(
     ? source.map((index) => extractText(messages?.[index])).join("\n\n")
     : source != null && extractText(messages?.[source]);
   const bufferedText = (persisted || "") + (run.text ?? "");
-  const liveMessage = runProjectionsBeforeApply[inFlightRunId]?.message;
+  const live = runProjectionsBeforeApply[inFlightRunId];
+  const liveSeq = live?.seq;
+  // A delta received during the read wins unless this same run's transcript
+  // retirement already covered it. Newer output can be identical prose.
   const usesSnapshotText =
-    replacesOwnedRun || previousRunProjections[inFlightRunId]?.message === liveMessage;
-  // A pending snapshot cannot extend an ordered live baseline, including shrinking replacements.
-  const text = usesSnapshotText ? bufferedText : extractText(liveMessage);
+    replacesOwnedRun ||
+    previousRunProjections[inFlightRunId]?.message === live?.message ||
+    (liveSeq !== undefined &&
+      run.retiredThroughSeq !== undefined &&
+      liveSeq <= run.retiredThroughSeq);
+  const text = usesSnapshotText ? bufferedText : extractText(live?.message);
   const visible = text && !isHiddenAssistantStreamText(text) ? text : null;
   if (usesSnapshotText) {
     replaceChatStream(state, visible);

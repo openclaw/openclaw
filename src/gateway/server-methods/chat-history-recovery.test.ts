@@ -6,9 +6,10 @@ import {
   attachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import { resolveInFlightRunSnapshot } from "../chat-inflight-snapshot.runtime.js";
+import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
+import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
 import { createChatRunState } from "../server-chat-state.js";
-import { resolveEmbeddedAgentRunRecoverySnapshot } from "./chat-history-recovery.js";
+import { selectEmbeddedAgentRecoveryRun } from "./chat-history-recovery.js";
 import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayContextResolver } from "./types.js";
 
@@ -81,12 +82,12 @@ it.each(["native", "quiet-native", "rpc"] as const)(
         agentId: "main",
         defaultAgentId: "main",
       };
-      const resolve =
-        kind !== "rpc" ? resolveEmbeddedAgentRunRecoverySnapshot : resolveInFlightRunSnapshot;
+      const resolve = kind !== "rpc" ? selectEmbeddedAgentRecoveryRun : selectInFlightRun;
       if (kind === "quiet-native") {
         expect(resolve(params)).toBeUndefined();
       } else {
-        expect(resolve(params)).toMatchObject({
+        const selected = expectDefined(resolve(params), "selected recovery run");
+        expect(projectInFlightRunSnapshot({ chatRunState, ...selected })).toMatchObject({
           runId: `${kind}-local`,
           text: "local partial",
           ...(kind === "native" ? { sessionAbortable: true } : {}),
