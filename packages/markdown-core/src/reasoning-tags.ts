@@ -466,7 +466,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
             let processEnd = source.length;
             if (stableNonDelimiter || mayCloseTopLevelBlock) {
               processEnd = source.length;
-            } else if (stableCode && heldCodeSpan) {
+            } else if (stableCode && heldCodeSpan && !mayResolveHeldReasoning) {
               processEnd = heldCodeSpan[1];
               while (processEnd < source.length) {
                 const char = source.charAt(processEnd);
@@ -476,7 +476,19 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
                 processEnd += 1;
               }
             } else {
-              const nextBacktick = source.indexOf("`", holdStart);
+              let nextBacktick = source.indexOf("`", holdStart);
+              if (mayResolveHeldReasoning) {
+                // A completed code span cannot hold the reasoning close that follows it.
+                // Keep holding at the first delimiter whose ownership can still change.
+                for (const [start, end] of codeSpans) {
+                  if (nextBacktick < start || end === source.length) {
+                    break;
+                  }
+                  if (nextBacktick < end) {
+                    nextBacktick = source.indexOf("`", end);
+                  }
+                }
+              }
               if (nextBacktick !== -1) {
                 processEnd = nextBacktick;
               }
