@@ -621,7 +621,14 @@ it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(
             content: [text(output.slice(0, 32)), { type: "image", omitted: true, bytes: 5 }],
           },
         ],
-        { __openclaw: { ...metadata, truncated: true, reason: "display-cap" } },
+        {
+          __openclaw: {
+            ...metadata,
+            truncated: true,
+            reason: "display-cap",
+            truncatedField: "activity",
+          },
+        },
       ),
       options.maxChars,
       options,

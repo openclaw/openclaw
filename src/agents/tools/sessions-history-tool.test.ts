@@ -851,13 +851,67 @@ it.each([false, true])(
   },
 );
 
-it("retains upstream display-cap incompleteness", async () => {
-  const meta = { id: "upstream-clipped", truncated: true, reason: "display-cap" };
+it("counts only retained clipping in conversation-only mixed rows", async () => {
+  const { sanitizeChatHistoryMessage } =
+    await import("../../gateway/chat-display-projection.sanitize.js");
+  for (const clipProse of [false, true]) {
+    const source = {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "call", content: "x".repeat(70000) },
+        { type: "text", text: clipProse ? "v".repeat(70000) : "Complete reply" },
+      ],
+      __openclaw: { id: "mixed" },
+    };
+    const { tool } = historyFixture((request) => {
+      if (request.method !== "chat.history") {
+        return {};
+      }
+      const { maxChars } = request.params as { maxChars: number };
+      // History can pass through the display projection more than once.
+      const first = sanitizeChatHistoryMessage(source, maxChars).message;
+      return { messages: [sanitizeChatHistoryMessage(first, maxChars).message] };
+    });
+    for (const maxChars of [16000, 64000]) {
+      const ordinary = readHistoryDetails(
+        await tool.execute("mixed-ordinary", { sessionKey: "main", maxChars }),
+      );
+      expect(ordinary.contentTruncated).toBe(true);
+      const conversation = readHistoryDetails(
+        await tool.execute("mixed-conversation", {
+          sessionKey: "main",
+          maxChars,
+          conversationOnly: true,
+        }),
+      );
+      expect(conversation).toMatchObject({
+        truncated: clipProse,
+        contentTruncated: clipProse,
+      });
+      const [message] = conversation.messages as { content: { type: string; text: string }[] }[];
+      expect(message?.content).toHaveLength(1);
+      const text = message?.content[0]?.text;
+      if (clipProse) {
+        expect(text?.slice(0, maxChars)).toBe("v".repeat(maxChars));
+        expect(text).toContain("truncated");
+      } else {
+        expect(text).toBe("Complete reply");
+      }
+    }
+  }
+});
+
+it.each(["display-cap", "oversized"])("retains upstream %s incompleteness", async (reason) => {
+  const meta = { id: "upstream-clipped", truncated: true, reason };
   const { tool } = historyFixture({
     messages: [{ role: "assistant", content: "x".repeat(64000), __openclaw: meta }],
   });
   const details = readHistoryDetails(
-    await tool.execute("upstream-clipped", { sessionKey: "main", maxChars: 64000 }),
+    await tool.execute("upstream-clipped", {
+      sessionKey: "main",
+      maxChars: 64000,
+      conversationOnly: true,
+    }),
   );
   expect(details).toMatchObject({ contentTruncated: true, truncated: true });
 });

@@ -22,6 +22,10 @@ import {
   readSubagentCompletions,
   subagentCompletionMessage,
 } from "../shared/subagent-completion.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../shared/tool-block-contract.js";
 
 export { isAssistantTextContentType };
 
@@ -143,18 +147,32 @@ export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {
   return DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
 }
 
-export function markChatHistoryDisplayTruncated(metadata: unknown, detailsOnly = false) {
+export function isChatHistoryToolActivityBlock(block: unknown): boolean {
+  const type = readRecord(block)?.type;
+  return (
+    isToolCallContentType(type) ||
+    isToolResultContentType(type) ||
+    isContractToolCallBlock(block) ||
+    isContractToolResultBlock(block)
+  );
+}
+
+export function markChatHistoryDisplayTruncated(
+  metadata: unknown,
+  truncatedField?: "details" | "activity",
+) {
   const previous = readRecord(metadata);
   const next: Record<string, unknown> = {
     ...previous,
     truncated: true,
     reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
   };
-  // A later content cap supersedes an earlier details-only cap, never the reverse.
-  if (!detailsOnly) {
+  // Retained content dominates activity, which dominates discarded top-level details.
+  // Unknown upstream clipping stays unknown through repeated projection.
+  if (truncatedField === undefined) {
     delete next.truncatedField;
-  } else if (previous?.truncated !== true) {
-    next.truncatedField = "details";
+  } else if (previous?.truncated !== true || previous.truncatedField === "details") {
+    next.truncatedField = truncatedField;
   }
   return next;
 }

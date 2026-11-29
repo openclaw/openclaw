@@ -30,6 +30,7 @@ import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
   isAssistantTextContentType,
+  isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
   markChatHistoryDisplayTruncated,
   shouldPreserveAssistantControlReplyText,
@@ -442,6 +443,7 @@ export function sanitizeChatHistoryMessage(
     changed = true;
   }
   let truncated = false;
+  let activityTruncated = false;
   let detailsTruncated = false;
   if ("providerReplay" in entry || "openclawResponsesInputReplay" in entry) {
     delete entry.providerReplay;
@@ -614,7 +616,9 @@ export function sanitizeChatHistoryMessage(
         updated ??= content.slice();
         updated[index] = sanitized.block;
       }
-      truncated ||= sanitized.truncated;
+      const activity = isChatHistoryToolActivityBlock(content[index]);
+      activityTruncated ||= activity && sanitized.truncated;
+      truncated ||= !activity && sanitized.truncated;
     }
     if (updated) {
       entry.content = commentary ? updated.filter((block) => block !== undefined) : updated;
@@ -642,12 +646,13 @@ export function sanitizeChatHistoryMessage(
     entry.text = projectText(entry.text);
   }
 
-  if (truncated || detailsTruncated) {
+  if (truncated || activityTruncated || detailsTruncated) {
     // Record the display cap where it is applied so any session.message or
     // chat.history consumer can tell a bounded preview from the full row and
     // fetch it via chat.message.get. An upstream "oversized" transcript
     // marker already explains the truncation; never overwrite its reason.
-    entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"], !truncated);
+    const field = truncated ? undefined : activityTruncated ? "activity" : "details";
+    entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"], field);
     changed = true;
   }
 

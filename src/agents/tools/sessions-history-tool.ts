@@ -9,12 +9,12 @@ import {
   type ChatHistoryDeltaResult,
   type ChatPendingInputsPage,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isToolResultEnvelope } from "../../gateway/chat-display-projection.canvas.js";
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
+  isChatHistoryToolActivityBlock,
   markChatHistoryDisplayTruncated,
 } from "../../gateway/chat-display-projection.helpers.js";
 import { sanitizeChatHistoryContentBlock } from "../../gateway/chat-display-projection.sanitize.js";
@@ -22,10 +22,6 @@ import { capArrayByJsonBytes } from "../../gateway/session-transcript-readers.js
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
-import {
-  isContractToolCallBlock,
-  isContractToolResultBlock,
-} from "../../shared/tool-block-contract.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
@@ -160,9 +156,12 @@ function sanitizeHistoryMessage(
   }
   const entry = { ...(message as Record<string, unknown>) };
   const meta = asOptionalRecord(entry["__openclaw"]);
-  const detailsOnly = meta?.reason === "display-cap" && meta.truncatedField === "details";
-  let truncated = meta?.truncated === true && !detailsOnly;
-  if (detailsOnly) {
+  const discardedOnly =
+    meta?.reason === "display-cap" &&
+    (meta.truncatedField === "details" ||
+      (stripToolAndSignatureBlocks && meta.truncatedField === "activity"));
+  let truncated = meta?.truncated === true && !discardedOnly;
+  if (discardedOnly) {
     const retained = { ...meta };
     delete retained.truncated;
     delete retained.reason;
@@ -204,10 +203,7 @@ function sanitizeHistoryMessage(
       const record = block as Record<string, unknown>;
       if (
         stripToolAndSignatureBlocks &&
-        (isToolCallContentType(record.type) ||
-          isToolResultContentType(record.type) ||
-          isContractToolCallBlock(block) ||
-          isContractToolResultBlock(block) ||
+        (isChatHistoryToolActivityBlock(block) ||
           (isThinkingLikeBlock(record) &&
             !normalizeOptionalString(record.thinking) &&
             !normalizeOptionalString(record.text)))
@@ -219,7 +215,10 @@ function sanitizeHistoryMessage(
       const preview = visibleText ? undefined : sanitizeChatHistoryContentBlock(record);
       const content = { ...asOptionalRecord(preview?.block ?? record) };
       if (preview?.truncated) {
-        entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"]);
+        entry["__openclaw"] = markChatHistoryDisplayTruncated(
+          entry["__openclaw"],
+          isChatHistoryToolActivityBlock(record) ? "activity" : undefined,
+        );
         truncated = true;
       }
       const fields =
