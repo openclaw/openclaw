@@ -19,7 +19,7 @@ const describeLive = LIVE && MOONSHOT_KEY ? describe : describe.skip;
 describeLive("moonshot live", () => {
   it("returns assistant text", async () => {
     const { buildMoonshotProvider, MOONSHOT_DEFAULT_MODEL_ID } = await loadBundledPluginFacade<{
-      buildMoonshotProvider(): ModelProviderConfig;
+      buildMoonshotProvider: () => ModelProviderConfig;
       MOONSHOT_DEFAULT_MODEL_ID: string;
     }>({ pluginId: "moonshot", artifactBasename: "api.js" });
     const modelId = process.env.MOONSHOT_MODEL?.trim() || MOONSHOT_DEFAULT_MODEL_ID;
