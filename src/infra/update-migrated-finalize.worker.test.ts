@@ -331,7 +331,7 @@ it("installs the one-shot database role before delegated Doctor maintenance", as
 it("leaves a held system service's state to its own boot instead of running root's Doctor", async () => {
   fixture.held.mockResolvedValue(true);
   const doctor = vi.fn();
-  await runDoctorWorker(doctor, {});
+  await runDoctorWorker(doctor, { databaseGenerations: { "/root/state.sqlite": "g1" } });
 
   expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
   expect(doctor).not.toHaveBeenCalled();
@@ -339,7 +339,11 @@ it("leaves a held system service's state to its own boot instead of running root
   expect(fixture.createCapture).not.toHaveBeenCalled();
   expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
     resultPath: "/synthetic/doctor.json",
-    result: { status: "ok" },
+    // Unchanged generations keep the driver's rollback evidence complete.
+    result: {
+      status: "ok",
+      databaseWrites: { unchanged: true, generations: { "/root/state.sqlite": "g1" } },
+    },
   });
   expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
 });

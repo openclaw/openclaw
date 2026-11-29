@@ -436,7 +436,13 @@ async function runDelegatedDoctor(input: DecodedUpdateDoctorInput): Promise<void
         await import("../cli/update-cli/update-command-restart-hold.js");
       if (await isServiceRestartHeld(input.runId)) {
         // Root's state is not the service's; the held unit migrates its own on start.
-        await writeUpdatePostInstallDoctorResult({ resultPath, result: { status: "ok" } });
+        await writeUpdatePostInstallDoctorResult({
+          resultPath,
+          result: {
+            status: "ok",
+            databaseWrites: { unchanged: true, generations: input.databaseGenerations ?? {} },
+          },
+        });
         return;
       }
       const { runDoctorHealthFlow } = await import("../flows/doctor-health.js");
