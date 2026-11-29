@@ -39,6 +39,95 @@ const SHORT_WINDOW_RATE_LIMIT_RE =
 const RETRY_AFTER_VALUE_RE = RETRY_AFTER_TEXT_RE;
 const MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS = 60;
 
+const CLAUDE_LIMIT_RESET_RE =
+  /\bhit your (?:[a-z0-9-]+ ){0,2}limit\b[^\r\n]*?\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?(?:\s*\(([A-Za-z][A-Za-z0-9_+\-/]*)\))?/i;
+
+function zonedParts(ms: number, timeZone: string | undefined) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  return {
+    year: get("year"),
+    month: get("month"),
+    day: get("day"),
+    hour: get("hour") % 24,
+    minute: get("minute"),
+    second: get("second"),
+  };
+}
+
+/** Epoch ms of the wall-clock time `y-m-d h:min` in `timeZone` (undefined = host zone). */
+function zonedWallClockToEpochMs(
+  y: number,
+  m: number,
+  d: number,
+  hour: number,
+  minute: number,
+  timeZone: string | undefined,
+): number {
+  const wallAsUtc = Date.UTC(y, m - 1, d, hour, minute);
+  let guess = wallAsUtc;
+  for (let i = 0; i < 2; i++) {
+    const p = zonedParts(guess, timeZone);
+    const shown = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    guess += wallAsUtc - shown;
+  }
+  return guess;
+}
+
+/**
+ * Claude Code reports subscription limits as "... · resets 12:10am (Asia/Dhaka)": a clock time
+ * in an IANA zone (host zone when omitted). Returns ms until the next occurrence of that time,
+ * rolling to the next day when it has already passed today in that zone.
+ */
+export function parseClaudeLimitResetDelayMs(
+  message: string | undefined,
+  nowMs = Date.now(),
+): number | undefined {
+  const match = message ? CLAUDE_LIMIT_RESET_RE.exec(message) : null;
+  if (!match) {
+    return undefined;
+  }
+  const hour12 = Number(match[1]);
+  const minute = match[2] === undefined ? 0 : Number(match[2]);
+  if (hour12 < 1 || hour12 > 12 || minute > 59) {
+    return undefined;
+  }
+  const hour = (hour12 % 12) + (match[3]?.toLowerCase() === "p" ? 12 : 0);
+  let timeZone: string | undefined = match[4];
+  try {
+    if (timeZone) {
+      zonedParts(nowMs, timeZone);
+    }
+  } catch {
+    timeZone = undefined;
+  }
+  const today = zonedParts(nowMs, timeZone);
+  for (let addDays = 0; addDays <= 2; addDays++) {
+    const day = new Date(Date.UTC(today.year, today.month - 1, today.day + addDays));
+    const at = zonedWallClockToEpochMs(
+      day.getUTCFullYear(),
+      day.getUTCMonth() + 1,
+      day.getUTCDate(),
+      hour,
+      minute,
+      timeZone,
+    );
+    if (at > nowMs) {
+      return at - nowMs;
+    }
+  }
+  return undefined;
+}
+
 /** HTTP statuses the provider SDK transport permits retrying. */
 export function isRetryableProviderHttpStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 429 || status >= 500;
@@ -102,7 +191,12 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
 
 /** Explicit retry time in error text: prose hints and serialized google.rpc.RetryInfo. */
 function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
-  return maxDefined(parseGoogleRetryDelaySeconds(message), proseRetrySeconds(message, nowMs));
+  const claudeResetMs = parseClaudeLimitResetDelayMs(message, nowMs);
+  return maxDefined(
+    parseGoogleRetryDelaySeconds(message),
+    proseRetrySeconds(message, nowMs),
+    claudeResetMs === undefined ? undefined : claudeResetMs / 1000,
+  );
 }
 
 /**

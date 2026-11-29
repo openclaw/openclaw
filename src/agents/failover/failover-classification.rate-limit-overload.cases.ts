@@ -39,6 +39,15 @@ export const rateLimitOverloadCases = [
       status: 402,
     },
     { id: "billing-http402-rate-limit", message: "HTTP 402 Payment Required: rate limit exceeded" },
+    {
+      id: "claude-code-session-limit-reset",
+      message: "You've hit your session limit · resets 12:10am (Asia/Dhaka)",
+    },
+    { id: "claude-code-bare-limit-reset", message: "You've hit your limit · resets 5pm" },
+    {
+      id: "claude-code-five-hour-limit-reset",
+      message: "You've hit your 5-hour limit · resets 3pm (America/New_York)",
+    },
   ]),
   {
     id: "retry-429-insufficient-quota-short",
