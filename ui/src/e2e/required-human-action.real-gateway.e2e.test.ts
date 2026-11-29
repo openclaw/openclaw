@@ -330,7 +330,8 @@ suite.define(() => {
           const manual = await context.newPage();
           await manual.goto(origin + "/manual?case=" + caseId);
           await manual.getByRole("button", { name: "Complete manual step" }).click();
-          await manual.close();
+          await manual.getByRole("heading", { name: "Manual step completed" }).waitFor();
+          await page.bringToFront();
         }
         if (caseId === "manual-cancelled") {
           await panel.getByRole("button", { name: "Skip", exact: true }).click();
