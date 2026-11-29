@@ -798,7 +798,8 @@ automatically re-executes those workflows.
 message to the Discord maintainers channel listing each plugin whose manifest
 was added since the previous `main` commit, with its name, ID, description and
 the merge commit link. Edited manifests and moved or renamed plugin directories
-stay silent.
+stay silent. If a batch exceeds Discord's message limit, the alert drops
+descriptions first, then summarizes any remaining entries and keeps the commit link.
 
 The message is sent by the Barnacle Discord bot. Save the bot token as the
 `BARNACLE_DISCORD_BOT_TOKEN` repository secret and the maintainers channel ID

@@ -151,13 +151,46 @@ describe("new plugin notifications", () => {
         enforce_nonce: true,
       },
     });
-    expect(result.posts[0].body?.content).toBe(
+    expect(result.posts.at(0)?.body?.content).toBe(
       [
         "🧩 **New plugin alert!** A new plugin was merged into main:",
         "• [**GBrain**](https://github.com/openclaw/openclaw/tree/main/extensions/gbrain) (`gbrain`) — Connects OpenClaw to a GBrain brain.",
         `[**View commit ↗**](https://github.com/openclaw/openclaw/commit/${after})`,
       ].join("\n"),
     );
+  });
+
+  it.each([
+    { count: 6, nameLength: 10, omitted: false },
+    { count: 25, nameLength: 80, omitted: true },
+  ])("keeps one complete alert for a batch of $count plugins", ({ count, nameLength, omitted }) => {
+    const { root, git, manifest, before } = repo();
+    for (let index = 0; index < count; index += 1) {
+      const id = `plugin-${String(index).padStart(2, "0")}`;
+      manifest(id, { id, name: id.padEnd(nameLength, "x"), description: "D".repeat(300) });
+    }
+    git("add", "-A");
+    git("commit", "-q", "-m", "add plugin batch");
+    const after = git("rev-parse", "HEAD");
+    const result = run(root, { BEFORE_SHA: before, AFTER_SHA: after });
+
+    expect(result.status, result.output).toBe(0);
+    expect(result.posts).toHaveLength(1);
+    const content = result.posts.at(0)?.body?.content ?? "";
+    expect(content.length).toBeLessThanOrEqual(2_000);
+    const lines = content.split("\n");
+    expect(lines.at(-1)).toBe(
+      `[**View commit ↗**](https://github.com/openclaw/openclaw/commit/${after})`,
+    );
+    const entries = lines.filter((line) => line.startsWith("• "));
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((line) => line.endsWith("`)"))).toBe(true);
+    if (omitted) {
+      expect(entries.length).toBeLessThan(count);
+      expect(lines).toContain(`… and ${count - entries.length} more (see commit).`);
+    } else {
+      expect(entries).toHaveLength(count);
+    }
   });
 
   it("stays silent without new plugins and retries one idempotent send", () => {

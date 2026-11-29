@@ -107,17 +107,36 @@ async function main() {
       "Set BARNACLE_DISCORD_BOT_TOKEN and DISCORD_MAINTAINERS_CHANNEL_ID repository secrets.",
     );
   }
-  const lines = plugins.map(({ directory, id, name, description }) => {
-    const link = `https://github.com/${repository}/tree/main/extensions/${directory}`;
-    return `• [**${name}**](${link}) (\`${id}\`)${description ? ` — ${description}` : ""}`;
+  const header = `🧩 **New plugin alert!** ${plugins.length === 1 ? "A new plugin was" : `${plugins.length} new plugins were`} merged into main:`;
+  const footer = `[**View commit ↗**](https://github.com/${repository}/commit/${after})`;
+  const entries = plugins.map(({ directory, id, name, description }) => {
+    const link = `https://github.com/${repository}/tree/main/extensions/${encodeURIComponent(directory)}`;
+    return { line: `• [**${name}**](${link}) (\`${id}\`)`, description };
   });
-  const content = [
-    `🧩 **New plugin alert!** ${plugins.length === 1 ? "A new plugin was" : `${plugins.length} new plugins were`} merged into main:`,
-    ...lines,
-    `[**View commit ↗**](https://github.com/${repository}/commit/${after})`,
-  ]
-    .join("\n")
-    .slice(0, 2_000);
+  const limit = 2_000;
+  const detailed = [
+    header,
+    ...entries.map(({ line, description }) => (description ? `${line} — ${description}` : line)),
+    footer,
+  ].join("\n");
+  let content = detailed;
+  if (detailed.length > limit) {
+    // Drop descriptions first, then reserve room for the commit link and overflow count.
+    const summary = (count) => `… and ${count} more (see commit).`;
+    const lines = [header];
+    let length = header.length + footer.length + 1;
+    for (const { line } of entries) {
+      const remaining = entries.length - lines.length;
+      const reserve = remaining > 0 ? summary(remaining).length + 1 : 0;
+      if (length + line.length + 1 + reserve > limit) {
+        lines.push(summary(remaining + 1));
+        break;
+      }
+      lines.push(line);
+      length += line.length + 1;
+    }
+    content = [...lines, footer].join("\n");
+  }
   await post(`https://discord.com/api/v10/channels/${channel}/messages`, token, {
     content,
     flags: SUPPRESS_EMBEDS,
