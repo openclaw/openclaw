@@ -747,7 +747,7 @@ and `dispose()`. Memory views support the overview and Memories panel. A channel
 `ControlUiChannelSettingsView`. The channel must appear in the declaring manifest's `channels`.
 These placements do not register arbitrary Settings routes.
 
-The host supplies the selected Settings agent, engine availability, connection
+The host supplies the selected Settings agent, engine ID, availability, optional installed-engine display label, connection
 state, advertised Gateway methods, locale, shared Settings components, and bounded navigation. Authenticated
 operator RPC remains trusted native UI authority, bound to the mounted view's
 lifetime. A memory view stays mounted through a same-client reconnect: `connected` and

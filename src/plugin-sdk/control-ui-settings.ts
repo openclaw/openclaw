@@ -10,6 +10,8 @@ export type ControlUiSettingsSnapshot = {
   readonly engine: {
     readonly kind: "default" | "off" | "pinned";
     readonly id: string | null;
+    /** Installed engine's display label, disambiguated when names match. Not an action target. */
+    readonly label?: string;
     readonly availability: "enabled" | "disabled" | "missing" | "loading" | "unknown";
   };
   readonly connected: boolean;
