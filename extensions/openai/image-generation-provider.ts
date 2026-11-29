@@ -19,7 +19,9 @@ import {
 import { isPrivateNetworkOptInEnabled } from "openclaw/plugin-sdk/ssrf-policy";
 import { filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  buildAzureImageUrl,
   canonicalizeCodexResponsesBaseUrl,
+  isAzureOpenAIBaseUrl,
   isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
 } from "./base-url.js";
@@ -56,14 +58,6 @@ const DEFAULT_SIZE = "1024x1024";
 const OPENAI_MAX_IMAGE_RESULTS = 4;
 const MOCK_OPENAI_PROVIDER_ID = "mock-openai";
 
-const AZURE_HOSTNAME_SUFFIXES = [
-  ".openai.azure.com",
-  ".services.ai.azure.com",
-  ".cognitiveservices.azure.com",
-] as const;
-
-const DEFAULT_AZURE_OPENAI_API_VERSION = "2024-12-01-preview";
-
 function resolveOpenAIImageTimeoutMs(
   timeoutMs: number | undefined,
   options?: { isAzure?: boolean },
@@ -90,29 +84,6 @@ function isPublicOpenAIImageBaseUrl(baseUrl: string): boolean {
     parsed.hash === "" &&
     pathName === "/v1"
   );
-}
-
-function isAzureOpenAIBaseUrl(baseUrl?: string): boolean {
-  const hostname = URL.parse(baseUrl?.trim() ?? "")?.hostname.toLowerCase();
-  return (
-    hostname !== undefined && AZURE_HOSTNAME_SUFFIXES.some((suffix) => hostname.endsWith(suffix))
-  );
-}
-
-function resolveAzureApiVersion(): string {
-  return process.env.AZURE_OPENAI_API_VERSION?.trim() || DEFAULT_AZURE_OPENAI_API_VERSION;
-}
-
-function buildAzureImageUrl(
-  rawBaseUrl: string,
-  model: string,
-  action: "generations" | "edits",
-): string {
-  const cleanBase = rawBaseUrl
-    .replace(/\/+$/, "")
-    .replace(/\/openai\/v1$/, "")
-    .replace(/\/v1$/, "");
-  return `${cleanBase}/openai/deployments/${model}/images/${action}?api-version=${resolveAzureApiVersion()}`;
 }
 
 function resolveOutputMime(outputFormat?: ImageGenerationOutputFormat): {
@@ -519,6 +490,7 @@ async function generateOpenAICodexImage(params: {
         store: false,
       },
       timeoutMs,
+      signal: req.signal,
       fetchFn: fetch,
       allowPrivateNetwork,
       ssrfPolicy: req.ssrfPolicy,
@@ -739,6 +711,7 @@ export function buildOpenAIImageGenerationProvider(
         url,
         headers: new Headers(headers),
         timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         allowPrivateNetwork,
         ssrfPolicy: req.ssrfPolicy,
@@ -771,6 +744,7 @@ export function buildOpenAIImageGenerationProvider(
           providerUrl: url,
           deadline,
           timeoutMs,
+          signal: req.signal,
           maxImages: count,
           maxDownloads: OPENAI_MAX_IMAGE_RESULTS,
           maxBytes: resolveGeneratedImageDownloadMaxBytes(req.cfg),
