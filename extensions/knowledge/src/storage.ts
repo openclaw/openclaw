@@ -21,6 +21,7 @@ import type { RecentInput } from "./recent.js";
 import { withinBudget } from "./response-budget.js";
 import type { SearchInput, LookupInput } from "./retrieval-contract.js";
 import {
+  KeywordProjection,
   keywordSearch,
   verifyKeywordIndex,
   exactLookup,
@@ -42,6 +43,7 @@ import { verifyRecords } from "./verification.js";
 const GATE_INDEX_MAX_ENTRIES = 2_000;
 
 export class KnowledgeStorage extends StorageIngestion {
+  private readonly keywordProjection = new KeywordProjection();
   async trackRead<T>(
     access: VaultAccess,
     operation: string,
@@ -125,6 +127,7 @@ export class KnowledgeStorage extends StorageIngestion {
           this.retrievalBinding(access),
           this.config.vaultId,
           withdrawnIds(db, this.retrievalBinding(access)),
+          this.keywordProjection,
         ),
       );
     });

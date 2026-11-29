@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  openNodeSqliteDatabase,
   prepareSqliteQuerySync,
   runSqliteDeferredTransactionSync,
   runSqliteImmediateTransactionSync,
@@ -476,6 +477,57 @@ function temporaryCorpus(db: DatabaseSync, name: string, records: LoadedRecord[]
   }
 }
 
+/** One disposable projection for the last selected corpus in this store worker.
+ * The authoritative store connection still opens and closes on each call. Never
+ * retain a vault-file handle, hits, authority, or an unbounded number of scopes. */
+export class KeywordProjection {
+  private entry?: { key: string; db: DatabaseSync };
+
+  open(key: string, direct: LoadedRecord[] | undefined, history: LoadedRecord[] | undefined) {
+    if (this.entry?.key === key) {
+      return this.entry.db;
+    }
+    this.clear();
+    // For large inputs use the ordinary query-local, spillable TEMP path. Never
+    // require an entire large vault to fit in a retained in-memory database.
+    let units = 0;
+    for (const rows of [direct, history]) {
+      for (const r of rows ?? []) {
+        units += r.raw.length;
+        if (units > 2_000_000) {
+          return undefined;
+        }
+      }
+    }
+    const db = openNodeSqliteDatabase(":memory:");
+    try {
+      db.exec("PRAGMA temp_store=MEMORY");
+      runSqliteDeferredTransactionSync(
+        db,
+        () => {
+          if (direct) {
+            temporaryCorpus(db, "keyword_query_v1", direct);
+          }
+          if (history) {
+            temporaryCorpus(db, "keyword_history_query_v1", history);
+          }
+        },
+        { operationLabel: "knowledge.keyword.project" },
+      );
+      this.entry = { key, db };
+      return db;
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+
+  clear() {
+    this.entry?.db.close();
+    this.entry = undefined;
+  }
+}
+
 /** Called only inside the storage authority/identity fence, using the latest validated snapshot. */
 export function keywordSearch(
   db: DatabaseSync,
@@ -484,6 +536,7 @@ export function keywordSearch(
   binding: string,
   generation: string,
   withdrawn = new Set<string>(),
+  projection?: KeywordProjection,
 ): SearchOutput {
   const words = keywordWords(input),
     offset = input.offset ?? 0,
@@ -525,20 +578,40 @@ export function keywordSearch(
               dictionaryScript.test(r.title) ||
               r.metadata.aliases?.some((a) => dictionaryScript.test(a)),
           );
-        const corpus =
-            selected.length === records.length && !needsBreaks(selected)
-              ? table
-              : "keyword_query_v1",
-          historyCorpus =
-            !current || (ranked.length === history.length && !needsBreaks(ranked))
-              ? historyTable
-              : "keyword_history_query_v1";
-        if (corpus !== table) {
-          temporaryCorpus(db, corpus, selected);
+        const projectDirect = selected.length !== records.length || needsBreaks(selected);
+        const projectHistory = current && (ranked.length !== history.length || needsBreaks(ranked));
+        const corpus = projectDirect ? "keyword_query_v1" : table;
+        const historyCorpus = projectHistory ? "keyword_history_query_v1" : historyTable;
+        // The snapshot binds the exact contents; ordered selected IDs additionally
+        // bind BM25 statistics after filtering, including time and history targets.
+        let projected: DatabaseSync | undefined;
+        if (projection && (projectDirect || projectHistory)) {
+          const selection = (rows: LoadedRecord[], all: LoadedRecord[]) =>
+            rows.length === all.length ? true : rows.map((r) => r.id);
+          const key = JSON.stringify([
+            binding,
+            snapshot,
+            projectDirect && selection(selected, records),
+            projectHistory && selection(ranked, history),
+          ]);
+          projected = projection.open(
+            key,
+            projectDirect ? selected : undefined,
+            projectHistory ? ranked : undefined,
+          );
+        } else {
+          projection?.clear();
         }
-        if (historyCorpus !== historyTable) {
-          temporaryCorpus(db, historyCorpus, ranked);
+        if (!projected) {
+          if (projectDirect) {
+            temporaryCorpus(db, corpus, selected);
+          }
+          if (projectHistory) {
+            temporaryCorpus(db, historyCorpus, ranked);
+          }
         }
+        const directDb = projectDirect && projected ? projected : db;
+        const historyDb = projectHistory && projected ? projected : db;
         // Unpredictable delimiters checked against the corpus prevent authored marker injection.
         let marker: string;
         do {
@@ -550,7 +623,9 @@ export function keywordSearch(
         );
         let effective = words;
         let expression = expressionFor(words, input.mode);
-        const count = db.prepare(`SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`);
+        const count = directDb.prepare(
+          `SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`,
+        );
         let total = Number(count.get(expression)!.n);
         let adjustment: SearchOutput["matchStrategy"];
         if (!total && input.mode === undefined) {
@@ -564,7 +639,7 @@ export function keywordSearch(
             alternate !== expression &&
             !(
               ranked.length &&
-              db
+              historyDb
                 .prepare(`SELECT 1 FROM ${historyCorpus} WHERE ${historyCorpus} MATCH ? LIMIT 1`)
                 .get(expression)
             )
@@ -576,7 +651,7 @@ export function keywordSearch(
           }
         }
         const bodyBytes = corpus === table ? "length(CAST(body AS BLOB))" : "body_bytes";
-        const rows = db
+        const rows = directDb
           .prepare(`SELECT id,bm25(${corpus},0,8,6,1) AS score,
       CASE WHEN ${bodyBytes}<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
       CASE WHEN ${bodyBytes}<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},2,?,'') END AS aliases,
@@ -592,7 +667,7 @@ export function keywordSearch(
           input.mode === "phrase" ? "phrase" : "any",
           adjustment === "word-forms",
         );
-        const columnMatch = db.prepare(
+        const columnMatch = directDb.prepare(
           `SELECT 1 FROM ${corpus} WHERE id=? AND ${corpus} MATCH ? LIMIT 1`,
         );
         const hits = rows.map((row) => {
@@ -624,13 +699,13 @@ export function keywordSearch(
         // cites the current record; `via` pins the earlier revision that matched.
         const followed = ranked.length
           ? followReplacements(
-              db,
+              historyDb,
               historyCorpus,
               expression,
               new Map(ranked.map((r) => [r.id, r])),
               targets,
               () => {
-                const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
+                const ids = directDb.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
                 return new Set(ids.all(expression).map((r) => String(r.id)));
               },
             )
@@ -649,7 +724,7 @@ export function keywordSearch(
           hits.push(result);
         }
         for (const temporary of [corpus, historyCorpus]) {
-          if (temporary !== table && temporary !== historyTable) {
+          if (!projected && temporary !== table && temporary !== historyTable) {
             db.exec(`DROP TABLE temp.${temporary}`);
           }
         }

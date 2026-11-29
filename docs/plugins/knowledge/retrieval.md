@@ -156,10 +156,14 @@ index update before results can be returned.
   operation instead of returning an empty or partial search.
 - Validation issues set `coverage.complete: false`.
 
-A search whose eligible text needs dictionary breaks also builds a temporary
-corpus for that query. Even an unfiltered search can therefore pay the cost of
-segmenting and indexing all eligible records again. The persistent tables keep
-their original text and format. There is no background indexing worker.
+When a search needs dictionary word breaks or filtered ranking, the storage
+worker can reuse its last in-memory FTS corpus. The store still reconciles each
+search: the scope, content snapshot, and selected current and historical records
+must match. A different query can reuse the corpus, not the previous hits.
+Changing the selection or restarting the worker makes the next projected search
+cold. Above two million UTF-16 code units of source Markdown, searches use a
+query-local temporary corpus instead of retaining it. The persistent tables keep
+their original text and format; there is no migration or background indexing.
 
 ### What is rebuildable
 

@@ -225,9 +225,9 @@ it("all saved records are discoverable regardless of legacy approval metadata; l
 it("scope isolates results, counts, exact identity, snippets, corpus statistics and cached projections", async () => {
   const f = await fixture(),
     shared = `conversations/${f.sessionId}`;
-  await f.put("shared_first", "Comet", "shared text", {}, shared);
+  await f.put("shared_first", "Comet", "shared text 東京", {}, shared);
   await f.put("shared_second", "Other", "comet tail", {}, shared);
-  await f.put("private_record", "PRIVATE SENTINEL", "comet ".repeat(1000));
+  await f.put("private_record", "PRIVATE SENTINEL", "東京 " + "comet ".repeat(1000));
   await f.service.grep({ query: "comet" }, f.owner); // private projection exists
   f.group();
   const before = await f.service.grep({ query: "comet" }, f.owner);
@@ -278,7 +278,7 @@ it("invalid, duplicate, broken evidence and unavailable dependent records cannot
 
 it("observed withdrawals persist across stale-file reappearance, restart and projection rebuild", async () => {
   const f = await fixture(),
-    target = await f.put("withdrawn_one", "Withdraw this", "secretword");
+    target = await f.put("withdrawn_one", "Withdraw this", "東京 secretword");
   const stale = await readFile(target, "utf8");
   await f.put("dependent_one", "Derived prose", "secretword", { dependencies: ["withdrawn_one"] });
   expect(await f.total({ query: "secretword" })).toBe(2);
@@ -286,6 +286,7 @@ it("observed withdrawals persist across stale-file reappearance, restart and pro
   // Any normal scoped scan records the operational safeguard, not only search.
   await f.service.records_detail({}, f.owner);
   await writeFile(target, stale);
+  expect(await f.total({ query: "secretword" })).toBe(0);
   f.store.withDatabase((db) => {
     for (const row of db
       .prepare("SELECT name FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL TABLE%'")
@@ -303,7 +304,7 @@ it("observed withdrawals persist across stale-file reappearance, restart and pro
 
 it("external edits, rename, deletion, malformed replacement and ontology changes replace the projection", async () => {
   const f = await fixture();
-  let target = await f.put("editable_one", "Oldname", "oldword");
+  let target = await f.put("editable_one", "Oldname", "東京 oldword");
   const before = await f.service.grep({ query: "oldword" }, f.owner);
   await writeFile(target, (await readFile(target, "utf8")).replace("oldword", "newword"));
   await rename(target, target + "-renamed.md");
@@ -774,6 +775,21 @@ it("superseded wording ranks only among histories whose current records pass the
   }
   const query = { query: "orchid tulip", mode: "any", tag: "kept" } as const;
   expect(ids(await f.service.grep(query, f.owner))).toStrictEqual(["alpha_now", "bravo_now"]);
+});
+
+it("equal-sized tag selections cannot reuse each other's direct or superseded wording", async () => {
+  const f = await fixture();
+  for (const tag of ["east", "west"]) {
+    await f.put("current_" + tag, "Current", "東京 briefing", { tags: [tag] });
+    await f.put("earlier_" + tag, "Earlier", "旧版 " + tag, superseded("current_" + tag));
+  }
+  for (const tag of ["east", "west", "east"]) {
+    const query = (q: string) => f.service.grep({ query: q, tag }, f.owner);
+    expect(ids(await query("東京"))).toEqual(["current_" + tag]);
+    const via = await query(tag);
+    expect(ids(via)).toEqual(["current_" + tag]);
+    expect(via.hits[0]?.via?.id).toBe("earlier_" + tag);
+  }
 });
 
 it("superseded-record edits update the persistent history index and the search snapshot", async () => {
