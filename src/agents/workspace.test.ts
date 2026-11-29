@@ -279,12 +279,22 @@ it("requires Doctor when SQLite setup state coexists with a legacy attestation",
   expect((await readWorkspaceStateSnapshot(tempDir)).setupExists).toBe(true);
 });
 
-it("treats git-backed workspaces as existing even when template files are missing", async () => {
-  await fs.mkdir(workspacePath(".git"), { recursive: true });
-  await fs.writeFile(workspacePath(".git", "HEAD"), "ref: refs/heads/main\n");
-  await ensureWorkspace();
-  await expectCompletedWithoutBootstrap(tempDir);
-});
+it.each([
+  ["no attestation", undefined],
+  // A one-shot run attests project content without initializing the workspace.
+  ["an expired content-only attestation", Date.now() - 25 * 60 * 60 * 1000],
+])(
+  "treats git-backed workspaces as existing even when template files are missing: %s",
+  async (_name, attestedAtMs) => {
+    await fs.mkdir(workspacePath(".git"), { recursive: true });
+    await fs.writeFile(workspacePath(".git", "HEAD"), "ref: refs/heads/main\n");
+    if (attestedAtMs !== undefined) {
+      await attest(new Map(), attestedAtMs);
+    }
+    await ensureWorkspace();
+    await expectCompletedWithoutBootstrap(tempDir);
+  },
+);
 
 it.each(["current", "6.1", "7.1", "8.2", "9.2", "9.3", "9.4", "9.6"])(
   "keeps %s stock bootstrap pending across restart until profiles are edited",
