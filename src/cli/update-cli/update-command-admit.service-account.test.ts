@@ -469,18 +469,13 @@ describe("candidate admission for a system unit run by another account", () => {
 
 describe("Doctor child of a held run", () => {
   it("stops the held unit before the installed updater verifies the new package", async () => {
+    expect(await stopHeldServiceUnit(context.run.id)).toBe("not-held");
+    expect(native.calls.map((call) => call[1])).toEqual(["is-active"]);
     native.existingHold = true;
     expect(await stopHeldServiceUnit(context.run.id)).toBe("stopped");
     expect(native.calls.at(-1)).toEqual(["systemctl", "stop", "openclaw-gateway.service"]);
-
-    native.calls = [];
     native.stopCode = 1;
     expect(await stopHeldServiceUnit(context.run.id)).toBe("stop-failed");
-
-    native.calls = [];
-    native.existingHold = false;
-    expect(await stopHeldServiceUnit(context.run.id)).toBe("not-held");
-    expect(native.calls.map((call) => call[1])).toEqual(["is-active"]);
   });
 });
 
