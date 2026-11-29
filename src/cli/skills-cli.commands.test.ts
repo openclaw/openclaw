@@ -145,14 +145,9 @@ vi.mock("../infra/clawhub-skills.js", () => ({
   CLAWHUB_SKILLS_SH_TRUST_STATE: "not-scanned-by-clawhub",
   fetchClawHubSkillCard: mocks.card,
 }));
-vi.mock("../skills/lifecycle/source-install.js", () => ({
+vi.mock("../skills/lifecycle/source-install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/lifecycle/source-install.js")>()),
   installSkillFromSource: mocks.sourceInstall,
-  isSkillSourceInstallSpec: (raw: string) =>
-    raw.startsWith("git:") ||
-    raw.startsWith("./") ||
-    raw.startsWith("../") ||
-    raw.startsWith("~/") ||
-    raw.startsWith("/"),
 }));
 vi.mock("../skills/discovery/status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../skills/discovery/status.js")>()),
@@ -387,41 +382,42 @@ describe("skills cli commands", () => {
     });
   });
 
-  it("installs a source under --as with noninteractive policy acknowledgement", async () => {
-    setTty(false);
-    mocks.sourceInstall.mockResolvedValue({
-      ok: true,
-      slug: "tools",
-      source: "git",
-      targetDir: "/tmp/workspace/skills/tools",
-    });
-    await runCommand([
-      "install",
-      "git:owner/tools",
-      "--as",
-      "tools",
-      "--acknowledge-install-policy-warning",
-    ]);
-    expect(mocks.sourceInstall).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir: "/tmp/workspace",
-        spec: "git:owner/tools",
+  it.each([
+    ["git:owner/tools", "git"],
+    [".", "path"],
+    ["..", "path"],
+  ] as const)(
+    "installs %s under --as with noninteractive policy acknowledgement",
+    async (spec, source) => {
+      setTty(false);
+      mocks.sourceInstall.mockResolvedValue({
+        ok: true,
         slug: "tools",
-        force: false,
-        config: {},
-        logger: expect.any(Object),
-        onInstallPolicyWarning: expect.any(Function),
-      }),
-    );
-    expect(mocks.install).not.toHaveBeenCalled();
-    expect(mocks.runtime.log).toHaveBeenCalledWith(
-      "Installed tools from git -> /tmp/workspace/skills/tools",
-    );
-    expect(mocks.runtime.log).toHaveBeenCalledWith(
-      expect.stringContaining("Skill files changed, but local Gateway refresh failed:"),
-    );
-    expect(mocks.runtime.exit).not.toHaveBeenCalled();
-  });
+        source,
+        targetDir: "/tmp/workspace/skills/tools",
+      });
+      await runCommand(["install", spec, "--as", "tools", "--acknowledge-install-policy-warning"]);
+      expect(mocks.sourceInstall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceDir: "/tmp/workspace",
+          spec,
+          slug: "tools",
+          force: false,
+          config: {},
+          logger: expect.any(Object),
+          onInstallPolicyWarning: expect.any(Function),
+        }),
+      );
+      expect(mocks.install).not.toHaveBeenCalled();
+      expect(mocks.runtime.log).toHaveBeenCalledWith(
+        `Installed tools from ${source} -> /tmp/workspace/skills/tools`,
+      );
+      expect(mocks.runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("Skill files changed, but local Gateway refresh failed:"),
+      );
+      expect(mocks.runtime.exit).not.toHaveBeenCalled();
+    },
+  );
   it("keeps a local install from refreshing a configured remote Gateway", async () => {
     mocks.config.mockReturnValue({ gateway: { mode: "remote" } });
     mocks.install.mockResolvedValue({

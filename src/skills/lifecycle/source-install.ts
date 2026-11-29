@@ -254,6 +254,8 @@ export function isSkillSourceInstallSpec(raw: string): boolean {
   const trimmed = raw.trim();
   return (
     trimmed.toLowerCase().startsWith("git:") ||
+    trimmed === "." ||
+    trimmed === ".." ||
     trimmed.startsWith("./") ||
     trimmed.startsWith("../") ||
     trimmed.startsWith("~/") ||
