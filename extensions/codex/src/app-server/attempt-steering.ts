@@ -123,6 +123,12 @@ export function createCodexSteeringQueue(params: {
   requestTimeoutMs: number;
   signal: AbortSignal;
   assertActive: () => void;
+  /**
+   * True while a turn item, such as a tool call waiting on approval, is running.
+   * Codex reads steered input only between items, so the confirmation deadline
+   * counts from when the turn could consume it.
+   */
+  isTurnItemActive?: () => boolean;
   withCurrent?: (write: () => void) => Promise<void>;
   withPreparedCurrent?: NativeSessionBindingAuthority["withPreparedCurrent"];
   prepareMessage: (
@@ -220,6 +226,33 @@ export function createCodexSteeringQueue(params: {
           )
         : error,
     );
+  };
+
+  // Codex cannot consume input while an item runs, so a busy window does not
+  // count. After the item ends, allow one full window before reporting.
+  const armConfirmationDeadline = (batchId: string, sawActiveItem = false) => {
+    const timer = setTimeout(() => {
+      confirmationTimers.delete(batchId);
+      if (params.isTurnItemActive?.()) {
+        armConfirmationDeadline(batchId, true);
+        return;
+      }
+      if (sawActiveItem) {
+        armConfirmationDeadline(batchId);
+        return;
+      }
+      const error = new CodexSteeringAcceptedUnconfirmedError(
+        "Codex accepted steering but did not confirm transcript consumption",
+        { cause: new Error("Codex steering transcript consumption confirmation timed out") },
+      );
+      for (const item of dispatchedBatches.get(batchId) ?? []) {
+        if (item.waitForTranscriptCommit !== false) {
+          item.reject(error);
+        }
+      }
+    }, params.requestTimeoutMs);
+    timer.unref?.();
+    confirmationTimers.set(batchId, timer);
   };
 
   const closeQueue = (error: Error) => {
@@ -399,20 +432,7 @@ export function createCodexSteeringQueue(params: {
         dispatchedBatches.has(batchId) &&
         liveItems.some((item) => item.waitForTranscriptCommit !== false)
       ) {
-        const timer = setTimeout(() => {
-          confirmationTimers.delete(batchId);
-          const error = new CodexSteeringAcceptedUnconfirmedError(
-            "Codex accepted steering but did not confirm transcript consumption",
-            { cause: new Error("Codex steering transcript consumption confirmation timed out") },
-          );
-          for (const item of dispatchedBatches.get(batchId) ?? []) {
-            if (item.waitForTranscriptCommit !== false) {
-              item.reject(error);
-            }
-          }
-        }, params.requestTimeoutMs);
-        timer.unref?.();
-        confirmationTimers.set(batchId, timer);
+        armConfirmationDeadline(batchId);
       }
     } catch (error) {
       if (clientUserMessageId) {

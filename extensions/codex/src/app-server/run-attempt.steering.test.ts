@@ -655,6 +655,43 @@ it("steers during native automatic compaction through session-file registration"
   expect(queueActiveRunMessageForTest(params.sessionId, "after completion")).toBe(false);
 });
 
+it("keeps waiting for steering consumption while a long tool call blocks the turn", async () => {
+  const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+  const params = createSteeringParams();
+  params.timeoutMs = 600_000;
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    // A tool waiting on an approval keeps Codex from reading steered input.
+    const approvalWait = { id: "approval-wait", type: "commandExecution", command: "sleep 600" };
+    await harness.notify(itemNotification("item/started", approvalWait));
+    const outcomes: unknown[] = [];
+    const delivery = registeredRun(params.sessionId)!
+      .queueMessage("Follow-up during the approval", {
+        debounceMs: 0,
+        waitForTranscriptCommit: true,
+      })
+      .then((result) => outcomes.push(result ?? "consumed"));
+    await harness.waitForMethod("turn/steer");
+    const clientId = steerClientId(steeringRequests(harness)[0]);
+
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(outcomes).toEqual([]);
+
+    await harness.notify(itemNotification("item/completed", approvalWait));
+    await harness.notify(consumedUser(clientId));
+    await delivery;
+    expect(outcomes).toEqual(["consumed"]);
+    await complete(harness);
+    await run;
+  } finally {
+    harness.close();
+    await run;
+    vi.useRealTimers();
+  }
+});
+
 it("steers a runtime-event completion with its inbound context ahead of the prompt", async () => {
   const { requests, waitForMethod, notify, completeTurn } = createStartedThreadHarness();
   const params = createSteeringParams();

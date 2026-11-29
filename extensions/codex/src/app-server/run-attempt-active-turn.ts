@@ -356,6 +356,7 @@ export function activateCodexAttemptTurn(
     requestTimeoutMs: connection.appServer.requestTimeoutMs,
     signal: runAbortController.signal,
     assertActive: assertSteeringActive,
+    isTurnItemActive: () => turnRuntime.activeTurnItemIds.size > 0,
     withCurrent: connection.withCurrent,
     withPreparedCurrent: connection.authority.withPreparedCurrent,
     prepareMessage: async (text, options, assertMessageCurrent) => {

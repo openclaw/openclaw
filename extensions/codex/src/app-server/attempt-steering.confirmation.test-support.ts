@@ -12,7 +12,7 @@ const confirmedId = (sequence = 1) => `openclaw:turn-1:steer:${sequence}`;
 type ConfirmationCaseFixtures = {
   createQueue: (
     client: QueueParams["client"],
-    options?: Partial<Pick<QueueParams, "requestTimeoutMs" | "signal">>,
+    options?: Partial<Pick<QueueParams, "requestTimeoutMs" | "signal" | "isTurnItemActive">>,
   ) => ReturnType<typeof createCodexSteeringQueue>;
   createReplyHarness: () => ReturnType<typeof createClientHarness>;
 };
@@ -63,6 +63,64 @@ export function registerCodexSteeringConfirmationCases({
       queue.cancel();
       harness.client.close();
       await Promise.allSettled([delivery, next]);
+    }
+  });
+
+  it("does not time out confirmation while a turn item, such as an approval wait, runs", async () => {
+    const harness = createReplyHarness();
+    let itemActive = true;
+    const queue = createQueue(harness.client, {
+      requestTimeoutMs: 1_000,
+      isTurnItemActive: () => itemActive,
+    });
+    const outcomes: unknown[] = [];
+    const delivery = queue.queue("synthetic follow-up", { debounceMs: 0 }).then(
+      () => outcomes.push("resolved"),
+      (error: unknown) => outcomes.push(error),
+    );
+    try {
+      await tick();
+      // Codex reads steered input only after the running item returns.
+      await tick(5_000);
+      expect(outcomes).toEqual([]);
+      itemActive = false;
+      await tick(500);
+      expect(queue.confirmConsumed(confirmedId())).toBe(true);
+      await delivery;
+      expect(outcomes).toEqual(["resolved"]);
+    } finally {
+      queue.cancel();
+      harness.client.close();
+      await delivery;
+    }
+  });
+
+  it("reports unconfirmed input one full window after the running item ends", async () => {
+    const harness = createReplyHarness();
+    let itemActive = true;
+    const queue = createQueue(harness.client, {
+      requestTimeoutMs: 1_000,
+      isTurnItemActive: () => itemActive,
+    });
+    const outcomes: unknown[] = [];
+    const delivery = queue.queue("synthetic follow-up", { debounceMs: 0 }).then(
+      () => outcomes.push("resolved"),
+      (error: unknown) => outcomes.push(error),
+    );
+    try {
+      await tick();
+      await tick(2_500);
+      itemActive = false;
+      await tick(1_000);
+      expect(outcomes).toEqual([]);
+      await tick(1_000);
+      expect(outcomes[0]).toBeInstanceOf(CodexSteeringAcceptedUnconfirmedError);
+      // The deadline still leaves accepted input with the receiving run.
+      expect(queue.confirmConsumed(confirmedId())).toBe(true);
+    } finally {
+      queue.cancel();
+      harness.client.close();
+      await delivery;
     }
   });
 
