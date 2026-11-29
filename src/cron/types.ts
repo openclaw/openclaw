@@ -210,8 +210,6 @@ export type CronFailureNotificationDetail =
       source: "payload" | "trigger";
       code: CronTriggerFailureCode;
     }
-  /** A deterministic setup refusal: the operator must record the intended account. */
-  | { kind: "inference-account-unrecorded" }
   /** The recorded account was removed, signed out or replaced; other providers can still run. */
   | { kind: "inference-account-retired" }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }

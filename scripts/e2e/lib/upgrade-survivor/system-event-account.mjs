@@ -282,10 +282,8 @@ try {
   assert.equal(installed, commit);
   const upgraded = storedJob(job.id);
   assert.deepEqual(upgraded.settings, original.settings);
-  assert.equal(
-    upgraded.profile,
-    mode === "stored" ? "proof:fixture" : mode === "literal" ? "proof:default" : null,
-  );
+  // A saved event without a recorded account selects its account live; the upgrade adopts none.
+  assert.equal(upgraded.profile, null);
   await fs.writeFile(requestLog, "");
   const updatedGateway = await gateway("new-gateway");
   const retained = JSON.parse(
@@ -302,17 +300,15 @@ try {
     .filter((line) => line.includes("upgrade-event-fixture")).length;
   let recovery;
   if (mode === "literal" || mode === "env-ref") {
-    let command = `openclaw automations edit ${job.id} --model proof/proof-model@proof:default`;
+    const command = `openclaw automations edit ${job.id} --model proof/proof-model@proof:default`;
     if (mode === "env-ref") {
-      // Introducing a stored account later exercises manual recovery without an intervening Doctor.
+      // A stored account introduced later is selected live, without an intervening Doctor.
       await stop(updatedGateway);
       await saveAccount("proof:default");
       await call(["config", "set", "models.providers.proof.apiKey", "proof:default"]);
       await gateway("stored-account-gateway");
-      const refusal = await occurrence(job.id);
-      assert.equal(refusal.status, "error");
-      assert(refusal.error.includes(`Record the account with ${command}.`), refusal.error);
-      command = refusal.error.match(/Record the account with (.+?)\. For eligible/u)[1];
+      const live = await occurrence(job.id);
+      assert.equal(live.status, "ok", live.error);
     }
     await call(command.split(" ").slice(1));
     await fs.writeFile(requestLog, "");

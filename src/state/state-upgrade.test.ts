@@ -57,7 +57,8 @@ afterEach(async () => {
   }
 });
 
-it("adopts a legacy automation account during boot without Doctor", async () => {
+// An unbound job selects its account live, so boot repair leaves it unchanged (#202699).
+it("leaves an unbound legacy automation unchanged during boot without Doctor", async () => {
   await withOpenClawTestState(
     { label: "boot-cron-adoption", env: { OPENAI_API_KEY: undefined } },
     async (state) => {
@@ -102,20 +103,10 @@ it("adopts a legacy automation account during boot without Doctor", async () => 
       const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline proof"));
       const adoption = vi.spyOn(cronAdoption, "maybeRepairCronInferenceBindings");
       await upgradeStateOnGatewayStart(state.env, () => true);
-      expect((await loadCronJobsStore(storePath)).jobs[0]).toEqual({
-        ...before,
-        inferenceBinding: {
-          version: 1,
-          provider: "openai",
-          profileId: "openai:default",
-          authorizationId: expect.any(String),
-          authRequirement: "api-key",
-          source: "auto",
-        },
-      });
+      expect((await loadCronJobsStore(storePath)).jobs[0]).toEqual(before);
       const adopted = (await loadCronJobsStore(storePath)).jobs;
       await upgradeStateOnGatewayStart(state.env, () => true);
-      expect(adoption).toHaveBeenCalledOnce();
+      expect(adoption).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled();
       expect((await loadCronJobsStore(storePath)).jobs).toEqual(adopted);
     },
