@@ -380,10 +380,25 @@ it
         storePath: path.join(agentDir, "openclaw-agent.sqlite"),
       })?.events;
     };
+    const isCapturedStatus = (event: unknown) =>
+      isRecord(event) &&
+      event.type === "custom_message" &&
+      event.customType === "subagent-completion" &&
+      event.display === false &&
+      isRecord(event.details) &&
+      Array.isArray(event.details.childRunIds) &&
+      event.details.childRunIds.includes(capturedRunId) &&
+      typeof event.content === "string" &&
+      event.content.includes(
+        `(session ${siblingKey}, run ${capturedRunId}): completed\n\nCAPTURED_CUSTODY_RESULT`,
+      );
     const readCapturedInputs = () =>
       readRequesterEvents()?.filter((event) => {
         if (!isRecord(event)) {
           return false;
+        }
+        if (isCapturedStatus(event)) {
+          return true;
         }
         if (busyRequester || retryingRequester) {
           return (
@@ -614,11 +629,14 @@ it
           },
         });
         if (asRecord(readRun(capturedRunId).delivery).status === "delivered") {
-          expect(readCapturedInputs()).toHaveLength(1);
-        }
-        if (unconsumedAnnounce) {
+          const deliveries = readCapturedInputs();
+          expect(deliveries).toHaveLength(1);
+          if (unconsumedAnnounce) {
+            // An unconsumed wake can settle only by appending the result to history.
+            expect(isCapturedStatus(deliveries?.[0])).toBe(true);
+          }
+        } else if (unconsumedAnnounce) {
           expect(readCapturedInputs()).toHaveLength(0);
-          expect(readRun(capturedRunId).delivery).toMatchObject({ status: "pending" });
         }
         if (interruptAnnounce && !unconsumedAnnounce) {
           expect(readRun(capturedRunId)).toMatchObject({
