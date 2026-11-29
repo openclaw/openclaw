@@ -19,6 +19,7 @@ import {
 } from "../plugins/trusted-tool-policy.js";
 import type {
   PluginApprovalResolution,
+  PluginHookBeforeToolCallResult,
   PluginHookToolInputKind,
   PluginHookToolKind,
 } from "../plugins/types.js";
@@ -82,6 +83,8 @@ export function runBeforeToolCallHook(args: {
   ctx?: HookContext;
   signal?: AbortSignal;
   approvalMode?: "request" | "report" | "deny" | "defer";
+  /** Operator approval a configured MCP server's approval mode asks after the hooks. */
+  configuredMcpApproval?: NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
 }): Promise<HookOutcome> {
   return runBeforeToolCallHookForRun(args);
 }
@@ -92,6 +95,32 @@ export async function runBeforeToolCallHookForRun(
 ): Promise<HookOutcome> {
   const toolName = normalizeToolPolicyName(args.toolName || "tool");
   const params = args.params;
+  // Final owner approval: hooks may still block or rewrite the call first, and a call
+  // a plugin approval already put in front of the operator is not asked again.
+  const finishWithConfiguredMcpApproval = async (outcome: HookOutcome): Promise<HookOutcome> => {
+    if (
+      !args.configuredMcpApproval ||
+      outcome.blocked ||
+      outcome.approvalResolution ||
+      outcome.deferredApproval
+    ) {
+      return outcome;
+    }
+    const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
+      result: { requireApproval: args.configuredMcpApproval },
+      approvalMode: args.approvalMode,
+      toolName,
+      ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
+      ...(args.ctx ? { ctx: args.ctx } : {}),
+      signal: args.signal,
+      baseParams: outcome.params,
+    });
+    if (!approvalOutcome || approvalOutcome.blocked || approvalOutcome.deferredApproval) {
+      return approvalOutcome ?? outcome;
+    }
+    markPrivateDecision(approvalOutcome, "ownerDecision");
+    return approvalOutcome;
+  };
   if (args.ctx?.awaitSessionDiffBaseline) {
     await args.ctx.awaitSessionDiffBaseline();
     args.signal?.throwIfAborted();
@@ -103,7 +132,7 @@ export async function runBeforeToolCallHookForRun(
     const shouldRunTrustedPolicies = hasTrustedToolPolicies(policyRegistry);
     const normalizedParams = isPlainObject(params) ? params : {};
     if (!shouldRunTrustedPolicies && !hasBeforeToolCallHooks) {
-      return { blocked: false, params };
+      return await finishWithConfiguredMcpApproval({ blocked: false, params });
     }
     const deriveOptions =
       args.ctx?.cwd || args.ctx?.sandbox
@@ -355,7 +384,7 @@ export async function runBeforeToolCallHookForRun(
     if (finalApprovalResolution) {
       allowed.approvalResolution = finalApprovalResolution;
     }
-    return allowed;
+    return await finishWithConfiguredMcpApproval(allowed);
   } catch (err) {
     const toolCallId = args.toolCallId ? ` toolCallId=${args.toolCallId}` : "";
     const cause = unwrapErrorCause(err);
