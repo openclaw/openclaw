@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
@@ -299,6 +300,13 @@ export function renderChatPaneComposerControls(params: {
             onSelect: (account) =>
               modelAccess.allowed && canPatch({ model: `${accountModel}@${account.authProfileId}` })
                 ? switchChatModel(state, `${accountModel}@${account.authProfileId}`, sessionKey)
+                : Promise.resolve(false),
+            // Administrators can pin this chat to one of the Gateway's shared accounts,
+            // the same `model@profile` selection agents use when they spawn work.
+            showSharedProfiles: hasOperatorAdminAccess(state.hello?.auth ?? null),
+            onSelectShared: (authProfileId) =>
+              modelAccess.allowed && canPatch({ model: `${accountModel}@${authProfileId}` })
+                ? switchChatModel(state, `${accountModel}@${authProfileId}`, sessionKey)
                 : Promise.resolve(false),
             onManage: onModelAccounts,
           }),
