@@ -224,8 +224,7 @@ and descriptions help people understand the board; `match` rules decide placemen
 
 Drag a session into another column, or ask the Board agent to move it, to pin
 its placement. Pins remain in effect when session facts change. If a pinned
-column is removed, the board applies its rules again. Tile tooltips distinguish
-**by rule** and **pinned**.
+column is removed, the board applies its rules again.
 
 Facts update live from session changes, with automatic board rereads at most once
 every five seconds. Card-only changes do not reload Sessions boards, and category-only
