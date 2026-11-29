@@ -33,6 +33,8 @@ suite.define(() => {
           kind: "direct",
           derivedTitle: excerpt,
           titlePending: true,
+          hasActiveRun: true,
+          status: "running",
           updatedAt: 2,
         };
         const gateway = await installMockGateway(page, {
@@ -50,11 +52,13 @@ suite.define(() => {
         const menu = page.locator(
           ".chat-pane-cache__pane--visible .chat-header-session-menu__trigger",
         );
+        const title = target.locator(".sidebar-recent-session__name");
+        const skeleton = target.locator(".sidebar-recent-session__title-skeleton");
         const capture = async (name: string) => {
           if (failed && process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
             await page.screenshot({
               path: `${suite.artifactDir}/${name}.png`,
-              clip: { x: 0, y: 0, width: 800, height: 122 },
+              clip: { x: 0, y: 0, width: 850, height: 360 },
               animations: "disabled",
             });
           }
@@ -67,6 +71,8 @@ suite.define(() => {
         await capture("pending");
         expect(await target.locator("a").first().getAttribute("aria-busy")).toBe("true");
         expect(await heading.locator(".session-title-placeholder").count()).toBe(1);
+        expect(await skeleton.isVisible()).toBe(true);
+        expect(await following.locator(".sidebar-recent-session__title-skeleton").count()).toBe(0);
         const boxes = () =>
           Promise.all(
             [target, following, target.locator(".sidebar-recent-session__link")].map((el) =>
@@ -87,15 +93,11 @@ suite.define(() => {
           });
           await expect.poll(() => heading.textContent()).toBe(displayName ?? excerpt);
           await expect.poll(() => target.locator("a").first().getAttribute("aria-busy")).toBeNull();
+          expect(await skeleton.count()).toBe(0);
           expect(await boxes()).toEqual(before);
           expect(await menu.isVisible()).toBe(true);
           await expect
-            .poll(() =>
-              target
-                .locator(".sidebar-recent-session__name")
-                .first()
-                .evaluate((el) => getComputedStyle(el).opacity),
-            )
+            .poll(() => title.evaluate((element) => getComputedStyle(element).opacity))
             .toBe("1");
           await capture(displayName ? "recovered" : "fallback");
         }

@@ -14,6 +14,20 @@ export function hasTransferredCronOwner(
   );
 }
 
+/** A label cannot authorize a script copy; it can only reject a mismatched authenticated source. */
+export function isCronScriptClonerSource(
+  job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,
+  source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
+): boolean {
+  return (
+    source?.kind === "gateway" &&
+    job.createdActor?.type === "human" &&
+    job.createdActor.source === "profile" &&
+    job.createdActor.id === source.snapshot.profileId &&
+    job.ownerProfileId === source.snapshot.profileId
+  );
+}
+
 /** Audit provenance stays immutable; execution follows the current human owner. */
 export function cronExecutionActor(
   job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
