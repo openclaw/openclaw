@@ -38,11 +38,10 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
       : Math.max(coveredThroughMs ?? lastTriggerEvalAtMs, lastTriggerEvalAtMs);
   const nextRunAtMs = job.state.nextRunAtMs;
   // A rate-limited scheduled run can skip natural slots until its provider resets.
-  // A force run or later schedule edit did not set the deadline for that failure.
+  // A later schedule edit owns its own slots.
   const rateLimitedSchedule =
     lastRunStatus === "error" &&
     job.state.lastErrorReason === "rate_limit" &&
-    job.state.forcePreservedNextRunAtMs !== nextRunAtMs &&
     (job.state.lastRunAtMs ?? 0) >= (job.state.scheduleActivatedAtMs ?? 0);
   if (
     typeof lastRunAtMs !== "number" ||
@@ -50,7 +49,10 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
     hasPendingCronTriggerInterval(job, nowMs) ||
     (hasScheduledNextRunAtMs(nextRunAtMs) &&
       nowMs < nextRunAtMs &&
-      (job.state.pacedNextRunAtMs === nextRunAtMs || rateLimitedSchedule))
+      // A manual run retains the exact pending occurrence, including a provider retry.
+      (job.state.pacedNextRunAtMs === nextRunAtMs ||
+        job.state.forcePreservedNextRunAtMs === nextRunAtMs ||
+        rateLimitedSchedule))
   ) {
     return false;
   }
