@@ -617,8 +617,7 @@ export class SubagentsPanelData {
       return;
     }
     this.stopping.delete(session.key);
-    const message = result.ok ? (result.warning ?? null) : formatUiError(result.error);
-    this.failure = message ? { kind: "stop", message } : null;
+    this.failure = result.ok ? null : { kind: "stop", message: formatUiError(result.error) };
     this.publish();
     if (result.ok) {
       void this.refresh();
