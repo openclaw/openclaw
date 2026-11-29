@@ -10,7 +10,11 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CLAUDE_LOCAL_SESSION_HOST_ID } from "./session-catalog-adoption.js";
 import { listClaudeSessions } from "./session-catalog-discovery.js";
 import { resolveClaudeCatalogHomeDir } from "./session-catalog-home.js";
-import { createNodeListFailedError, resolveNodeLabel } from "./session-catalog-node-helpers.js";
+import {
+  createNodeInvokeFailedError,
+  createNodeListFailedError,
+  resolveNodeLabel,
+} from "./session-catalog-node-helpers.js";
 import {
   decodeOffset,
   encodeOffset,
@@ -363,12 +367,8 @@ export async function listClaudeSessionCatalog(params: {
         params.onHost?.(common);
         return common;
       }
-      const unavailable: ClaudeSessionCatalogHost = Object.assign({}, common, {
-        error: {
-          code: "NODE_INVOKE_FAILED",
-          message: "Paired node Claude sessions are unavailable",
-        },
-      });
+      const unavailable = (error?: unknown): ClaudeSessionCatalogHost =>
+        Object.assign({}, common, { error: createNodeInvokeFailedError(error) });
       const eventualHost = Promise.resolve()
         .then(async () => {
           const raw = await params.runtime.nodes.invoke({
@@ -385,7 +385,7 @@ export async function listClaudeSessionCatalog(params: {
           });
           return Object.assign({}, common, parseCatalogPage(unwrapNodePayload(raw)));
         })
-        .catch(() => unavailable);
+        .catch(unavailable);
       // Retain publication through cold discovery without extending the fail-soft response.
       publishSessionCatalogHost(params, eventualHost);
       try {
@@ -393,7 +393,7 @@ export async function listClaudeSessionCatalog(params: {
           message: "paired node Claude session catalog timed out",
         });
       } catch {
-        return unavailable;
+        return unavailable();
       }
     }),
   );

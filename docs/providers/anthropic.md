@@ -688,8 +688,8 @@ macOS app nodes also remain view-only until the app advertises the run command.
 Paired-node Claude sessions remain read-only unless the headless node explicitly
 advertises `agent.cli.claude.run.v1`. OpenClaw never modifies Claude Desktop
 metadata or archives Claude sessions. Catalog list and read use `operator.read`,
-while continuation uses `operator.write`. Paired-node command advertisement and
-Gateway node policy remain additional requirements for node-backed rows.
+while continuation uses `operator.write`. Node-backed rows also need
+`operator.write`, paired-node command advertisement and Gateway node policy.
 </Note>
 
 See [Nodes: Claude sessions and transcripts](/nodes/session-catalogs#claude-sessions-and-transcripts)
