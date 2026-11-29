@@ -15,6 +15,8 @@ import {
 } from "./sqlite-volume-shared-state.mjs";
 
 const VOLUME_AGENT_IDS = ["main", "ops"];
+const MATRIX_DM_ROOT = "$DmRoot:Example.Org";
+const MATRIX_DM_KEY = `agent:main:main:thread:${MATRIX_DM_ROOT}`;
 const VOLUME_CRON_CREATED_AT_MS = Date.parse("2026-07-01T10:00:00.000Z");
 const PREEXISTING_SESSION_FIXTURES = [
   {
@@ -120,7 +122,17 @@ export function getVolumeSessionFixture(index) {
     metadataOnly: index === 4 || index % 401 === 400,
     missingTranscript: index === 5 || index % 503 === 502,
     sessionId,
-    sessionKey,
+    ...(index === 0
+      ? {
+          sessionKey: MATRIX_DM_KEY,
+          legacyKey: MATRIX_DM_KEY.toLowerCase(),
+          deliveryContext: {
+            channel: "matrix",
+            to: "room:!dm:example.org",
+            threadId: MATRIX_DM_ROOT,
+          },
+        }
+      : { sessionKey }),
   };
 }
 
@@ -194,7 +206,14 @@ function assertVolumeSessionStores(stores, fixtures, context) {
     );
   }
   for (const fixture of fixtures) {
-    const entry = stores.get(fixture.agentId)?.[fixture.sessionKey];
+    const entry = stores.get(fixture.agentId)?.[fixture.legacyKey ?? fixture.sessionKey];
+    if (fixture.deliveryContext) {
+      assertJsonEqual(
+        entry?.deliveryContext,
+        fixture.deliveryContext,
+        `${context} Matrix DM delivery changed`,
+      );
+    }
     assert(
       entry?.sessionId === fixture.sessionId,
       `${context} session row changed: ${fixture.index}`,
@@ -243,13 +262,14 @@ function seedUpgradeVolumeSessions(stateDir) {
   const spec = getVolumeSpec();
   const baseUpdatedAt = Date.now() - 12 * 60 * 60 * 1000;
   for (let index = 0; index < spec.sessions; index += 1) {
-    const { agentId, label, metadataOnly, missingTranscript, sessionId, sessionKey } =
-      getVolumeSessionFixture(index);
+    const fixture = getVolumeSessionFixture(index);
+    const { agentId, label, metadataOnly, missingTranscript, sessionId, sessionKey } = fixture;
     const target = stores.get(agentId);
     assert(target, `unknown volume fixture agent: ${agentId}`);
     const { sessionsDir, store } = target;
-    store[sessionKey] = {
+    store[fixture.legacyKey ?? sessionKey] = {
       sessionId,
+      ...(fixture.deliveryContext ? { deliveryContext: fixture.deliveryContext } : {}),
       ...(metadataOnly ? {} : { sessionFile: path.join(sessionsDir, `${sessionId}.jsonl`) }),
       modelProvider: "openai",
       model: "gpt-5.5",
