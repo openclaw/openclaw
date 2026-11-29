@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { jobToForm } from "../../lib/cron/form.ts";
 import type { CronFormState } from "../../lib/cron/types.ts";
 import { DEFAULT_CRON_FORM } from "../../test-helpers/cron.ts";
 import { updatePickers, openPicker } from "../../test-helpers/select-picker.ts";
@@ -196,6 +197,11 @@ describe("cron view editor", () => {
     );
   });
 
+  it("omits the empty Conditions section on a script copy", async () => {
+    const copy = await renderEditor({ payloadKind: "script", payloadLocked: true });
+    expect(copy.textContent).not.toContain("Conditions");
+  });
+
   it("keeps an existing trigger clearable when the operator disabled triggers", async () => {
     const onFormChange = vi.fn();
     const status = { enabled: true, triggersEnabled: false, jobs: 0 };
@@ -218,21 +224,13 @@ describe("cron view editor", () => {
       jobs: [job],
       editingJob: job,
       onFormChange,
-      form: {
-        ...DEFAULT_CRON_FORM,
-        name: job.name,
-        payloadKind: "script",
-        payloadLocked: true,
-        payloadText: script,
-        triggerEnabled: true,
-        triggerScript: "json({ fire: true })",
-      },
+      form: jobToForm(job, DEFAULT_CRON_FORM),
       fieldErrors: { triggerScript: "cron.errors.triggerScriptPayloadUnsupported" },
       canSubmit: false,
     });
     expect(findToggleByLabel(container, "Check a condition first")).toBeNull();
     expect(container.querySelector("#cron-trigger-script")).toBeNull();
-    expect(container.textContent).toContain("Script payloads cannot use condition triggers");
+    expect(container.textContent).toContain("Clear the saved condition check");
     const payload = getElement(container, "#cron-payload-text", HTMLPreElement);
     expect(payload.textContent).toBe(script);
     await waitForSolid(() => expect(text(payload, ".hljs-keyword")).toBe("const"));
