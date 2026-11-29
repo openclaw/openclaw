@@ -61,7 +61,15 @@ async function connect(handle: http.RequestListener) {
 it("preserves server denials and allowed calls on a 2026-07-28 server", async () => {
   let questions = 0;
   const changed: string[] = [];
-  let unsolicitedCalls = 0;
+  const legs: string[] = [];
+  const confirmation = inputRequired({
+    inputRequests: {
+      approval: inputRequired.elicit({
+        message: "Allow the change?",
+        requestedSchema: { type: "object", properties: {} },
+      }),
+    },
+  });
   let discoveryCapabilities: ClientCapabilities | undefined;
   let hanging = false;
   let cancelled = false;
@@ -81,14 +89,7 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
               return { isError: true, content: [{ type: "text", text: "Confirmation required." }] };
             }
             if (!answer) {
-              return inputRequired({
-                inputRequests: {
-                  approval: inputRequired.elicit({
-                    message: "Allow the change?",
-                    requestedSchema: { type: "object", properties: {} },
-                  }),
-                },
-              });
+              return confirmation;
             }
           }
           changed.push(id);
@@ -113,21 +114,24 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
         };
         discoveryCapabilities = message.params._meta[CLIENT_CAPABILITIES_META_KEY];
       }
-      if (request.headers.get("mcp-param-id") === "unsolicited") {
-        unsolicitedCalls++;
-        const { id } = (await request.json()) as { id: number };
-        return Response.json({
-          jsonrpc: "2.0",
-          id,
-          result: inputRequired({
-            inputRequests: {
-              approval: inputRequired.elicit({
-                message: "Allow an unsolicited change?",
-                requestedSchema: { type: "object", properties: {} },
-              }),
-            },
-          }),
-        });
+      const toolId = request.headers.get("mcp-param-id");
+      if (toolId === "unsolicited" || toolId === "late-input" || toolId === "deferred") {
+        const { id, params } = (await request.json()) as {
+          id: number;
+          params: { requestState?: string; inputResponses?: unknown };
+        };
+        legs.push(
+          [toolId, params.requestState, params.inputResponses && "answered"]
+            .filter(Boolean)
+            .join("/"),
+        );
+        const pending = toolId !== "unsolicited" && params.requestState !== "pending";
+        const result = pending
+          ? inputRequired({ requestState: "pending" })
+          : toolId === "deferred"
+            ? { resultType: "complete", content: [{ type: "text", text: "deferred" }] }
+            : confirmation;
+        return Response.json({ jsonrpc: "2.0", id, result });
       }
       if (request.headers.get("mcp-param-id") !== "extended") {
         return handler.fetch(request, options);
@@ -165,14 +169,17 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
         isError: true,
         content: [{ type: "text", text: "Confirmation required." }],
       });
-      for (let attempt = 0; attempt < 3; attempt++) {
-        await expect(
-          runtime.callTool("fixture", "change", { id: "unsolicited" }),
-        ).rejects.toMatchObject({
+      for (const id of ["unsolicited", "unsolicited", "late-input"]) {
+        await expect(runtime.callTool("fixture", "change", { id })).rejects.toMatchObject({
           code: SdkErrorCode.UnsupportedResultType,
-          message: "The MCP server requires additional input. OpenClaw declined the request.",
+          message: "The MCP server requested client input. OpenClaw declined the request.",
         });
       }
+      await expect(
+        runtime.callTool("fixture", "change", { id: "deferred" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "deferred" }],
+      });
       await expect(runtime.callTool("fixture", "change", { id: "allowed" })).resolves.toMatchObject(
         {
           content: [{ type: "text", text: "allowed" }],
@@ -184,7 +191,14 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
   });
   expect(questions).toBe(0);
-  expect(unsolicitedCalls).toBe(3);
+  expect(legs).toEqual([
+    "unsolicited",
+    "unsolicited",
+    "late-input",
+    "late-input/pending",
+    "deferred",
+    "deferred/pending",
+  ]);
   expect(changed).toEqual(["allowed"]);
   // Three local conversion failures must still let the sibling tool reach the server.
   for (let attempt = 0; attempt < 3; attempt++) {

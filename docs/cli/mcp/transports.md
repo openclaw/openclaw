@@ -246,7 +246,7 @@ If the provider rotates tokens or the authorization state gets stuck, run `openc
 
 On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that offers `2026-07-28` can use that protocol. Older servers get the `initialize` handshake for `2025-11-25` or earlier, including servers that reject an unfamiliar discovery request or leave it unanswered. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. `stdio` and `sse` servers always use the `initialize` handshake.
 
-Ordinary session tools return completed actions and server refusals on `2026-07-28`. A request for additional input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
+Ordinary session tools return completed actions and server refusals on `2026-07-28`. A server can defer work using only its request state. An embedded request for client input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
 
 | Field                       | Description                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------- |

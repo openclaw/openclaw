@@ -229,13 +229,15 @@ function createServerMcpRuntime(
     } catch (error) {
       const {
         lifecycle: { isMcpHttpSessionExpired },
-        errors: { getMcpSessionInputRefusal, redactMcpDiagnosticError },
+        errors: { McpSessionInputRefusalError, redactMcpDiagnosticError },
       } = await loadBundleMcpRuntimeModules();
-      const refusal = nativeContext ? undefined : getMcpSessionInputRefusal(error);
-      if (refusal || error instanceof McpSdkCompatibilityError) {
+      if (
+        error instanceof McpSessionInputRefusalError ||
+        error instanceof McpSdkCompatibilityError
+      ) {
         // The server responded. A refusal or a local conversion failure leaves sibling tools available.
         clearServerFailures();
-        throw refusal ?? error;
+        throw error;
       }
       if (currentSession !== session || session.retiring) {
         throw error;
@@ -351,9 +353,7 @@ function createServerMcpRuntime(
           },
           {
             ...buildMcpClientProtocol(transport, mcpAppsEnabled, nativeContext, legacy),
-            // An input_required result ends an ordinary session call. Only native views
-            // with an existing manual continuation contract opt into receiving that result.
-            inputRequired: { autoFulfill: false },
+            ...(nativeContext ? { inputRequired: { autoFulfill: false } } : {}),
             jsonSchemaValidator: schemaValidator,
             ...(nativeContext
               ? {}

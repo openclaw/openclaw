@@ -22,21 +22,18 @@ export function isMcpMethodNotFoundError(error: unknown): boolean {
   return message.includes("-32601") || /\b(?:method not found|unknown method)\b/i.test(message);
 }
 
-/** A completed server exchange that an ordinary session declines to continue. */
-export function getMcpSessionInputRefusal(error: unknown): SdkError | undefined {
-  if (
-    error instanceof SdkError &&
-    error.code === SdkErrorCode.UnsupportedResultType &&
-    isRecord(error.data) &&
-    error.data.resultType === "input_required"
-  ) {
-    return new SdkError(
-      error.code,
-      "The MCP server requires additional input. OpenClaw declined the request.",
-      error.data,
+/** The server requested client input that an ordinary modern session does not supply. */
+export class McpSessionInputRefusalError extends SdkError {
+  constructor(inputMethod: string) {
+    super(
+      SdkErrorCode.UnsupportedResultType,
+      "The MCP server requested client input. OpenClaw declined the request.",
+      {
+        resultType: "input_required",
+        inputMethod,
+      },
     );
   }
-  return undefined;
 }
 
 /** Redacts MCP diagnostics, including response bodies the SDK includes in thrown errors. */

@@ -6,6 +6,7 @@ import {
   type ResultTypeMap,
   type StandardSchemaV1,
 } from "@modelcontextprotocol/client";
+import { McpSessionInputRefusalError } from "./mcp-error.js";
 import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
 
 export { Client };
@@ -28,6 +29,15 @@ function hasExplicitSchema(
 
 /** Keep the published session result contract when SDK callTool adds transport headers. */
 export class SessionMcpClient extends Client {
+  // The SDK looks up an embedded input handler on every round, including after a
+  // state-only deferral. A deferral can resume, but it cannot authorize client input.
+  protected override _getRequestHandler(method: string) {
+    if (this.getProtocolEra() === "modern") {
+      throw new McpSessionInputRefusalError(method);
+    }
+    return super._getRequestHandler(method);
+  }
+
   override request<M extends RequestMethod>(...args: MethodArgs<M>): Promise<ResultTypeMap[M]>;
   override request<S extends StandardSchemaV1>(
     ...args: SchemaArgs<S>
