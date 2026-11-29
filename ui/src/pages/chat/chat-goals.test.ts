@@ -4,7 +4,6 @@ import { createEffect, createRoot, flush } from "@solidjs/signals";
 import { Value } from "typebox/value";
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionsGoalUpdateParamsSchema } from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
-import { GOAL_STATE_GUARD } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -182,7 +181,6 @@ describe("Goal control requests", () => {
       "sessions.list": current,
       "sessions.describe": { session: current.sessions[0] },
     });
-    host.hello!.features!.capabilities = [GOAL_STATE_GUARD];
     const submitted = mutateChatGoal(host, { action: "resume", goalId: goal.id });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(await submitted).toBe(true);
@@ -722,12 +720,14 @@ describe("Goal control requests", () => {
     const firstRecovery = chatGoalRecovery(host);
     host.sessionKey = "agent:main:other";
     host.currentSessionId = "session-b";
-    host.hello!.features!.capabilities = [GOAL_STATE_GUARD];
-    // The new chat has no Goal snapshot yet. Don't downgrade a guarded request.
+    // The new chat cannot resume until it has presented a Goal.
     expect(await mutateChatGoal(host, { action: "resume", goalId: "goal-b" })).toBe(false);
     expect(host.request).toHaveBeenCalledOnce();
-    host.hello!.features!.capabilities = [];
-    await mutateChatGoal(host, { action: "resume", goalId: "goal-b" });
+    await mutateChatGoal(host, {
+      action: "resume",
+      goalId: "goal-b",
+      expectedResume: { ...goal, id: "goal-b" },
+    });
     expect(host.request).toHaveBeenCalledTimes(2);
     await firstRecovery?.onCheck();
     expect(host.request).toHaveBeenCalledTimes(2);
@@ -810,7 +810,7 @@ describe("Goal control requests", () => {
 
     applyChatPendingInputs(host, { items: [], total: 0, queuedCount: 0 });
     expect(await resume()).toBe(true);
-    expect(host.request.mock.calls[0]?.[1]).not.toHaveProperty("expectedGoalStateHash");
+    expect(host.request.mock.calls[0]?.[1]).toHaveProperty("expectedGoalStateHash");
     expect(host.request).toHaveBeenCalledExactlyOnceWith(
       "sessions.goal.update",
       expect.objectContaining({ action: "resume", sessionId: "session-a", goalId: goal.id }),
@@ -829,7 +829,6 @@ describe("Goal control requests", () => {
         goal: active,
       },
     });
-    host.hello!.features!.capabilities = [GOAL_STATE_GUARD];
     host.sessionsResult!.sessions[0]!.goal = limited;
     const resume = (expectedResume: SessionGoal) =>
       mutateChatGoal(host, { action: "resume", goalId: goal.id, expectedResume });

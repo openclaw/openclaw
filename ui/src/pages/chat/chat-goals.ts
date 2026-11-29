@@ -5,7 +5,6 @@ import type {
   SessionsGoalClearParams,
   SessionsGoalUpdateParams,
 } from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
-import { GOAL_STATE_GUARD } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import {
   matchSlashCommandToken,
   splitCommandAction,
@@ -28,7 +27,6 @@ import {
   goalOperationStorageGeneration,
 } from "../../lib/chat/goal-operation-storage.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import {
   isSessionsGoalClearParams,
   isSessionsGoalUpdateParams,
@@ -509,18 +507,13 @@ export async function mutateChatGoal(
             (goal.status !== expectedResume.status ||
               sessionGoalStateKey(goal) !== sessionGoalStateKey(expectedResume)))
         : expectedResume?.status === "active";
-      if (goalChanged) {
+      const presented = expectedResume ?? goal;
+      if (goalChanged || !presented || presented.id !== action.goalId) {
         return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
       }
-      if (isGatewayCapabilityAdvertised(host, GOAL_STATE_GUARD)) {
-        const presented = expectedResume ?? goal;
-        if (!presented) {
-          return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
-        }
-        expectedGoalStateHash = bytesToHex(
-          sha256(new TextEncoder().encode(sessionGoalStateKey(presented))),
-        );
-      }
+      expectedGoalStateHash = bytesToHex(
+        sha256(new TextEncoder().encode(sessionGoalStateKey(presented))),
+      );
       if (goal?.status === "active") {
         const hold = chatSendHoldReason(host, sessionKey, false, agentId);
         if (hold) {

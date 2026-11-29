@@ -53,6 +53,7 @@ import { registerGoalReplacementCases } from "./server.chat-goal-replacement.tes
 import { registerWorkerGoalChatCases } from "./server.chat-goal-workers.test-support.js";
 import {
   goalAgentResult,
+  expectGuardedCodexResumeRefusals,
   createGoalChatStartRequest,
   expectGoalChatRetryResponses,
   installReplyDispatchHook,
@@ -864,6 +865,7 @@ describe("Goal chat admission and continuation", () => {
       const goal = loadSessionEntry(scope())?.goal;
       expect(goal).toBeDefined();
       const runtimeSpies: Array<{ mockRestore(): void }> = [];
+      const infer = vi.fn(() => modelStarted.resolve(undefined));
       if (harnessId !== "openclaw") {
         registerAgentHarness({
           id: "codex",
@@ -902,7 +904,7 @@ describe("Goal chat admission and continuation", () => {
             objective,
             status: "active",
           });
-          modelStarted.resolve(undefined);
+          infer();
           return goalAgentResult(params.sessionId, "Goal work continued.");
         });
       }
@@ -916,25 +918,33 @@ describe("Goal chat admission and continuation", () => {
             ? { ...entry.goal, status: "complete", completedAt: Date.now() }
             : undefined,
         }));
-        expect(loadSessionEntry(scope())?.agentHarnessId).toBe(
-          harnessId === "codex-unrecorded" ? undefined : harnessId,
-        );
+        const saved = loadSessionEntry(scope())!;
+        expect(saved.agentHarnessId).toBe(harnessId === "codex-unrecorded" ? undefined : harnessId);
+        const before = saved.goal!;
         const request = {
           sessionKey,
           sessionId,
           goalId: goal?.id,
           action: "resume",
-          ...(harnessId === "openclaw"
-            ? {
-                expectedGoalStateHash: sha256Hex(
-                  sessionGoalStateKey({ ...goal!, status: "complete" }),
-                ),
-              }
-            : {}),
+          ...(harnessId === "codex-unrecorded"
+            ? {}
+            : { expectedGoalStateHash: sha256Hex(sessionGoalStateKey(before)) }),
           note: "Prioritize the changelog; keep /stop as quoted text.",
           operationId: randomUUID(),
           issuedAtMs: Date.now(),
         };
+        const expectedRuns = harnessId === "codex" ? 3 : 2;
+        if (harnessId === "codex") {
+          await expectGuardedCodexResumeRefusals({
+            scope: scope(),
+            goal: before,
+            request,
+            update: (params) => rpc("sessions.goal.update", params, undefined, requestClient),
+            waitForDispatchEnd,
+            runEmbeddedAgent,
+            infer,
+          });
+        }
         modelStarted = createDeferred();
         const emit = sessionChangeEvents.emitSessionsChanged;
         const notification = vi
@@ -975,7 +985,7 @@ describe("Goal chat admission and continuation", () => {
           id: goal?.id,
           status: "active",
         });
-        await waitForModelRun(2);
+        await waitForModelRun(expectedRuns);
         await waitForDispatchEnd();
         expect(loadSessionEntry(scope())?.goal).toMatchObject({
           id: goal?.id,
@@ -995,8 +1005,8 @@ describe("Goal chat admission and continuation", () => {
             objective,
           );
         }
-        expect(runEmbeddedAgent.mock.calls[1]?.[0].prompt).toContain(request.note);
-        expect(runEmbeddedAgent.mock.calls[1]?.[0].prompt).toContain("call get_goal");
+        expect(runEmbeddedAgent.mock.lastCall?.[0].prompt).toContain(request.note);
+        expect(runEmbeddedAgent.mock.lastCall?.[0].prompt).toContain("call get_goal");
         const history = await rpc("chat.history", { sessionKey });
         expect(history.mock.calls[0]?.[0]).toBe(true);
         const result = history.mock.calls[0]?.[1] as {
@@ -1010,7 +1020,7 @@ describe("Goal chat admission and continuation", () => {
           replayed: true,
           runId: request.operationId,
         });
-        expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
+        expect(runEmbeddedAgent).toHaveBeenCalledTimes(expectedRuns);
         expect(userMessages()).toHaveLength(2);
       } finally {
         for (const spy of runtimeSpies) {

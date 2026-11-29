@@ -23,63 +23,73 @@ vi.mock("./session-utils-store-worker.js", () => ({
   loadGatewaySessionEntryReadOnlyInWorker: async () => routing.load(),
 }));
 
-it("commits lifecycle in one request while preserving a queued goal update", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot({});
-    const f = createSessionCompoundWorkerFixture();
-    const delivery = getSessionEntryPatchDelivery();
-    const generation = getAgentEventLifecycleGeneration();
-    const runId = "terminal-run";
-    const initial: SessionEntry = {
-      ...f.read()!,
-      lifecycleRunId: runId,
-      startedAt: 1_000,
-      updatedAt: 1_000,
-    };
-    replaceSessionEntrySync(f.scope, initial);
-    routing.load.mockReturnValue({ ...f.scope, ...f.target, entry: initial });
-    const goal = {
-      ...buildCreatedSessionGoal(initial, { objective: "Finish the work" }, 1_000),
-      updatedAt: 3_000,
-      tokensUsed: 12,
-    };
-    const queued: SessionEntry = { ...initial, goal, label: "concurrent metadata" };
-    delivery.beforeCommit = () => {
-      delivery.beforeCommit = undefined;
-      replaceSessionEntrySync(f.scope, queued);
-    };
-    const event = {
-      ts: 2_000,
-      sessionId: initial.sessionId,
-      runId,
-      data: {
-        phase: "error",
+it.each([
+  { reason: "newer update", updatedAt: 3000, goalResumeRefused: false },
+  { reason: "refused Resume", updatedAt: 1500, goalResumeRefused: true },
+])(
+  "settles the failure and preserves the active goal after $reason",
+  ({ updatedAt, goalResumeRefused }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const f = createSessionCompoundWorkerFixture();
+      const delivery = getSessionEntryPatchDelivery();
+      const generation = getAgentEventLifecycleGeneration();
+      const runId = "terminal-run";
+      const initial: SessionEntry = {
+        ...f.read()!,
+        lifecycleRunId: runId,
         startedAt: 1_000,
-        endedAt: 2_000,
-        error: "Provider disconnected",
-        desktopErrorNotice: "Provider disconnected. Try again shortly.",
-      },
-    };
-    Object.defineProperty(event, "lifecycleGeneration", { value: generation });
-    await persistGatewaySessionLifecycleEvent({ sessionKey: f.scope.sessionKey, event });
-    expect(
-      delivery.commands.filter((command) => command.startsWith("session.entry.patch.")),
-    ).toEqual(["session.entry.patch.commit"]);
-    expect(f.read()).toMatchObject({ goal, label: "concurrent metadata" });
-    expect(f.read()).toMatchObject({ status: "failed", lastRunId: runId });
-    expect(f.events()).toContainEqual(
-      expect.objectContaining({
-        type: "custom_message",
-        customType: "run-failed-before-reply",
-        content: "Your request couldn't be completed.",
-        details: {
-          runId,
+        updatedAt: 1_000,
+      };
+      replaceSessionEntrySync(f.scope, initial);
+      routing.load.mockReturnValue({ ...f.scope, ...f.target, entry: initial });
+      const goal = {
+        ...buildCreatedSessionGoal(initial, { objective: "Finish the work" }, 1_000),
+        updatedAt,
+        tokensUsed: 12,
+      };
+      const queued: SessionEntry = { ...initial, goal, label: "concurrent metadata" };
+      delivery.beforeCommit = () => {
+        delivery.beforeCommit = undefined;
+        replaceSessionEntrySync(f.scope, queued);
+      };
+      const event = {
+        ts: 2_000,
+        sessionId: initial.sessionId,
+        runId,
+        data: {
+          phase: "error",
+          startedAt: 1_000,
+          endedAt: 2_000,
           error: "Provider disconnected",
-          desktopNotice: "Provider disconnected. Try again shortly.",
+          desktopErrorNotice: "Provider disconnected. Try again shortly.",
         },
-      }),
-    );
-  }));
+      };
+      Object.defineProperty(event, "lifecycleGeneration", { value: generation });
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey: f.scope.sessionKey,
+        event,
+        goalResumeRefused,
+      });
+      expect(
+        delivery.commands.filter((command) => command.startsWith("session.entry.patch.")),
+      ).toEqual(["session.entry.patch.commit"]);
+      expect(f.read()).toMatchObject({ goal, label: "concurrent metadata" });
+      expect(f.read()).toMatchObject({ status: "failed", lastRunId: runId });
+      expect(f.events()).toContainEqual(
+        expect.objectContaining({
+          type: "custom_message",
+          customType: "run-failed-before-reply",
+          content: "Your request couldn't be completed.",
+          details: {
+            runId,
+            error: "Provider disconnected",
+            desktopNotice: "Provider disconnected. Try again shortly.",
+          },
+        }),
+      );
+    }),
+);
 
 it("retains missed shutdown markers in terminal writes without marking resets or other owners", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

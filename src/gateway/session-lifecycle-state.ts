@@ -33,6 +33,7 @@ type GatewaySessionLifecycleEventParams = {
   agentId?: string;
   clientRunId?: string;
   event: LifecycleEventLike;
+  goalResumeRefused?: boolean;
   assertCommitAllowed?: () => void;
   expectedWriter?: {
     allowUnstartedFailure?: true;
@@ -188,6 +189,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         gatewayShutdown,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
+        goalResumeRefused: params.goalResumeRefused,
         providerReview: providerReview
           ? {
               target: providerReview.target,
