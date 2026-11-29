@@ -282,7 +282,7 @@ function PromptBlock(
         : t("cron.form.assistantTaskPrompt");
   const promptHelp = () =>
     props.payloadLocked
-      ? t("cron.form.readOnlyPayloadHelp")
+      ? t(props.cloning ? "cron.form.scriptCopyHelp" : "cron.form.readOnlyPayloadHelp")
       : props.form.payloadKind === "systemEvent"
         ? t("cron.form.systemEventHelp")
         : t("cron.form.agentTurnHelp");

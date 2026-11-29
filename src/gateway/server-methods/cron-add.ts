@@ -19,6 +19,7 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
@@ -34,6 +35,7 @@ import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import {
   captureCronCreatorSession,
+  isDirectCronControlUi,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
   assertValidCronSessionTarget,
@@ -151,7 +153,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   ) {
     return;
   }
-  let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
+  let creatorOptions: Partial<Awaited<ReturnType<typeof captureCronCreatorSession>>> | undefined;
   let namingAuthority: AdmittedRunOperatorAuthority | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
@@ -166,21 +168,37 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     // Consume once, then retain the result and its current-authority guard through commit.
     const runtimeAuthority = capture?.captureRuntimeAuthority();
     capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
-    creatorOptions = await captureCronCreatorSession(
-      jobCreate,
-      callerScope,
-      {
-        client,
-        context,
-        signal,
-        hasCurrentClientAuthority,
-        onOperatorAuthority: (authority) => {
-          namingAuthority = authority;
+    if (jobCreate.activationPending) {
+      const actor = creator.createdActor;
+      if (
+        !isDirectCronControlUi({ client, hasCurrentClientAuthority }) ||
+        !client?.authenticatedUserProfile?.profileId ||
+        actor?.type !== "human" ||
+        actor.source !== "profile" ||
+        actor.id !== client.authenticatedUserProfile.profileId
+      ) {
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-required", "save this script copy"),
+        );
+      }
+      creatorOptions = { createdActor: actor };
+    } else {
+      creatorOptions = await captureCronCreatorSession(
+        jobCreate,
+        callerScope,
+        {
+          client,
+          context,
+          signal,
+          hasCurrentClientAuthority,
+          onOperatorAuthority: (authority) => {
+            namingAuthority = authority;
+          },
         },
-      },
-      cfg,
-      runtimeAuthority !== undefined,
-    );
+        cfg,
+        runtimeAuthority !== undefined,
+      );
+    }
     await assertValidCronSessionTarget(jobCreate, cfg);
     await assertValidCronCreateDelivery(
       cfg,

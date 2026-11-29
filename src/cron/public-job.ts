@@ -3,6 +3,7 @@ import type { CronJob, CronStoredJob } from "./types.js";
 /** Remove scheduler-only state before a cron job crosses a public API boundary. */
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
+    requiresOperatorSource,
     pluginCommand: _pluginCommand,
     operatorSource: _operatorSource,
     inferenceBinding: _inferenceBinding,
@@ -37,6 +38,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.lastFailureNotificationId;
   return {
     ...publicJob,
+    ...(requiresOperatorSource && !job.operatorSource ? { activationPending: true as const } : {}),
     state,
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }

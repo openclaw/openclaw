@@ -57,6 +57,14 @@ const refusalCauses = {
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
+  "automation-script-source-required": {
+    why: "This script needs execution access from the person enabling it.",
+    nextStep: "Sign in to the Automations page and enable the script there.",
+  },
+  "automation-script-source-unsupported": {
+    why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
+    nextStep: "Use a conversation automation that supports these restrictions instead.",
+  },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
     nextStep:

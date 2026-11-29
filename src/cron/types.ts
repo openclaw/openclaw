@@ -425,6 +425,8 @@ export type CronJob = CronJobBase<
 > & {
   declarationKey?: string;
   displayName?: string;
+  /** Disabled script copy awaiting its first authenticated enable. */
+  activationPending?: true;
   /** Read-only execution placement derived from the stored stream target. */
   streamExecutionHost?: "gateway" | "sandbox";
   /**
@@ -471,7 +473,12 @@ export type CronToolsAllowProvenance =
     ));
 
 /** Persisted row shape; public Gateway and wire contracts use CronJob. */
-export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+export type CronStoredJob = Omit<
+  CronJob,
+  "streamExecutionHost" | "payloadSource" | "activationPending"
+> & {
+  /** This script never runs under ambient scheduler authority, even after an ownership transfer. */
+  requiresOperatorSource?: true;
   /** Immutable host-captured scheduled command invocation; never public create/patch input. */
   pluginCommand?: PluginCommandSchedule;
   /** Original authenticated source for a same-conversation continuation, never a public grant. */
@@ -558,6 +565,7 @@ export type CronJobPatch = Partial<
     CronJob,
     | "id"
     | "createdAtMs"
+    | "activationPending"
     | "state"
     | "payload"
     | "delivery"

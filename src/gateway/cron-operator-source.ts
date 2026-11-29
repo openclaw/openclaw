@@ -16,6 +16,7 @@ import {
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -38,6 +39,11 @@ export async function restoreCronOperatorSource(params: {
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
 }) {
   if (!params.job.operatorSource) {
+    if (params.job.requiresOperatorSource) {
+      throw new CronOperatorSourceError(
+        operatorRefusalText("automation-script-source-required", "run this script"),
+      );
+    }
     return undefined;
   }
   let operator: RestoredGatewayOperatorAuthority | undefined;
@@ -153,6 +159,15 @@ type CronSourceCapture = {
   disposeOperatorSource?: () => void;
 };
 
+/** Enabling a script copy binds the enabler, even when a previous enabler left a source. */
+export function isCronScriptActivation(job: CronStoredJob, patch: CronJobPatch): boolean {
+  return (
+    job.requiresOperatorSource === true &&
+    patch.enabled === true &&
+    (!job.enabled || !job.operatorSource)
+  );
+}
+
 /** Timing controls retain the task's requester; they never promote its code to the editing admin. */
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
@@ -162,7 +177,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
   const previous = params.job.operatorSource;
   const fresh = params.capture.operatorSource;
-  if (!previous) {
+  if (!previous || isCronScriptActivation(params.job, params.patch)) {
     return params.capture;
   }
   // A stream's schedule is its process definition, not timing; enabling it remains a control.

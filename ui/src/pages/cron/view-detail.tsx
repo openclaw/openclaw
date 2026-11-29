@@ -190,7 +190,7 @@ function DetailHeader(
                   type="button"
                   class="btn btn--sm cron-run-now"
                   data-test-id="cron-run-now"
-                  disabled={props.busy || !props.connected}
+                  disabled={props.busy || !props.connected || job.activationPending}
                   onClick={() => props.onRun(job)}
                 >
                   <Icon name="play" /> {t("cron.actions.runNow")}

@@ -223,7 +223,7 @@ export function Advanced(
               ]
             }
           />
-          {props.mode === "create" ? (
+          {props.mode === "create" && props.form.payloadKind !== "script" ? (
             <ToggleRow
               {...props}
               field="enabled"

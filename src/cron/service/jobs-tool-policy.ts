@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
@@ -106,7 +107,11 @@ export function reconcileCronOperatorSource(params: {
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
-  if (!params.captured && !previousJob?.operatorSource) {
+  if (
+    !params.captured &&
+    !previousJob?.operatorSource &&
+    !(job.requiresOperatorSource && job.enabled)
+  ) {
     delete job.operatorSource;
     return;
   }
@@ -116,6 +121,24 @@ export function reconcileCronOperatorSource(params: {
       ? params.captured
       : undefined;
   const previous = previousJob?.operatorSource;
+  if (
+    job.requiresOperatorSource &&
+    job.enabled &&
+    (job.schedule.kind === "on-exit" || job.schedule.kind === "stream")
+  ) {
+    throw new TypeError(
+      "Choose a time-based schedule before enabling this script copy. Its process watcher needs separate execution authority.",
+    );
+  }
+  if (
+    job.requiresOperatorSource &&
+    ((captured && (captured.kind !== "gateway" || (!previous && !job.enabled))) ||
+      (job.enabled && (!previous || !previousJob?.enabled) && !captured))
+  ) {
+    throw new TypeError(
+      operatorRefusalText("automation-script-source-required", "authorize this script"),
+    );
+  }
   const source = captured ?? previous?.source;
   if (source?.kind === "gateway") {
     if (!captured && previous?.executionRevision !== executionRevision) {
@@ -306,6 +329,11 @@ function reconcileScheduledToolPolicy(params: {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 }): void {
   const { job } = params;
+  // Script copies derive their message grant at each start from the enabler, never the stored cap.
+  if (job.requiresOperatorSource) {
+    delete job.scheduledToolPolicy;
+    return;
+  }
   const current = resolveCronScheduledToolPolicy({
     toolsAllow: job.payload.toolsAllow ?? [],
     scheduledToolPolicy: job.scheduledToolPolicy,
