@@ -39,6 +39,7 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
+import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
 import { findCanonicalSqliteIndexDrift } from "./sqlite-index-schema.js";
@@ -47,7 +48,7 @@ import { sqliteIntegrityCheckSteps } from "./sqlite-integrity.js";
 import { sqlitePlannerStatisticsNeedRefresh } from "./sqlite-planner-statistics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { createSqliteTableContractReader } from "./sqlite-schema-contract.js";
-import { readSqliteUserVersion } from "./sqlite-user-version.js";
+import { readSqliteUserVersion, readSqliteWriterAppVersion } from "./sqlite-user-version.js";
 import { hasMisplacedAgentDatabaseCopies } from "./state-migrations.agent-owner-recovery.js";
 import { hasPendingSessionColdNavigation } from "./state-migrations.cold-navigation.js";
 import { transcriptArchiveNeedsMigration } from "./state-migrations.media-persistence-archive-source.js";
@@ -83,8 +84,10 @@ type AgentDatabaseCondition =
   | "schema-additive"
   /** `session_nodes` rows still classified `entry_valid = 0`. */
   | "entry-validity"
-  /** The primary `schema_meta` row (`persistAgentSchemaMetadata` is a no-op). */
+  /** The primary `schema_meta` row apart from its writer app version. */
   | "schema-metadata"
+  /** The primary row's writer app version differs from this build's. */
+  | "writer-app-version"
   /** Missing or drifted canonical indexes (`repairCanonicalSqliteIndexes`). */
   | "canonical-indexes"
   /** Canonical runtime schema validation after index convergence. */
@@ -129,6 +132,20 @@ const COLD_NAVIGATION_CONDITIONS: ReadonlySet<string> = new Set<AgentDatabaseCon
   "cold-navigation",
 ]);
 
+/**
+ * Refreshes the serving Gateway already owns: its periodic WAL maintenance refreshes planner
+ * statistics (`maintainPeriodic`), and its first open of a store last written by another build
+ * rewrites the writer app version (`openOpenClawAgentDatabase`). Neither repairs the store, so
+ * boot, which may reuse the clean-close proof, leaves them to those owners instead of sending a
+ * healthy sealed store through the writing pass and its whole-database check. Statistics on a
+ * table whose leftmost b-tree path is unrepresentative never settle: SQLite's optimize reanalyzes
+ * such a table on every pass and records the same row count again.
+ */
+const RUNTIME_REFRESH_CONDITIONS: ReadonlySet<string> = new Set<AgentDatabaseCondition>([
+  "planner-statistics",
+  "writer-app-version",
+]);
+
 function combineAgentDatabasePending(
   answers: Iterable<DoctorMaintenancePending | undefined>,
 ): DoctorMaintenancePending {
@@ -144,12 +161,22 @@ function combineAgentDatabasePending(
   return combined;
 }
 
-/** Whether the media pass may leave this database untouched (every condition but its own none). */
-function agentDatabaseMediaPassIsNoop(plan: AgentDatabaseMaintenancePlan): boolean {
+/**
+ * Whether the media pass may leave this database untouched (every condition but its own none).
+ * `deferRuntimeRefreshes` also leaves the serving Gateway's own refreshes to it.
+ */
+function agentDatabaseMediaPassIsNoop(
+  plan: AgentDatabaseMaintenancePlan,
+  deferRuntimeRefreshes = false,
+): boolean {
   return (
     combineAgentDatabasePending(
       Object.entries(plan.conditions)
-        .filter(([condition]) => !COLD_NAVIGATION_CONDITIONS.has(condition))
+        .filter(
+          ([condition]) =>
+            !COLD_NAVIGATION_CONDITIONS.has(condition) &&
+            !(deferRuntimeRefreshes && RUNTIME_REFRESH_CONDITIONS.has(condition)),
+        )
         .map(([, answer]) => answer),
     ) === "none"
   );
@@ -300,6 +327,7 @@ async function planAgentDatabaseMaintenance(
         hasPendingSessionAdditiveSchema(database),
     );
     conditions["entry-validity"] = readCondition(() => hasPendingSessionEntryValidity(database));
+    const writerAppVersion = readSqliteWriterAppVersion(database);
     conditions["schema-metadata"] = readCondition(
       () =>
         !hasCurrentAgentSchemaMetadata(
@@ -307,8 +335,10 @@ async function planAgentDatabaseMaintenance(
           target.agentId,
           OPENCLAW_AGENT_SCHEMA_VERSION,
           metadata.minReader ?? userVersion,
+          writerAppVersion ?? VERSION,
         ),
     );
+    conditions["writer-app-version"] = decide(writerAppVersion !== VERSION);
     conditions["canonical-indexes"] = readCondition(
       () =>
         findCanonicalSqliteIndexDrift(
@@ -331,7 +361,9 @@ async function planAgentDatabaseMaintenance(
     conditions["cold-navigation"] = readCondition(() => hasPendingSessionColdNavigation(database));
     // Archive verification and the integrity check read the whole store. Once a cheaper
     // condition sends this database through the writing pass, that pass reads them itself.
-    if (!agentDatabaseMediaPassIsNoop(finish(target, conditions))) {
+    if (
+      !agentDatabaseMediaPassIsNoop(finish(target, conditions), context.reuseCleanCloseIntegrity)
+    ) {
       return finish(target, conditions);
     }
     const canonicalArchives = new Set<string>();
@@ -479,6 +511,8 @@ export async function planUnchangedAgentDatabases(
   has: (target: AgentDatabaseMigrationTarget) => boolean;
 }> {
   let plan: AgentDatabaseMigrationPlan | undefined;
+  const isNoop = (database: AgentDatabaseMaintenancePlan) =>
+    agentDatabaseMediaPassIsNoop(database, params.reuseCleanCloseIntegrity);
   const key = (target: { realPath: string; path: string }) => `${target.realPath}\0${target.path}`;
   const unchanged = await measureGatewayBootstrapStep(
     "doctor.agent-database-plan",
@@ -489,12 +523,12 @@ export async function planUnchangedAgentDatabases(
         resolveSqliteInspectionSignal()?.throwIfAborted();
         return new Set<string>();
       }
-      return new Set(plan.databases.filter(agentDatabaseMediaPassIsNoop).map(key));
+      return new Set(plan.databases.filter(isNoop).map(key));
     },
     () => ({
       pending: plan?.pending ?? "undecidable",
       databases: plan?.databases.length ?? 0,
-      unchanged: plan?.databases.filter(agentDatabaseMediaPassIsNoop).length ?? 0,
+      unchanged: plan?.databases.filter(isNoop).length ?? 0,
     }),
   );
   const has = (target: AgentDatabaseMigrationTarget) => unchanged.has(key(target));

@@ -105,7 +105,7 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(plan.discovery).toEqual({ discovery: "none", "misplaced-copies": "none" });
   expect(Object.entries(conditions).filter(([, answer]) => answer !== "none")).toEqual(alwaysWork);
   // Every condition the writing pass acts on was read, not skipped.
-  expect(Object.keys(conditions)).toHaveLength(18);
+  expect(Object.keys(conditions)).toHaveLength(19);
   if (alwaysWork.length === 0) {
     const reported: string[][] = [];
     const report = (targets: readonly { path: string }[]) =>
@@ -209,7 +209,8 @@ const guards: Array<{
     repaired: (f) => sql(f.databasePath, "SELECT count(*) > 0 FROM sqlite_stat1"),
   },
   {
-    condition: "schema-metadata",
+    // Boot leaves this refresh to the Gateway's own open; explicit Doctor still repairs it.
+    condition: "writer-app-version",
     create: (f) =>
       sql(
         f.databasePath,
