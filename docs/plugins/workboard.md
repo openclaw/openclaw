@@ -82,7 +82,7 @@ problem is resolved. Updates require no configuration or data migration.
 While Workboard is open, its sidebar entry expands to show both Cards and
 Sessions boards, with the open board highlighted. Select a nested board to open it.
 Sidebar labels use the board name; boards with the same name include their kind
-in parentheses, such as **Planning (cards)** and **Planning (sessions)**.
+in parentheses, such as **Planning (Cards)** and **Planning (Sessions)**.
 Boards you create in the Control UI are pinned in the sidebar immediately.
 Right-click a board, or focus its link and press **Shift+F10** or the context-menu
 key, to **Pin to sidebar**, **Unpin from sidebar**, or **Delete board…**.
@@ -99,10 +99,12 @@ create another board to use the other kind. Existing boards remain Cards boards.
 
 Use **Edit board** to change a board's name, icon, and color. **Reset to default**
 clears the icon and color when you save; canceling leaves the saved board unchanged.
-For Sessions boards, the same dialog also edits column labels, colors,
-descriptions, column order, and the fallback column. Ask the Board agent to edit
-column rules. Saving only the name, icon, or color leaves the saved columns unchanged,
-including column edits made by another operator while the dialog was open.
+For Sessions boards, this dialog also lets you choose which session types to
+show and edit column labels, colors, descriptions, order, and the fallback
+column. Ask the Board agent to edit column rules, included agents, or the
+activity window. Saving only the name, icon, or color leaves the saved columns
+and scope unchanged, including edits made by another operator while the dialog
+was open.
 
 For `workboard.boards.upsert`, omitting `icon` or `color`, passing `null`, or passing
 an empty string preserves the existing value, including for older clients. To clear
@@ -142,11 +144,18 @@ advance the event sequence without invalidating unchanged cards.
 Use a Sessions board to see where your conversations stand without creating
 cards. By default, it includes sessions from all configured agents with activity
 in the last 72 hours and excludes archived sessions, automation (cron) sessions,
-system sessions, dock conversations, and each agent's home session. Subagent sessions remain included.
-Set `scope.includeAutomation: true` to include automation and system sessions, or
-`scope.includeHome: true` to include home sessions. The Board agent can set these
-options. Existing boards use the same defaults without a migration. Each session appears in
-exactly one column. Open a tile to continue its conversation; the tile also shows
+system sessions, dock conversations, and each agent's home session. Subagent
+sessions are included by default. Under **Edit board**, choose which optional
+session types to show. These settings apply to this board for everyone and do
+not change other boards.
+
+To hide one conversation, open its tile menu and choose **Hide from this board**.
+Hiding changes this board for everyone, but does not delete or archive the
+session, remove its column pin, or change other boards. To show a hidden session
+again, ask the Board agent. It reappears only if it still matches the board's
+scope and active filters.
+
+Each session appears in exactly one column. Open a tile to continue its conversation; the tile also shows
 its agent, run state, observer headline when available, pull requests, and recent
 activity. Message previews are plain text: Markdown formatting and HTML are removed,
 link labels are retained, and whitespace is collapsed before the 400-character limit.
@@ -157,6 +166,25 @@ the saved board scope. **Load more sessions** extends the view in pages of 100
 and appears below the board when more matching sessions are available.
 
 Dock conversations stay excluded even when automation is included.
+
+To focus a Sessions board on specific work, open **Advanced** when creating or editing it.
+You can select specific sessions or filter by sidebar group, linked project, or text in the
+session title. The section starts collapsed. When a board has filters, the collapsed row
+lists them.
+
+Filters apply together: a "Mobile" group filter and an "iOS" title filter show only
+sessions in that group with a matching title. New matching sessions appear
+automatically unless you choose **Only selected sessions**. Removing a session
+from the board does not archive or delete it. Saving in **Edit board** updates only
+the filters you changed. If the Board agent or another operator changed other filters
+while the dialog was open, those changes stay on the board.
+
+The Board agent can set the same filters. Pass `scope` when creating a board with
+`kind: "sessions"`, or read the board first and send the full updated `scope` to
+`workboard_sessions_board_update`. Omit `includeSessionKeys` to include all eligible sessions,
+or pass an empty array to select none. `group` and `projectId` match exact values. Use an
+empty string for `group` to match ungrouped sessions. `titleContains` is case-insensitive. These filters do not
+override visibility, age, or archive settings.
 
 **People filter:** Choose **Everyone** (the default), **Involving me**, or a person
 beside the agent filter. Involving me shows sessions you own or previously prompted;
@@ -200,8 +228,8 @@ column is removed, the board applies its rules again. Tile tooltips distinguish
 **by rule** and **pinned**.
 
 Facts update live from session changes, with automatic board rereads at most once
-every five seconds. Category-only session updates and card-only changes do not
-reload Sessions boards. The Gateway selects the authorized roster once and reuses
+every five seconds. Card-only changes do not reload Sessions boards, and category-only
+session updates reload them only when a board filters by group. The Gateway selects the authorized roster once and reuses
 immutable facts for unchanged sessions. The board keeps one frozen snapshot per
 board and people view, replacing only rows whose facts changed. Live run state,
 background previews, and time-dependent subagent state remain current; profile,
@@ -273,9 +301,15 @@ id from that context or from `workboard_boards`.
 
 Specs allow 2–12 columns with unique lowercase slug ids (1–48 characters), labels
 (1–60), and descriptions (1–400). Exactly one column must have `fallback: true`.
-Optional colors use the board palette. `scope` accepts `agentIds`,
-`includeArchived`, `includeAutomation`, `includeHome`, and a positive `maxAgeHours`.
-The include options default to false. Rules can match `health`, `run`
+Optional colors use the board palette. In addition to the session filters above,
+`scope` accepts `agentIds`,
+`hiddenSessionKeys`, `includeArchived`, `includeAutomation`, `includeHome`,
+`includeSubagents`, and a positive `maxAgeHours` (default: 72).
+`includeSubagents` defaults to `true`; the other three boolean options default to
+`false`. A scope update replaces the whole scope: read the board first and keep
+the fields you are not changing. To hide sessions, add their exact keys to
+`hiddenSessionKeys` (up to 500). Remove a key to show that session again or send
+an empty list to clear all exclusions. Rules can match `health`, `run`
 (`active`, `idle`, `failed`), `pullRequest` (`none`, `open`, `draft`, `merged`,
 `closed`), and `archived`. Unknown pull-request state does not count as `none`.
 
@@ -776,6 +810,8 @@ The template id is stored as card metadata.
 
 Card forms, inline label editing, and bulk edits offer searchable labels from the currently loaded cards in the board and agent scope. You can add a new label directly; commas are part of a label, not a separator in these controls. Selections remain drafts until Save or Apply. Bulk label modes keep their distinct meanings: Keep unchanged, Add, Replace (empty clears labels), and Remove. Adding labels is blocked if a selected card would exceed its existing 12-label limit. The loaded suggestions are not a complete label catalog.
 
+In a card’s details, selecting a priority or agent, or saving labels, shows the change immediately. If the Gateway rejects the edit, the card shows its confirmed values. Reopen the label picker to retry your submitted labels.
+
 <a id="dashboard-workflow" />
 
 ## Control UI workflow
@@ -786,7 +822,10 @@ Card forms, inline label editing, and bulk edits offer searchable labels from th
    for an existing session.
 3. Drag the card between columns, or focus its compact status control and use
    the menu or ArrowLeft/ArrowRight. During a drag, the source card dims and
-   available drop columns gain an outline.
+   available drop columns gain an outline. When you drop the card, it appears in
+   the new position immediately and stays dimmed until the Gateway responds.
+   If a move fails, the board shows the error and keeps any changes the Gateway
+   already confirmed.
 4. Start an unlinked card when it has no active or unresolved task association.
 5. Open the linked session from the card while the agent works.
 6. Let lifecycle sync move running work into `review`/`blocked`, then manually
