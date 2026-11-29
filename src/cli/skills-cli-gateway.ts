@@ -10,8 +10,9 @@ import {
   resolveConfiguredAgentId,
   resolveDefaultAgentId,
 } from "../agents/agent-scope.js";
-import { captureRuntimeConfigAsyncReader, readBestEffortConfig } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
 
@@ -21,7 +22,7 @@ const GATEWAY_SKILLS_MUTATION_TIMEOUT_MS = 30_000;
 
 type ResolveSkillsWorkspaceOptions = {
   agentId?: string;
-  bestEffort?: boolean;
+  config?: OpenClawConfig;
 };
 
 export type ResolvedSkillsWorkspace = Awaited<ReturnType<typeof resolveSkillsWorkspace>>;
@@ -56,9 +57,7 @@ export function normalizeExplicitAgentId(agentId?: string): string | undefined {
 
 export async function resolveSkillsWorkspace(options?: ResolveSkillsWorkspaceOptions) {
   // Prefer explicit --agent, then infer from cwd, then fall back to configured default agent.
-  const config = options?.bestEffort
-    ? await readBestEffortConfig({ observe: false, pluginValidation: "core-only" })
-    : await captureRuntimeConfigAsyncReader()();
+  const config = options?.config ?? (await captureRuntimeConfigAsyncReader()());
   const explicitAgentId = normalizeExplicitAgentId(options?.agentId);
   const inferredAgentId = explicitAgentId
     ? undefined
