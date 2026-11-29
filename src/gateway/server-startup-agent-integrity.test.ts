@@ -4,11 +4,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { runStartupConfigPreflight } from "../commands/startup-config-preflight.js";
+import { compareValidSemver } from "../infra/semver.js";
 import {
   readSqliteCleanCloseSeal,
   writeSqliteCleanCloseSeal,
 } from "../infra/sqlite-clean-close-seal.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { corruptSqliteIndexKey } from "../infra/sqlite-index-corruption.test-support.js";
 import { sqlitePlannerStatisticsNeedRefresh } from "../infra/sqlite-planner-statistics.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import {
@@ -157,24 +159,49 @@ function addSkewedRows(database: DatabaseSync) {
   database.exec("COMMIT");
 }
 
+const CORRUPT_KEY = "synthetic-corrupt-key-0001";
+
 type StoreShape =
   | "settled"
   | "seal-missing"
   | "statistics-reanalyzed-every-pass"
   | "written-by-previous-release"
-  | "canonical-index-missing";
+  | "canonical-index-missing"
+  | "seal-missing-statistics-corrupt-index"
+  | "sealed-then-corrupt-index-statistics";
 
-it.each<{ shape: StoreShape; wholeChecksBeforeListen: number }>([
-  { shape: "settled", wholeChecksBeforeListen: 0 },
-  // Negative controls: no clean-close proof, or a genuine repair, keep today's check.
+// Before SQLite 3.46 the statistics condition always answers work, and on Windows the planner
+// rewrites modes on every pass (`permissions: work`); the planner test gates the same facts.
+const sqliteAlwaysAnalyzes =
+  (compareValidSemver(
+    String(new DatabaseSync(":memory:").prepare("SELECT sqlite_version() AS v").get()?.v),
+    "3.46.0",
+  ) ?? -1) < 0;
+const permissionsAlwaysWork = process.platform === "win32";
+
+const shapes: Array<{ shape: StoreShape; wholeChecksBeforeListen: number }> = [
+  // A permissions repair on every Windows pass sends even a sealed store through the writing pass.
+  { shape: "settled", wholeChecksBeforeListen: permissionsAlwaysWork ? 1 : 0 },
+  // Negative controls: no clean-close proof, or a genuine repair, keep today's single check.
   { shape: "seal-missing", wholeChecksBeforeListen: 1 },
   { shape: "canonical-index-missing", wholeChecksBeforeListen: 1 },
+  // Damage behind a refresh: without reusable proof the store keeps main's writing pass, whose
+  // check, index repair and recheck run before listen; a changed file never matches its seal.
+  { shape: "seal-missing-statistics-corrupt-index", wholeChecksBeforeListen: 4 },
+  { shape: "sealed-then-corrupt-index-statistics", wholeChecksBeforeListen: 4 },
   // Refreshes the running Gateway owns are not a reason to rescan a sealed store.
-  { shape: "statistics-reanalyzed-every-pass", wholeChecksBeforeListen: 0 },
-  { shape: "written-by-previous-release", wholeChecksBeforeListen: 0 },
-])(
+  {
+    shape: "statistics-reanalyzed-every-pass",
+    wholeChecksBeforeListen: permissionsAlwaysWork ? 1 : 0,
+  },
+  { shape: "written-by-previous-release", wholeChecksBeforeListen: permissionsAlwaysWork ? 1 : 0 },
+];
+
+it.each(shapes)(
   "starts a $shape agent database beside an unrelated legacy import after $wholeChecksBeforeListen whole-database checks",
   async ({ shape, wholeChecksBeforeListen }) => {
+    const skewed = shape.includes("statistics");
+    const corrupt = shape.includes("corrupt");
     await using state = await createStartupTestState("gateway-startup-agent-integrity");
     const token = "synthetic-agent-integrity-gateway-token";
     const claim = await acquireGatewayE2ePortBlock();
@@ -210,10 +237,17 @@ it.each<{ shape: StoreShape; wholeChecksBeforeListen: number }>([
       retireSqliteDatabaseAdmissionForPath(databasePath);
     };
     await sealAfterFullCheck();
-    if (shape === "statistics-reanalyzed-every-pass") {
+    if (skewed || corrupt) {
       const database = new DatabaseSync(databasePath);
       try {
-        addSkewedRows(database);
+        if (skewed) {
+          addSkewedRows(database);
+        }
+        if (corrupt) {
+          database
+            .prepare("INSERT INTO memory_index_meta(key, value) VALUES (?, '{}')")
+            .run(CORRUPT_KEY);
+        }
       } finally {
         database.close();
       }
@@ -234,14 +268,21 @@ it.each<{ shape: StoreShape; wholeChecksBeforeListen: number }>([
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
         // Doctor's own refresh does not settle this shape; every other shape is settled.
-        expect(sqlitePlannerStatisticsNeedRefresh(database)).toBe(
-          shape === "statistics-reanalyzed-every-pass",
-        );
+        expect(sqlitePlannerStatisticsNeedRefresh(database)).toBe(skewed || sqliteAlwaysAnalyzes);
       } finally {
         database.close();
       }
     }
-    if (shape === "seal-missing") {
+    if (corrupt) {
+      // Damage one index key in place; the file changes, so any earlier seal no longer matches.
+      corruptSqliteIndexKey(
+        databasePath,
+        "sqlite_autoindex_memory_index_meta_1",
+        CORRUPT_KEY,
+        `${CORRUPT_KEY.slice(0, -1)}~`,
+      );
+    }
+    if (shape === "seal-missing" || shape === "seal-missing-statistics-corrupt-index") {
       fs.unlinkSync(`${databasePath}.seal`);
     } else if (shape === "written-by-previous-release") {
       editSealedStore(databasePath, (database) =>

@@ -19,7 +19,7 @@ import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contra
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { agentDatabaseLifecycle } from "../state/openclaw-agent-db-lifecycle.js";
 import { assertOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-maintenance.js";
-import { hasCurrentAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
+import { compareAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { agentDatabasePermissionsNeedRepair } from "../state/openclaw-agent-db-permissions.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-open.js";
 import {
@@ -39,7 +39,6 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
-import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
 import { findCanonicalSqliteIndexDrift } from "./sqlite-index-schema.js";
@@ -48,7 +47,7 @@ import { sqliteIntegrityCheckSteps } from "./sqlite-integrity.js";
 import { sqlitePlannerStatisticsNeedRefresh } from "./sqlite-planner-statistics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { createSqliteTableContractReader } from "./sqlite-schema-contract.js";
-import { readSqliteUserVersion, readSqliteWriterAppVersion } from "./sqlite-user-version.js";
+import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { hasMisplacedAgentDatabaseCopies } from "./state-migrations.agent-owner-recovery.js";
 import { hasPendingSessionColdNavigation } from "./state-migrations.cold-navigation.js";
 import { transcriptArchiveNeedsMigration } from "./state-migrations.media-persistence-archive-source.js";
@@ -119,6 +118,8 @@ type AgentDatabaseMaintenancePlan = {
   realPath: string;
   conditions: Partial<Record<AgentDatabaseCondition, DoctorMaintenancePending>>;
   pending: DoctorMaintenancePending;
+  /** Boot reuses this store's clean-close proof, so the serving Gateway's refreshes wait for it. */
+  runtimeRefreshesDeferred: boolean;
 };
 
 export type AgentDatabaseMigrationPlan = {
@@ -136,10 +137,11 @@ const COLD_NAVIGATION_CONDITIONS: ReadonlySet<string> = new Set<AgentDatabaseCon
  * Refreshes the serving Gateway already owns: its periodic WAL maintenance refreshes planner
  * statistics (`maintainPeriodic`), and its first open of a store last written by another build
  * rewrites the writer app version (`openOpenClawAgentDatabase`). Neither repairs the store, so
- * boot, which may reuse the clean-close proof, leaves them to those owners instead of sending a
- * healthy sealed store through the writing pass and its whole-database check. Statistics on a
- * table whose leftmost b-tree path is unrepresentative never settle: SQLite's optimize reanalyzes
- * such a table on every pass and records the same row count again.
+ * boot leaves them to those owners when it can reuse the store's clean-close proof, instead of
+ * sending a healthy sealed store through the writing pass and its whole-database check. Without
+ * that proof the store keeps the writing pass, whose own check finds and repairs damage once.
+ * Statistics on a table whose leftmost b-tree path is unrepresentative never settle: SQLite's
+ * optimize reanalyzes such a table on every pass and records the same row count again.
  */
 const RUNTIME_REFRESH_CONDITIONS: ReadonlySet<string> = new Set<AgentDatabaseCondition>([
   "planner-statistics",
@@ -162,20 +164,17 @@ function combineAgentDatabasePending(
 }
 
 /**
- * Whether the media pass may leave this database untouched (every condition but its own none).
- * `deferRuntimeRefreshes` also leaves the serving Gateway's own refreshes to it.
+ * Whether the media pass may leave this database untouched (every condition but its own none,
+ * and the serving Gateway's own refreshes when boot deferred them).
  */
-function agentDatabaseMediaPassIsNoop(
-  plan: AgentDatabaseMaintenancePlan,
-  deferRuntimeRefreshes = false,
-): boolean {
+function agentDatabaseMediaPassIsNoop(plan: AgentDatabaseMaintenancePlan): boolean {
   return (
     combineAgentDatabasePending(
       Object.entries(plan.conditions)
         .filter(
           ([condition]) =>
             !COLD_NAVIGATION_CONDITIONS.has(condition) &&
-            !(deferRuntimeRefreshes && RUNTIME_REFRESH_CONDITIONS.has(condition)),
+            !(plan.runtimeRefreshesDeferred && RUNTIME_REFRESH_CONDITIONS.has(condition)),
         )
         .map(([, answer]) => answer),
     ) === "none"
@@ -206,6 +205,7 @@ async function readAsyncCondition(read: () => Promise<boolean>): Promise<DoctorM
 function finish(
   target: AgentDatabaseMigrationTarget,
   conditions: AgentDatabaseMaintenancePlan["conditions"],
+  runtimeRefreshesDeferred = false,
 ): AgentDatabaseMaintenancePlan {
   return {
     agentId: target.agentId,
@@ -213,6 +213,7 @@ function finish(
     realPath: target.realPath,
     conditions,
     pending: combineAgentDatabasePending(Object.values(conditions)),
+    runtimeRefreshesDeferred,
   };
 }
 
@@ -327,18 +328,18 @@ async function planAgentDatabaseMaintenance(
         hasPendingSessionAdditiveSchema(database),
     );
     conditions["entry-validity"] = readCondition(() => hasPendingSessionEntryValidity(database));
-    const writerAppVersion = readSqliteWriterAppVersion(database);
-    conditions["schema-metadata"] = readCondition(
-      () =>
-        !hasCurrentAgentSchemaMetadata(
-          database,
-          target.agentId,
-          OPENCLAW_AGENT_SCHEMA_VERSION,
-          metadata.minReader ?? userVersion,
-          writerAppVersion ?? VERSION,
-        ),
+    let metadataFacts: ReturnType<typeof compareAgentSchemaMetadata> | undefined;
+    const readMetadataFacts = () =>
+      (metadataFacts ??= compareAgentSchemaMetadata(
+        database,
+        target.agentId,
+        OPENCLAW_AGENT_SCHEMA_VERSION,
+        metadata.minReader ?? userVersion,
+      ));
+    conditions["schema-metadata"] = readCondition(() => !readMetadataFacts().schemaCurrent);
+    conditions["writer-app-version"] = readCondition(
+      () => !readMetadataFacts().writerVersionCurrent,
     );
-    conditions["writer-app-version"] = decide(writerAppVersion !== VERSION);
     conditions["canonical-indexes"] = readCondition(
       () =>
         findCanonicalSqliteIndexDrift(
@@ -359,12 +360,14 @@ async function planAgentDatabaseMaintenance(
       sqlitePlannerStatisticsNeedRefresh(database),
     );
     conditions["cold-navigation"] = readCondition(() => hasPendingSessionColdNavigation(database));
+    // Boot can reuse the admission owner's full proof. Explicit Doctor checks current bytes.
+    const reusableIntegrityProof =
+      context.reuseCleanCloseIntegrity === true &&
+      readSqliteDatabaseIntegrityVerification(database) !== undefined;
     // Archive verification and the integrity check read the whole store. Once a cheaper
     // condition sends this database through the writing pass, that pass reads them itself.
-    if (
-      !agentDatabaseMediaPassIsNoop(finish(target, conditions), context.reuseCleanCloseIntegrity)
-    ) {
-      return finish(target, conditions);
+    if (!agentDatabaseMediaPassIsNoop(finish(target, conditions, reusableIntegrityProof))) {
+      return finish(target, conditions, reusableIntegrityProof);
     }
     const canonicalArchives = new Set<string>();
     conditions["transcript-archives"] = await readAsyncCondition(async () => {
@@ -384,7 +387,7 @@ async function planAgentDatabaseMaintenance(
       return verified.pending !== false;
     });
     if (conditions["transcript-archives"] !== "none") {
-      return finish(target, conditions);
+      return finish(target, conditions, reusableIntegrityProof);
     }
     conditions["archive-files"] = readCondition(() =>
       listTranscriptArchives(
@@ -395,12 +398,11 @@ async function planAgentDatabaseMaintenance(
       ),
     );
     if (conditions["archive-files"] !== "none") {
-      return finish(target, conditions);
+      return finish(target, conditions, reusableIntegrityProof);
     }
-    // Boot can reuse the admission owner's full proof. Explicit Doctor checks current bytes.
-    if (context.reuseCleanCloseIntegrity && readSqliteDatabaseIntegrityVerification(database)) {
+    if (reusableIntegrityProof) {
       conditions.integrity = "none";
-      return finish(target, conditions);
+      return finish(target, conditions, true);
     }
     conditions.integrity = await readAsyncCondition(async () => {
       const controller = new AbortController();
@@ -511,8 +513,6 @@ export async function planUnchangedAgentDatabases(
   has: (target: AgentDatabaseMigrationTarget) => boolean;
 }> {
   let plan: AgentDatabaseMigrationPlan | undefined;
-  const isNoop = (database: AgentDatabaseMaintenancePlan) =>
-    agentDatabaseMediaPassIsNoop(database, params.reuseCleanCloseIntegrity);
   const key = (target: { realPath: string; path: string }) => `${target.realPath}\0${target.path}`;
   const unchanged = await measureGatewayBootstrapStep(
     "doctor.agent-database-plan",
@@ -523,12 +523,12 @@ export async function planUnchangedAgentDatabases(
         resolveSqliteInspectionSignal()?.throwIfAborted();
         return new Set<string>();
       }
-      return new Set(plan.databases.filter(isNoop).map(key));
+      return new Set(plan.databases.filter(agentDatabaseMediaPassIsNoop).map(key));
     },
     () => ({
       pending: plan?.pending ?? "undecidable",
       databases: plan?.databases.length ?? 0,
-      unchanged: plan?.databases.filter(isNoop).length ?? 0,
+      unchanged: plan?.databases.filter(agentDatabaseMediaPassIsNoop).length ?? 0,
     }),
   );
   const has = (target: AgentDatabaseMigrationTarget) => unchanged.has(key(target));
