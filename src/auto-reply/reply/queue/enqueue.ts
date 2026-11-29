@@ -15,26 +15,16 @@ import {
   retireSessionControllerInput,
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
-import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import { preserveAmbientOverflowContext } from "./ambient-context.js";
-import {
-  createOverflowSummaryRetrySource,
-  resolveFollowupAuthorizationKey,
-  resolveFollowupDeliveryStorageKey,
-} from "./delivery-context.js";
+import { resolveFollowupAuthorizationKey } from "./delivery-context.js";
 import { dropAbortedFollowups, rememberFollowupDrainCallback } from "./drain.js";
 import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
   markFollowupRunEnqueued,
 } from "./lifecycle.js";
-import {
-  followupSourceRunners,
-  getExistingFollowupQueue,
-  getFollowupQueue,
-  trimSummaryElisionsToCap,
-} from "./state.js";
+import { followupSourceRunners, getExistingFollowupQueue, getFollowupQueue } from "./state.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
@@ -75,7 +65,7 @@ function isRunAlreadyQueued(run: FollowupRun, items: FollowupRun[]): boolean {
 export function enqueueFollowupRun(
   key: string,
   run: FollowupRun,
-  settings: QueueSettings,
+  requestedSettings: QueueSettings,
   dedupeMode: QueueDedupeMode = "message-id",
   runFollowup?: (run: FollowupRun) => Promise<void>,
   restartIfIdle = true,
@@ -83,6 +73,13 @@ export function enqueueFollowupRun(
 ): boolean {
   if (isFollowupRunAborted(run)) {
     return false;
+  }
+  const settings = run.operatorAuthority?.participationCeiling
+    ? { ...requestedSettings, mode: "followup" as const }
+    : requestedSettings;
+  if (run.operatorAuthority?.participationCeiling) {
+    run.disableCollectBatching = true;
+    run.protectFromQueueOverflow = true;
   }
   if (options.position === "front") {
     run.protectFromQueueOverflow = true;
@@ -354,36 +351,20 @@ function applyFollowupQueueOverflow(
       discardOverflowRoomEvent(item, "queue-cap-old", queue, [...survivors, run]);
     }
   }
-  const elidedSummaryLines: string[] = [];
-  // The generic drop policy owns temporary lines; publish only paired mailbox entries.
-  const summarySources = queue.summaryEntries.map(({ source }) => source);
-  const capacity = {
-    ...queue,
-    items: queue.items,
-    summaryLines: queue.summaryEntries.map(({ line }) => line),
-  };
   const shouldEnqueue = applyQueueDropPolicy({
-    queue: capacity,
+    // The policy splices its own snapshot; mailbox membership changes through payload.
+    queue: { items: queue.items, cap: queue.cap, dropPolicy: queue.dropPolicy },
     inFlight: queue.inFlight,
-    summarize: (item) => {
-      const approved = item.userTurnTranscriptRecorder?.getPendingInputMessage?.();
-      // Capture the approved body before overflow stores its bounded preview.
-      return approved
-        ? (extractTextFromChatContent(approved.content, {
-            normalizeText: (text) => text,
-            joinWith: "\n",
-          }) ?? "")
-        : normalizeOptionalString(item.summaryLine) || item.prompt.trim();
-    },
-    onSummaryElide: (lines) => elidedSummaryLines.push(...lines),
     onDrop: (dropped) => {
       if (queue.dropPolicy === "summarize") {
+        // Overflow only regroups these sources into one combined turn with full text.
         for (const source of dropped) {
           if (source.controllerInput) {
             source.controllerInput.payload = "summary";
           }
         }
-        summarySources.push(...dropped);
+        queue.summarySources.push(...dropped);
+        queue.droppedCount += dropped.length;
         return;
       }
       for (const item of dropped) {
@@ -399,41 +380,6 @@ function applyFollowupQueueOverflow(
     },
     isProtected: (item) => item.protectFromQueueOverflow === true,
   });
-  queue.droppedCount = capacity.droppedCount;
-  if (queue.dropPolicy === "summarize") {
-    const overflow = Math.max(0, summarySources.length - capacity.summaryLines.length);
-    const removed = summarySources.splice(0, overflow);
-    queue.summaryEntries = summarySources.map((source, index) => ({
-      source,
-      line: capacity.summaryLines[index]!,
-    }));
-    for (const [index, item] of removed.entries()) {
-      const summaryLine = elidedSummaryLines[index];
-      if (summaryLine === undefined) {
-        throw new Error("followup queue summary source lost its elided line");
-      }
-      const contextKey = resolveFollowupDeliveryStorageKey(item);
-      let elision = queue.summaryElisions.at(-1);
-      const compactSource = createOverflowSummaryRetrySource(item);
-      if (compactSource.controllerInput) {
-        compactSource.controllerInput.source = compactSource;
-      }
-      if (elision?.contextKey !== contextKey) {
-        elision = {
-          contextKey,
-          entries: [],
-          sourceRefs: new Map<FollowupRun, FollowupRun>(),
-        };
-        queue.summaryElisions.push(elision);
-      }
-      elision.entries.push({ source: compactSource, line: summaryLine });
-      elision.sourceRefs.set(item, compactSource);
-      if (queue.activeSummarySources.has(item)) {
-        queue.activeSummarySources.add(compactSource);
-      }
-      trimSummaryElisionsToCap(queue);
-    }
-  }
   if (!shouldEnqueue) {
     settleFollowupQueueRefusal(queue, run);
   }
@@ -460,6 +406,8 @@ export function claimNextQueuedFollowupRequestFrom(
   );
   if (
     !next ||
+    source.operatorAuthority?.participationCeiling ||
+    next.operatorAuthority?.participationCeiling ||
     followupMessageRouteIdentityKey(next) !== followupMessageRouteIdentityKey(source) ||
     resolveFollowupAuthorizationKey(next) !== resolveFollowupAuthorizationKey(source)
   ) {
@@ -577,7 +525,6 @@ export function reserveSteerCandidate(
           finish(true);
           return "cancelled";
         }
-        run.operatorAuthority?.assertCurrent();
         return "steer";
       } catch (error) {
         const cancelled = isFollowupRunAborted(run) || input.abortSignal.aborted;

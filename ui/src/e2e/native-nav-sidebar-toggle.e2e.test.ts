@@ -357,6 +357,10 @@ suite.define(() => {
         backdropOpacity: "0",
         moving: false,
       });
+      if (destination === "session") {
+        // Home stays mounted during navigation; wait before resolving its replacement composer.
+        await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      }
       const composer = page.locator(
         destination === "session"
           ? ".chat-pane-cache__pane--visible .agent-chat__composer-combobox textarea"
@@ -624,7 +628,9 @@ suite.define(() => {
       }
     }
     if (testCase.deviceLess) {
-      await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").waitFor();
+      expect(
+        await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").count(),
+      ).toBe(0);
       expect(await page.locator(".scope-upgrade-shell-status").count()).toBe(0);
     }
     for (let index = 0; index < (await panelControls.count()); index += 1) {

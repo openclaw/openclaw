@@ -17,6 +17,7 @@ import {
   CronSelect,
   FieldRow,
 } from "./view-fields.tsx";
+import { describeScriptCopy } from "./view-job-status.tsx";
 import { CronModelControls } from "./view-model-controls.tsx";
 import {
   ScheduleControls,
@@ -140,7 +141,7 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
               {...props}
               field="sessionTarget"
               label={t("cron.form.runsIn")}
-              help={t("cron.form.sessionHelp")}
+              help={props.form.payloadKind === "script" ? undefined : t("cron.form.sessionHelp")}
               quietHelp
               options={[
                 { value: "main", label: t("cron.form.mainSession") },
@@ -282,7 +283,10 @@ function PromptBlock(
         : t("cron.form.assistantTaskPrompt");
   const promptHelp = () =>
     props.payloadLocked
-      ? t("cron.form.readOnlyPayloadHelp")
+      ? props.cloning
+        ? t("cron.form.scriptCopyHelp")
+        : (describeScriptCopy(props.editingJob, props.ownerOptions) ??
+          t("cron.form.readOnlyPayloadHelp"))
       : props.form.payloadKind === "systemEvent"
         ? t("cron.form.systemEventHelp")
         : t("cron.form.agentTurnHelp");

@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseNonNegativeByteSize } from "../../config/byte-size.js";
+import type { InternalSessionEntry } from "../../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import {
   captureSessionActorStorageOwner,
@@ -94,22 +95,22 @@ export async function runPrimaryNativeCompactionInLanes<T>(
   params: CompactEmbeddedAgentSessionParams & { sessionTarget: SessionTranscriptRuntimeTarget },
   expectedEntry: Parameters<typeof acceptCompactionSuccessor>[0]["expectedEntry"],
   host: QueuedCompactionHostOptions,
-  run: () => Promise<T>,
+  run: (entry: InternalSessionEntry) => Promise<T>,
 ): Promise<T> {
   return await enqueueCompactionInLanes(params, async () => {
     host.assertActive?.();
-    await withSessionEntryReadOnlyInWorker(
+    const entry = await withSessionEntryReadOnlyInWorker(
       { ...params.sessionTarget, readConsistency: "latest" },
       () => host.assertActive?.(),
       async (read) => {
         if (!read.ok) {
           throw read.error;
         }
-        requireCompactionWriterEntry(read.value, expectedEntry);
+        return requireCompactionWriterEntry(read.value, expectedEntry);
       },
     );
     host.assertActive?.();
-    return run();
+    return run(entry);
   });
 }
 
@@ -242,7 +243,6 @@ export async function executeQueuedContextEngineCompaction(input: {
             rawBytes: undefined,
             maxBytes: maxActiveTranscriptBytes,
             runtime: preparedParams,
-            contextTokenBudget,
             signal: params.abortSignal,
           });
           assertCallerActive();
@@ -314,6 +314,7 @@ export async function executeQueuedContextEngineCompaction(input: {
           compact: async (backendParams) => {
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
+                operatorAuthority: host.sourceAuthority.operatorAuthority,
                 hostOwnsCompactionLifecycle: engineOwnsCompaction,
                 requestBudget: host.requestBudget,
                 pendingUserEntryId: host.pendingUserEntryId,
@@ -366,14 +367,13 @@ export async function executeQueuedContextEngineCompaction(input: {
               params.forcePreflight === true ||
               params.preflightRequired === true ||
               params.trigger === "manual",
+            ...(params.forcePreflight === true || params.preflightRequired === true
+              ? { reason: "preflight" as const }
+              : params.trigger
+                ? { reason: params.trigger }
+                : {}),
             runtimeContext: {
               ...runtimeContext,
-              forceReason:
-                params.forcePreflight === true || params.preflightRequired === true
-                  ? "preflight_required"
-                  : params.trigger === "manual"
-                    ? "manual"
-                    : undefined,
               preflightCompactionTrigger,
             },
             runtimeSettings: contextEngineRuntimeSettings,

@@ -131,6 +131,8 @@ export type SkillsDiscoveryResult = {
   key: string;
   sources: WorkspaceSkillSources;
   fingerprint: string;
+  /** Bytes, modes and links of every sandbox-synced skill tree; absent when unreadable. */
+  syncedContentDigest?: string;
   watchDirectories: string[];
   plan?: WorkspaceSkillSourcePlan;
 };
@@ -140,7 +142,7 @@ export type SkillsDiscoveryOutput =
   | { kind: "sandbox-projection"; preparation: SandboxFsPreparation }
   | { kind: "sandbox-path"; path: ReturnType<typeof resolveSandboxFsPathWithMounts> }
   | { kind: "sandbox-mounts"; plan: SandboxMountPlan }
-  | { kind: "sandbox-mount-sources"; created: boolean }
+  | { kind: "sandbox-mount-sources"; created: string[] }
   | { kind: "library"; result: SkillLibraryFilesystemOutput }
   | { kind: "sync-filesystem"; prepared: SkillsSyncFilesystemPrepared | undefined }
   | {
