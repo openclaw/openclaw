@@ -576,7 +576,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         undefined,
       ),
       {
-        ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
+        ...(!requestedRunId ? { lifecycleStop: true as const } : {}),
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
         onDescendantsCancelled: (result) => {

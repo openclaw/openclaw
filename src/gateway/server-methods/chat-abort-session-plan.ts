@@ -131,7 +131,7 @@ export function prepareChatSessionAbort(
     sessionIds: [params.sessionId],
   });
   const hasAuthorizedGatewayRuns = authorizedRuns.length > 0 || queuedPlan.authorized.length > 0;
-  const isLifecycleAbort = Boolean(params.cascadeDescendants);
+  const isLifecycleAbort = Boolean(params.lifecycleStop);
   const hasWorkerRun = Boolean(
     (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
   );

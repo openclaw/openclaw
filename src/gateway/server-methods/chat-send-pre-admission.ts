@@ -452,7 +452,7 @@ export async function runChatSendPreAdmission(
           senderId: stopRequester.deviceId ?? stopRequester.connId,
         },
         assertCurrent,
-        cascadeDescendants: true,
+        lifecycleStop: true,
         // A Gateway chat.send "/stop" is an explicit user Stop.
         announceRunStopped: true,
       });

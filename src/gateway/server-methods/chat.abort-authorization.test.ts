@@ -24,6 +24,8 @@ vi.mock("../session-utils.js", async () => ({
   loadGatewaySessionEntryReadOnlyInWorker: async () => ({
     entry: { sessionId: "main-session" },
     storePath: "/synthetic/chat-abort/session-controller.sqlite",
+    canonicalKey: "agent:main:main",
+    agentId: "main",
   }),
 }));
 

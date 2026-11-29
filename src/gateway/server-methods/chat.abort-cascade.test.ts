@@ -71,7 +71,7 @@ function stop(
 }
 
 const cascade: Parameters<typeof invokeChatAbortHandler>[0]["handler"] = (options) =>
-  handleChatAbortRequestWithLifecycle(options, { cascadeDescendants: true });
+  handleChatAbortRequestWithLifecycle(options, { lifecycleStop: true });
 
 function mainRun(owner?: NonNullable<Parameters<typeof createActiveRun>[1]>["owner"]) {
   return createActiveRun(mainIdentity.sessionKey, { ...mainIdentity, owner });

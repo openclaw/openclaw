@@ -34,7 +34,12 @@ export type ChatSessionAbortParams = {
   /** Explicit user Stop: announce the stopped runs through `notifySessionRunStopped`. */
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
-  cascadeDescendants?: true;
+  /**
+   * Broad lifecycle Stop (/stop, run-less sessions.abort, delete/archive drain): also stops a
+   * dormant target subagent and applies lifecycle authority. Descendants are cancelled on every
+   * session Stop regardless.
+   */
+  lifecycleStop?: true;
   /** Current session lifecycle owner; reporting only, never descendant selection. */
   yieldedRequesterRunId?: string;
   /** Exact lifecycle owners may include hidden and side runs for this one session. */
@@ -60,7 +65,7 @@ export type ChatAbortLifecycle = {
   onDescendantsCancelled?: (
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
   ) => void;
-  cascadeDescendants?: true;
+  lifecycleStop?: true;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
 };

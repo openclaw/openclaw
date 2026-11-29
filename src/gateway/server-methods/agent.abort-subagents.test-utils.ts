@@ -222,7 +222,7 @@ export function registerAgentAbortSubagentTests() {
             client,
             isWebchatConnect: () => false,
           },
-          cascade ? { cascadeDescendants: true } : {},
+          cascade ? { lifecycleStop: true } : {},
         );
 
         await Promise.race([abortObserved.promise, abort]);
@@ -273,6 +273,118 @@ export function registerAgentAbortSubagentTests() {
           await registryResult.promise;
         } finally {
           await schedulerWork.close();
+          await resetSubagentRegistryForTests();
+        }
+      }
+    },
+  );
+
+  it.each(["session", "exact run"] as const)(
+    "a %s chat.abort stops every live descendant of the stopped turn",
+    async (scope) => {
+      prime();
+      const registryResult = createDeferred<{ status: "timeout" }>();
+      mocks.registryCallGateway.mockReturnValue(registryResult.promise);
+      const agentResult = createDeferred<{ payloads: []; meta: { durationMs: number } }>();
+      const parentAborted = createDeferred();
+      mocks.agentCommand.mockImplementationOnce((opts: { abortSignal?: AbortSignal }) => {
+        opts.abortSignal?.addEventListener("abort", () => parentAborted.resolve(), { once: true });
+        return agentResult.promise;
+      });
+      const context = makeContext();
+      const client = {
+        ...operatorWriteCliClient(["operator.read", "operator.write"]),
+        connId: "owner-conn",
+      };
+      const runId = `idem-${scope.replace(" ", "-")}-descendants`;
+      const child = "agent:main:subagent:stopped-turn-child";
+      const grandchild = "agent:main:subagent:stopped-turn-grandchild";
+      const streams: Array<{
+        key: string;
+        operation: ReturnType<typeof createReplyOperation>;
+        cancel: ReturnType<typeof vi.fn>;
+      }> = [];
+      let abort: Promise<void> | undefined;
+      try {
+        await invokeAgent(
+          { message: "hi", agentId: "main", sessionKey: "agent:main:main", idempotencyKey: runId },
+          { context, reqId: runId, client },
+        );
+        for (const [childSessionKey, requesterSessionKey, requesterTurnRunId] of [
+          [child, "agent:main:main", runId],
+          [grandchild, child, child],
+        ] as const) {
+          const sessionId = `${childSessionKey.split(":").at(-1)}-session`;
+          await registerSubagentRun({
+            runId: childSessionKey,
+            childSessionKey,
+            childAgentId: "main",
+            sessionEntry: { sessionId },
+            controllerSessionKey: requesterSessionKey,
+            requesterSessionKey,
+            requesterDisplayKey: requesterSessionKey,
+            requesterAgentId: "main",
+            requesterTurnRunId,
+            task: "hold",
+            cleanup: "keep",
+            expectsCompletionMessage: true,
+          });
+          await replaceSessionEntry(
+            {
+              storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+              sessionKey: childSessionKey,
+            },
+            { sessionId, updatedAt: Date.now() },
+          );
+          // A live provider stream: it is released only through its backend cancel.
+          const operation = createReplyOperation({
+            sessionKey: childSessionKey,
+            sessionId,
+            resetTriggered: false,
+          });
+          const cancel = vi.fn(() => {
+            void Promise.resolve().then(() => operation.complete());
+          });
+          operation.attachBackend({
+            kind: "embedded",
+            runId: childSessionKey,
+            isStreaming: () => true,
+            cancel,
+          });
+          streams.push({ key: childSessionKey, operation, cancel });
+        }
+
+        const respond = vi.fn();
+        // The registered chat.abort handler, as every Gateway client calls it.
+        abort = handleChatAbortRequest({
+          params: { sessionKey: "agent:main:main", ...(scope === "exact run" ? { runId } : {}) },
+          respond: respond as never,
+          context,
+          req: { type: "req", id: `abort-${scope}`, method: "chat.abort" },
+          client,
+          isWebchatConnect: () => false,
+        });
+        await Promise.race([parentAborted.promise, abort]);
+        agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
+        await abort;
+
+        expect(mockCallArg(respond)).toBe(true);
+        expectRecordFields(mockCallArg(respond, 0, 1), { aborted: true });
+        for (const { key, cancel } of streams) {
+          expect(cancel, key).toHaveBeenCalled();
+          const run = await getSubagentRunByChildSessionKey(key);
+          expect(run?.execution.status, key).not.toBe("running");
+          expect(run?.endedReason, key).toBe("subagent-killed");
+        }
+      } finally {
+        agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
+        registryResult.resolve({ status: "timeout" });
+        for (const { operation } of streams) {
+          operation.complete();
+        }
+        try {
+          await Promise.allSettled([abort, ...streams.map((s) => s.operation.ownerSettlement)]);
+        } finally {
           await resetSubagentRegistryForTests();
         }
       }

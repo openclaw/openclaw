@@ -185,7 +185,7 @@ export function abortDormantSubagentSession(
             {
               ...params,
               ops: createChatAbortOps(params.context),
-              cascadeDescendants: true,
+              lifecycleStop: true,
               includeProtectedRuns: params.runId ? true : params.includeProtectedRuns,
             },
             captureWorkerInferenceForSession({
@@ -235,7 +235,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
   prepareSession?: () => Promise<ChatAbortSessionSnapshot>,
 ): Promise<ChatSessionAbortResult> {
   let params = initialParams;
-  if (params.cascadeDescendants && !params.requester.participationOnly) {
+  if (params.lifecycleStop && !params.requester.participationOnly) {
     const dormant = captureDormantSubagentStop(params);
     if (dormant) {
       const result = await abortDormantSubagentSession(params, dormant, prepareSession);
@@ -262,7 +262,9 @@ export async function abortChatRunsForSessionKeyWithPartials(
   let descendants: Awaited<ReturnType<typeof abortControlledSubagents>>;
   let failure: { error: unknown } | undefined;
   try {
-    if (params.cascadeDescendants && plan.canCascade) {
+    // Every session Stop cancels the session's controlled descendants, as an exact-run Stop
+    // does (docs/tools/subagents/nesting.md); the plan alone decides whether the caller may.
+    if (plan.canCascade) {
       descendants = await abortControlledSubagents({
         cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
         sessionKey: params.sessionKey,

@@ -182,7 +182,7 @@ export async function handleChatAbortRequestWithLifecycle(
         requester,
         assertCurrent,
         preserveSideRuns,
-        cascadeDescendants: lifecycle.cascadeDescendants,
+        lifecycleStop: lifecycle.lifecycleStop,
         // Plain chat.abort is the user-facing Stop. Queued-input discard and maintenance
         // aborts stay unmarked; the exact-run branch bridges its accepted Stop separately.
         announceRunStopped: true,

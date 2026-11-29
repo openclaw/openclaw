@@ -209,7 +209,7 @@ export async function prepareSessionLifecycleDrain(
           stopReason: params.action,
           stopSource: "mutation",
           requester: { isAdmin: true },
-          cascadeDescendants: true,
+          lifecycleStop: true,
           includeProtectedRuns: true,
           assertCurrent: params.authorize,
           onControllerTargets: (targets) => {

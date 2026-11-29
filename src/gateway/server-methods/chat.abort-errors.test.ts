@@ -206,7 +206,7 @@ it.each(["exact", "session cascade", "typed stop", "channel stop", "embedded sto
                       })
                     : handleChatAbortRequestWithLifecycle(
                         options,
-                        boundary === "session cascade" ? { cascadeDescendants: true } : {},
+                        boundary === "session cascade" ? { lifecycleStop: true } : {},
                       ),
               context,
               request: { sessionKey, ...(boundary === "exact" ? { runId: "parent" } : {}) },
@@ -495,7 +495,7 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
       handler: (options) =>
         handleChatAbortRequestWithLifecycle(
           options,
-          boundary === "cascade native new" ? { cascadeDescendants: true } : {},
+          boundary === "cascade native new" ? { lifecycleStop: true } : {},
         ),
       context,
       request: { sessionKey, ...(boundary === "cascade native new" ? {} : { runId: "parent" }) },
