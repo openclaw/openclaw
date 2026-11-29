@@ -68,7 +68,14 @@ function addresses(text) {
   return found;
 }
 
-const decode = (data) => Buffer.from(String(data), "base64url").toString("utf8");
+// The charset a text part declares, as the Gmail API keeps it on the part's Content-Type.
+const charsetOf = (part) =>
+  /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(partHeader(part, "content-type") ?? "")?.[1];
+
+// Part bodies arrive as the sender encoded them, not always UTF-8. Decode with the declared
+// charset and fail on invalid bytes rather than writing replacement characters into knowledge.
+const decode = (data, label = "utf-8") =>
+  new TextDecoder(label, { fatal: true }).decode(Buffer.from(String(data), "base64url"));
 
 // Text parts of a Gmail payload of one MIME type, in order.
 function partText(part, mime) {
@@ -76,7 +83,7 @@ function partText(part, mime) {
     return "";
   }
   if (part.mimeType === mime && typeof record(part.body)?.data === "string" && !part.filename) {
-    return decode(part.body.data);
+    return decode(part.body.data, charsetOf(part));
   }
   return (Array.isArray(part.parts) ? part.parts : [])
     .map((child) => partText(record(child), mime))

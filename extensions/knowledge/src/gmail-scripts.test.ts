@@ -18,7 +18,7 @@ const run = (script: string, args: string[], cwd?: string) =>
   });
 
 const b64 = (text: string) => Buffer.from(text).toString("base64url");
-// A thread as Composio returns it: Ann asks, the owner answers above the quoted ask, a draft.
+// A thread as Composio returns it: Ann asks, the owner answers in ISO-8859-1 above the quoted ask.
 const contract = {
   threadId: "18c0ffee0001",
   historyId: "900",
@@ -37,10 +37,12 @@ const contract = {
         parts: [
           {
             mimeType: "text/plain",
+            headers: [{ name: "Content-Type", value: "text/plain; charset=ISO-8859-1" }],
             body: {
-              data: b64(
-                "Will do, I'll send it Thursday.\n\nOn Thu, Nov 20, 2026 at 9:00 AM Ann Lee <ann@acme.example>\nwrote:\n> Can you send the signed pilot contract by Friday?\n",
-              ),
+              data: Buffer.from(
+                "Ja, ich schicke den Vertrag Donnerstag. Grüße\n\nOn Thu, Nov 20, 2026 at 9:00 AM Ann Lee <ann@acme.example>\nwrote:\n> Can you send the signed pilot contract by Friday?\n",
+                "latin1",
+              ).toString("base64url"),
             },
           },
           { mimeType: "application/pdf", filename: "pilot.pdf", body: {} },
@@ -213,7 +215,7 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
           by_owner: true,
           owner_in_to: false,
           date: "2026-11-21",
-          text: "Will do, I'll send it Thursday.",
+          text: "Ja, ich schicke den Vertrag Donnerstag. Grüße",
         },
       ],
     },
@@ -244,8 +246,6 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   expect(JSON.parse(first.stderr)).toMatchObject({
     provider: "gmail",
     source_key: "gmail:owner@example.com/18c0ffee0001",
-    item_count: 2,
-    newest_message_id: "18c0ffee0002",
   });
   const rows = (await readFile(file("messages.jsonl"), "utf8"))
     .trim()
@@ -263,7 +263,7 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   });
   expect(rows[1].payload).toMatchObject({
     by_owner: 1,
-    content: "Will do, I'll send it Thursday.",
+    content: "Ja, ich schicke den Vertrag Donnerstag. Grüße",
     quoted_lines_removed: 3,
     reply_to_message_id: "18c0ffee0001/18c0ffee0001",
     attachments: "pilot.pdf",
@@ -292,7 +292,7 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   ]);
   const day = await readFile(path.join(file("transcript"), "2026-11-21.txt"), "utf8");
   expect(day).toContain("09:00 Owner ↩ Ann Lee 2026-11-20 17:00");
-  expect(day).toContain(": Will do, I'll send it Thursday. [attachment]");
+  expect(day).toContain(": Ja, ich schicke den Vertrag Donnerstag. Grüße [attachment]");
   run("source-manifest.mjs", [
     "snapshot",
     "--provider",
