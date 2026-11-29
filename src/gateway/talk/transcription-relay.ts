@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { parseFiniteNumber as readFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js";
 import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcription/provider-types.js";
 import type { VocabularyEgress } from "../../realtime-transcription/vocabulary-snapshot.js";
-import { VocabularyError } from "../../realtime-transcription/vocabulary-types.js";
+import {
+  VocabularyError,
+  type EffectiveVocabulary,
+} from "../../realtime-transcription/vocabulary-types.js";
 import { recordTalkObservabilityEvent } from "../../talk/observability.js";
 import {
   type TalkEvent,
@@ -25,6 +29,7 @@ import {
   requireActiveTalkRelaySession,
 } from "./relay-session-lifecycle.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "./session-registry.js";
+import { buildOpenAISharedTalkPrompt } from "./vocabulary.js";
 
 const TRANSCRIPTION_SESSION_TTL_MS = 30 * 60 * 1000;
 // Realtime transcription websocket owners retain provider sockets for this
@@ -65,6 +70,7 @@ type TranscriptionRelaySession = {
   releaseAuthority?: () => void;
   vocabulary?: VocabularyEgress;
   detachVocabulary?: () => void;
+  redactProviderErrors: boolean;
 };
 
 type CreateTalkTranscriptionRelaySessionParams = {
@@ -75,6 +81,7 @@ type CreateTalkTranscriptionRelaySessionParams = {
   releaseAuthority?: () => void;
   /** Prepared by the vocabulary owner; never accepted as client-supplied authority. */
   vocabulary?: VocabularyEgress;
+  sharedVocabulary?: EffectiveVocabulary;
 } & (
   | {
       provider: RealtimeTranscriptionProviderPlugin;
@@ -86,8 +93,8 @@ type CreateTalkTranscriptionRelaySessionParams = {
 const transcriptionSessions = new Map<string, TranscriptionRelaySession>();
 
 /** Provider failures may echo submitted hints; keep both RPC and event errors private. */
-function redactTranscriptionError(error: unknown, vocabulary?: VocabularyEgress): unknown {
-  return vocabulary ? new VocabularyError("unavailable") : error;
+function redactTranscriptionError(error: unknown, redactProviderErrors: boolean): unknown {
+  return redactProviderErrors ? new VocabularyError("unavailable") : error;
 }
 
 /** Verifies provider config matches the audio format the browser relay emits. */
@@ -172,7 +179,7 @@ function closeTranscriptionSession(
       session.sttSession.close();
     }
   } catch (error) {
-    throw redactTranscriptionError(error, session.vocabulary);
+    throw redactTranscriptionError(error, session.redactProviderErrors);
   } finally {
     // Provider teardown may throw, but the owner-visible terminal event must
     // still complete so disconnect cleanup cannot leave ambiguous state.
@@ -202,7 +209,7 @@ function failTranscriptionSession(session: TranscriptionRelaySession, error: unk
   if (transcriptionSessions.get(session.id) !== session) {
     return;
   }
-  const failure = redactTranscriptionError(error, session.vocabulary);
+  const failure = redactTranscriptionError(error, session.redactProviderErrors);
   const message = failure instanceof Error ? failure.message : String(failure);
   broadcastToOwner(
     session,
@@ -220,7 +227,7 @@ function closeTalkTranscriptionRelaySessionsForConnection(connId: string): Promi
     closeSession: (session) => closeTranscriptionSession(session, "completed"),
     onCloseError: (error, session) => {
       session.context.logGateway.warn(
-        session.vocabulary
+        session.redactProviderErrors
           ? "failed to close vocabulary-bound transcription relay after connection disconnect"
           : `failed to close transcription relay session after connection disconnect: ${formatError(error)}`,
       );
@@ -343,6 +350,20 @@ export function createTalkTranscriptionRelaySession(
       failTranscriptionSession(relay, error);
     },
   };
+  let sharedPrompt: string | undefined;
+  if (params.sharedVocabulary?.entries.length) {
+    if (!("provider" in params) || params.provider.id !== "openai") {
+      throw new VocabularyError("unavailable");
+    }
+    sharedPrompt = buildOpenAISharedTalkPrompt(
+      params.sharedVocabulary,
+      normalizeOptionalString(params.providerConfig.prompt),
+    );
+    if (!sharedPrompt) {
+      throw new VocabularyError("limit-exceeded");
+    }
+  }
+  const redactProviderErrors = Boolean(params.vocabulary || sharedPrompt);
   let sttSession: TranscriptionRelaySession["sttSession"];
   try {
     sttSession =
@@ -350,11 +371,13 @@ export function createTalkTranscriptionRelaySession(
         ? createTalkFileTranscriptionSession(params.file, callbacks, assertCurrent)
         : params.provider.createSession({
             cfg: params.context.getRuntimeConfig(),
-            providerConfig: params.providerConfig,
+            providerConfig: sharedPrompt
+              ? { ...params.providerConfig, prompt: sharedPrompt }
+              : params.providerConfig,
             ...callbacks,
           });
   } catch (error) {
-    throw redactTranscriptionError(error, params.vocabulary);
+    throw redactTranscriptionError(error, redactProviderErrors);
   }
   const relay: TranscriptionRelaySession = {
     id: transcriptionSessionId,
@@ -375,6 +398,7 @@ export function createTalkTranscriptionRelaySession(
     draining: false,
     releaseAuthority: params.releaseAuthority,
     vocabulary: params.vocabulary,
+    redactProviderErrors,
   };
   relayRef.current = relay;
   transcriptionSessions.set(transcriptionSessionId, relay);
@@ -386,7 +410,7 @@ export function createTalkTranscriptionRelaySession(
       assertCurrent();
     } catch (error) {
       closeTranscriptionSession(relay, "error");
-      throw redactTranscriptionError(error, params.vocabulary);
+      throw redactTranscriptionError(error, redactProviderErrors);
     }
   }
   registerTalkConnectionCleanup(params.connId, "transcription-relay", () =>
@@ -397,7 +421,7 @@ export function createTalkTranscriptionRelaySession(
     connected = sttSession.connect();
   } catch (error) {
     failTranscriptionSession(relay, error);
-    throw redactTranscriptionError(error, relay.vocabulary);
+    throw redactTranscriptionError(error, relay.redactProviderErrors);
   }
   connected
     .then(() => {
@@ -462,7 +486,7 @@ export function sendTalkTranscriptionRelayAudio(params: {
     session.sttSession.sendAudio(audio);
   } catch (error) {
     failTranscriptionSession(session, error);
-    throw redactTranscriptionError(error, session.vocabulary);
+    throw redactTranscriptionError(error, session.redactProviderErrors);
   }
   session.receivedAudio = true;
   broadcastToOwner(session, {
@@ -518,7 +542,7 @@ export function stopTalkTranscriptionRelaySession(params: {
       finished = session.sttSession.finish();
     } catch (error) {
       failTranscriptionSession(session, error);
-      throw redactTranscriptionError(error, session.vocabulary);
+      throw redactTranscriptionError(error, session.redactProviderErrors);
     }
     return finished.then(
       () => closeTranscriptionSession(session, "completed"),
@@ -527,7 +551,7 @@ export function stopTalkTranscriptionRelaySession(params: {
           return;
         }
         failTranscriptionSession(session, error);
-        throw redactTranscriptionError(error, session.vocabulary);
+        throw redactTranscriptionError(error, session.redactProviderErrors);
       },
     );
   }
@@ -542,6 +566,6 @@ export function stopTalkTranscriptionRelaySession(params: {
     session.sttSession.close();
   } catch (error) {
     closeTranscriptionSession(session, "completed");
-    throw redactTranscriptionError(error, session.vocabulary);
+    throw redactTranscriptionError(error, session.redactProviderErrors);
   }
 }

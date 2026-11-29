@@ -13,8 +13,9 @@ This experiment records the decision needed for selected shared vocabulary, the
 unregistered prototype, and the proof needed for one real Talk flow.
 **Status: PLAN ONLY / NEEDS MAINTAINER. M06 remains incomplete.** The prototype
 contains validation, resolution, mutable collection operations, snapshot leases,
-and an optional relay guard. Production Talk does not select or transmit those
-collections. This documentation revision changes no runtime behavior.
+and an optional relay guard. The draft does not select or transmit those
+collections. The fork-only comparison below adds a separate, static flow without
+registering the mutable prototype.
 
 The selected issue is [openclaw/openclaw#205633](https://github.com/openclaw/openclaw/issues/205633).
 It remains open. [Issue #191109](https://github.com/openclaw/openclaw/issues/191109)
@@ -60,6 +61,29 @@ one and identifies proposed amendments or deferrals. This narrower document cann
 resolve the original issue or silently replace its confidentiality and revocation
 promises. Historical receipts mentioned below were external qualification artifacts,
 not files supplied by this repository or evidence of a new run.
+
+## Fork-only option 2: static Talk comparison
+
+This branch also wires an administrator-selected static catalog into the existing
+OpenAI `gpt-4o-transcribe` Gateway-relay dictation path. Option 1 (PR #205820)
+keeps the runtime unwired. This comparison does not decide #205633 or establish
+a public dictionary API, private workspace membership, or a browser picker.
+
+Set `talk.dictationVocabulary.catalogs` to a list of `{ id, terms }` catalogs
+in an isolated Gateway's configuration and set `selected` to their IDs. A term
+requires `id` and `canonical`; it can also include `aliases`, `locales`, and
+`enabled`. Clear the selection with `selected: []` to keep the same catalog
+without using it. The selection applies to every admitted OpenAI dictation in
+this trusted Gateway; do not provision confidential terms. No contents or IDs
+are added to the Talk client protocol. A config change affects new captures only. Configure up to four catalogs and four selections, with up to 256 terms and 64 KiB per catalog, and 256 KiB total for the serialized setting.
+File transcription, other providers/models, and unselected capture are unchanged.
+
+The relay sends non-conflicting canonical spellings only. It preserves any
+configured OpenAI prompt and adds a deterministic prefix of the spelling list
+within a conservative 224-byte budget for the JSON-encoded prompt field. If no
+spelling fits, it rejects the selected capture instead of silently dropping the
+selection. This is an experimental bound, not a published OpenAI quota. The
+provider's transcript is not rewritten.
 
 ## Decision for the first flow
 

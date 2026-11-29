@@ -97,6 +97,15 @@ function fileRpc(
   };
 }
 
+function stubRealtimeSession() {
+  return vi.fn<RealtimeTranscriptionProviderPlugin["createSession"]>(() => ({
+    connect: async () => {},
+    sendAudio: vi.fn(),
+    close: vi.fn(),
+    isConnected: () => true,
+  }));
+}
+
 function withFileProvider(
   run: (requests: AudioTranscriptionRequest[]) => Promise<void>,
   beforeTranscription?: () => Promise<void>,
@@ -370,19 +379,14 @@ describe("configured file transcription through Talk RPCs", () => {
   });
 
   it("preserves a saved transcription voice model when file models are also configured", async () => {
-    const createSession = vi.fn(() => ({
-      connect: async () => {},
-      sendAudio: vi.fn(),
-      close: vi.fn(),
-      isConnected: () => true,
-    }));
+    const createSession = stubRealtimeSession();
     await withFileProvider(
       async (requests) => {
         const config: OpenClawConfig = {
           ...cfg,
           agents: { defaults: { voiceModel: { primary: "streaming-stt/saved-model" } } },
         };
-        const { call } = fileRpc(config, talkHandlers);
+        const { call, open } = fileRpc(config, talkHandlers);
         expect(expectRespondOk(await call("talk.catalog"))).toMatchObject({
           transcription: {
             source: "voice-model",
@@ -391,12 +395,8 @@ describe("configured file transcription through Talk RPCs", () => {
             mediaProviders: [expect.objectContaining({ id: "local-stt", configured: true })],
           },
         });
-        expectRespondOk(await call("talk.session.create", { mode: "transcription" }), {
-          provider: "streaming-stt",
-        });
-        expect(createSession).toHaveBeenCalledWith(
-          expect.objectContaining({ providerConfig: { model: "saved-model" } }),
-        );
+        await open({}, { provider: "streaming-stt" });
+        expect(createSession.mock.calls[0]?.[0].providerConfig).toEqual({ model: "saved-model" });
         expect(requests).toHaveLength(0);
       },
       undefined,
@@ -410,15 +410,35 @@ describe("configured file transcription through Talk RPCs", () => {
     );
   });
 
+  it("forwards only the selected static vocabulary to OpenAI through Talk", async () => {
+    const createSession = stubRealtimeSession();
+    await withFileProvider(
+      async () => {
+        const catalogs = [{ id: "names", terms: [{ id: "vey", canonical: "Veylora" }] }];
+        for (const selected of [["names"], []]) {
+          const rpc = fileRpc({ talk: { dictationVocabulary: { catalogs, selected } } });
+          await rpc.open({ provider: "openai" });
+        }
+        expect(createSession.mock.calls.map(([request]) => request.providerConfig.prompt)).toEqual([
+          'Vocabulary spellings: ["Veylora"]',
+          undefined,
+        ]);
+      },
+      undefined,
+      {
+        id: "openai",
+        label: "OpenAI",
+        defaultModel: "gpt-4o-transcribe",
+        isConfigured: () => true,
+        createSession,
+      },
+    );
+  });
+
   it("keeps an automatic streaming provider when the voice-note model has no credentials", async () => {
     const readiness = vi.spyOn(providerExecution, "isAudioModelEntryAvailable");
     onTestFinished(() => readiness.mockRestore());
-    const createSession = vi.fn(() => ({
-      connect: async () => {},
-      sendAudio: vi.fn(),
-      close: vi.fn(),
-      isConnected: () => true,
-    }));
+    const createSession = stubRealtimeSession();
     await withFileProvider(
       async (requests) => {
         const config: OpenClawConfig = {
