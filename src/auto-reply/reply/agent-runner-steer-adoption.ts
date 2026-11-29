@@ -27,6 +27,7 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -454,7 +455,7 @@ export async function runActiveReplySteer(
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }
