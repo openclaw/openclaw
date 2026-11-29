@@ -4,7 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { markdownVisibleText } from "../../components/markdown-visible-text.ts";
+import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractTextCached, readTranscriptMediaEntries } from "../../lib/chat/message-extract.ts";
@@ -115,12 +115,12 @@ export function createChatSearchMatcher(
       return (
         sourceMatches(markdown) ||
         (phrase !== null &&
-          markdownVisibleText(expansion, markdown, {
+          markdownVisibleTexts(expansion, markdown, {
             mode: "document",
             humanMentions:
               recovered?.displayMarkdown === markdown ? recovered.humanMentions : undefined,
             assistant: role === "assistant",
-          }).search(phrase) >= 0)
+          }).some((text) => text.search(phrase) >= 0))
       );
     }
     if (sourceMatches(extractTextCached(message))) {
@@ -129,10 +129,10 @@ export function createChatSearchMatcher(
     const prepared = prepareChatMessageRender(message);
     return (
       phrase !== null &&
-      markdownVisibleText(message, prepared.displayMarkdown, {
+      markdownVisibleTexts(message, prepared.displayMarkdown, {
         humanMentions: prepared.humanMentions,
         assistant: prepared.normalizedMessage.role === "assistant",
-      }).search(phrase) >= 0
+      }).some((text) => text.search(phrase) >= 0)
     );
   };
 }

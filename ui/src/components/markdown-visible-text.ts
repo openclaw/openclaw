@@ -28,15 +28,19 @@ const visibleTexts = new WeakMap<
     document: boolean;
     assistant: boolean;
     humanMentions: VisibleTextOptions["humanMentions"];
-    text: string;
+    texts: readonly string[];
   }
 >();
 
-function collectVisibleText(tokens: readonly Token[], parts: string[], assistant: boolean): void {
+function collectVisibleText(
+  tokens: readonly Token[],
+  parts: string[],
+  trees: Map<number, string> | undefined,
+): void {
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, assistant);
+        collectVisibleText(token.children ?? [], parts, trees);
         break;
       case "text":
       case "hex_color":
@@ -46,10 +50,13 @@ function collectVisibleText(tokens: readonly Token[], parts: string[], assistant
         break;
       case "code_block":
       case "fence": {
-        const json = assistant
-          ? parseMarkdownJson(token.content, token.info.trim().split(/\s+/, 1)[0])
-          : null;
-        parts.push(json?.root ? renderMarkdownJsonTree(json, "text") + "\n" : token.content);
+        if (trees) {
+          const json = parseMarkdownJson(token.content, token.info.trim().split(/\s+/, 1)[0]);
+          if (json?.root) {
+            trees.set(parts.length, renderMarkdownJsonTree(json, "text") + "\n");
+          }
+        }
+        parts.push(token.content);
         break;
       }
       case "human_mention":
@@ -78,12 +85,12 @@ function collectVisibleText(tokens: readonly Token[], parts: string[], assistant
   }
 }
 
-/** Plain text of rendered Markdown, cached on the immutable owner of `markdown`. */
-export function markdownVisibleText(
+/** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
+export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
   options: VisibleTextOptions = {},
-): string {
+): readonly string[] {
   const cacheOwner = owner !== null && typeof owner === "object" ? owner : undefined;
   const document = options.mode === "document";
   const assistant = options.assistant === true;
@@ -107,16 +114,17 @@ export function markdownVisibleText(
     cached.assistant === assistant &&
     sameMentions
   ) {
-    return cached.text;
+    return cached.texts;
   }
-  let text = markdown;
+  let raw = markdown;
+  let tree: string | undefined;
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
     (document || markdown.length <= MARKDOWN_PARSE_LIMIT) && !PLAIN_PROSE.test(markdown);
   const json = formatted ? parseMarkdownJson(markdown) : null;
-  if (json && assistant) {
-    text = renderMarkdownJsonTree(json, "text");
+  if (json?.root && assistant) {
+    tree = renderMarkdownJsonTree(json, "text");
   } else if (formatted && !json) {
     const parts: string[] = [];
     try {
@@ -137,21 +145,31 @@ export function markdownVisibleText(
         assistantTranscriptRoleHeaders: assistant,
       });
       environment.humanMentionTokens = prepared.tokens;
-      collectVisibleText(parser.parse(source, environment), parts, assistant);
-      text = parts.join("");
+      const trees = assistant ? new Map<number, string>() : undefined;
+      collectVisibleText(parser.parse(source, environment), parts, trees);
+      raw = parts.join("");
+      if (trees?.size) {
+        for (const [index, text] of trees) {
+          parts[index] = text;
+        }
+        tree = parts.join("");
+      }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
     }
   }
-  text = text.normalize("NFC");
+  const texts = [raw.normalize("NFC")];
+  if (tree !== undefined && tree !== raw) {
+    texts.push(tree.normalize("NFC"));
+  }
   if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,
       document,
       assistant,
       humanMentions: mentions,
-      text,
+      texts,
     });
   }
-  return text;
+  return texts;
 }
