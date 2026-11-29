@@ -306,6 +306,60 @@ try {
       assertUnit(record.before);
       assert.equal(record.beforeRpc.rpc?.ok, true);
       assert.equal(record.beforeRpc.rpc.server.buildId, baseline.buildId);
+      const admissionObserver = path.join(runtime, "observe-admission.mjs");
+      if (system) {
+        // Observe the real driver's child without replacing its verdict or exit status.
+        fs.writeFileSync(
+          admissionObserver,
+          `
+          import fs from "node:fs";
+          import path from "node:path";
+          import childProcess from "node:child_process";
+          import { syncBuiltinESMExports } from "node:module";
+          const artifacts = ${JSON.stringify(cellDir)};
+          function inventory() {
+            const entries = [];
+            function visit(file) {
+              const stat = fs.lstatSync(file);
+              entries.push({path: file, uid: stat.uid, mtimeMs: stat.mtimeMs,
+                ctimeMs: stat.ctimeMs, size: stat.size});
+              if (stat.isDirectory()) {
+                for (const name of fs.readdirSync(file)) visit(path.join(file, name));
+              }
+            }
+            if (fs.existsSync("/root/.openclaw")) visit("/root/.openclaw");
+            return {at: Date.now(), pid: process.pid, entries};
+          }
+          fs.writeFileSync(path.join(artifacts, "observer-entry-" + process.pid + ".json"),
+            JSON.stringify({argv: process.argv, ...inventory()}, null, 2));
+          const original = childProcess.spawn;
+          childProcess.spawn = function(command, args, options) {
+            const admit = Array.isArray(args) && args.some((arg, index) =>
+              arg === "update" && args[index + 1] === "admit");
+            const before = admit ? inventory() : undefined;
+            const child = Reflect.apply(original, this, arguments);
+            if (admit) {
+              const file = path.join(artifacts, "admission-" + child.pid);
+              fs.writeFileSync(file + ".before.json",
+                JSON.stringify({command, args, parentPid: process.pid, childPid: child.pid,
+                  ...before}, null, 2));
+              let stdout = "";
+              let stderr = "";
+              child.stdout?.on("data", chunk => { stdout += chunk; });
+              child.stderr?.on("data", chunk => { stderr += chunk; });
+              child.on("close", (exitCode, signal) => {
+                fs.writeFileSync(file + ".stdout", stdout);
+                fs.writeFileSync(file + ".stderr", stderr);
+                fs.writeFileSync(file + ".after.json",
+                  JSON.stringify({exitCode, signal, ...inventory()}, null, 2));
+              });
+            }
+            return child;
+          };
+          syncBuiltinESMExports();
+        `,
+        );
+      }
       // This is the installed published updater. Only it may stop/restart the
       // service between these observations; no harness start follows this call.
       const samples = path.join(cellDir, "availability.jsonl");
@@ -342,6 +396,7 @@ try {
                     "env",
                     `PATH=${env.PATH}`,
                     `npm_config_prefix=${prefix}`,
+                    `NODE_OPTIONS=--import=${admissionObserver}`,
                     command,
                     ...args,
                   ],
