@@ -185,15 +185,16 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
       "canonical channel, media providerOptions, crossContext, and speakerVoice settings",
     docsPath: "/cli/doctor",
   }),
-  julyDeprecatedCompatRecord("doctor-root-default-model", {
+  compatRecord("doctor-root-default-model", "removed", {
+    previousRemoveAfter: "2026-09-18",
     owner: "config",
     introduced: "2026-07-18",
     source: "defaultModel",
-    migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.models.ts",
+    migration: "src/commands/doctor/shared/retired-config-formats.ts",
     replacement: "agents.defaults.model",
     docsPath: "/gateway/doctor",
     notes:
-      "Removal blocker: maintainer approval of #207863, which retires this migration. No shipped release schema accepted root defaultModel; configs that still hold it predate July 2026 and already need the 2026.9.5 bridge.",
+      "No shipped release schema accepted root defaultModel. Configs that still hold it must pass through OpenClaw 2026.9.5 Doctor before upgrading; current Doctor refuses the key with that bridge guidance.",
   }),
   julyDeprecatedCompatRecord("doctor-session-prune-reset-aliases", {
     owner: "config",

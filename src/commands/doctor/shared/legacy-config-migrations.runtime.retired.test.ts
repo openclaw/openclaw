@@ -4,7 +4,6 @@ import { mergeMissing } from "../../../config/merge-missing.js";
 import { LEGACY_CONFIG_MIGRATIONS_RUNTIME_CRON } from "./legacy-config-migrations.runtime.cron.js";
 import { LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY } from "./legacy-config-migrations.runtime.gateway.js";
 import { LEGACY_CONFIG_MIGRATIONS_RUNTIME_MCP } from "./legacy-config-migrations.runtime.mcp.js";
-import { LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS } from "./legacy-config-migrations.runtime.models.js";
 import { LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED } from "./legacy-config-migrations.runtime.retired.js";
 import { LEGACY_CONFIG_MIGRATIONS_RUNTIME_SESSION } from "./legacy-config-migrations.runtime.session.js";
 
@@ -12,9 +11,6 @@ const runtimeMigrations = [
   ...LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY,
   ...LEGACY_CONFIG_MIGRATIONS_RUNTIME_MCP,
   ...LEGACY_CONFIG_MIGRATIONS_RUNTIME_CRON,
-  ...LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS.filter(
-    (m) => m.id === "defaultModel->agents.defaults.model",
-  ),
   ...LEGACY_CONFIG_MIGRATIONS_RUNTIME_SESSION,
   ...LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED,
 ];
@@ -219,7 +215,6 @@ it.each<[number | undefined, Record<string, unknown>, number]>([
 );
 
 it.each<[string, unknown, string, unknown]>([
-  ["defaultModel", "openai/gpt-5.6", "agents.defaults.model", "openai/gpt-5.6"],
   ["messages.messagePrefix", "[wa]", "channels.whatsapp.responsePrefix", "[wa]"],
   ["cron", { webhook: "https://example.com", webhookToken: "keep" }, "cron.webhookToken", "keep"],
   ["session.maintenance.pruneDays", 7, "session.maintenance.pruneAfter", 7],

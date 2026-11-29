@@ -29,7 +29,7 @@ export function findRetiredConfigUpgradeRequirement(
       }
     }
   };
-  checkKeys(config, "", ["heartbeat"]);
+  checkKeys(config, "", ["heartbeat", "defaultModel"]);
   checkKeys(config.routing, "routing", ["allowFrom", "groupChat"]);
   const installs = isRecord(config.plugins) ? config.plugins.installs : undefined;
   if (!isRecord(installs) || Object.keys(installs).length > 0) {

@@ -693,6 +693,11 @@ describe("candidate update admission", () => {
       config: { heartbeat: { every: "private-invalid-value" } },
       nextAction: /Install OpenClaw 2026\.9\.5[\s\S]*openclaw doctor --fix/,
     },
+    {
+      kind: "retired root defaultModel",
+      config: { defaultModel: "private-invalid-value" },
+      nextAction: /Install OpenClaw 2026\.9\.5[\s\S]*openclaw doctor --fix/,
+    },
   ])(
     "refuses $kind without repairing or quoting rejected config values",
     async ({ config, nextAction }) => {

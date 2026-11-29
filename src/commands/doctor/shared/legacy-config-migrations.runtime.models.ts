@@ -1,8 +1,4 @@
-import {
-  ensureRecord,
-  getRecord,
-  type LegacyConfigMigrationSpec,
-} from "../../../config/legacy.shared.js";
+import { getRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 import { materializeModelPolicyAllowlist } from "../../../config/model-policy-allowlist-migration.js";
 import { materializeUtilityModelSeparation } from "../../../config/utility-model-separation-migration.js";
 import { containsAuthoredInclude } from "./include-migration-ownership.js";
@@ -20,30 +16,6 @@ export { collectBlockedLegacyOpenAICodexProviderPlan } from "./legacy-config-mig
 export type { BlockedLegacyOpenAICodexProviderPlan } from "./legacy-config-migrations.runtime.models.codex.js";
 
 export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS: LegacyConfigMigrationSpec[] = [
-  {
-    id: "defaultModel->agents.defaults.model",
-    legacyRules: [
-      {
-        path: ["defaultModel"],
-        message: 'defaultModel moved to agents.defaults.model. Run "openclaw doctor --fix".',
-      },
-    ],
-    apply: (raw, changes) => {
-      if (!Object.hasOwn(raw, "defaultModel")) {
-        return;
-      }
-      const legacyDefaultModel = raw.defaultModel;
-      const currentDefaults = getRecord(getRecord(raw.agents)?.defaults);
-      if (currentDefaults?.model === undefined && typeof legacyDefaultModel === "string") {
-        const defaults = ensureRecord(ensureRecord(raw, "agents"), "defaults");
-        defaults.model = legacyDefaultModel;
-        changes.push("Moved defaultModel → agents.defaults.model.");
-      } else {
-        changes.push("Removed defaultModel (agents.defaults.model already set or value invalid).");
-      }
-      delete raw.defaultModel;
-    },
-  },
   {
     id: "runtime.utility-model-separation",
     legacyRules: [
