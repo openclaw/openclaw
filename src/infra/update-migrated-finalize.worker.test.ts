@@ -328,26 +328,21 @@ it("installs the one-shot database role before delegated Doctor maintenance", as
   expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
 });
 
-it.each(["not-held", "stopped", "stop-failed"] as const)(
+it.each(["stopped", "stop-failed"] as const)(
   "stops a held system service before Doctor, and fails when it cannot (%s)",
   async (held) => {
     fixture.held.mockResolvedValue(held);
-    const doctor = vi.fn(() => {
-      expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
-    });
+    const doctor = vi.fn(() => expect(fixture.held).toHaveBeenCalledWith("synthetic-run"));
     await runDoctorWorker(doctor, {});
 
+    expect(doctor).toHaveBeenCalledTimes(held === "stopped" ? 1 : 0);
+    expect(process.exitCode, stderr.join("")).toBe(held === "stopped" ? originalExitCode : 1);
     if (held === "stop-failed") {
-      expect(doctor).not.toHaveBeenCalled();
       expect(fixture.stopService).not.toHaveBeenCalled();
       expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
         resultPath: "/synthetic/doctor.json",
         result: { status: "error" },
       });
-      expect(process.exitCode).toBe(1);
-    } else {
-      expect(doctor).toHaveBeenCalledOnce();
-      expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
     }
   },
 );

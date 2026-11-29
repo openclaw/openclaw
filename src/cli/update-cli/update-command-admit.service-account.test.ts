@@ -44,6 +44,7 @@ const native = vi.hoisted(() => ({
   existingHold: false,
   stopCode: 0,
   forced: "",
+  refuseStart: "no",
   calls: [] as string[][],
 }));
 vi.mock("../../daemon/systemd-scope.js", async (importOriginal) => ({
@@ -77,13 +78,13 @@ vi.mock("../../daemon/systemd-exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd-exec.js")>()),
   execSystemctl: async (args: string[]) => {
     native.calls.push(["systemctl", ...args]);
-    const dropIn = `/run/systemd/system/${args[1]}.d/zz-openclaw-update-hold.conf`;
+    const dropIn = `/run/systemd/system/${args[1]}.d/zz-openclaw-update-hold-${context.run.id}.conf`;
     const stdout =
       args[0] !== "show"
         ? ""
         : args.includes("Environment")
           ? "LANG=C HELD_UNIT=openclaw-gateway.service\n"
-          : `Restart=${native.restart}\nRestartForceExitStatus=${native.forced}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`;
+          : `Restart=${native.restart}\nRestartForceExitStatus=${native.forced}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\nRefuseManualStart=${native.refuseStart}\n`;
     const held =
       native.holdActive &&
       (native.existingHold || native.calls.some((call) => call[0] === "systemd-run"));
@@ -176,6 +177,7 @@ beforeEach(() => {
   native.existingHold = false;
   native.stopCode = 0;
   native.forced = "";
+  native.refuseStart = "no";
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     stdout += String(chunk);
     return true;
@@ -264,28 +266,21 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(message).toContain(
       "journalctl -u openclaw-update-hold-0126eb8a-9cc4-4919-9fbf-ec1b41aad6a2",
     );
-    expect(native.calls[1]).toEqual([
-      "/usr/sbin/runuser",
-      "-u",
-      "openclaw",
-      "--",
-      "/usr/bin/node",
-      "--version",
-    ]);
+    expect(native.calls[1]?.join(" ")).toBe(
+      "/usr/sbin/runuser -u openclaw -- /usr/bin/node --version",
+    );
     expect(commands().filter((command) => command !== "systemctl")).toEqual([
       "/usr/bin/getent",
       "/usr/sbin/runuser",
       "systemd-run",
     ]);
     const run = scheduled()!;
-    expect(run).toContain(
-      "--unit=openclaw-update-hold-0126eb8a-9cc4-4919-9fbf-ec1b41aad6a2.service",
-    );
+    expect(run).toContain(`--unit=openclaw-update-hold-${context.run.id}.service`);
     expect(run.slice(-7)).toEqual([
       "openclaw-gateway.service",
       String(process.ppid),
       "4242",
-      "/run/systemd/system/openclaw-gateway.service.d/zz-openclaw-update-hold.conf",
+      "/run/systemd/system/openclaw-gateway.service.d/zz-openclaw-update-hold-0126eb8a-9cc4-4919-9fbf-ec1b41aad6a2.conf",
       path.join(root, "dist", "build-info.json"),
       expect.stringMatching(/^[0-9a-f]{64}$/u),
       "120",
@@ -294,13 +289,6 @@ describe("candidate admission for a system unit run by another account", () => {
     // systemd expands these in transient command lines; the waiter source must not use them.
     expect(run.some((argument) => /[$%]/u.test(argument))).toBe(false);
     expect(snapshotUpdateFixtureFiles(home)).toEqual(before);
-  });
-
-  it("says --no-restart cannot keep the old Gateway serving and starts the unit after exit", async () => {
-    writeContext({ request: { ...context.request, noRestart: true } });
-    expect((await admit()).warnings[0]?.message).toContain(
-      "then starts it: no installed updater can keep the old Gateway serving",
-    );
   });
 
   it("identifies a custom unit skipped by discovery for its account", async () => {
@@ -336,6 +324,11 @@ describe("candidate admission for a system unit run by another account", () => {
       reason: "needs root",
     },
     {
+      name: "--no-restart is requested",
+      setup: () => writeContext({ request: { ...context.request, noRestart: true } }),
+      reason: "--no-restart cannot be honored",
+    },
+    {
       name: "another process reports itself as the updater",
       setup: () => writeContext({ supervisor: { ...context.supervisor, pid: process.pid } }),
       reason: "process, run or paths could not be identified",
@@ -351,14 +344,21 @@ describe("candidate admission for a system unit run by another account", () => {
       reason: "does not resolve to an account",
     },
     {
-      name: "OPENCLAW_STATE_DIR selects the service's state",
-      setup: () => vi.stubEnv("OPENCLAW_STATE_DIR", path.join(serviceState, "nested")),
-      reason: "OPENCLAW_STATE_DIR selects the service's state",
+      name: "both sides' OPENCLAW_HOME is a service directory outside its passwd home",
+      setup: () => {
+        native.readAsRoot.mockResolvedValue({
+          programArguments: ["/usr/bin/node"],
+          environment: { OPENCLAW_HOME: "/srv/oc" },
+        });
+        vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+        vi.stubEnv("OPENCLAW_HOME", "/srv/oc");
+      },
+      reason: "overlaps the service's state",
     },
     {
       name: "OPENCLAW_CONFIG_PATH is inside the account's home",
       setup: () => vi.stubEnv("OPENCLAW_CONFIG_PATH", "/var/lib/openclaw/.openclaw-prod/x.json"),
-      reason: "OPENCLAW_CONFIG_PATH selects the service's state",
+      reason: "overlaps the service's state",
     },
     {
       name: "no root-owned runuser exists",
@@ -405,7 +405,12 @@ describe("candidate admission for a system unit run by another account", () => {
       cleanup: [["stop"], ["daemon-reload"]],
     },
     {
-      // systemd restarts on a forced exit status even under Restart=no.
+      name: "the unit refuses manual starts",
+      setup: () => (native.refuseStart = "yes"),
+      reason: "did not take effect (effective Restart=no, RefuseManualStart=yes)",
+      cleanup: [["stop"], ["daemon-reload"]],
+    },
+    {
       name: "another drop-in keeps a forced restart status",
       setup: () => (native.forced = "SIGUSR2 42"),
       reason: "did not take effect (effective Restart=no, RestartForceExitStatus=SIGUSR2 42)",
@@ -495,7 +500,7 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
       { mode: 0o755 },
     );
     fs.writeFileSync(buildInfo, '{"version":"2026.11.10"}');
-    const build = run.at(-1)!;
+    const build = run.at(-2)!;
     const updater = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
     const start =
       params.start ??

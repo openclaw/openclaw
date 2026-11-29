@@ -171,8 +171,10 @@ with its existing selectors (see [Before updating](#before-updating-create-a-ver
 
 ### Older installed updaters
 
-Installed updaters from 2026.9.7 through 2026.12.1-beta.1 run their own update
-code and call into the new release before and after they replace the package.
+Installed updaters from 2026.9.7 through 2026.11.12 run their own update code
+and call into the new release before and after they replace the package. The
+2026.12.1 betas fail on this layout before they call the new release; use the
+manual steps below for them.
 The old Gateway restarts itself onto the new package as soon as it sees the
 replacement, while such an updater can still put the previous package back, so
 the new release holds the unit instead:
@@ -180,7 +182,7 @@ the new release holds the unit instead:
 - Before the package is replaced, the new release checks the unit as above (the
   same `runuser … --version` probe, no state reads) and schedules one transient
   root unit, `openclaw-update-hold-<run>.service`. That unit adds a runtime
-  drop-in, `/run/systemd/system/<unit>.d/zz-openclaw-update-hold.conf`, with
+  drop-in, `/run/systemd/system/<unit>.d/zz-openclaw-update-hold-<run>.conf`, with
   `Restart=no` and an empty `RestartForceExitStatus=`, and the new release
   confirms that systemd now reports both for the Gateway unit.
 - As soon as the package is replaced, the transient unit stops the old Gateway
@@ -198,8 +200,7 @@ the new release holds the unit instead:
   minutes after the restart, the transient unit logs whether the unit is
   active, at error priority when it is not. Ignore
   the older updater's own lines about skipped service restarts or
-  `openclaw update repair`. `--no-restart` holds and starts the unit the same
-  way, because the old Gateway cannot keep serving a replaced package.
+  `openclaw update repair`.
 
 The service is not serving from the package replacement until the updater exits
 and the unit has started. The
@@ -208,12 +209,16 @@ hold and the restart. A host reboot during the update clears `/run`, so the
 drop-in and the transient unit are gone and the unit starts at boot as usual.
 
 The older updater still refuses, and you follow the manual steps below, when:
-`OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH` in the update command selects
-the service's state; root cannot read the unit or its `EnvironmentFile=`; the
-unit's `User=` does not resolve; no root-owned `runuser` exists; the runtime
-probe fails; the transient unit cannot be scheduled; or another drop-in keeps
-the unit's `Restart=` from becoming `no` or keeps a `RestartForceExitStatus=`. In each case nothing is held and the
-old Gateway keeps serving.
+the command passes `--no-restart` (the old Gateway restarts itself onto a
+replaced package, so run the update without it); the update command's
+effective state or config directory overlaps the service's (for example
+through `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH` or `OPENCLAW_HOME`); root
+cannot read the unit or its `EnvironmentFile=`; the unit's `User=` does not
+resolve; no root-owned `runuser` exists; the runtime probe fails; the
+transient unit cannot be scheduled; the unit sets `RefuseManualStart=yes`; or
+another drop-in keeps the unit's `Restart=` from becoming `no` or keeps a
+`RestartForceExitStatus=`. In each case nothing is held and the old Gateway
+keeps serving.
 
 If an older updater refuses this layout before installing the new package, do
 not repeat the same update command. Replace the package manually:
