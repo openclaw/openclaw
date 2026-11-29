@@ -117,7 +117,18 @@ export async function applyResetModelOverride(params: {
   let selection: ModelDirectiveSelection | undefined;
   let consumed = 1;
 
-  if (providers.has(normalizeProviderId(first)) && second) {
+  // `/new default` mirrors `/model default`: clear a pinned session model so
+  // the fresh session resolves the configured default.
+  if (/^default$/i.test(first) && params.defaultModel) {
+    selection = {
+      provider: params.defaultProvider,
+      model: params.defaultModel,
+      isDefault: true,
+      resetToDefault: true,
+    };
+  }
+
+  if (!selection && providers.has(normalizeProviderId(first)) && second) {
     // Inventory disambiguates `provider model prompt` from `provider prompt`.
     // Uncataloged model ids remain explicit through provider/model syntax.
     const composite = `${normalizeProviderId(first)}/${second}`;
