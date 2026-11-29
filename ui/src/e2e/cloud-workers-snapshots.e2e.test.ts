@@ -271,7 +271,7 @@ suite.define(() => {
           profileId: "linux-build",
           projectPath: "/projects/app",
         });
-        const cancel = button(page, "Cancel: build-app");
+        const cancel = button(page, "Cancel: github.com/acme/app");
         await cancel.click();
         const dialog = await waitForConfirmModal(page);
         expect(await dialog.getAttribute("label")).toBe("Cancel this snapshot build?");
@@ -289,7 +289,13 @@ suite.define(() => {
     await withSnapshots(
       {
         "environments.list": {
-          environments: [buildEnvironmentFixture("failed", "Synthetic setup failure")],
+          environments: [
+            {
+              ...buildEnvironmentFixture("failed", "Previous setup failure"),
+              id: "build-previous",
+            },
+            buildEnvironmentFixture("failed", "Synthetic setup failure"),
+          ],
           profiles: [],
         },
         "environments.destroy": { ok: true },
@@ -299,14 +305,18 @@ suite.define(() => {
         expect(await page.locator(".cloud-environments__row").textContent()).toBe(
           "github.com/acme/appNeeds attention",
         );
-        const dismiss = button(page, "Dismiss: build-app");
+        const dismiss = button(page, "Dismiss: github.com/acme/app (build-app)");
         await dismiss.click();
         const dialog = await waitForConfirmModal(page);
         await button(dialog, "Cancel").click();
         expect(await gateway.getRequests("environments.destroy")).toHaveLength(0);
         await dismiss.click();
         await button(await waitForConfirmModal(page), "Dismiss").click();
-        await gateway.waitForRequest("environments.destroy");
+        expect((await gateway.waitForRequest("environments.destroy")).params).toEqual({
+          environmentId: "build-app",
+        });
+        await button(page, "Dismiss: github.com/acme/app").waitFor();
+        await sheet(page).getByText("Previous setup failure", { exact: true }).waitFor();
         await expect
           .poll(() => page.getByText("Synthetic setup failure", { exact: true }).count())
           .toBe(0);

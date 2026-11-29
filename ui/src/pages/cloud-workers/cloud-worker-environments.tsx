@@ -47,6 +47,7 @@ import {
   environmentReadyAt,
   environmentState,
   isUnassignedPreparation,
+  preparationActionTargets,
   showPreparationRow,
   type SnapshotImage,
   type SnapshotsResult,
@@ -573,6 +574,9 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
   const current = createMemo(
     () => environments().find((environment) => environment.key === selected()) ?? environments()[0],
   );
+  const buildTargets = createMemo(() =>
+    preparationActionTargets(view.inventory?.environments ?? []),
+  );
   // First-load readiness survives credential changes; scoped inventory still clears.
   return (
     <Show
@@ -654,6 +658,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
                 {(environment) => (
                   <CloudWorkerEnvironmentSheet
                     environment={environment()}
+                    buildTargets={buildTargets()}
                     profiles={view.result?.profiles ?? []}
                     snapshotsKnown={snapshotsKnown()}
                     busy={
@@ -705,6 +710,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
                   <CloudWorkerBuildRow
                     environment={worker()}
                     label={worker().worker?.profileId ?? worker().id}
+                    actionTarget={buildTargets().get(worker().id)}
                     destroying={presentation().destroying.read()}
                     canCall={canCall}
                     onDestroy={(item, dismiss) => void destroyBuild(item, dismiss)}
