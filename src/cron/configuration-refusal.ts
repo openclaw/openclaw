@@ -3,7 +3,6 @@ import {
   isFailoverError,
   readDirectErrorCode,
 } from "../agents/failover/error.js";
-import { isUnrecordedScheduledAccountRefusal } from "../agents/scheduled-unrecorded-account.js";
 import {
   CRON_INFERENCE_ACCOUNT_RETIRED_CODE,
   isCronAccountRefusalBypassed,
@@ -45,12 +44,6 @@ function classifyRetiredAccount(error: unknown): CronRunErrorClassification | un
 export function resolveCronConfigurationRefusal(
   error: unknown,
 ): Required<Pick<CronRunOutcome, "errorClassification" | "failureNotificationDetail">> | undefined {
-  if (isUnrecordedScheduledAccountRefusal(error)) {
-    return {
-      errorClassification: { kind: "permanent" },
-      failureNotificationDetail: { kind: "inference-account-unrecorded" },
-    };
-  }
   const errorClassification = classifyRetiredAccount(error);
   return errorClassification
     ? {

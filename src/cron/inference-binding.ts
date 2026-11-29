@@ -3,17 +3,6 @@ import type { ProviderModelRouteAuthRequirement } from "../plugin-sdk/provider-m
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { CronStoredJob } from "./types.js";
 
-export function followsSessionInferenceAccount(job: CronStoredJob | undefined): boolean {
-  return (
-    job?.systemEventAccount === "session" &&
-    job.payload.kind === "systemEvent" &&
-    job.sessionTarget === "main" &&
-    !job.inferenceBinding &&
-    !job.runtimeAuthority &&
-    !job.runtimeAuthorityRecoveryRequired
-  );
-}
-
 export function cronInferenceMigrationPayload(
   job: Pick<CronStoredJob, "payload" | "sessionTarget" | "systemEventAccount">,
 ) {
