@@ -24,6 +24,7 @@ export type RemovedMemberNotice = { index: number; message: string };
 export function PendingRequests(props: {
   motion: PeopleMotion;
   invites: Invite[];
+  reviewing?: boolean;
   /** Display fingerprint by device key, for the device each request comes from. */
   fingerprints: ReadonlyMap<string, string>;
   disabled: boolean;
@@ -92,7 +93,22 @@ export function PendingRequests(props: {
                 >
                   <Avatar name={pending().reported.email || undefined} />
                   <div class="ocid-access__person">
-                    <div class="ocid-access__title">{who()}</div>
+                    <div class="ocid-access__title">
+                      {props.reviewing
+                        ? pending().reported.displayName ||
+                          pending().reported.email ||
+                          invite().label
+                        : who()}
+                    </div>
+                    <Show
+                      when={
+                        props.reviewing &&
+                        pending().reported.displayName &&
+                        pending().reported.email
+                      }
+                    >
+                      <div class="ocid-access__hint">{pending().reported.email}</div>
+                    </Show>
                     <div class="ocid-access__hint">
                       {roleName(invite().role)} invite ·{" "}
                       {pending().reported.locationHint ?? "location unknown"} · decide by{" "}
@@ -145,7 +161,10 @@ export function PendingRequests(props: {
                       </Show>
                     </div>
                   </Show>
-                  <details class="ocid-access__details ocid-access__request-details">
+                  <details
+                    class="ocid-access__details ocid-access__request-details"
+                    open={props.reviewing}
+                  >
                     <summary onClick={() => queueMicrotask(props.motion.prepare())}>
                       Request details
                     </summary>

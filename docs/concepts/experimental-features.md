@@ -535,7 +535,10 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
   The page shows who may reach this
   claw through OpenClaw ID; its **People** section lets you invite someone,
   approve or deny their request, change a member's role, and remove members. Use an approved owner
-  browser to change access. Devices paired with this Gateway are in
+  browser to change access. Opening a named member or node join request in the Inbox,
+  or choosing **Review** in its prompt, shows that request without approving it.
+  If it is no longer available, the page does not select another request.
+  Devices paired with this Gateway are in
   **Settings → Devices**.
 
 - **Member names**: an approved member is named from their OpenClaw ID account,
