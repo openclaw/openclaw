@@ -51,8 +51,13 @@ import {
 
 // mock-isolation: The setup entrypoint exercises real route/auth owners, never a live model.
 vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: vi.fn() }));
+// mock-isolation: These tests stop at the setup gate; the chat session after it is out of scope.
 vi.mock("./system-agent.js", () => ({ runSystemAgent: vi.fn() }));
-vi.mock("../cli/one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: vi.fn(() => true) }));
+vi.mock("../cli/one-shot-exit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/one-shot-exit.js")>()),
+  // A real one-shot exit would end the test worker.
+  requestExitAfterOneShotOutput: vi.fn(() => true),
+}));
 vi.mock("./setup-apply.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./setup-apply.js")>()),
   applySystemAgentSetup: vi.fn(),
