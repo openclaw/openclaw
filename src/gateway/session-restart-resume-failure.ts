@@ -8,6 +8,7 @@ import {
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
+import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
 /** A recorded wait with no surviving source ends through its exact lifecycle owner. */
@@ -86,6 +87,10 @@ export async function recordRestartResumeFailure(params: {
     ),
   );
   try {
+    const reason =
+      error instanceof OperatorRefusalError
+        ? operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
+        : `The Gateway restarted, but this run could not resume. ${diagnostic} Resolve this error, then send a new message to continue.`;
     await recordGatewaySessionRunFailure({
       target: {
         ...target,
@@ -97,9 +102,7 @@ export async function recordRestartResumeFailure(params: {
       },
       runId: `restart-resume:${runId ?? `${entry.sessionId}:${entry.updatedAt}`}`,
       error: diagnostic,
-      notice:
-        `The Gateway restarted, but this run could not resume. ${diagnostic} ` +
-        "Resolve this error, then send a new message to continue.",
+      notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${reason}`,
       assertCommitAllowed: () => signal.throwIfAborted(),
     });
   } catch (noticeError) {

@@ -4,6 +4,9 @@ import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { validateConfiguredBindings } from "../channels/plugins/configured-binding-registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import { readInstallOwner } from "../infra/install-owner.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { inspectImmutableInstall } from "../infra/update-immutable-install.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
   collectRegisteredEmbeddingProviderIds,
@@ -110,15 +113,11 @@ export async function runGatewayPostReadyStartupMaintenance(params: {
       // removed stage while the Gateway runs the new version; heal it without a command.
       "cli-launcher",
       async () => {
-        const [
-          { resolveOpenClawPackageRootSync },
-          { repairPublishedPnpmLaunchers },
-          { repairLegacyGitReleaseLauncher },
-        ] = await Promise.all([
-          import("../infra/openclaw-root.js"),
-          import("../infra/update-launcher-repair.js"),
-          import("../update/repair-launcher.js"),
-        ]);
+        const [{ repairPublishedPnpmLaunchers }, { repairLegacyGitReleaseLauncher }] =
+          await Promise.all([
+            import("../infra/update-launcher-repair.js"),
+            import("../update/repair-launcher.js"),
+          ]);
         const root = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
         params.signal.throwIfAborted();
         if (!root) {
@@ -234,7 +233,22 @@ export async function prepareGatewayPluginBootstrap(params: {
         )
       : new Set<string>();
 
-  const baseMethods = listGatewayMethods();
+  const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  let installOwner = await readInstallOwner(installRoot);
+  if (!installOwner && installRoot) {
+    try {
+      installOwner =
+        (await inspectImmutableInstall(installRoot, { allowExternalOwner: true }))?.installOwner ??
+        null;
+    } catch (error) {
+      params.log.warn(
+        `Gateway update ownership inspection failed: ${formatErrorMessageWithCode(error)}`,
+      );
+    }
+  }
+  const baseMethods = listGatewayMethods().filter(
+    (method) => method !== "update.run" || !installOwner,
+  );
   // Core requests need a live local registry without displacing another Gateway's plugins.
   const emptyPluginRegistry = createEmptyPluginRegistry();
   markPluginRegistryActive(emptyPluginRegistry);
