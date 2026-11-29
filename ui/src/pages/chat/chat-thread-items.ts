@@ -119,7 +119,7 @@ export function createChatSearchMatcher(
             mode: "document",
             humanMentions:
               recovered?.displayMarkdown === markdown ? recovered.humanMentions : undefined,
-            assistantTranscriptRoleHeaders: role === "assistant",
+            assistant: role === "assistant",
           }).search(phrase) >= 0)
       );
     }
@@ -131,7 +131,7 @@ export function createChatSearchMatcher(
       phrase !== null &&
       markdownVisibleText(message, prepared.displayMarkdown, {
         humanMentions: prepared.humanMentions,
-        assistantTranscriptRoleHeaders: prepared.normalizedMessage.role === "assistant",
+        assistant: prepared.normalizedMessage.role === "assistant",
       }).search(phrase) >= 0
     );
   };

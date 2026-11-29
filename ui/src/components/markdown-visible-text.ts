@@ -2,7 +2,7 @@ import type { MarkdownIt, Token } from "markdown-it";
 import { ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE } from "../../../packages/markdown-core/src/assistant-transcript.js";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
-import { parseMarkdownJson } from "./markdown-json.ts";
+import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
@@ -18,35 +18,40 @@ let parser: MarkdownIt | undefined;
 // Letter-led prose lines have no Markdown structure to remove. Keep punctuation
 // narrow: list markers, internal dots, colons, slashes, and markup need the parser.
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
-type VisibleTextOptions = Pick<
-  MarkdownRenderOptions,
-  "mode" | "humanMentions" | "assistantTranscriptRoleHeaders"
->;
+type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "humanMentions"> & {
+  assistant?: boolean;
+};
 const visibleTexts = new WeakMap<
   object,
   {
     markdown: string;
     document: boolean;
-    roleHeaders: boolean;
+    assistant: boolean;
     humanMentions: VisibleTextOptions["humanMentions"];
     text: string;
   }
 >();
 
-function collectVisibleText(tokens: readonly Token[], parts: string[]): void {
+function collectVisibleText(tokens: readonly Token[], parts: string[], assistant: boolean): void {
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts);
+        collectVisibleText(token.children ?? [], parts, assistant);
         break;
       case "text":
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
-      case "code_block":
-      case "fence":
         parts.push(token.content);
         break;
+      case "code_block":
+      case "fence": {
+        const json = assistant
+          ? parseMarkdownJson(token.content, token.info.trim().split(/\s+/, 1)[0])
+          : null;
+        parts.push(json?.root ? renderMarkdownJsonTree(json, "text") + "\n" : token.content);
+        break;
+      }
       case "human_mention":
         parts.push(token.content.startsWith("@") ? token.content.slice(1) : token.content);
         break;
@@ -81,7 +86,7 @@ export function markdownVisibleText(
 ): string {
   const cacheOwner = owner !== null && typeof owner === "object" ? owner : undefined;
   const document = options.mode === "document";
-  const roleHeaders = options.assistantTranscriptRoleHeaders === true;
+  const assistant = options.assistant === true;
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   const mentions = options.humanMentions ?? [];
   const sameMentions =
@@ -99,7 +104,7 @@ export function markdownVisibleText(
     cached &&
     cached.markdown === markdown &&
     cached.document === document &&
-    cached.roleHeaders === roleHeaders &&
+    cached.assistant === assistant &&
     sameMentions
   ) {
     return cached.text;
@@ -107,11 +112,12 @@ export function markdownVisibleText(
   let text = markdown;
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
-  if (
-    (document || markdown.length <= MARKDOWN_PARSE_LIMIT) &&
-    !PLAIN_PROSE.test(markdown) &&
-    !parseMarkdownJson(markdown)
-  ) {
+  const formatted =
+    (document || markdown.length <= MARKDOWN_PARSE_LIMIT) && !PLAIN_PROSE.test(markdown);
+  const json = formatted ? parseMarkdownJson(markdown) : null;
+  if (json && assistant) {
+    text = renderMarkdownJsonTree(json, "text");
+  } else if (formatted && !json) {
     const parts: string[] = [];
     try {
       parser ??= createMarkdownParser();
@@ -126,10 +132,12 @@ export function markdownVisibleText(
       const environment = normalizeMarkdownRenderOptions({
         fileLinks: true,
         sessionLinks: true,
-        ...options,
+        mode: options.mode,
+        humanMentions: options.humanMentions,
+        assistantTranscriptRoleHeaders: assistant,
       });
       environment.humanMentionTokens = prepared.tokens;
-      collectVisibleText(parser.parse(source, environment), parts);
+      collectVisibleText(parser.parse(source, environment), parts, assistant);
       text = parts.join("");
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
@@ -140,7 +148,7 @@ export function markdownVisibleText(
     visibleTexts.set(cacheOwner, {
       markdown,
       document,
-      roleHeaders,
+      assistant,
       humanMentions: mentions,
       text,
     });
