@@ -4,6 +4,7 @@ import { isCronWithinActiveHours } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
+import { cronOperatorSourceRefusal } from "../operator-source-error.js";
 import { readDefaultProactiveJobReceiptsByKeyAsync } from "../proactive-job-receipt.js";
 import { isProactiveJobMigrationPending } from "../proactive-job-receipt.kernel.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
@@ -280,12 +281,15 @@ export async function executeJobCore(
         streamBatch: options?.streamBatch,
         abortSignal,
         executionIdentity: options?.executionIdentity,
-      });
+      }).catch(cronOperatorSourceRefusal);
       sessionPreparation?.notices.assertCurrent();
       // Trigger scripts may settle after cancellation; never start payload work
       // or persist trigger results for a run that has already been aborted.
       if (abortSignal?.aborted) {
         return resolveAbortError();
+      }
+      if ("status" in evaluation) {
+        return evaluation;
       }
       if (evaluation.kind === "error") {
         return {
@@ -320,14 +324,13 @@ export async function executeJobCore(
         };
       }
       if (
-        runSlot === "taken-after-wait" &&
         !isCronWithinActiveHours(
           job.activeHours,
           state.deps.nowMs(),
           state.deps.resolveUserTimezone?.(),
         )
       ) {
-        // The window closed during the wait; the check already spent this occurrence.
+        // The condition already spent this occurrence; skip its payload without replaying it.
         return {
           status: "skipped",
           summary: "Outside this automation's active hours",
@@ -446,6 +449,7 @@ async function executeMainSessionCronJob(
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
     onLaneWait: options?.onLaneWait,
+    providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
     job,
     text,
@@ -551,6 +555,7 @@ async function executeDetachedCronJob(
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
     onLaneWait: options?.onLaneWait,
+    providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
   });
 
@@ -583,6 +588,7 @@ async function executeDetachedCronJob(
     agentTerminal: res.agentTerminal,
     diagnostics: res.diagnostics,
     failureNotificationDetail: res.failureNotificationDetail,
+    rateLimitResetAt: res.rateLimitResetAt,
     model: res.model,
     provider: res.provider,
     usage: res.usage,

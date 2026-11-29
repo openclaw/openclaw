@@ -1,4 +1,5 @@
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import type { InternalSessionEntry } from "../../config/sessions.js";
 import { projectExecutionSessionEntry } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { isAbortError } from "../../infra/abort-signal.js";
@@ -28,13 +29,15 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
+import { buildCliSessionForkRunParams } from "../cli-session-store.js";
 import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../defaults.js";
+import { DEFAULT_PROVIDER } from "../defaults.js";
 import { coerceToFailoverError, hasModelFallbackStop } from "../failover-error.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { isFallbackSummaryError } from "../model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../model-selection-config.js";
 import { acquireAgentRunPreparedModelRuntime } from "../prepared-model-runtime.js";
 import { prepareAgentPromptProjects } from "../prompt-projects.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
@@ -71,7 +74,7 @@ export async function compactNativeCliSession(params: {
   replyOperation?: ReplyOperation;
   runtime: string | undefined;
   compactParams: CompactEmbeddedAgentSessionParams;
-  runControlOperation?: (run: () => Promise<void>) => Promise<void>;
+  runControlOperation?: (run: (entry?: InternalSessionEntry) => Promise<void>) => Promise<void>;
 }): Promise<EmbeddedAgentCompactResult | undefined> {
   const runtime = normalizeOptionalAgentRuntimeId(params.runtime);
   if (!runtime || params.compactParams.trigger !== "manual") {
@@ -146,6 +149,9 @@ export async function compactNativeCliSession(params: {
       forwardedAuthProfileId = params.compactParams.authProfileId;
     }
   }
+  // Native compaction is session maintenance: any member who may send can trigger it, and the
+  // triggering turn may already have ended. Its control operation refuses OpenClaw tool calls,
+  // so it runs as System work and lends no authority to whoever triggered it.
   const preparedRunAdmission = prepareSystemAgentRunAdmission(
     params.compactParams.config ?? {},
     runId,
@@ -154,7 +160,9 @@ export async function compactNativeCliSession(params: {
   );
   let compactedMeta: EmbeddedAgentMeta | undefined;
   try {
-    const runControlOperation = async () => {
+    const runControlOperation = async (entry?: InternalSessionEntry) => {
+      const target = params.compactParams.sessionTarget;
+      const forkOnResume = cliSessionBinding?.forkNextResume === true;
       const skillsSnapshot = await hydratePersistedCompactionSkillsSnapshot(
         params.compactParams,
         sessionAgentId,
@@ -178,6 +186,18 @@ export async function compactNativeCliSession(params: {
         timeoutMs: resolveCompactionTimeoutMs(params.compactParams.config),
         runId,
         cliSessionId,
+        forkCliSessionOnResume: forkOnResume,
+        ...(forkOnResume && target?.storePath && target.sessionKey
+          ? buildCliSessionForkRunParams({
+              agentId: sessionAgentId,
+              provider: runtime,
+              sessionKey: target.sessionKey,
+              storePath: target.storePath,
+              expectedSession: entry,
+              expectedCliSessionId: cliSessionId,
+              abortSignal: params.compactParams.abortSignal,
+            })
+          : {}),
         ...(cliSessionBinding ? { cliSessionBinding } : {}),
         ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
         ...(params.compactParams.sessionEntry
@@ -286,8 +306,10 @@ export async function compactEmbeddedAgentSessionDirect(
     ));
   assertReadCurrent();
   const lockedHarnessRuntime = resolveSessionPinnedHarnessId(entry);
-  const requestedParams: CompactEmbeddedAgentSessionParams = {
+  const requestedParams: CompactEmbeddedAgentSessionRuntimeParams & { sessionFile: string } = {
     ...paramsBase,
+    pluginExecutionAuthority:
+      accountingRecorder?.operatorAuthority ?? paramsBase.pluginExecutionAuthority,
     sessionEntry: entry ? projectExecutionSessionEntry(entry) : undefined,
     agentHarnessId: lockedHarnessRuntime ?? paramsBase.agentHarnessId,
     modelSelectionLocked: entry?.modelSelectionLocked ?? paramsBase.modelSelectionLocked,
@@ -332,6 +354,7 @@ export async function compactEmbeddedAgentSessionDirect(
       resolveSessionControllerOperationForSignal(paramsInput.abortSignal) ??
       getCurrentSessionControllerOwner(),
     runtime: runtimeSelection.selectedHarnessRuntime,
+    runControlOperation: (run) => run(entry),
     compactParams: {
       ...requestedParams,
       agentDir: requestedAgentDir,
@@ -472,11 +495,12 @@ export async function compactEmbeddedAgentSessionDirect(
           modelId: params.model,
           authProfileId: params.authProfileId,
           modelSelectionLocked: params.modelSelectionLocked,
-          defaultProvider: DEFAULT_PROVIDER,
-          defaultModel: DEFAULT_MODEL,
         });
-        const primaryProvider = resolvedCompactionTarget.provider ?? DEFAULT_PROVIDER;
-        const primaryModel = resolvedCompactionTarget.model ?? DEFAULT_MODEL;
+        const primaryProvider = resolvedCompactionTarget.provider;
+        const primaryModel = resolvedCompactionTarget.model;
+        if (!primaryProvider || !primaryModel) {
+          throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+        }
         const requestedPrimaryProvider = params.provider?.trim() || DEFAULT_PROVIDER;
         const resolveAuthProvider = (provider: string) =>
           resolveProviderIdForAuth(provider, {

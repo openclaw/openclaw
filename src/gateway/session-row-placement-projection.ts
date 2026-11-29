@@ -290,6 +290,7 @@ export function createSessionRowPlacementProjection(
       ) => Promise<void> | undefined,
       consume: (read: SessionRowReadView, queries: readonly Lookup[]) => T,
       prepareSelection?: () => Promise<void> | undefined,
+      metadataOnly = false,
     ): Promise<T> {
       const task = getMainThreadTaskName() ?? "gateway";
       const signal = getAsyncWorkSignal();
@@ -320,7 +321,8 @@ export function createSessionRowPlacementProjection(
         hasPrivateQueries = false;
         const ids: string[] = [];
         for (const query of preparedQueries) {
-          const key = prepareSelection ? undefined : privateSessionRowReadKey(cfg, query);
+          const key =
+            prepareSelection || metadataOnly ? undefined : privateSessionRowReadKey(cfg, query);
           hasPrivateQueries ||= key !== undefined;
           const privateMemory = key
             ? captureSessionActorStorageOwner(
@@ -353,7 +355,7 @@ export function createSessionRowPlacementProjection(
           if (key && row?.entry?.repositoryWorkspaceId) {
             privateSelections.push({ key, row, workspaceId: row.entry.repositoryWorkspaceId });
           }
-          if (row?.entry) {
+          if (!metadataOnly && row?.entry) {
             ids.push(row.entry.sessionId);
           }
         }
