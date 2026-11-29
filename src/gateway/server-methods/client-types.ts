@@ -36,6 +36,7 @@ export type GatewayNodeInvokeStream = {
 export type GatewayClient = Pick<
   GatewayWsClient,
   | "connect"
+  | "lastEventSeq"
   | "authPolicy"
   | "invalidated"
   | "connectionSignal"

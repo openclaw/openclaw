@@ -95,7 +95,7 @@ type SharedChatHistoryArgs = [
   consumerObservation: Pick<
     SharedChatHistoryConsumer,
     "isCurrent" | "signal" | "captureRun" | "onRetry"
-  > & { fresh?: boolean },
+  >,
   cursor?: string,
   inputRunIds?: string[],
   historyState?: ChatHistoryState,
@@ -148,8 +148,7 @@ export function requestSharedHistory(
   const owner = sessions ?? client;
   const requests = owners.get(owner) ?? new Map<string, SharedChatHistoryRequest>();
   owners.set(owner, requests);
-  // A corrective read must start after the live delta that required it.
-  let shared = consumerObservation.fresh ? undefined : requests.get(requestKey);
+  let shared = requests.get(requestKey);
   const existingOwner =
     shared && [...shared.consumers].some((entry) => entry.owner === consumerOwner);
   const consumer: SharedChatHistoryConsumer = { owner: consumerOwner, ...consumerObservation };

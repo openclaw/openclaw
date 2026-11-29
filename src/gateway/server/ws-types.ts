@@ -44,6 +44,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   webSocket?: Pick<WebSocket, "ping" | "once" | "off">;
   connect: ConnectParams;
   connId: string;
+  /** Last outer event sequence assigned to this WebSocket connection. */
+  lastEventSeq?: number;
   /** Host-owned transport retirement notification; never accepted from wire params. */
   connectionSignal?: AbortSignal;
   /** Service grant lifetime, independent of individual socket retirement. */

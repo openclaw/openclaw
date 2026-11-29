@@ -5,8 +5,8 @@ import type { ChatRunPlanSnapshot, ChatRunState } from "./server-chat-state.js";
 export type InFlightRunSnapshot = {
   runId: string;
   text: string;
-  /** The projected tail accounts for transcript retirement through this live run sequence. */
-  retiredThroughSeq?: number;
+  /** The complete tail accounts for transcript handoff through this connection's event sequence. */
+  textThroughEventSeq?: number;
   /** Delivered rows own the pre-tool prefix, joined by blank lines; text is the remaining suffix. */
   textFromMessage?: number | number[];
   startedAt?: number;
@@ -26,6 +26,7 @@ export function projectInFlightRunSnapshot(params: {
   runId: string;
   startedAtMs?: number;
   sessionAbortable?: boolean;
+  lastEventSeq?: number;
 }): InFlightRunSnapshot {
   const run = params.chatRunState.runs.get(params.runId);
   const projected = params.chatRunState.resolveBuffer(params.runId);
@@ -37,9 +38,9 @@ export function projectInFlightRunSnapshot(params: {
   return {
     runId: params.runId,
     text: projected.suppress ? "" : projected.text,
-    ...(run?.liveTextEpoch?.retiredThroughSeq === undefined
-      ? {}
-      : { retiredThroughSeq: run.liveTextEpoch.retiredThroughSeq }),
+    ...(run?.liveTextEpoch?.transcriptHandoff && params.lastEventSeq !== undefined
+      ? { textThroughEventSeq: params.lastEventSeq }
+      : {}),
     ...(params.startedAtMs === undefined ? {} : { startedAt: params.startedAtMs }),
     ...(params.sessionAbortable ? { sessionAbortable: true } : {}),
     ...(plan ? { plan } : {}),

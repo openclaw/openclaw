@@ -518,12 +518,14 @@ it.each(["delta", "tail"] as const)(
       const scope = await seedSession("history-live-cut");
       await appendText(scope, "Question", 1);
       const context = await createHistoryReadContext();
+      const client = { connect: gatewayConnect(["operator.read"]), lastEventSeq: 31 };
       const request = async (params: Record<string, unknown> = {}) =>
         expectSuccess(
           await requestHistory(
             "chat.history",
             { sessionKey: scope.sessionKey, ...params },
             context,
+            client,
           ),
         );
       const { deltaCursor } = await request();
@@ -585,7 +587,7 @@ it.each(["delta", "tail"] as const)(
         };
         expect(response).toMatchObject({
           messages: kind === "delta" ? [{ message: saved }] : [{ role: "user" }, saved],
-          inFlightRun: { runId, text },
+          inFlightRun: { runId, text, textThroughEventSeq: client.lastEventSeq },
         });
       } finally {
         published.resolve(true);

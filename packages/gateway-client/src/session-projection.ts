@@ -79,6 +79,8 @@ export type SessionProjectionRunStatus =
 export type SessionProjectionRun = {
   runId: string;
   seq?: number;
+  /** Connection-local event order of the live message, independent of source execution numbering. */
+  eventSeq?: number;
   status: SessionProjectionRunStatus;
   message?: unknown;
   acceptedFinalMessageIdentities?: readonly string[];
@@ -131,7 +133,7 @@ export type SessionProjectionEvent = ScopedSessionProjectionEvent &
         previousRunId?: string;
       }
     | { type: "sendFailed"; runId: string }
-    | { type: "runDelta"; runId: string; seq?: number; message?: unknown }
+    | { type: "runDelta"; runId: string; seq?: number; eventSeq?: number; message?: unknown }
     | (Omit<SessionProjectionRun, "acceptedFinalMessageIdentities"> & {
         type: "runTerminal";
         status: Exclude<SessionProjectionRunStatus, "streaming">;
@@ -713,7 +715,9 @@ export function reduceSessionProjection(
         runId: event.runId,
         seq: event.seq,
         status: "streaming",
-        ...(event.message === undefined ? {} : { message: event.message }),
+        ...(event.message === undefined
+          ? {}
+          : { message: event.message, eventSeq: event.eventSeq }),
       });
     case "runTerminal":
       return updateRun(state, {

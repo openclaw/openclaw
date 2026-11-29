@@ -15,6 +15,8 @@ import {
   captureSessionStoreScopeMatcher,
   type SessionRuntimeScope,
 } from "../session-runtime-scope.js";
+import type { GatewaySessionRow } from "../session-utils.types.js";
+import type { VisibleActiveSessionRunState } from "./shared-types.js";
 import type { RespondFn } from "./types.js";
 
 export function selectEmbeddedAgentRecoveryRun(
@@ -93,7 +95,7 @@ export function captureHistoryRunCut(
   const before = bufferFor(select(scope));
   const epoch = before?.liveTextEpoch;
   const owner = before?.assistantItems ?? (before?.buffer ? before.liveTextGroup : undefined);
-  return (physicalPaths: SessionRuntimeScope["physicalPaths"]) => {
+  return (physicalPaths: SessionRuntimeScope["physicalPaths"], lastEventSeq?: number) => {
     const after = select({ ...scope, physicalPaths });
     const current = bufferFor(after);
     // First output can join the page. Retry a retirement or the loss of a buffer that already held text.
@@ -103,8 +105,24 @@ export function captureHistoryRunCut(
     ) {
       return "run-changed" as const;
     }
-    return after && projectInFlightRunSnapshot({ chatRunState: scope.chatRunState, ...after });
+    return (
+      after &&
+      projectInFlightRunSnapshot({ chatRunState: scope.chatRunState, ...after, lastEventSeq })
+    );
   };
+}
+
+export function applyHistoryActiveRun(
+  sessionInfo: GatewaySessionRow,
+  active: VisibleActiveSessionRunState,
+) {
+  sessionInfo.hasActiveRun = active.active;
+  if (active.runIds !== undefined) {
+    sessionInfo.activeRunIds = active.runIds;
+  }
+  if (active.active) {
+    sessionInfo.status = active.status ?? "running";
+  }
 }
 
 export type ChatHistoryMethod =

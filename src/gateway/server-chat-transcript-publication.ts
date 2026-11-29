@@ -243,7 +243,7 @@ export function createChatTranscriptPublication(params: {
       ) {
         return;
       }
-      run.liveTextEpoch = { retiredThroughSeq: agentRunSeq.get(sourceRunId) };
+      run.liveTextEpoch = { transcriptHandoff: true };
       params.flush(
         sessionKey,
         link?.agentId ?? context?.agentId,

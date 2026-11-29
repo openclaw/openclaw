@@ -15,7 +15,6 @@ import {
 import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
   type ObservedChatHistoryResult,
-  type ObservedChatHistoryResponse,
   isHistoryCursor,
   resolveChatHistoryPagination,
   historySessionId,
@@ -89,7 +88,6 @@ export async function hydrateChatHistory(
   const captureRun = () => captureChatHistoryRun(state, isCurrent);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
-  let recheckedRuns: typeof previousRunProjections | undefined;
   const previousRunId = state.chatRunId;
   // Any pending input-history snapshot becomes invalid once we start reloading transcript state.
   state.resetChatInputHistoryNavigation?.();
@@ -113,11 +111,7 @@ export async function hydrateChatHistory(
         )
     );
   };
-  const request = async (
-    cursor?: string,
-    compactOpening = false,
-    fresh = false,
-  ): Promise<ObservedChatHistoryResponse> => {
+  const request = (cursor?: string, compactOpening = false) => {
     // Keep the exact request check: changed input-run receipts need a fresh read.
     const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
     const initialHistory = requests.initialHistory;
@@ -129,7 +123,7 @@ export async function hydrateChatHistory(
     if (load.phase === "in-flight") {
       load.key = key;
     }
-    const response = await requestSharedHistory(
+    return requestSharedHistory(
       sessions,
       client,
       key,
@@ -139,7 +133,6 @@ export async function hydrateChatHistory(
       state,
       {
         isCurrent,
-        fresh,
         signal: read.signal,
         captureRun,
         onRetry: () => {
@@ -154,21 +147,6 @@ export async function hydrateChatHistory(
       initialHistory,
       compactOpening,
     );
-    const run = "inFlightRun" in response ? response.inFlightRun : undefined;
-    if (!recheckedRuns && run?.retiredThroughSeq !== undefined && isCurrent()) {
-      const current = readRuns();
-      const live = current[run.runId];
-      if (
-        live?.seq !== undefined &&
-        live.seq <= run.retiredThroughSeq &&
-        live.message !== previousRunProjections[run.runId]?.message
-      ) {
-        // A replacement execution can restart the sequence. Read after this delta before retiring it.
-        recheckedRuns = current;
-        return request(requestedCursor, compactOpening, true);
-      }
-    }
-    return response;
   };
   try {
     let admission = requests.subscriptionReady;
@@ -322,7 +300,7 @@ export async function hydrateChatHistory(
       applyHistoryRun(
         state,
         runResponse,
-        [previousRunProjections, runProjectionsBeforeApply, currentRunProjections, recheckedRuns],
+        [previousRunProjections, runProjectionsBeforeApply, currentRunProjections],
         resetStream,
         applyStream,
         observedRunActivity,

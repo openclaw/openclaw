@@ -48,7 +48,6 @@ import { prepareProjectedSessionPresentation } from "../session-row-presentation
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
-import type { GatewaySessionRow } from "../session-utils.types.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPendingInputs } from "./chat-history-pending-inputs.js";
@@ -56,6 +55,7 @@ import {
   respondChatHistoryUnavailable,
   respondChatHistoryReadError,
   captureHistoryRunCut,
+  applyHistoryActiveRun,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -298,18 +298,6 @@ export async function handleChatHistoryRequest({
         // History stays active until the terminal row is queryable or its write fails.
         includeTerminalPersistence: true,
       });
-    const applyActiveRun = (
-      sessionInfo: GatewaySessionRow,
-      active: ReturnType<typeof readActiveRun>,
-    ) => {
-      sessionInfo.hasActiveRun = active.active;
-      if (active.runIds !== undefined) {
-        sessionInfo.activeRunIds = active.runIds;
-      }
-      if (active.active) {
-        sessionInfo.status = active.status ?? "running";
-      }
-    };
     const [unsavedAcpMeta] = entry
       ? []
       : await readAcpSessionMetaForEntries({
@@ -359,7 +347,7 @@ export async function handleChatHistoryRequest({
       const activeRunState = readActiveRun(read);
       if (sessionInfo) {
         Object.assign(sessionInfo, currentSharing);
-        applyActiveRun(sessionInfo, activeRunState);
+        applyHistoryActiveRun(sessionInfo, activeRunState);
       }
       if (sessionInfo && Object.hasOwn(historyPage, "activeLeafEntryId")) {
         sessionInfo.activeLeafEntryId = historyPage.activeLeafEntryId ?? null;
@@ -488,7 +476,10 @@ export async function handleChatHistoryRequest({
               respond(true, delta);
               return undefined;
             }
-            const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
+            const inFlightRun = readInFlightRun(
+              publicationRead.physicalPaths,
+              client?.lastEventSeq,
+            );
             if (inFlightRun === "run-changed") {
               return "run-changed" as const;
             }
@@ -501,7 +492,7 @@ export async function handleChatHistoryRequest({
               if (current.active) {
                 // The cursor read may have crossed a start or a queued successor.
                 sessionInfo.activeRunIds = current.runIds;
-                applyActiveRun(sessionInfo, current);
+                applyHistoryActiveRun(sessionInfo, current);
               } else if (sessionInfo.hasActiveRun) {
                 // Read the settled row and its queue receipts together.
                 return "run-changed" as const;
@@ -534,7 +525,7 @@ export async function handleChatHistoryRequest({
           });
         };
       }
-      const inFlightRun = readInFlightRun(read.physicalPaths);
+      const inFlightRun = readInFlightRun(read.physicalPaths, client?.lastEventSeq);
       if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
         return "run-changed" as const;
       }

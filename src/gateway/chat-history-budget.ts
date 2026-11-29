@@ -331,8 +331,8 @@ export function boundInFlightRunSnapshotForChatHistory(
     }
   }
   // An omitted suffix is not an authoritative text baseline for a live client.
-  if (completeTail && params.snapshot.retiredThroughSeq !== undefined) {
-    retainIfWithinBudget({ ...bounded, retiredThroughSeq: params.snapshot.retiredThroughSeq });
+  if (completeTail && params.snapshot.textThroughEventSeq !== undefined) {
+    retainIfWithinBudget({ ...bounded, textThroughEventSeq: params.snapshot.textThroughEventSeq });
   }
   return reply();
 }

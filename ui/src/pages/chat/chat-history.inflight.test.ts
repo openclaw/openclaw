@@ -576,28 +576,33 @@ it("preserves independent unkeyed preamble occurrences through steer then histor
   expect(renderedText(state)).toEqual([...expected, "Steer prompt", text]);
 });
 
-it.each([1, 6, 8])(
-  "retires only live text covered by a concurrent history commit (seq %s)",
-  async (seq) => {
+it.each([
+  { seq: 6, eventSeq: 30, visible: 1 },
+  { seq: 8, eventSeq: 32, visible: 2 },
+  { seq: 1, eventSeq: 32, visible: 2 },
+])(
+  "retires only live text covered by history (source $seq, connection $eventSeq)",
+  async ({ seq, eventSeq, visible }) => {
     const runId = "active-run";
     const saved = message("assistant", "Same answer.", { id: "saved", seq: 2, runId });
     const result = activeSnapshot(runId, "", [saved]);
-    result.inFlightRun!.retiredThroughSeq = 7;
+    result.inFlightRun!.textThroughEventSeq = 31;
     const { state, response, request } = delayed(result);
-    if (seq === 1) {
-      // The old receipt precedes a replacement execution with a restarted sequence.
-      request
-        .mockReturnValueOnce(response.promise)
-        .mockResolvedValue(activeSnapshot(runId, "Same answer.", [saved]));
-    }
+    request
+      .mockReturnValueOnce(response.promise)
+      .mockRejectedValue(new Error("History is offline"));
     state.chatRunId = runId;
     const loading = loadChatHistory(state);
-    assistant(state, runId, "Same answer.", { seq, replace: true });
+    emit(
+      state,
+      runId,
+      { state: "delta", seq, replace: true, message: message("assistant", "Same answer.") },
+      eventSeq,
+    );
     response.resolve(result);
     await loading;
-    expect(renderedText(state)).toEqual(
-      seq === 6 ? ["Same answer."] : ["Same answer.", "Same answer."],
-    );
+    expect(state.chatMessages).toEqual([saved]);
+    expect(renderedText(state)).toEqual(Array.from({ length: visible }, () => "Same answer."));
     assistant(state, runId, "New reply.", { seq: 9, replace: true });
     expect(renderedText(state)).toEqual(["Same answer.", "New reply."]);
   },
@@ -609,7 +614,7 @@ it("preserves a replacement execution whose first delta arrives after history re
   const result = activeSnapshot(runId, "", [
     message("assistant", text, { id: "saved", seq: 2, runId }),
   ]);
-  result.inFlightRun!.retiredThroughSeq = 7;
+  result.inFlightRun!.textThroughEventSeq = 31;
   const { state, response } = delayed(result);
   state.chatRunId = runId;
   const preparing = Promise.withResolvers<void>();
@@ -625,7 +630,12 @@ it("preserves a replacement execution whose first delta arrives after history re
   const pending = loadChatHistory(state);
   response.resolve(result);
   await preparing.promise;
-  assistant(state, runId, text, { seq: 1, replace: true });
+  emit(
+    state,
+    runId,
+    { state: "delta", seq: 1, replace: true, message: message("assistant", text) },
+    32,
+  );
   resume.resolve();
   await pending;
   expect(renderedText(state)).toEqual([text, text]);

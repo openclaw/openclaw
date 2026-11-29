@@ -57,7 +57,7 @@ export type ChatHistoryResult = {
   inFlightRun?: {
     runId: string;
     text?: string;
-    retiredThroughSeq?: number;
+    textThroughEventSeq?: number;
     textFromMessage?: number | number[];
     startedAt?: number;
     sessionAbortable?: boolean;

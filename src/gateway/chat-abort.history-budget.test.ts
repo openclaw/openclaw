@@ -107,10 +107,10 @@ it.each(["", " The tool returned amber."])(
       return projected;
     };
     expect(budget(full)).toEqual({ ...explicit, text: suffix, textFromMessage: 1 });
-    const compressed = { ...explicit, text: suffix, textFromMessage: 1, retiredThroughSeq: 7 };
+    const compressed = { ...explicit, text: suffix, textFromMessage: 1, textThroughEventSeq: 7 };
     expect(
       boundInFlightRunSnapshotForChatHistory({
-        snapshot: { ...snapshot, retiredThroughSeq: 7 },
+        snapshot: { ...snapshot, textThroughEventSeq: 7 },
         messages: full,
         maxBytes: jsonUtf8Bytes(full) + jsonUtf8Bytes(compressed),
       }),
