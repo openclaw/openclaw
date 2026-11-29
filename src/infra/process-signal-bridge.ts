@@ -28,6 +28,7 @@ export function createProcessSignalBridge(
   }
   return {
     signal: controller.signal,
+    abort: () => controller.abort(),
     getReceivedSignal: () => receivedSignal,
     dispose,
   };

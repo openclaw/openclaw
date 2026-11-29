@@ -24,6 +24,14 @@ export async function maintainPlugins(opts: {
     throw new Error("This release's package root was not found.");
   }
   const stop = createProcessSignalBridge("until-dispose");
+  const parentStdin =
+    process.platform === "win32" && process.env.OPENCLAW_PLUGIN_MAINTENANCE_STDIN === "1"
+      ? process.stdin
+      : undefined;
+  if (parentStdin) {
+    delete process.env.OPENCLAW_PLUGIN_MAINTENANCE_STDIN;
+    parentStdin.once("end", stop.abort).resume();
+  }
   try {
     return await withCommandProcessScope(
       async () =>
@@ -41,6 +49,7 @@ export async function maintainPlugins(opts: {
       stop.signal,
     );
   } finally {
+    parentStdin?.off("end", stop.abort).destroy();
     stop.dispose();
   }
 }

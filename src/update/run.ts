@@ -707,6 +707,10 @@ async function runReleaseCommand(
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
+  const stopOnEof = process.platform === "win32" && args[0] === "plugins";
+  if (stopOnEof) {
+    childEnv.OPENCLAW_PLUGIN_MAINTENANCE_STDIN = "1";
+  }
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
@@ -717,6 +721,7 @@ async function runReleaseCommand(
       killProcessTree: true,
       // Plugin maintenance must unwind its lifecycle lease before a forced tree kill.
       ...(args[0] === "plugins" ? { killGraceMs: 5_000 } : {}),
+      ...(stopOnEof ? { windowsCooperativeStop: "stdin-eof" } : {}),
     },
   );
   let parsed: unknown;

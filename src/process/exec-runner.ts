@@ -20,7 +20,7 @@ import {
   hasChildProcessExited,
   releaseChildProcessOutputAfterExit,
 } from "./child-process.js";
-import type { CommandInputOptions } from "./command-stdin-file.js";
+import { resolveCommandStdin, type CommandInputOptions } from "./command-stdin-file.js";
 import {
   appendCapturedOutput,
   appendPreservedOutputLines,
@@ -93,6 +93,8 @@ export type CommandOptions = CommandInputOptions & {
   maxPreservedOutputLines?: number;
   preserveOutputLine?: PreserveOutputLine;
   killProcessTree?: boolean;
+  /** Reserve stdin for EOF delivery to a cooperating Windows process tree. */
+  windowsCooperativeStop?: "stdin-eof";
   /** Join owned descendants even after a successful root exits. */
   requireProcessTreeExtinction?: boolean;
   /** Initial signal for direct-child and graceful process-group cancellation. */
@@ -162,7 +164,6 @@ async function runCommandWithOutputEncoding(
     cwd,
     input,
     stdinFile,
-    stdinFileDescriptor,
     baseEnv,
     env,
     noOutputTimeoutMs,
@@ -176,22 +177,12 @@ async function runCommandWithOutputEncoding(
   if (options.requireProcessTreeExtinction && !killProcessTree) {
     throw new Error("Process-tree extinction requires process-tree ownership");
   }
-  const hasInput = input !== undefined;
+  const stopOnEof = process.platform === "win32" && options.windowsCooperativeStop === "stdin-eof";
+  if (stopOnEof && !killProcessTree) {
+    throw new Error("A Windows EOF stop requires process-tree ownership");
+  }
   const guardedInput = options.beforeInput !== undefined || options.prepareInput !== undefined;
-  if (stdinFileDescriptor !== undefined) {
-    if (!Number.isInteger(stdinFileDescriptor) || stdinFileDescriptor < 0) {
-      throw new Error("stdinFileDescriptor must be a nonnegative integer");
-    }
-    if (hasInput) {
-      throw new Error("Command accepts either input or stdinFileDescriptor, not both");
-    }
-  }
-  if (guardedInput && !hasInput) {
-    throw new Error("Child input admission requires explicit input");
-  }
-  if (stdinFile && hasInput) {
-    throw new Error("Command stdin file cannot be combined with input");
-  }
+  const stdin = resolveCommandStdin(options, { guardedInput, stopOnEof });
   const resolvedKillGraceMs = resolveTimerTimeoutMs(
     killGraceMs,
     COMMAND_PROCESS_TREE_KILL_GRACE_MS,
@@ -265,13 +256,10 @@ async function runCommandWithOutputEncoding(
     preparedEnv: options.preparedEnv,
     forceKillAfterDelay: resolvedKillGraceMs,
     killSignal,
-    ...(hasInput && !guardedInput ? { input } : {}),
+    ...(input !== undefined && !guardedInput ? { input } : {}),
     reject: false,
     stdinFile,
-    stdin:
-      // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
-      (stdinFileDescriptor as 0 | undefined) ??
-      (stdinFile ? undefined : hasInput ? "pipe" : "inherit"),
+    stdin,
     stripFinalNewline: false,
     windowsVerbatimArguments: options.windowsVerbatimArguments,
   });
@@ -308,7 +296,12 @@ async function runCommandWithOutputEncoding(
     cancelController,
     baseEnv,
     env,
-    processTree: killProcessTree ? { mode: "graceful" } : undefined,
+    processTree: killProcessTree
+      ? {
+          mode: "graceful",
+          requestWindowsStop: stopOnEof ? () => nodeChild.stdin?.end() : undefined,
+        }
+      : undefined,
     isChildExited: () => childExitState !== undefined,
     isCommandSettled: () => commandSettled,
     killGraceMs: resolvedKillGraceMs,

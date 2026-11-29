@@ -13,6 +13,35 @@ export type CommandInputOptions = {
   stdinFile?: CommandStdinFile;
 };
 
+export function resolveCommandStdin(
+  { input, stdinFile, stdinFileDescriptor }: CommandInputOptions,
+  { guardedInput, stopOnEof }: { guardedInput: boolean; stopOnEof: boolean },
+): "pipe" | "inherit" | 0 | undefined {
+  const hasInput = input !== undefined;
+  if (stopOnEof && (hasInput || stdinFile || stdinFileDescriptor !== undefined)) {
+    throw new Error("A Windows EOF stop requires its own stdin pipe");
+  }
+  if (stdinFileDescriptor !== undefined) {
+    if (!Number.isInteger(stdinFileDescriptor) || stdinFileDescriptor < 0) {
+      throw new Error("stdinFileDescriptor must be a nonnegative integer");
+    }
+    if (hasInput) {
+      throw new Error("Command accepts either input or stdinFileDescriptor, not both");
+    }
+  }
+  if (guardedInput && !hasInput) {
+    throw new Error("Child input admission requires explicit input");
+  }
+  if (stdinFile && hasInput) {
+    throw new Error("Command stdin file cannot be combined with input");
+  }
+  // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
+  return (
+    (stdinFileDescriptor as 0 | undefined) ??
+    (stdinFile ? undefined : hasInput || stopOnEof ? "pipe" : "inherit")
+  );
+}
+
 const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK;
 
 function stdinFileError(reason: string) {
