@@ -1620,7 +1620,6 @@
 ["src/agents/model-fallback.terminal-boundary.test.ts","../plugins/provider-failover.js","1acef943fff10403ed74c3e8cd487076d22dc20b9ea0e5ca20a6310cc8fb5278",1]
 ["src/agents/model-fallback.test.ts","../infra/file-lock.js","01d58d3158c4b2a552594f41bb2d9d6f1dd34798be93583c8493581b580b9b52",1]
 ["src/agents/model-fallback.test.ts","../plugins/provider-runtime.js","f748bb8965d82cf4dbe10157457af5d3183732832951383e59802ad3c9b31b3d",1]
-["src/agents/model-fallback.test.ts","./auth-profiles.runtime.js","bc9c58a5634a23234926a070c7b72cba9cba78fc3065efc7214eddfc9186dd66",1]
 ["src/agents/model-fallback.test.ts","./auth-profiles/source-check.js","790f450ab2eee62b196354c08f193dc48aeeca0423c9fe4fbde01fcfcf54014e",1]
 ["src/agents/model-fallback.test.ts","./provider-model-normalization.runtime.js","975734f5c064307911dd8c5808afc070d903d5a122918d0f830aeaa4a6302fe8",1]
 ["src/agents/model-runtime-choice.test.ts","./prepared-model-catalog.js","312007b4b9576ba99d7f54f4c0c80464768e25aace6b87ae41658d2c71bbbb1a",1]
