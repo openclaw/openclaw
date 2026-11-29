@@ -81,18 +81,18 @@ suite.define(() => {
           path.join(suite.artifactDir, "app-managed-gateway-section.png"),
           frame.elements[1]!.png,
         );
-        expect(
-          await page.getByRole("switch", { name: "Automatic updates", exact: true }).isDisabled(),
-        ).toBe(true);
-        expect(await page.getByLabel("Time of day", { exact: true }).isDisabled()).toBe(true);
-        expect(
-          await policy
-            .getByRole("radiogroup", { name: "Update schedule", exact: true })
-            .getByRole("radio")
-            .evaluateAll(
-              (radios) => radios.length > 0 && radios.every((radio) => radio.matches(":disabled")),
-            ),
-        ).toBe(true);
+        expect
+          .soft(
+            await policy.getByRole("switch", { name: "Automatic updates", exact: true }).count(),
+          )
+          .toBe(0);
+        expect.soft(await policy.getByText("Update schedule", { exact: true }).count()).toBe(0);
+        expect
+          .soft(
+            await policy.getByRole("radiogroup", { name: "Update schedule", exact: true }).count(),
+          )
+          .toBe(0);
+        expect.soft(await page.getByLabel("Time of day", { exact: true }).count()).toBe(0);
         expect(
           await policy
             .getByRole("radiogroup", { name: "Release channel", exact: true })
@@ -108,6 +108,11 @@ suite.define(() => {
           "Updates are managed by the app or host that runs this Gateway.",
         );
         expect(await gateway.getRequests("update.run")).toHaveLength(0);
+        const troubleshoot = page.getByRole("link", { name: "Troubleshoot updates", exact: true });
+        expect(await troubleshoot.isVisible()).toBe(true);
+        expect(await troubleshoot.getAttribute("href")).toBe(
+          "https://docs.openclaw.ai/install/update-troubleshooting",
+        );
       },
     );
   });

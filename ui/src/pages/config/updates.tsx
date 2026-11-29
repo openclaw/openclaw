@@ -461,37 +461,44 @@ function GatewayUpdates(props: UpdatesViewProps) {
           disabled={props.configBusy}
           onChange={props.onUpdateChecksChange}
         />
-        <SettingsToggleRow
-          title={t("updates.page.automaticUpdates")}
-          description={
-            props.connected && !props.canUpdate
-              ? t("updates.page.hostManaged")
-              : settings().extendedStable
+        <Show
+          when={props.canUpdate}
+          fallback={
+            <SettingsRow
+              title={t("updates.page.automaticUpdates")}
+              description={t(
+                props.connected ? "updates.page.hostManaged" : "updates.dialog.reconnecting",
+              )}
+            />
+          }
+        >
+          <SettingsToggleRow
+            title={t("updates.page.automaticUpdates")}
+            description={
+              settings().extendedStable
                 ? t("updates.page.extendedStableAutomaticHint")
                 : devPackageInstall()
                   ? t("updates.page.devPackageAutomaticHint")
                   : checksDisabled()
                     ? t("updates.page.checksDisabledAutomaticHint")
                     : t("updates.page.automaticUpdatesDescription")
-          }
-          checked={!settings().extendedStable && settings().autoEnabled}
-          disabled={
-            !props.canUpdate ||
-            props.configBusy ||
-            checksDisabled() ||
-            settings().extendedStable ||
-            devPackageInstall()
-          }
-          onChange={props.onAutomaticUpdatesChange}
-        />
-        <Show when={!settings().extendedStable && !devPackageInstall()}>
-          <UpdatesSchedule
-            expression={settings().expression}
-            disabled={
-              !props.canUpdate || props.configBusy || checksDisabled() || !settings().autoEnabled
             }
-            onChange={(expression) => props.onAutomaticScheduleChange(expression)}
+            checked={!settings().extendedStable && settings().autoEnabled}
+            disabled={
+              props.configBusy ||
+              checksDisabled() ||
+              settings().extendedStable ||
+              devPackageInstall()
+            }
+            onChange={props.onAutomaticUpdatesChange}
           />
+          <Show when={!settings().extendedStable && !devPackageInstall()}>
+            <UpdatesSchedule
+              expression={settings().expression}
+              disabled={props.configBusy || checksDisabled() || !settings().autoEnabled}
+              onChange={(expression) => props.onAutomaticScheduleChange(expression)}
+            />
+          </Show>
         </Show>
       </SettingsSection>
       <SettingsSection title={t("updates.page.statusTitle")}>
