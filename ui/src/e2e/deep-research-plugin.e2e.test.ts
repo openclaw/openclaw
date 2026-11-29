@@ -100,6 +100,92 @@ const read = (job: FixtureJob) => ({
 });
 
 suite.define(() => {
+  it("keeps an unavailable retained report selected until the user chooses another job", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 840 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const seasonal = {
+          ...partial,
+          jobId: "b".repeat(64),
+          title: "Seasonal canopy report",
+          state: "completed",
+        };
+        const both = { ...list(), jobs: [seasonal, running] };
+        const gateway = await installNativePluginMockGateway(page, {
+          nativePlugins: [
+            {
+              pluginId: "deep-research",
+              rootDir: resolve("extensions/deep-research"),
+              source: "./browser/index.tsx",
+            },
+          ],
+          featureMethods: [...defaultControlUiFeatureMethods, ...["list", "read"].map(method)],
+          methodResponses: { [method("list")]: both, [method("read")]: read(running) },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await openResearchPanel(page);
+        const pane = page.locator(".deep-research-pane");
+        const chooser = pane.getByLabel("Retained research");
+        const cancel = pane.getByRole("button", { name: "Cancel research" });
+        await pw(cancel).toBeEnabled();
+        const reads = await gateway.getRequests(method("read"));
+        expect(reads.at(-1)?.params).toMatchObject({ jobId: running.jobId });
+        const sessionUrl = page.url();
+        await gateway.setMethodResponse(method("list"), list(running));
+        await chooser.selectOption(seasonal.jobId);
+        await pw(chooser.getByRole("option", { name: /Seasonal canopy report/ })).toHaveCount(0);
+        await pw(pane.getByRole("button", { name: "Refresh" })).toBeEnabled();
+        const unavailable = pane.getByText("This research is no longer available.", {
+          exact: false,
+        });
+        await pw(unavailable).toBeVisible();
+        await pw(chooser.locator("option:checked")).toHaveText("Selected research unavailable");
+        await pw(cancel).toHaveCount(0);
+        expect(await gateway.getRequests(method("read"))).toEqual(reads);
+        await gateway.setMethodResponse(method("list"), both);
+        await gateway.setMethodResponse(method("read"), read(seasonal));
+        await pane.getByRole("button", { name: "Refresh" }).click();
+        await pw(pane.getByRole("heading", { name: seasonal.title })).toBeVisible();
+        await pw(chooser).toHaveValue(seasonal.jobId);
+        await pw(cancel).toHaveCount(0);
+        expect((await gateway.getRequests(method("read"))).at(-1)?.params).toMatchObject({
+          jobId: seasonal.jobId,
+        });
+        const refreshed = { ...seasonal, summary: "Seasonal report updated" };
+        await gateway.setMethodResponse(method("read"), read(refreshed));
+        await gateway.emitGatewayEvent("plugin.deep-research.changed", {});
+        await pw(pane.getByText(refreshed.summary)).toBeVisible();
+        await pw(chooser).toHaveValue(seasonal.jobId);
+        await gateway.setMethodResponse(method("list"), list(running));
+        await gateway.emitGatewayEvent("plugin.deep-research.changed", {});
+        await pw(unavailable).toBeVisible();
+        await gateway.setMethodResponse(method("read"), read(running));
+        await chooser.selectOption(running.jobId);
+        await pw(pane.getByRole("heading", { name: running.title })).toBeVisible();
+        await pw(cancel).toBeEnabled();
+        expect((await gateway.getRequests(method("read"))).at(-1)?.params).toMatchObject({
+          jobId: running.jobId,
+        });
+        // A replacement conversation has no explicit choice, even at the same URL.
+        const replaced = {
+          ...list(seasonal),
+          incarnation: "other-incarnation",
+          sessionId: "other-session",
+        };
+        await gateway.setMethodResponse(method("list"), replaced);
+        await gateway.setMethodResponse(method("read"), {
+          ...read(seasonal),
+          incarnation: replaced.incarnation,
+          sessionId: replaced.sessionId,
+        });
+        await gateway.emitGatewayEvent("sessions.changed", {});
+        await pw(pane.getByRole("heading", { name: seasonal.title })).toBeVisible();
+        await pw(chooser).toHaveValue(seasonal.jobId);
+        expect(page.url()).toBe(sessionUrl);
+      },
+    );
+  });
+
   it("keeps citation return beside its source and within its report", async () => {
     await suite.withPage(
       {

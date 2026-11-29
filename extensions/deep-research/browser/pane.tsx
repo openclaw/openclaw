@@ -139,29 +139,35 @@ export function ResearchPane(props: { client: ReturnType<typeof createResearchCl
       <label class="deep-research-field">
         Retained research
         <select
-          value={snapshot().selected ?? ""}
           onChange={(event) => void props.client.choose(event.currentTarget.value)}
           disabled={snapshot().busy || !snapshot().jobs.length}
         >
-          <Show when={!snapshot().jobs.length}>
+          <Show when={!snapshot().jobs.length && job() !== null}>
             <option value="">No research in this conversation</option>
           </Show>
           <For each={snapshot().jobs} keyed={(entry) => entry.jobId}>
             {(entry) => (
-              <option value={entry().jobId}>
+              <option value={entry().jobId} selected={snapshot().selected === entry().jobId}>
                 {entry().title} · {entry().state}
               </option>
             )}
           </For>
+          <Show when={job() === null}>
+            <option value="" disabled selected>
+              Selected research unavailable
+            </option>
+          </Show>
         </select>
       </label>
       <Show
         when={job()}
         fallback={
-          <p>
-            {snapshot().loading
-              ? "Loading research…"
-              : "Start a question to build an evidence-backed report."}
+          <p role={job() === null ? "status" : undefined}>
+            {job() === null
+              ? "This research is no longer available. Refresh to check again."
+              : snapshot().loading
+                ? "Loading research…"
+                : "Start a question to build an evidence-backed report."}
           </p>
         }
       >

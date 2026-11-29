@@ -73,7 +73,9 @@ Every completed or partial job returns a structured report and durable job state
   unknown requests.
 - **7-day retention:** Jobs, receipts, and saved reports stay available for seven
   days (up to 32 retained jobs per conversation), and repeated reads return the
-  exact same stored report.
+  exact same stored report. If a report you selected in the Deep research panel
+  is no longer listed, refresh to check again or choose another report under
+  **Retained research**. The panel won't switch to another job on its own.
 
 ## Choose an engine
 

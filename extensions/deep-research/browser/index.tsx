@@ -9,20 +9,24 @@ export default defineControlUiPlugin({
   id: "deep-research",
   activate(host) {
     // Selection contains opaque locators only; every view owns its authorized data cache.
-    const selected = new Map<string, string>();
+    const selected = new Map<string, { incarnation: string; id: string }>();
     const dispose = host.ui.registerPanel({
       id: "research",
       label: "Deep research",
       icon: "textSearch",
       mount: (container, initial) => {
         const key = JSON.stringify([initial.props.agentId, initial.props.sessionKey]);
+        const selectedFor = (incarnation?: string) => {
+          const choice = selected.get(key);
+          return choice && choice.incarnation === incarnation ? choice.id : undefined;
+        };
         const client = createResearchClient(
           initial.host,
           initial.props,
           initial.signal,
-          () => selected.get(key),
-          (id) => {
-            selected.set(key, id);
+          selectedFor,
+          (incarnation, id) => {
+            selected.set(key, { incarnation, id });
             host.ui.invalidate();
           },
         );
@@ -33,7 +37,9 @@ export default defineControlUiPlugin({
             unmount();
           },
           update: () => {
-            if (selected.has(key) && selected.get(key) !== client.read().selected) {
+            const snapshot = client.read();
+            const choice = selectedFor(snapshot.incarnation);
+            if (choice && choice !== snapshot.selected) {
               void client.refresh();
             }
           },

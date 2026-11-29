@@ -8,7 +8,8 @@ import type { ResearchList, ResearchView } from "../api.js";
 export type Scope = Parameters<ControlUiPanel["mount"]>[1]["props"];
 export type Snapshot = {
   jobs: ResearchList["jobs"];
-  job?: ResearchView;
+  /** null: an explicit selection was absent from the latest retained list. */
+  job?: ResearchView | null;
   sessionId?: string;
   incarnation?: string;
   pending?: PendingStart;
@@ -27,8 +28,8 @@ export function createResearchClient(
   host: ControlUiHost,
   scope: Scope,
   signal: AbortSignal,
-  selected: () => string | undefined,
-  select: (id: string) => void,
+  selected: (incarnation: string) => string | undefined,
+  select: (incarnation: string, id: string) => void,
 ) {
   let snapshot: Snapshot = {
     jobs: [],
@@ -187,26 +188,28 @@ export function createResearchClient(
           authorityEpoch++;
           publish({ jobs: [], job: undefined, selected: undefined, actionError: undefined });
         }
-        const id =
-          list.jobs.find((job) => job.jobId === selected())?.jobId ??
-          list.jobs.find((job) => ["queued", "running", "paused", "submitting"].includes(job.state))
-            ?.jobId ??
-          list.jobs[0]?.jobId;
+        const choice = selected(list.incarnation);
+        const entry = choice
+          ? list.jobs.find((job) => job.jobId === choice)
+          : (list.jobs.find((job) =>
+              ["queued", "running", "paused", "submitting"].includes(job.state),
+            ) ?? list.jobs[0]);
+        const retained = entry && snapshot.job?.jobId === entry.jobId ? snapshot.job : undefined;
         publish({
           jobs: list.jobs,
           sessionId: list.sessionId,
           incarnation: list.incarnation,
-          selected: id,
+          selected: choice ?? entry?.jobId,
           error: undefined,
-          ...(!id || reset || snapshot.job?.jobId !== id ? { job: undefined } : {}),
+          job: choice && !entry ? null : retained,
         });
-        if (id) {
+        if (entry) {
           const reply = await request<{
             sessionId: string;
             incarnation: string;
             job: ResearchView;
           }>("read", {
-            jobId: id,
+            jobId: entry.jobId,
           });
           if (!current(epoch)) {
             return;
@@ -311,7 +314,7 @@ export function createResearchClient(
       }
       // An acknowledgement supersedes reads started before it settled.
       generation++;
-      select(reply.job.jobId);
+      select(incarnation, reply.job.jobId);
       publish({ selected: reply.job.jobId, job: reply.job });
     } catch (error) {
       if (active() && storageCurrent() && epoch === authorityEpoch) {
@@ -384,8 +387,11 @@ export function createResearchClient(
     },
     refresh,
     async choose(id: string) {
+      if (!snapshot.incarnation) {
+        return;
+      }
       generation++;
-      select(id);
+      select(snapshot.incarnation, id);
       publish({ selected: id, job: undefined });
       await refresh();
     },
