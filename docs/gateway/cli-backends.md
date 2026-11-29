@@ -358,7 +358,7 @@ This also works with raw previews and block streaming disabled. Already delivere
 are not sent again at final settlement; failed deliveries remain eligible for retry. Delivering
 an answer does not end the admitted turn or grant its background work another turn's permissions.
 
-The `openclaw agent` command also has its own request deadline. Its 600-second fallback default applies to that command invocation, not to ordinary Gateway turns. See [`openclaw agent`](/cli/agent).
+The `openclaw agent` command uses the same turn deadline unless you pass `--timeout`. See [`openclaw agent`](/cli/agent).
 
 ### Claude CLI specifics
 

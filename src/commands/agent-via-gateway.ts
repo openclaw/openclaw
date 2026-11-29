@@ -244,11 +244,12 @@ async function loadRemoteGatewayRosterWithShellEnvFallback(
   }
 }
 
-function parseTimeoutSeconds(opts: { cfg: OpenClawConfig; timeout?: string }) {
-  const raw =
-    opts.timeout !== undefined
-      ? parseStrictNonNegativeInteger(opts.timeout)
-      : (opts.cfg.agents?.defaults?.timeoutSeconds ?? 600);
+/** Only an explicit --timeout travels; the Gateway resolves the run's default deadline. */
+function parseTimeoutSeconds(timeout: string | undefined) {
+  if (timeout === undefined) {
+    return undefined;
+  }
+  const raw = parseStrictNonNegativeInteger(timeout);
   if (raw === undefined) {
     throwExpectedCliError(
       `Invalid --timeout. Use seconds as a non-negative integer, for example --timeout 600. Use --timeout 0 to disable the timeout.`,
@@ -550,7 +551,7 @@ async function agentViaGatewayCommand(
       );
     }
   }
-  const timeoutSeconds = parseTimeoutSeconds({ cfg, timeout: opts.timeout });
+  const timeoutSeconds = parseTimeoutSeconds(opts.timeout);
   const channel = normalizeMessageChannel(opts.channel);
   const deferExplicitRecipientSession = Boolean(
     !explicitSessionKey &&
@@ -930,13 +931,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
         // finish this turn. Recommending a blind retry or --local here could
         // double-execute the message, so point at verification first.
         const acceptedRun = readCliGatewayRunFailure(err);
-        const acceptedNote = acceptedRun
-          ? ` (accepted run ${acceptedRun.runId}` +
-            (failureHint === "timed out"
-              ? "; use --timeout <seconds> to extend the CLI wait"
-              : "") +
-            ")"
-          : "";
+        const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
         const diagnosticMessage =
           `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
           "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.";
