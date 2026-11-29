@@ -189,7 +189,7 @@ export function modelOptionSearchRows(
           provider,
           collapsed,
         );
-      return [...lead.map((entry) => row(entry, false)), ...more.map((entry) => row(entry, true))];
+      return lead.map((entry) => row(entry, false)).concat(more.map((entry) => row(entry, true)));
     });
 }
 
