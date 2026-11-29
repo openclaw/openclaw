@@ -388,10 +388,11 @@ describe("channel notification destination", () => {
         getRuntimeConfig: () => admins,
       });
       expect(await adminDestination.handleApprovalRequested(record(), "exec")).toBe(true);
-      expect(mocks.send.mock.calls.map(([call]) => call.channel).toSorted()).toEqual([
-        "slack",
-        "telegram",
-      ]);
+      expect(
+        mocks.send.mock.calls
+          .map(([call]) => call.channel)
+          .toSorted((left, right) => left.localeCompare(right)),
+      ).toEqual(["slack", "telegram"]);
     });
 
     it("skips a DM that approval forwarding already targets", async () => {

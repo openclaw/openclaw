@@ -2,7 +2,7 @@ import { For, onSettled, Show } from "solid-js";
 import type { WebPushDetailLevel } from "../../../../packages/gateway-protocol/src/schema/push.ts";
 import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
-import { useApplication } from "../../lib/reactive/context.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   CHAT_APP_CATEGORIES,
@@ -17,14 +17,20 @@ function detailLevel(value: string): WebPushDetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
 }
 
-/** Settings → Notifications → Chat apps: one switch per linked channel account. */
+/**
+ * Settings → Notifications → Chat apps: one switch per linked channel account.
+ * Renders nothing outside an application, which owns the Gateway connection it reads.
+ */
 export function ChatAppNotifications() {
-  const context = useApplication();
+  const context = useOptionalApplication();
   const { owner: state, view } = projectCallbackOwner(
     (publish) => new ChatAppNotificationsState(publish),
     (owner) => owner,
   );
   onSettled(() => {
+    if (!context) {
+      return;
+    }
     const stop = context.gateway.subscribe((snapshot) => state.sync(snapshot));
     state.sync(context.gateway.snapshot);
     return () => {
