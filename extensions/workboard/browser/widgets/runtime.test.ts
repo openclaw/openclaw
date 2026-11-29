@@ -127,6 +127,7 @@ it("names only the card's assigned agent from the visible roster, including cold
     ]),
   );
   Object.assign(fixture.host.agents, { defaultId: null });
+  const hostListenerCount = fixture.listeners.size;
   const field = (id: string) => {
     const widget = mount("card", { cardId: id });
     return () => query(widget, ".workboard-widget-card__meta div:last-child dd");
@@ -136,6 +137,7 @@ it("names only the card's assigned agent from the visible roster, including cold
   const unknown = field("unknown");
   const unassigned = field("unassigned");
   await settle(() => expect(assigned()?.textContent).toBe("editor-west"));
+  expect(fixture.listeners.size).toBe(hostListenerCount + 1);
   Object.assign(fixture.host.agents, {
     defaultId: "editor-east",
     rows: [

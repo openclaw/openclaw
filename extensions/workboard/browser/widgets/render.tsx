@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { createMemo, For, from, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { t } from "../i18n/index.ts";
 import {
   workboardCardBoardId,
@@ -63,6 +63,31 @@ function WidgetPagination(props: WidgetProps) {
   );
 }
 
+function OpenBoardLink(props: { model: WorkboardWidgetModel; boardId: string | undefined }) {
+  const target = () => workboardPageTarget(props.boardId);
+  return (
+    <a
+      href={props.model.host.navigation.pageHref(target())}
+      onClick={(event: MouseEvent) => {
+        // Modified and middle clicks keep the native link so new tabs and windows still work.
+        if (
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        props.model.host.navigation.openPage(target());
+      }}
+    >
+      {t("workboard.widget.openBoard")}
+    </a>
+  );
+}
+
 function isAvailable(model: WorkboardWidgetModel) {
   return model.connected && model.loaded && !model.error;
 }
@@ -91,9 +116,7 @@ export function WorkboardMiniWidget(props: WidgetProps) {
       <section class="workboard-widget-mini" data-test-id="workboard-mini-widget">
         <header>
           <strong>{boardId() ?? t("workboard.allBoards")}</strong>
-          <a href={props.model.host.navigation.pageHref(workboardPageTarget(boardId()))}>
-            {t("workboard.widget.openBoard")}
-          </a>
+          <OpenBoardLink model={props.model} boardId={boardId()} />
         </header>
         <WidgetPagination {...props} />
         <div class="workboard-widget-mini__counts" aria-label={t("workboard.widget.statusCounts")}>
@@ -151,32 +174,15 @@ export function WorkboardCardWidget(props: WidgetProps) {
     if (!id || !props.model.isActive()) {
       return id ?? t("workboard.widget.unassigned");
     }
-    const host = props.model.host;
-    const readLabel = () => {
-      const agents = host.agents.rows;
-      const name = agentDisplayName(
-        agents.find((agent) => agent.id === id),
-        id,
-      );
-      return name !== id &&
-        agents.some((agent) => agent.id !== id && agentDisplayName(agent, agent.id) === name)
-        ? `${name} (${id})`
-        : name;
-    };
-    if (host.agents.defaultId !== null) {
-      return readLabel();
-    }
-    // The card can arrive before the roster. Once ready, use card/view refreshes rather
-    // than cloning the roster for every unrelated host event.
-    return from<string>((next, _error, complete) => {
-      next(id);
-      return host.subscribe(() => {
-        if (host.agents.defaultId !== null) {
-          next(readLabel());
-          complete();
-        }
-      });
-    });
+    const agents = props.model.host.agents.rows;
+    const name = agentDisplayName(
+      agents.find((agent) => agent.id === id),
+      id,
+    );
+    return name !== id &&
+      agents.some((agent) => agent.id !== id && agentDisplayName(agent, agent.id) === name)
+      ? `${name} (${id})`
+      : name;
   });
   return (
     <Show
@@ -290,9 +296,7 @@ export function WorkboardBoardWidget(props: WidgetProps) {
         <header class="workboard-widget-board__header">
           <strong>{boardId() ?? t("workboard.allBoards")}</strong>
           <span>{t("workboard.widget.cardCount", { count: String(cards().length) })}</span>
-          <a href={props.model.host.navigation.pageHref(workboardPageTarget(boardId()))}>
-            {t("workboard.widget.openBoard")}
-          </a>
+          <OpenBoardLink model={props.model} boardId={boardId()} />
         </header>
         <WidgetPagination {...props} />
         <div class="workboard-board workboard-board--compact workboard-widget-board__columns">
