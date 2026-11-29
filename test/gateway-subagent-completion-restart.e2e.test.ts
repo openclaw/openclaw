@@ -316,7 +316,14 @@ it
         ...base,
         tools: { ...base.tools, allow: ["sessions_send", "sessions_spawn", "sessions_yield"] },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_GATEWAY_RESTART_TRACE: "1" },
+      env: {
+        ...restartEnv,
+        // Recovery and SQLite readers must see the live Gateway as the state owner.
+        VITEST: undefined,
+        NODE_ENV: undefined,
+        OPENCLAW_NO_RESPAWN: "1",
+        OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+      },
     });
     if (holdCompletionPreparation) {
       const pluginDir = instance.state.path("held-completion-preparation");
