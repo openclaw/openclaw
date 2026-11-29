@@ -57,6 +57,8 @@ materialized copies, not the original host paths.
 After a Gateway restart, sandbox skill synchronization compares existing copies
 with the current source content. Unchanged files are retained; changed or removed
 instructions and supporting files are reconciled before the turn uses them.
+Filesystem admission and mutations for the sandbox copy run on the skills worker,
+with live mutation authority retained by the Gateway.
 
 Managed worktree sessions keep their recorded source workspace as the skill
 source. That source is read and watched on the Gateway, even when a File Transfer
@@ -295,7 +297,12 @@ See [Plugins](/tools/plugin) and [Tools](/tools) for the full plugin system.
 
 Type `$` in the Control UI composer to search the skills available to the
 current agent. Selecting a result inserts its stable command name, for example
-`$release_notes`, without replacing the rest of your message. A prompt can
+`$release_notes`, without replacing the rest of your message. Chat and New session
+show the selected skill as a highlighted display name without the `$`. The whole
+name acts as one unit when moving the caret or deleting. Chat also highlights
+recognized skill references in sent messages. The original `$release_notes`
+reference is preserved when sending or using **Copy message**. In chat search,
+either the displayed name or the original reference finds the message. A prompt can
 reference more than one skill:
 
 ```text
@@ -904,6 +911,14 @@ and self-contained answers do not require discovery.
   from the prompt directory are limited to 256 KiB and rejected if larger, not
   truncated. Prompt-listed instructions retain the existing whole-read contract,
   including Code Mode's separate program-data limits.
+- Instructions larger than one tool result are not cut from the middle. The
+  `skills_read` response shows the first lines and ends with the `read` call,
+  with the skill location and the next line `offset`, that continues the
+  document. Each `read` page names the next offset until the end. When `read`
+  is unavailable, the response names the location and line to continue from
+  with another file tool, such as a harness's native reader. A `read` of
+  a skill's `SKILL.md` that fits is still served whole and ignores paging
+  arguments; a larger one pages through the normal `read` continuation.
 
 Both tools use the current session's eligible catalog. Disabled, filtered,
 ineligible, and model-hidden skills are not added by search. Existing explicit

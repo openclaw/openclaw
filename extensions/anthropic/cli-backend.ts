@@ -7,6 +7,7 @@ import type {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CLAUDE_CLI_BACKEND_ID,
+  CLAUDE_CLI_COMMAND,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
   CLAUDE_CLI_CLEAR_ENV,
   CLAUDE_CLI_MODEL_ALIASES,
@@ -52,7 +53,7 @@ const CLAUDE_CLI_DEFAULT_ARGS = [
   "--allowedTools",
   "mcp__openclaw__*",
   "--disallowedTools",
-  "ScheduleWakeup,CronCreate,Bash(run_in_background:true),Monitor",
+  "ScheduleWakeup,CronCreate,CronList,Bash(run_in_background:true),Monitor",
 ] as const;
 
 // Only equivalent bare tools confer general capabilities; Glob and notebook-cell
@@ -141,6 +142,7 @@ function createClaudeCliAuthInput(params: {
 
 function resolveClaudeCliAuthInput(
   credential: ClaudeCliAuthCredential | undefined,
+  isOAuthToken: (value: string) => boolean,
 ): ClaudeCliPreparedExecution | undefined {
   // Forwarded OAuth here is OpenClaw-managed material (its refresh path is
   // OpenClaw-owned). Native `claude` logins are never forwarded; the current
@@ -172,8 +174,13 @@ function resolveClaudeCliAuthInput(
     });
   }
   if (credential?.type === "api_key" && "key" in credential && typeof credential.key === "string") {
+    // Claude Code rejects an OAuth token on its API-key descriptor ("Invalid API key").
+    // Older imports stored subscription tokens as api_key profiles; send them the way
+    // the Anthropic HTTP route already does, by the credential's own shape.
     return createClaudeCliAuthInput({
-      envName: "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+      envName: isOAuthToken(credential.key)
+        ? "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
+        : "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
       value: credential.key,
     });
   }
@@ -224,6 +231,9 @@ export function buildAnthropicCliBackend(
         return instructions ? `/compact ${instructions}` : "/compact";
       },
       input: "arg",
+      // Live turns send OpenClaw's prompt as Claude Code's replacement system prompt;
+      // the resumed compaction process must too, or its prefix misses their cache.
+      systemPromptFileArg: "--system-prompt-file",
       validateOutput: (rawOutput) => {
         for (const line of rawOutput.split("\n")) {
           try {
@@ -256,7 +266,7 @@ export function buildAnthropicCliBackend(
     // backend on plan limits instead.
     subscriptionAuthDispatch: true,
     config: {
-      command: "claude",
+      command: CLAUDE_CLI_COMMAND,
       args: [...CLAUDE_CLI_DEFAULT_ARGS],
       resumeArgs: [...CLAUDE_CLI_DEFAULT_ARGS, "--resume", "{sessionId}"],
       forkArg: "--fork-session",
@@ -289,13 +299,13 @@ export function buildAnthropicCliBackend(
     authEpochMode: "profile-only",
     autoSelectAuthProfile: false,
     prepareExecution: (context) => {
-      const prepare = () => {
-        const credentialContext = context as typeof context & {
-          authCredential?: ClaudeCliAuthCredential;
-          isolatedCompletionPrompt?: string;
-          isolatedCompletionSystemPrompt?: string;
-        };
-        const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential);
+      const credentialContext = context as typeof context & {
+        authCredential?: ClaudeCliAuthCredential;
+        isolatedCompletionPrompt?: string;
+        isolatedCompletionSystemPrompt?: string;
+      };
+      const prepare = (isOAuthToken: (value: string) => boolean = () => false) => {
+        const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
           !isolatedCompletion && context.executionMode === "agent"
@@ -338,7 +348,16 @@ export function buildAnthropicCliBackend(
         };
       };
       const supportProbe = options.ensureDynamicSystemPromptSectionsSupport?.();
-      return supportProbe ? supportProbe.then(prepare) : prepare();
+      // The setup entry stays light: only API-key profiles need the shared credential classifier.
+      const classifier =
+        credentialContext.authCredential?.type === "api_key"
+          ? import("openclaw/plugin-sdk/provider-stream-shared").then(
+              (sdk) => sdk.isAnthropicOAuthApiKey,
+            )
+          : undefined;
+      return supportProbe || classifier
+        ? Promise.all([supportProbe, classifier]).then(([, isOAuthToken]) => prepare(isOAuthToken))
+        : prepare();
     },
     parseJsonlEvent: parseClaudeCliJsonlEvent,
     classifyErrorCode: classifyClaudeCliErrorCode,
