@@ -42,6 +42,7 @@ export class WorktreesModel {
   private presentationLifetime = Promise.withResolvers<void>();
   error: string | null = null;
   operation: "row" | "create" | "gc" | null = null;
+  private readonly restoringRepositories = new Set<string>();
   createOpen = false;
   createRepoRoot = "";
   createName = "";
@@ -120,6 +121,7 @@ export class WorktreesModel {
     this.presentationLifetime = Promise.withResolvers<void>();
     this.listRequest.cancel();
     this.branchesRequest.cancel();
+    this.restoringRepositories.clear();
     this.listFailed = false;
     this.update({ operation: null });
   }
@@ -133,7 +135,15 @@ export class WorktreesModel {
   }
 
   get operationPending() {
-    return this.loading || this.operation !== null;
+    return this.loading || this.operation !== null || this.restoringRepositories.size > 0;
+  }
+
+  restoreBlocked(record: WorktreeRecord) {
+    return (
+      this.loading ||
+      this.operation !== null ||
+      this.restoringRepositories.has(record.repoFingerprint)
+    );
   }
 
   get operatorAccess() {
@@ -155,7 +165,11 @@ export class WorktreesModel {
     await pending;
   }
 
-  private async runOperation(scope: GatewayConnectionScope, action: () => Promise<unknown>) {
+  private async runOperation(
+    scope: GatewayConnectionScope,
+    action: () => Promise<unknown>,
+    restoringRepository?: string,
+  ) {
     this.update({ error: null });
     try {
       await action();
@@ -165,6 +179,11 @@ export class WorktreesModel {
       }
     } finally {
       if (this.gateway.isCurrent(scope)) {
+        if (restoringRepository) {
+          this.restoringRepositories.delete(restoringRepository);
+          // An earlier restore's inventory may predate this settlement.
+          this.listRequest.cancel();
+        }
         this.update({ operation: null });
         await this.load({ preserveError: true });
       }
@@ -246,12 +265,14 @@ export class WorktreesModel {
 
   async restore(record: WorktreeRecord) {
     const scope = this.gateway.capture();
-    if (!scope || !this.operatorAccess.canAdmin || this.operationPending) {
+    if (!scope || !this.operatorAccess.canAdmin || this.restoreBlocked(record)) {
       return;
     }
-    this.update({ operation: "row" });
-    await this.runOperation(scope, () =>
-      scope.client.request("worktrees.restore", { id: record.id }),
+    this.restoringRepositories.add(record.repoFingerprint);
+    await this.runOperation(
+      scope,
+      () => scope.client.request("worktrees.restore", { id: record.id }),
+      record.repoFingerprint,
     );
   }
 

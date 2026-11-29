@@ -365,6 +365,53 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.model.records).toEqual([removedRecord]);
   });
 
+  it("admits independent restores and discards a list read that predates the last settlement", async () => {
+    const a = worktree("first", { removedAt: 2 });
+    const b = worktree("second", {
+      removedAt: 2,
+      repoRoot: "/other",
+      repoFingerprint: "fedcba9876543210",
+    });
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const stale = deferred<{ worktrees: WorktreeRecord[] }>();
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ worktrees: [a, b] })
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({
+        worktrees: [
+          { ...a, removedAt: undefined },
+          { ...b, removedAt: undefined },
+        ],
+      });
+    const request = vi.fn((method: string, params: { id?: string }) =>
+      method === "worktrees.list" ? list() : params.id === a.id ? first.promise : second.promise,
+    );
+    const page = await createWorktreesPage(request).ready();
+    const restore = (record: WorktreeRecord) =>
+      page.query<HTMLButtonElement>(`button[aria-label="Restore: ${record.name}"]`)!;
+    restore(a).click();
+    await waitForSolid(() => expect(restore(a).disabled).toBe(true));
+    expect(restore(b).disabled).toBe(false);
+    restore(b).click();
+    await page.model.restore(a);
+    await page.model.gc();
+    expect(request.mock.calls.filter(([method]) => method !== "worktrees.list")).toEqual([
+      ["worktrees.restore", { id: a.id }],
+      ["worktrees.restore", { id: b.id }],
+    ]);
+    second.resolve();
+    await waitForSolid(() => expect(list).toHaveBeenCalledTimes(2));
+    first.resolve();
+    await waitForSolid(() =>
+      expect(page.model.records.every((record) => !record.removedAt)).toBe(true),
+    );
+    stale.resolve({ worktrees: [a, b] });
+    await settle();
+    expect(page.model.records.every((record) => !record.removedAt)).toBe(true);
+  });
+
   it("clears stale records when a null-client gateway source is replaced", async () => {
     const page = createWorktreesPage();
     page.model.records = [worktree("stale")];
@@ -509,8 +556,9 @@ describe("WorktreesPage lifecycle", () => {
             : {},
       );
       expect(page.model).toMatchObject({
-        operation: operation === "restore" ? "row" : operation,
+        operation: operation === "restore" ? null : operation,
         loading: operation === "gc",
+        operationPending: true,
       });
       if (operation === "gc") {
         await waitForSolid(() => expect(page.button("Loading…")).toMatchObject({ disabled: true }));

@@ -389,17 +389,19 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                               disabled={
                                 !model.gateway.connected ||
                                 !view().operatorAccess.canAdmin ||
-                                busy()
+                                (record().removedAt
+                                  ? operation() !== null || view().restoreBlocked(record())
+                                  : busy())
                               }
                               onClick={(event) => {
                                 const trigger = event.currentTarget;
                                 const epoch = model.gateway.readEpoch();
                                 void (async () => {
-                                  await mutate("row", () =>
-                                    record().removedAt
-                                      ? model.restore(record())
-                                      : model.removeWorktree(record()),
-                                  );
+                                  if (record().removedAt) {
+                                    await model.restore(record());
+                                  } else {
+                                    await mutate("row", () => model.removeWorktree(record()));
+                                  }
                                   // A confirmation cannot restore its disabled invoker. Restore it
                                   // after refresh only if this row remains and focus hasn't moved.
                                   if (
