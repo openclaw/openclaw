@@ -90,6 +90,7 @@ export function projectUpdateRun(
   // restart: that check is its verification, so it has no separate verifying phase.
   const releaseRun = isReleaseUpdateRun(run);
   const historicalFailure = connected ? projectUpdateRunHistory(run, serving) : null;
+<<<<<<< HEAD
   const historicalSuccess =
     connected && !repairRun ? projectHistoricalSucceededUpdateRun(run, serving) : null;
   const historical = historicalFailure ?? historicalSuccess;
