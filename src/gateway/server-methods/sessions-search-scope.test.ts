@@ -147,9 +147,12 @@ test.each(["needle", "会"])(
         "allowed-recall",
         viewer,
         `needle 明天下午开会讨论 ${"context ".repeat(30)}`,
+        { archivedAt: 1 },
       );
       for (let index = 0; index < 27; index++) {
-        await seed("main", `hidden-recall-${index}`, "foreign", "needle 明天下午开会讨论");
+        await seed("main", `hidden-recall-${index}`, "foreign", "needle 明天下午开会讨论", {
+          archivedAt: 1,
+        });
       }
       const client = identifiedClient(viewer);
       client.connect.scopes = ["operator.read"];
@@ -168,7 +171,11 @@ test.each(["needle", "会"])(
               }),
           ),
       );
-      const result = await search(requestContext(cfg), client, {
+      const context = requestContext(cfg);
+      await initializeSessionReadContext(context);
+      const projection = expectDefined(getSessionRowProjection(context), "session rows");
+      const materialized = projection.materializedCount;
+      const result = await search(context, client, {
         query,
         limit: 1,
         recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
@@ -179,76 +186,112 @@ test.each(["needle", "会"])(
       expect(batches).toBeGreaterThan(0);
       // Transcript recall already has the matching keys and needs no list presentation.
       expect(prepare).not.toHaveBeenCalled();
+      expect(projection.materializedCount - materialized).toBe(0);
     });
   },
 );
 
-test("channel recall searches the index and applies route changes to the next request", async () => {
-  await withSearchState(async () => {
-    const owner = ensureProfileForEmail("channel-recall@example.test").id;
-    const cfg: OpenClawConfig = {
-      agents: { entries: { main: {} } },
-      tools: { sessions: { visibility: "channel" } },
-    };
-    setRuntimeConfigSnapshot(cfg);
-    const route = (to: string) => ({
-      chatType: "channel" as const,
-      space: "t111",
-      delivery: {
-        kind: "external" as const,
-        route: {
-          channel: "slack",
-          accountId: "default",
-          target: { to, chatType: "channel" as const },
+test.each(["route", "policy"] as const)(
+  "channel recall publishes only hits still readable after a %s change",
+  async (change) => {
+    await withSearchState(async () => {
+      const owner = ensureProfileForEmail("channel-recall@example.test").id;
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        tools: { sessions: { visibility: "channel" } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const route = (to: string) => ({
+        chatType: "channel" as const,
+        space: "t111",
+        delivery: {
+          kind: "external" as const,
+          route: {
+            channel: "slack",
+            accountId: "default",
+            target: { to, chatType: "channel" as const },
+          },
+          context: { channel: "slack", accountId: "default", to },
+          origin: { provider: "slack", chatType: "channel" as const },
         },
-        context: { channel: "slack", accountId: "default", to },
-        origin: { provider: "slack", chatType: "channel" as const },
-      },
-    });
-    const requester = await seed(
-      "main",
-      "slack:channel:c111:thread:1.001",
-      owner,
-      "channelneedle requester",
-      route("channel:c111"),
-    );
-    const sibling = await seed(
-      "main",
-      "slack:channel:c111:thread:1.002",
-      owner,
-      "channelneedle sibling",
-      route("channel:c111"),
-    );
-    const other = await seed(
-      "main",
-      "slack:channel:c222:thread:1.003",
-      owner,
-      "channelneedle other customer",
-      route("channel:c222"),
-    );
-    const context = requestContext(cfg);
-    const client = identifiedClient(owner);
-    const params = {
-      query: "channelneedle",
-      recall: {
-        requesterAgentId: "main",
-        requesterSessionKey: requester,
-        visibility: "channel" as const,
-      },
-    };
-    const initial = await search(context, client, params);
-    expect(initial.ok, initial.error?.message).toBe(true);
-    expect(new Set(initial.payload?.results.map((hit) => hit.sessionKey))).toEqual(
-      new Set([requester, sibling]),
-    );
-    expect(initial.payload?.results.map((hit) => hit.sessionKey)).not.toContain(other);
+      });
+      const requester = await seed(
+        "main",
+        "slack:channel:c111:thread:1.001",
+        owner,
+        "channelneedle requester",
+        route("channel:c111"),
+      );
+      const sibling = await seed(
+        "main",
+        "slack:channel:c111:thread:1.002",
+        owner,
+        "channelneedle sibling",
+        route("channel:c111"),
+      );
+      const other = await seed(
+        "main",
+        "slack:channel:c222:thread:1.003",
+        owner,
+        "channelneedle other customer",
+        route("channel:c222"),
+      );
+      const context = requestContext(cfg);
+      const client = identifiedClient(owner);
+      const params = {
+        query: "channelneedle",
+        recall: {
+          requesterAgentId: "main",
+          requesterSessionKey: requester,
+          visibility: "channel" as const,
+        },
+      };
+      const initial = await search(context, client, params);
+      expect(initial.ok, initial.error?.message).toBe(true);
+      expect(new Set(initial.payload?.results.map((hit) => hit.sessionKey))).toEqual(
+        new Set([requester, sibling]),
+      );
+      expect(initial.payload?.results.map((hit) => hit.sessionKey)).not.toContain(other);
 
-    await upsertSessionEntryCore({ agentId: "main", sessionKey: sibling }, route("channel:c222"));
-    const next = await search(context, client, params);
-    expect(next.ok, next.error?.message).toBe(true);
-    expect(next.payload?.results.map((hit) => hit.sessionKey)).toEqual([requester]);
-  });
-});
+      let laterSibling: string | undefined;
+      const readIndex = transcriptSearch.searchSessionTranscripts;
+      vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementationOnce(
+        async (...args) => {
+          const page = await readIndex(...args);
+          expect(page.hits.map((hit) => hit.sessionKey)).toContain(sibling);
+          if (change === "route") {
+            await upsertSessionEntryCore(
+              { agentId: "main", sessionKey: sibling },
+              route("channel:c222"),
+            );
+            laterSibling = await seed(
+              "main",
+              "slack:channel:c111:thread:1.004",
+              owner,
+              "channelneedle new sibling",
+              route("channel:c111"),
+            );
+          } else {
+            cfg.tools = { sessions: { visibility: "self" } };
+            setRuntimeConfigSnapshot(cfg);
+          }
+          return { ...page, indexing: true, truncated: true, archivedTranscriptsExcluded: 7 };
+        },
+      );
+      const updated = await search(context, client, params);
+      expect(updated.ok, updated.error?.message).toBe(true);
+      expect(updated.payload).toEqual({
+        results: initial.payload!.results
+          .filter((hit) => hit.sessionKey === requester)
+          .map((hit) => ({ ...hit, score: expect.any(Number) })),
+      });
+      if (laterSibling) {
+        const next = await search(context, client, params);
+        expect(next.payload?.results.map((hit) => hit.sessionKey)).toContain(laterSibling);
+      }
+    });
+  },
+);
 
 test("recall batch verdicts match singleton checks over mixed physical owners", async () => {
   await withSearchState(async () => {

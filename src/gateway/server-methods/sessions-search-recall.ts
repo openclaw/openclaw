@@ -26,6 +26,7 @@ import {
   withReadySessionRows,
   type SessionRowReadView,
 } from "../session-row-prepared-read.js";
+import { selectionRow } from "../session-row-projection-record.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { selectUniqueSessionRow } from "../session-row-selection.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
@@ -42,6 +43,7 @@ export async function searchRecallSessionTranscripts(params: {
   onResult: (result: SessionsSearchResult) => void;
 }): Promise<void> {
   const { projection, recall } = params;
+  const metadata = { metadataOnly: true };
   const channelScopeFor = (row: {
     key: string;
     entry: Pick<SessionEntry, "chatType" | "space" | "delivery">;
@@ -90,7 +92,7 @@ export async function searchRecallSessionTranscripts(params: {
   ) => {
     const { cfg, policyConfig, rowContext } = read.state;
     const context = resolveSessionToolContext({
-      config: cfg,
+      config: policyConfig,
       agentId: recall.requesterAgentId,
       agentSessionKey: recall.requesterSessionKey,
       sandboxed: recall.sandboxed,
@@ -152,9 +154,10 @@ export async function searchRecallSessionTranscripts(params: {
       }
       // Global has no agent prefix: authorize the physical transcript owner, not
       // another store's federated copy of the same sentinel.
+      const physical = key === "global" ? projection.capture({ ...target, key }) : undefined;
       const row =
         key === "global"
-          ? read.describe({ ...target, key })
+          ? physical && selectionRow(physical)
           : selectUniqueSessionRow(cfg, scope, projection.selectEntries({ key, sortBy: null }));
       if (
         !row ||
@@ -192,9 +195,10 @@ export async function searchRecallSessionTranscripts(params: {
   const targetIdentity = (target: SessionStoreTarget, key: string) =>
     JSON.stringify([target.agentId, target.storePath, key]);
   const limit = params.limit ?? 10;
+  const admission = await prepareTargets();
+  const admittedSessionIds = new Map<string, string>();
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { targets, revision, requester } = await prepareTargets();
-    const admittedSessionIds = new Map<string, string>();
+    const { targets, revision, requester } = attempt === 0 ? admission : await prepareTargets();
     const filter = (target: SessionStoreTarget, keys: string[]) =>
       withReadySessionRows(
         projection,
@@ -207,13 +211,21 @@ export async function searchRecallSessionTranscripts(params: {
                 continue;
               }
               const row = read.describe({ ...target, key });
-              if (row) {
-                admittedSessionIds.set(targetIdentity(target, key), row.entry.sessionId);
+              const identity = targetIdentity(target, key);
+              if (attempt === 0 && row) {
+                admittedSessionIds.set(identity, row.entry.sessionId);
+              } else {
+                // A data retry can narrow the original read, never admit another session.
+                allowed[index] =
+                  row !== undefined &&
+                  requester?.sessionId === admission.requester?.sessionId &&
+                  admittedSessionIds.get(identity) === row.entry.sessionId;
               }
             }
           }
           return allowed;
         },
+        metadata,
       );
     const pages: Array<{
       target: SessionStoreTarget;
@@ -252,22 +264,31 @@ export async function searchRecallSessionTranscripts(params: {
           recall.visibility !== "channel" ||
           (liveRequester !== undefined && liveRequester.entry.sessionId === requester?.sessionId);
         const current = requesterCurrent
-          ? pages.filter(({ target, page }) =>
-              recall.visibility === "channel"
-                ? page.hits.every((hit) => {
-                    const expected = admittedSessionIds.get(targetIdentity(target, hit.sessionKey));
-                    const row = read.describe({ ...target, key: hit.sessionKey });
-                    if (!row || expected === undefined || row.entry.sessionId !== expected) {
-                      return false;
-                    }
-                    return true;
-                  })
-                : authorize(
-                    target,
-                    page.hits.map((hit) => hit.sessionKey),
-                    read,
-                  ).every(Boolean),
-            )
+          ? pages.flatMap(({ target, page }) => {
+              const visible = authorize(
+                target,
+                page.hits.map((hit) => hit.sessionKey),
+                read,
+                liveRequester && channelScopeFor(liveRequester),
+              );
+              if (recall.visibility !== "channel") {
+                return visible.every(Boolean) ? [{ page }] : [];
+              }
+              const hits = page.hits.filter((hit, index) => {
+                const expected = admittedSessionIds.get(targetIdentity(target, hit.sessionKey));
+                return (
+                  visible[index] &&
+                  expected === hit.sessionId &&
+                  read.describe({ ...target, key: hit.sessionKey })?.entry.sessionId === expected
+                );
+              });
+              // Counts and flags describe the whole worker page. Withhold them when rows drop.
+              const authorizedPage: typeof page =
+                hits.length === page.hits.length
+                  ? page
+                  : { hits, indexing: false, truncated: false };
+              return [{ page: authorizedPage }];
+            })
           : [];
         if (revision !== projection.sharingRevision) {
           return false;
@@ -298,6 +319,7 @@ export async function searchRecallSessionTranscripts(params: {
         });
         return true;
       },
+      metadata,
     );
     if (published) {
       return;
