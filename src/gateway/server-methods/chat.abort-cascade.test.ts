@@ -65,6 +65,71 @@ const writeSession = (sessionKey: string, sessionId: string) =>
 afterEach(() => resetPluginRuntimeStateForTest());
 
 describe("descendant cascade ownership", () => {
+  it.each(["run-less", "exact"] as const)(
+    "%s Stop cancels only descendants of the turn it stopped",
+    async (scope) => {
+      const sessionKey = "agent:main:main";
+      const sessionId = "main-session";
+      const owner = { connId: "request-owner" };
+      await writeSession(sessionKey, sessionId);
+      const parent = createActiveRun(sessionKey, { sessionId, agentId: "main", owner });
+      const side = createActiveRun(sessionKey, {
+        sessionId,
+        agentId: "main",
+        owner,
+        turnKind: "btw",
+      });
+      const context = createChatAbortContext({
+        chatAbortControllers: new Map([
+          ["parent-turn", parent],
+          ["side-turn", side],
+        ]),
+      });
+      const turns = ["parent-turn", "side-turn", "earlier-turn"];
+      for (const requesterTurnRunId of turns) {
+        const childSessionKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
+        await writeSession(childSessionKey, `${requesterTurnRunId}-child`);
+        await registerSubagentRun({
+          runId: `${requesterTurnRunId}-child`,
+          childSessionKey,
+          childAgentId: "main",
+          sessionEntry: loadSessionEntry({ agentId: "main", sessionKey: childSessionKey }),
+          requesterSessionKey: sessionKey,
+          requesterAgentId: "main",
+          requesterTurnRunId,
+          requesterDisplayKey: sessionKey,
+          task: "prove exact Stop scope",
+          cleanup: "keep",
+          collect: true,
+          queued: true,
+        });
+      }
+      const respond = vi.fn();
+      await invokeChatAbortHandler({
+        handler: handleChatAbortRequestWithLifecycle,
+        context,
+        request:
+          scope === "exact"
+            ? { sessionKey, runId: "parent-turn" }
+            : { sessionKey, preserveSideRuns: true },
+        client: { connId: owner.connId, connect: { scopes: ["operator.write"] } },
+        respond,
+      });
+      expect(requireLastRespondCall(respond)[0]).toBe(true);
+      expect(parent.controller.signal.aborted).toBe(true);
+      expect(side.controller.signal.aborted).toBe(false);
+      for (const turn of turns) {
+        const child = await getSubagentRunByChildSessionKey(`agent:main:subagent:child-of-${turn}`);
+        if (turn === "parent-turn") {
+          expect(child, turn).toMatchObject({ endedReason: "subagent-killed" });
+        } else {
+          expect(child, turn).toBeDefined();
+          expect(child?.execution.endedAt, turn).toBeUndefined();
+        }
+      }
+    },
+  );
+
   it("keeps foreign, protected, and side-run native work during session-wide Stop", async () => {
     const sessionKey = "agent:main:main";
     await writeSession(sessionKey, "main-session");

@@ -367,6 +367,19 @@ export function prepareChatSessionAbort(
     acceptsRequest,
     commands,
     sessionOrigin,
+    selectedRunIds() {
+      return new Set([
+        ...authorizedRuns.map(({ runId }) => runId),
+        ...queuedPlan.authorized.map(({ runId }) => runId),
+        ...pendingAgent.authorizedRuns.map(({ runId }) => runId),
+        ...pendingChat.authorizedRuns.map(({ runId }) => runId),
+        ...admittedRuns.map(({ run }) => run.runId),
+        ...(sessionEmbeddedRun && !embeddedController ? [sessionEmbeddedRun.runId] : []),
+        ...(params.requester.isAdmin && canCancelWorkerSession
+          ? (workerCancellation?.runIds ?? [])
+          : []),
+      ]);
+    },
     hasOtherWork,
     result,
     abort: abortAuthorizedRuns,

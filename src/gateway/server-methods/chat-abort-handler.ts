@@ -182,6 +182,7 @@ export async function handleChatAbortRequestWithLifecycle(
         onAuthorizedBeforeEmbeddedAbort: lifecycle.onAuthorizedBeforeEmbeddedAbort,
         onAuthorizedAfterQueuedAbort: lifecycle.onAuthorizedAfterQueuedAbort,
         cascadeDescendants: lifecycle.cascadeDescendants,
+        cascadeStoppedRuns: !lifecycle.cascadeDescendants,
       },
       prepareAbortSession,
     );

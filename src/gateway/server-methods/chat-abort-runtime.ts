@@ -5,6 +5,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { killSubagentRunAdmin } from "../../agents/subagents/registry/subagent-control-kill.js";
 import { ensureSubagentControllerOwnsRun } from "../../agents/subagents/registry/subagent-control-scope.js";
 import {
@@ -16,6 +17,7 @@ import {
   isSubagentRunQueued,
 } from "../../agents/subagents/registry/subagent-registry-read.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { isChatAbortControllerEntryAbortable } from "../chat-abort.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
@@ -329,7 +331,76 @@ export async function abortChatRunsForSessionKeyWithPartials(
         await prepare();
       }
       await params.beforeAbort?.();
+      // Capture native custody while the selected producers still own it, but
+      // only follow through for run IDs that actually committed cancellation.
+      const custody = params.cascadeStoppedRuns
+        ? new Map(
+            [...plan.selectedRunIds()].map((runId) => [
+              runId,
+              captureExecRequestCancellation(
+                {
+                  runId,
+                  sessionKey: params.sessionKey,
+                  sessionId: params.sessionId,
+                  agentId: params.agentId,
+                },
+                plan.acceptsRequest,
+              ),
+            ]),
+          )
+        : undefined;
       plan.abort();
+      if (custody && result.runIds.length > 0) {
+        const cfg = params.session?.ok
+          ? params.session.value.cfg
+          : params.context.getRuntimeConfig();
+        const lifecycleRevision = params.session?.ok
+          ? params.session.value.entry?.lifecycleRevision
+          : undefined;
+        const settled = await Promise.allSettled(
+          result.runIds.flatMap((runId) => {
+            const execCancellation = custody.get(runId);
+            return execCancellation
+              ? [
+                  abortControlledSubagents({
+                    cfg,
+                    sessionKey: params.sessionKey,
+                    agentId: params.agentId,
+                    sessionId: params.sessionId,
+                    lifecycleRevision,
+                    requesterTurnRunId: runId,
+                    execCancellation,
+                    assertCurrent: params.assertCurrent,
+                  }),
+                ]
+              : [];
+          }),
+        );
+        const stopped = settled.flatMap((item) =>
+          item.status === "fulfilled" && item.value ? [item.value] : [],
+        );
+        const errors = settled.flatMap((item) =>
+          item.status === "rejected"
+            ? [formatErrorMessage(item.reason)]
+            : item.value && item.value.status !== "ok"
+              ? [item.value.error]
+              : [],
+        );
+        if (stopped.length || errors.length) {
+          const summary = {
+            killed: stopped.reduce((total, item) => total + item.killed, 0),
+            labels: stopped.flatMap((item) => item.labels),
+            cancelledRequesters: stopped.flatMap((item) => item.cancelledRequesters),
+            execAborted: stopped.some((item) => item.execAborted),
+            ...(stopped.some((item) => item.continuationRetired)
+              ? { continuationRetired: true as const }
+              : {}),
+          };
+          descendants = errors.length
+            ? { ...summary, status: "error", error: errors.join("; ") }
+            : { ...summary, status: "ok" };
+        }
+      }
     }
     if (!result.unauthorized && !result.error) {
       params.assertCurrent?.();

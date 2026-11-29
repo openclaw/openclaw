@@ -20,7 +20,10 @@ import {
 
 vi.mock("../session-utils.js", async () => ({
   ...(await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js")),
-  loadGatewaySessionEntryReadOnlyInWorker: async () => ({ entry: { sessionId: "main-session" } }),
+  loadGatewaySessionEntryReadOnlyInWorker: async () => ({
+    cfg: {},
+    entry: { sessionId: "main-session" },
+  }),
 }));
 
 function abortAsOwner(params: Omit<Parameters<typeof invokeAbort>[0], "connId" | "deviceId">) {

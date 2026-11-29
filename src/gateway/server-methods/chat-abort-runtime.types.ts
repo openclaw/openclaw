@@ -46,6 +46,8 @@ export type ChatSessionAbortParams = {
   stopEmbeddedRun?: true;
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
+  /** User run-less Stop affects descendants only of the exact stopped runs. */
+  cascadeStoppedRuns?: boolean;
   /** Exact lifecycle owners may include hidden and side runs for this one session. */
   includeProtectedRuns?: boolean;
   /** Captures exact registrations before cancellation can remove them. */
