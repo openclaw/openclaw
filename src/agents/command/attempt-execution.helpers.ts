@@ -17,7 +17,8 @@ import {
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import {
   type ClaudeCliFallbackSeed,
   readClaudeCliFallbackSeed,
@@ -35,6 +36,7 @@ import {
   isClaudeToolUseBlockType,
 } from "../cli-output-records.js";
 import { cliBackendLog } from "../cli-runner/log.js";
+import { getCliSessionBinding } from "../cli-session.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import type { AgentCommandOpts } from "./types.js";
 
@@ -487,4 +489,85 @@ export function resolveCompletionToolPolicy(params: {
       !completionRetainsRequesterTools &&
       !completionNeedsMessageDelivery);
   return { completionRetainsRequesterTools, runtimeToolsAllow, disableTools };
+}
+
+export function canClearCliSessionEntryForFreshRetry(params: {
+  currentEntry: InternalSessionEntry | undefined;
+  cachedEntry: InternalSessionEntry | undefined;
+  expectedSessionId: string;
+  runId: string;
+  provider: string;
+  expectedCliSessionId: string;
+}): boolean {
+  const { currentEntry, cachedEntry } = params;
+  if (!currentEntry || currentEntry.sessionId !== params.expectedSessionId) {
+    return false;
+  }
+  if (
+    cachedEntry?.lifecycleRevision !== undefined &&
+    currentEntry.lifecycleRevision !== cachedEntry.lifecycleRevision
+  ) {
+    return false;
+  }
+  if (
+    currentEntry.activeWriterRunId !== undefined &&
+    currentEntry.activeWriterRunId !== params.runId &&
+    currentEntry.activeWriterRunId !== cachedEntry?.activeWriterRunId
+  ) {
+    return false;
+  }
+  return (
+    getCliSessionBinding(currentEntry, params.provider)?.sessionId === params.expectedCliSessionId
+  );
+}
+
+export function createBeforeFreshCliSessionRetryHandler(params: {
+  hasNewMediaTask: () => boolean;
+  agentId: string;
+  sessionKey: string;
+  storePath: string;
+  expectedSessionId: string;
+  runId: string;
+  provider: string;
+  getCachedEntry: () => InternalSessionEntry | undefined;
+  assertSettlementCurrent: () => void;
+  onClearing: (reason: string) => void;
+  clearCliBinding: (
+    expectedCliSessionId?: string,
+    activeSessionEntry?: SessionEntry,
+  ) => Promise<boolean>;
+}) {
+  return async (retry: { sessionId: string; reason: string }) => {
+    if (params.hasNewMediaTask()) {
+      return false;
+    }
+    const currentEntry = (await readSessionEntryInWorker(
+      {
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+        readConsistency: "latest",
+      },
+      params.assertSettlementCurrent,
+    )) as InternalSessionEntry | undefined;
+    params.assertSettlementCurrent();
+    if (
+      params.hasNewMediaTask() ||
+      !canClearCliSessionEntryForFreshRetry({
+        currentEntry,
+        cachedEntry: params.getCachedEntry(),
+        expectedSessionId: params.expectedSessionId,
+        runId: params.runId,
+        provider: params.provider,
+        expectedCliSessionId: retry.sessionId,
+      })
+    ) {
+      return false;
+    }
+    params.onClearing(retry.reason);
+    return await params.clearCliBinding(
+      retry.sessionId,
+      currentEntry ? structuredClone(currentEntry) : undefined,
+    );
+  };
 }

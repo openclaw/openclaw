@@ -6,7 +6,6 @@ import {
   setChannelSourceTurnSameThreadRequired,
 } from "../../auto-reply/reply/source-turn-id.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
-import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   injectTimestamp,
   timestampOptsFromConfig,
@@ -71,6 +70,7 @@ import {
 } from "./attempt-auth-selection.js";
 import {
   buildClaudeCliFallbackContextPrelude,
+  createBeforeFreshCliSessionRetryHandler,
   resolveCompletionToolPolicy,
   claudeCliSessionTranscriptHasContent,
   resolveFallbackRetryPrompt,
@@ -418,13 +418,17 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           params.sessionEntry = entry ?? params.sessionEntry;
           return Boolean(entry);
         };
-        const clearCliBinding = async (expectedCliSessionId?: string) => {
+        const clearCliBinding = async (
+          expectedCliSessionId?: string,
+          activeSessionEntry?: AgentAttemptParams["sessionEntry"],
+        ) => {
           if (!mutableCliSessionStore) {
             return false;
           }
           const cleared = await clearCliSessionInStore({
             provider: cliExecutionProvider,
             ...(expectedCliSessionId !== undefined ? { expectedCliSessionId } : {}),
+            ...(activeSessionEntry !== undefined ? { activeSessionEntry } : {}),
             ...mutableCliSessionStore,
           });
           return applyBindingUpdate(cleared);
@@ -577,34 +581,25 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               : {}),
             ...(mutableCliSessionStore
               ? {
-                  onBeforeFreshCliSessionRetry: async (retry) => {
-                    if (hasNewMediaTask()) {
-                      return false;
-                    }
-                    const currentEntry = await readSessionEntryInWorker(
-                      {
-                        agentId: params.sessionAgentId,
-                        sessionKey: mutableCliSessionStore.sessionKey,
-                        storePath: mutableCliSessionStore.storePath,
-                        readConsistency: "latest",
-                      },
-                      assertSettlementCurrent,
-                    );
-                    assertSettlementCurrent();
-                    if (
-                      hasNewMediaTask() ||
-                      getCliSessionBinding(currentEntry, cliExecutionProvider)?.sessionId !==
-                        retry.sessionId
-                    ) {
-                      return false;
-                    }
-
-                    log.warn(
-                      `CLI session failed, clearing before fresh retry: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${mutableCliSessionStore.sessionKey} reason=${sanitizeForLog(retry.reason)}`,
-                    );
-
-                    return await clearCliBinding(retry.sessionId);
-                  },
+                  onBeforeFreshCliSessionRetry: createBeforeFreshCliSessionRetryHandler({
+                    hasNewMediaTask,
+                    agentId: params.sessionAgentId,
+                    sessionKey: mutableCliSessionStore.sessionKey,
+                    storePath: mutableCliSessionStore.storePath,
+                    expectedSessionId: mutableCliSessionStore.expectedSessionId,
+                    runId: params.runId,
+                    provider: cliExecutionProvider,
+                    getCachedEntry: () =>
+                      params.sessionEntry ??
+                      mutableCliSessionStore.sessionStore[mutableCliSessionStore.sessionKey],
+                    assertSettlementCurrent,
+                    onClearing: (reason) => {
+                      log.warn(
+                        `CLI session failed, clearing before fresh retry: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${mutableCliSessionStore.sessionKey} reason=${sanitizeForLog(reason)}`,
+                      );
+                    },
+                    clearCliBinding,
+                  }),
                 }
               : {}),
           });
