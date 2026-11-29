@@ -7,6 +7,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { createEmbeddedCallGateway } from "./embedded-gateway-stub.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import { readHistoryDetails } from "./sessions-history-tool.test-support.js";
@@ -40,18 +41,37 @@ it("recovers bounded text and pages stored rows through the embedded history ada
       messages: [{ role: "user", content: [{ type: "text", text }] }],
     });
 
-    const longer = [1, 2, 3].map((index) => `${index}:` + "p".repeat(39_998));
-    for (const content of longer) {
-      await manager.appendMessageAsync({
-        role: "user",
-        content: [{ type: "text", text: content }],
+    const commentary = "c".repeat(12_000);
+    const final = "f".repeat(24_000);
+    await manager.appendMessageAsync(
+      makeAssistantMessageFixture({
+        stopReason: "stop",
+        errorMessage: undefined,
         timestamp: 2,
-      });
-    }
+        content: [
+          {
+            type: "text",
+            text: commentary,
+            textSignature: JSON.stringify({ v: 1, id: "part-c", phase: "commentary" }),
+          },
+          {
+            type: "text",
+            text: final,
+            textSignature: JSON.stringify({ v: 1, id: "part-f", phase: "final_answer" }),
+          },
+        ],
+      }),
+    );
+    const newest = "n".repeat(50_000);
+    await manager.appendMessageAsync({
+      role: "user",
+      content: [{ type: "text", text: newest }],
+      timestamp: 3,
+    });
     const first = readHistoryDetails(
       await tool.execute("first-page", { sessionKey: "current", offset: 0, maxChars: 64_000 }),
     );
-    expect(first).toMatchObject({ droppedMessages: true, hasMore: true, nextOffset: 2 });
+    expect(first).toMatchObject({ droppedMessages: true, hasMore: true, nextOffset: 1 });
     const second = readHistoryDetails(
       await tool.execute("second-page", {
         sessionKey: "current",
@@ -67,6 +87,6 @@ it("recovers bounded text and pages stored rows through the embedded history ada
         return Array.isArray(content) ? asOptionalRecord(content[0])?.text : undefined;
       });
     });
-    expect(recovered).toEqual([text, ...longer]);
+    expect(recovered).toEqual([text, commentary, final, newest]);
   });
 });

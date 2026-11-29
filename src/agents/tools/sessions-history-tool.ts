@@ -575,14 +575,15 @@ export function createSessionsHistoryTool(opts?: {
         const first = cappedMessages.items[0];
         const seq = readHistoryMessageSeq(first);
         if (seq !== undefined && readHistoryMessageSeq(sanitizedItems[boundary - 1]) === seq) {
-          // Numeric offsets address source rows, so a split display group cannot be replayed.
-          const siblings = cappedMessages.items.findIndex(
+          // Defer the entire split row when newer rows can advance the cursor.
+          // If it's the only row left, it cannot fit even on a fresh page.
+          const firstNewer = cappedMessages.items.findIndex(
             (item) => readHistoryMessageSeq(item) !== seq,
           );
-          cappedMessages.items = [
-            buildSessionsHistoryOmittedPlaceholder(first),
-            ...(siblings === -1 ? [] : cappedMessages.items.slice(siblings)),
-          ];
+          cappedMessages.items =
+            firstNewer === -1
+              ? [buildSessionsHistoryOmittedPlaceholder(first)]
+              : cappedMessages.items.slice(firstNewer);
           cappedMessages.bytes = jsonUtf8Bytes(cappedMessages.items);
         }
       }
