@@ -21,6 +21,7 @@ import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
@@ -76,17 +77,16 @@ export type UpdateRunOutcome =
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string };
 
-/** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
+/**
+ * Where the checkout lives: a Git install runs from a checkout or from a release worktree of one.
+ * The existing exact-root classifier owns this decision; once it proves the running root owns no
+ * Git checkout, every other layout — including an npm-global package inside someone else's
+ * repository — updates as a package.
+ */
 async function detectInstall(runningRoot: string): Promise<InstallKind> {
-  const common = await runCommandWithTimeout(
-    ["git", "-C", runningRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch(() => null);
-  const dir = common?.code === 0 ? common.stdout.trim() : "";
-  if (!dir) {
-    return { kind: "package" };
-  }
-  return { kind: "git", checkout: path.basename(dir) === ".git" ? path.dirname(dir) : runningRoot };
+  return (await resolveUpdateInstallKind(runningRoot)) === "git"
+    ? { kind: "git", checkout: runningRoot }
+    : { kind: "package" };
 }
 
 /**
