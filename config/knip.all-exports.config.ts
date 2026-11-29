@@ -77,6 +77,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/scripts/service-relay-artifact.test-support.mjs!",
   // The npm CLI process fixture passes this transport to its child by file URL.
   "test/scripts/plugin-npm-cli-transport.test-support.mjs!",
+  // The agents add JSON E2E preloads this fixture in its CLI subprocess.
+  "test/fixtures/cli/delay-hosted-worker-stop.cjs!",
   // tsgo:test:root checks these compile-only contracts without runtime imports.
   "test/type-contracts/**/*.ts!",
   // The module-generation test launches this Bun regression directly from its source path.
