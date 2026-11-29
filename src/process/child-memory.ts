@@ -11,6 +11,8 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const rssField = Buffer.from("\nVmRSS:");
 const swapField = Buffer.from("\nVmSwap:");
+const pssField = Buffer.from("\nPss:");
+const swapPssField = Buffer.from("\nSwapPss:");
 
 // Reuse the buffer API where available; Node 26.8+'s native one-shot reader is
 // faster and exposes only the final file size to V8. Leave Bun's reader intact.
@@ -113,10 +115,12 @@ type Census = {
   memory: (pid: number) => Promise<HostExecMemoryUsage>;
   children: (pid: number) => Promise<number[]>;
 };
-type Snapshot = { pids: Map<number, HostExecMemoryUsage>; extra: HostExecMemoryUsage };
+type Snapshot = { pids: ReadonlyMap<number, HostExecMemoryUsage>; extra: HostExecMemoryUsage };
+const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
 type Watch = {
   due: number;
   snapshot: Snapshot;
+  usage: HostExecMemoryUsage;
   cancelling: boolean;
   sample: (census: Census) => Promise<void>;
   limit: (observed: HostExecMemoryUsage, budget: HostExecMemoryBudget) => Promise<void>;
@@ -126,11 +130,15 @@ const owner = resolveGlobalSingleton(
   (): {
     budget?: HostExecMemoryBudget;
     watches: Set<Watch>;
+    pidWatches: Map<number, Set<Watch>>;
+    total: HostExecMemoryUsage;
     timer?: NodeJS.Timeout;
     sampling: boolean;
     assessmentPending: boolean;
   } => ({
     watches: new Set(),
+    pidWatches: new Map(),
+    total: { memoryBytes: 0, swapBytes: 0 },
     sampling: false,
     assessmentPending: false,
   }),
@@ -163,6 +171,17 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
 }
 
 async function readMemory(pid: number): Promise<HostExecMemoryUsage> {
+  try {
+    const rollup = await readKernelFile(`/proc/${pid}/smaps_rollup`);
+    if (rollup.includes(pssField)) {
+      return {
+        memoryBytes: readStatusNumber(rollup, pssField) * 1024,
+        swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
+      };
+    }
+  } catch {
+    // Old kernels and non-dumpable processes keep the full resident charge.
+  }
   const status = await readKernelFile(`/proc/${pid}/status`);
   return {
     memoryBytes: readStatusNumber(status, rssField) * 1024,
@@ -243,30 +262,73 @@ async function readTreeMemory(
       }
     }
   }
-  return { pids, extra: { memoryBytes: 0, swapBytes: 0 } };
+  return { pids, extra: emptySnapshot.extra };
 }
 
-function totalUsage(): HostExecMemoryUsage {
-  const total = { memoryBytes: 0, swapBytes: 0 };
-  const pids = new Map<number, HostExecMemoryUsage>();
-  for (const { snapshot } of owner.watches) {
-    total.memoryBytes += snapshot.extra.memoryBytes;
-    total.swapBytes += snapshot.extra.swapBytes;
-    for (const [pid, usage] of snapshot.pids) {
-      const previous = pids.get(pid);
-      // Overlapping retained roots share a charge. Shared pages across distinct
-      // processes can still overcount; the sampled backend is conservative.
-      pids.set(pid, {
-        memoryBytes: Math.max(previous?.memoryBytes ?? 0, usage.memoryBytes),
-        swapBytes: Math.max(previous?.swapBytes ?? 0, usage.swapBytes),
-      });
+function updatePidCharge(
+  watch: Watch,
+  pid: number,
+  previous: HostExecMemoryUsage | undefined,
+  next: HostExecMemoryUsage | undefined,
+) {
+  if (previous?.memoryBytes === next?.memoryBytes && previous?.swapBytes === next?.swapBytes) {
+    return;
+  }
+  const pidWatches = owner.pidWatches.get(pid);
+  let memoryBytes = 0;
+  let swapBytes = 0;
+  // Retained roots can have sampled this PID at different times. Sum the
+  // change to the two maxima, considering only the watches that overlap here.
+  if (pidWatches) {
+    for (const peer of pidWatches) {
+      if (peer !== watch) {
+        const usage = peer.snapshot.pids.get(pid)!;
+        memoryBytes = Math.max(memoryBytes, usage.memoryBytes);
+        swapBytes = Math.max(swapBytes, usage.swapBytes);
+      }
     }
   }
-  for (const usage of pids.values()) {
-    total.memoryBytes += usage.memoryBytes;
-    total.swapBytes += usage.swapBytes;
+  owner.total.memoryBytes +=
+    Math.max(memoryBytes, next?.memoryBytes ?? 0) -
+    Math.max(memoryBytes, previous?.memoryBytes ?? 0);
+  owner.total.swapBytes +=
+    Math.max(swapBytes, next?.swapBytes ?? 0) - Math.max(swapBytes, previous?.swapBytes ?? 0);
+  if (!next) {
+    pidWatches?.delete(watch);
+    if (!pidWatches?.size) {
+      owner.pidWatches.delete(pid);
+    }
+  } else if (!previous) {
+    if (pidWatches) {
+      pidWatches.add(watch);
+    } else {
+      owner.pidWatches.set(pid, new Set([watch]));
+    }
   }
-  return total;
+}
+
+function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): boolean {
+  const previous = watch.snapshot;
+  owner.total.memoryBytes += snapshot.extra.memoryBytes - previous.extra.memoryBytes;
+  owner.total.swapBytes += snapshot.extra.swapBytes - previous.extra.swapBytes;
+  for (const pid of previous.pids.keys()) {
+    if (!snapshot.pids.has(pid)) {
+      updatePidCharge(watch, pid, previous.pids.get(pid), undefined);
+    }
+  }
+  const { usage } = watch;
+  usage.memoryBytes = snapshot.extra.memoryBytes;
+  usage.swapBytes = snapshot.extra.swapBytes;
+  let newDescendant = false;
+  for (const [pid, charge] of snapshot.pids) {
+    const oldCharge = previous.pids.get(pid);
+    newDescendant ||= !oldCharge && pid !== rootPid;
+    usage.memoryBytes += charge.memoryBytes;
+    usage.swapBytes += charge.swapBytes;
+    updatePidCharge(watch, pid, oldCharge, charge);
+  }
+  watch.snapshot = snapshot;
+  return newDescendant;
 }
 
 function nearBudget(usage: HostExecMemoryUsage, budget: HostExecMemoryBudget): boolean {
@@ -287,7 +349,7 @@ function assess() {
     if (!budget) {
       return;
     }
-    const total = totalUsage();
+    const { total } = owner;
     if (nearBudget(total, budget)) {
       for (const watch of owner.watches) {
         if (Number.isFinite(watch.due)) {
@@ -304,16 +366,16 @@ function assess() {
           : undefined;
     // Retain the victim's charge until its native cleanup owner unregisters it.
     // One cancellation in flight avoids killing peers before that cleanup settles.
-    if (!dimension || Array.from(owner.watches).some((watch) => watch.cancelling)) {
+    if (!dimension) {
       return;
     }
     let victim: Watch | undefined;
     let largest = 0;
     for (const watch of owner.watches) {
-      let bytes = watch.snapshot.extra[dimension];
-      for (const usage of watch.snapshot.pids.values()) {
-        bytes += usage[dimension];
+      if (watch.cancelling) {
+        return;
       }
+      const bytes = watch.usage[dimension];
       if (bytes > largest) {
         largest = bytes;
         victim = watch;
@@ -379,10 +441,10 @@ export function watchHostExecMemory(
     return () => {};
   }
   let warned = false;
-  const empty = { memoryBytes: 0, swapBytes: 0 };
   const watch: Watch = {
     due: performance.now() + 1000,
-    snapshot: { pids: new Map(), extra: empty },
+    snapshot: emptySnapshot,
+    usage: { memoryBytes: 0, swapBytes: 0 },
     cancelling: false,
     limit: AsyncLocalStorage.bind(async (observed, budget) => {
       try {
@@ -398,21 +460,12 @@ export function watchHostExecMemory(
       let intervalMs = 1000;
       try {
         const snapshot = params.readUsage
-          ? { pids: new Map<number, HostExecMemoryUsage>(), extra: await params.readUsage() }
+          ? { pids: emptySnapshot.pids, extra: await params.readUsage() }
           : await readTreeMemory(params.pid, () => !owner.watches.has(watch), census);
         if (!owner.watches.has(watch)) {
           return;
         }
-        const previousPids = watch.snapshot.pids;
-        watch.snapshot = snapshot;
-        intervalMs = 5000;
-        if (
-          Array.from(snapshot.pids.keys()).some(
-            (pid) => !previousPids.has(pid) && pid !== params.pid,
-          )
-        ) {
-          intervalMs = 1000;
-        }
+        intervalMs = replaceSnapshot(watch, snapshot, params.pid) ? 1000 : 5000;
         assess();
       } catch {
         if (owner.watches.has(watch) && !warned) {
@@ -430,7 +483,9 @@ export function watchHostExecMemory(
   owner.watches.add(watch);
   schedule();
   return () => {
-    owner.watches.delete(watch);
-    schedule();
+    if (owner.watches.delete(watch)) {
+      replaceSnapshot(watch, emptySnapshot);
+      schedule();
+    }
   };
 }

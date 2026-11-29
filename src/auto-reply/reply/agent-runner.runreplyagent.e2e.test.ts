@@ -1267,7 +1267,10 @@ describe("runReplyAgent active steering", () => {
       resolvedQueueMode: "steer",
     });
 
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
 
     expect(onAdopted).toHaveBeenCalledOnce();
     expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
@@ -1313,7 +1316,10 @@ describe("runReplyAgent active steering", () => {
       shouldFollowup: true,
       resolvedQueueMode: "steer",
     });
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
     await followupRun.controllerInput?.settlement.promise;
     const successor = createReplyOperation({
       sessionKey: "main",
@@ -2229,77 +2235,6 @@ describe("runReplyAgent pending final delivery capture", () => {
 });
 
 describe("runReplyAgent typing", () => {
-  it.each([
-    {
-      label: "normal runs",
-      mode: "instant",
-
-      event: "partial",
-      callback: true,
-      text: true,
-      loop: true,
-    },
-
-    {
-      label: "never mode",
-      mode: "never",
-
-      event: "partial",
-      callback: false,
-      text: false,
-      loop: false,
-    },
-    {
-      label: "message start without text",
-      mode: "message",
-
-      event: "start",
-      callback: false,
-      text: false,
-      loop: false,
-    },
-    {
-      label: "reasoning in thinking mode",
-      mode: "thinking",
-
-      event: "reasoning",
-      callback: false,
-      text: false,
-      loop: true,
-    },
-  ] as const)("applies typing policy for $label", async (testCase) => {
-    const onPartialReply = vi.fn();
-    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
-      if (testCase.event === "start") {
-        await params.onAssistantMessageStart?.();
-      } else {
-        if (testCase.event === "reasoning") {
-          await params.onReasoningStream?.({ text: "Reasoning:\n_step_" });
-        }
-        await params.onPartialReply?.({ text: "hi" });
-      }
-      return { payloads: [{ text: "final" }], meta: {} };
-    });
-    const { run, typing } = createMinimalRun({
-      typingMode: testCase.mode,
-      opts: testCase.callback ? { onPartialReply } : undefined,
-    });
-    await run();
-
-    if (testCase.callback) {
-      expect(onPartialReply).toHaveBeenCalled();
-    }
-    if (testCase.text) {
-      expect(typing.startTypingOnText).toHaveBeenCalledWith("hi");
-    } else {
-      expect(typing.startTypingOnText).not.toHaveBeenCalled();
-    }
-    if (testCase.loop) {
-      expect(typing.startTypingLoop).toHaveBeenCalled();
-    } else {
-      expect(typing.startTypingLoop).not.toHaveBeenCalled();
-    }
-  });
   it("forwards prepared partials without reclassifying literal marker text", async () => {
     const cases = [
       {

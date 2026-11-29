@@ -10,8 +10,10 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
+import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -34,8 +36,9 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
-import * as chatAbortDescendants from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import * as transcriptInject from "./chat-transcript-inject.js";
 import { requireLastRespondCall } from "./chat.abort-authorization.test-helpers.js";
@@ -162,6 +165,36 @@ describe("descendant cascade ownership", () => {
       );
     },
   );
+
+  it("does not describe access-loss cancellation as an explicit Stop", async () => {
+    const childKey = "agent:main:subagent:access-loss-child";
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    await writeSession(childKey, "access-loss-child");
+    await registerDescendant("access-loss-child", childKey, { requesterTurnRunId: "parent-turn" });
+    const parent = mainRun({ connId: "request-owner" });
+    const { id: profileId } = ensureProfileForEmail("removed-member@example.test");
+    parent.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
+      profileId,
+      scopes: [],
+    });
+    await stop({
+      context: createChatAbortContext({ sources: [["parent-turn", parent]] }),
+      request: { sessionKey: mainIdentity.sessionKey },
+      handler: async ({ context }) => {
+        await stopWorkStartedBy(context, {
+          profileId,
+          sessionKey: mainIdentity.sessionKey,
+          stopReason: "access-removed",
+        });
+      },
+    });
+
+    expect(parent.input.abortSignal.aborted).toBe(true);
+    expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+    expect(peekSystemEvents(mainIdentity.sessionKey)).toEqual([]);
+  });
 
   it.for(["session", "exact run"])(
     "keeps text produced during %s Stop preparation",

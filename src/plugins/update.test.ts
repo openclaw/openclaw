@@ -18,6 +18,7 @@ import {
   loadInstalledPluginIndexInstallRecords,
 } from "./installed-plugin-index-records.js";
 import { makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { createInstalledPackageDirFactory } from "./test-helpers/install-fixtures.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 const APP_ROOT = "/app";
@@ -317,37 +318,9 @@ function writeJson(filePath: string, value: Record<string, unknown>, space?: num
   fs.writeFileSync(filePath, JSON.stringify(value, null, space));
 }
 
-function createInstalledPackageDir(
-  name: string | undefined,
-  version: string,
-  params: {
-    peerDependencies?: Record<string, string>;
-    runnable?: boolean;
-    installPath?: string;
-  } = {},
-): string {
-  const dir =
-    params.installPath ?? fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-plugin-update-test-"));
-  if (params.installPath) {
-    fs.mkdirSync(dir, { recursive: true });
-  } else {
-    tempDirs.push(dir);
-  }
-  writeJson(
-    path.join(dir, "package.json"),
-    {
-      name: name ?? "test-plugin",
-      version,
-      ...(params.peerDependencies ? { peerDependencies: params.peerDependencies } : {}),
-      ...(params.runnable ? { openclaw: { extensions: ["./index.js"] } } : {}),
-    },
-    2,
-  );
-  if (params.runnable) {
-    fs.writeFileSync(path.join(dir, "index.js"), "export default function register() {}\n");
-  }
-  return dir;
-}
+const createInstalledPackageDir = createInstalledPackageDirFactory(() =>
+  makeTrackedTempDir("openclaw-plugin-update-test", tempDirs),
+);
 
 function createCapabilityConsentPackage(params: {
   pluginId: string;
@@ -2789,9 +2762,11 @@ describe("updateNpmInstalledPlugins", () => {
     }
   });
 
-  it.each(["marketplace", "git"] as const)(
+  it.each(["marketplace", "git", "git timestamps"] as const)(
     "updates %s installs and preserves source metadata",
-    async (source) => {
+    async (kind) => {
+      const timestampsOnly = kind === "git timestamps";
+      const source = kind === "marketplace" ? "marketplace" : "git";
       const git = source === "git";
       const pluginId = git ? "demo" : "claude-bundle";
       const installPath = git ? createInstalledPackageDir("demo", "1.3.0") : "/tmp/claude-bundle";
@@ -2820,12 +2795,26 @@ describe("updateNpmInstalledPlugins", () => {
           [pluginId]: {
             source,
             installPath,
-            ...(git ? { spec, gitCommit: "abc123" } : marketplace),
+            ...(git
+              ? {
+                  spec,
+                  gitCommit: timestampsOnly ? gitMetadata.commit : "abc123",
+                  ...(timestampsOnly
+                    ? {
+                        gitUrl: gitMetadata.url,
+                        gitRef: gitMetadata.ref,
+                        version: "1.3.0",
+                        resolvedAt: "2026-04-29T00:00:00.000Z",
+                        installedAt: "2026-04-29T00:00:00.000Z",
+                      }
+                    : {}),
+                }
+              : marketplace),
           },
         }),
         pluginId,
       );
-      expect(result.changed).toBe(true);
+      expect(result.changed).toBe(!timestampsOnly);
       expectRecordFields(result.config.plugins?.installs?.[pluginId], {
         source,
         installPath,
@@ -2845,10 +2834,10 @@ describe("updateNpmInstalledPlugins", () => {
         expect(gitInstallCall()?.mode).toBe("update");
         expectOutcome(result, {
           pluginId: "demo",
-          status: "updated",
+          status: timestampsOnly ? "unchanged" : "updated",
           currentVersion: "1.3.0",
           nextVersion: "1.3.0",
-          message: "Updated demo: 1.3.0 -> 1.3.0.",
+          message: timestampsOnly ? "demo already at 1.3.0." : "Updated demo: 1.3.0 -> 1.3.0.",
         });
       }
     },

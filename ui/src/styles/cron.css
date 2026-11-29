@@ -1284,10 +1284,6 @@
   }
 }
 
-.cron-run-entry__summary--empty {
-  color: var(--muted);
-}
-
 .cron-run-entry__error {
   color: var(--muted-strong);
 }
@@ -1747,7 +1743,7 @@
   }
 
   .cron-page[data-view="edit"] .cron-advanced__summary,
-  .cron-page[data-view="edit"] openclaw-cron-scratch-editor summary {
+  .cron-page[data-view="edit"] openclaw-cron-scratch-editor .settings-section__heading {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -1762,7 +1758,9 @@
     list-style: none;
   }
 
-  .cron-page[data-view="edit"] openclaw-cron-scratch-editor summary::-webkit-details-marker {
+  .cron-page[data-view="edit"]
+    openclaw-cron-scratch-editor
+    .settings-section__heading::-webkit-details-marker {
     display: none;
   }
 

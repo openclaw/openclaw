@@ -60,6 +60,11 @@ export function isNativeAppUiClient(client?: {
   );
 }
 
+/** Shared Control UI renderers; identity never grants operator authority or client capabilities. */
+export function isControlUiClient(client?: { id?: string | null; mode?: string | null }): boolean {
+  return client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI || isNativeAppUiClient(client);
+}
+
 export type GatewayClientMode = (typeof GATEWAY_CLIENT_MODES)[keyof typeof GATEWAY_CLIENT_MODES];
 
 export type GatewayClientInfo = {
@@ -89,6 +94,7 @@ export const GATEWAY_CLIENT_CAPS = {
   APPROVALS: "approvals",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
   CHAT_QUEUE_STATUS: "chat-queue-status",
+  CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
   EXEC_APPROVALS: "exec-approvals",
   HEALTH_SUMMARY: "health-summary",
   HELLO_HEALTH_ON_DEMAND: "hello-health-on-demand",

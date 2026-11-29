@@ -97,7 +97,7 @@ openclaw agent exec "Inspect this repository" \
   --json
 ```
 
-`--code-mode direct` disables Code Mode, `auto` uses model capability metadata, and `code` forces the generic Code Mode surface for tool-capable runs. `--local-model-lean` removes high-latency and channel-dependent tools and enables the bounded Tool Search defaults for the isolated run. Its Tool Search directory lists names and owners without descriptions; full descriptions remain searchable. The flag keeps ordinary system instructions, skills, and workspace context.
+`--code-mode direct` disables Code Mode, `auto` uses model capability metadata, and `code` forces the generic Code Mode surface for tool-capable runs. `--local-model-lean` removes high-latency and channel-dependent tools and enables the bounded Tool Search defaults for the isolated run. The flag keeps ordinary system instructions, skills, and workspace context.
 
 The timeout defaults to 600 seconds per model attempt for `agent exec`, with a fresh budget for each configured fallback; this does not change the existing embedded `agent --local` default. A successful run exits `0`, any model or result error exits `1`, and a timeout exits `2`. Failure includes `meta.error`, aborted runs, exhausted model fallbacks, an error stop reason, and any error payload.
 
@@ -113,7 +113,7 @@ Uncertain runtime cleanup preserves temporary state for inspection and keeps any
 acquired state lock until this process exits. Inspect the reported cleanup failure
 before retrying a run against retained state.
 
-Plain output writes only the final assistant text to stdout. Diagnostics use stderr. `--json` reserves stdout for this stable envelope:
+Plain output writes only the final assistant text to stdout. Diagnostics use stderr. `agent exec --json` reserves stdout for this stable envelope:
 
 ```json
 {
@@ -143,7 +143,9 @@ Run-stat fields are additive and may be absent:
 - `bridgeCalls`: inner tool-search/code-mode bridge call counts (`search`/`describe`/`call`). These are not provider requests and can overlap the nested activity in `toolSummary`; do not add the counters together.
 - `toolSummary`: observed tool-terminal count, tool names, failures, and any reported tool time. The embedded runtime includes both outer and nested tool terminals, not only model-visible calls; this is not a physical-work or provider-request total.
 
-The agent run-stat fields appear on `meta.agentMeta` in the `openclaw agent --json` response; the tool summary remains at `meta.toolSummary`.
+The agent run-stat fields appear on `agentMeta` in the `openclaw agent --json` response: `result.meta.agentMeta` for Gateway runs and top-level `meta.agentMeta` for `--local` runs. The tool summary is beside it, at `toolSummary` in the same `meta` object. That response is not the `agent exec` envelope.
+
+`agentMeta.sessionFile` in that response is a legacy opaque identifier, not a file path, and is not part of any stable envelope. Transcripts are stored in the agent database, not in per-session files. To export a session's history as a redacted trajectory bundle, run [`openclaw sessions export-trajectory --session-key <key> --json`](/cli/sessions#export-a-trajectory-bundle).
 
 ### Code Mode model matrix
 

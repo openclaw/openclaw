@@ -38,6 +38,7 @@ import {
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
@@ -56,7 +57,7 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
-} from "../command-auth.js";
+} from "../command-owner-facts.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -70,7 +71,6 @@ const targetScopes = resolveGlobalSingleton(
         env?: NodeJS.ProcessEnv;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
-        ownerContinuation?: true;
         hasOriginatingCaller?: true;
         /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
@@ -126,8 +126,6 @@ export async function captureSessionEventTargetForHost(
     operatorAuthority?: AdmittedRunOperatorAuthority;
     /** Deferred requester reference, admitted by the event's start owner. */
     operatorSource?: RestartRecoveryOperatorSource;
-    /** The producing turn held command-owner authority under `operatorAuthority`. */
-    ownerContinuation?: true;
     /**
      * Continue the producing turn's requester as command owner while they remain one.
      * The identity comes from the host-owned caller, never from the producer.
@@ -228,9 +226,7 @@ export async function captureSessionEventTargetForHost(
       options.retainRequesterOwner && callerAgentMatches ? caller?.requesterOrigin : undefined;
     const commandOwner =
       requester?.messageProvider && requester.senderId
-        ? await (
-            await import("../command-auth.js")
-          ).prepareCommandOwnerAuthority(
+        ? await prepareCommandOwnerAuthority(
             cfg,
             {
               channel: requester.messageProvider,
@@ -241,13 +237,26 @@ export async function captureSessionEventTargetForHost(
             { env },
           )
         : undefined;
+    // A hidden subagent reports to its requester through the completion handoff, so its event
+    // turns (an exec wake after sessions_yield) stay out of the chat. A session bound to its own
+    // conversation (a thread-bound spawn, a persistent ACP session) still replies there.
+    // Loaded lazily: subagent capabilities import this module's graph (runtime import cycle).
+    const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
+      await import("../../agents/subagents/spawn/subagent-capabilities.js");
+    const hiddenSubagent =
+      deliver === undefined &&
+      isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
+      !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
+      !(await listSessionBindingsBySessionAsync(sessionKey)).some(
+        (binding) => binding.status === "active",
+      );
     assertCaptureCurrent();
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
       storePath,
       toolsAllow,
-      deliver,
+      deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
       // Empty identity pins absence until normal admission creates the first session.
       sessionId: entry?.sessionId ?? "",
@@ -273,9 +282,6 @@ export async function captureSessionEventTargetForHost(
         : {}),
       ...(options.scheduledRequester
         ? { scheduledRequester: { requester: options.scheduledRequester } }
-        : {}),
-      ...((operatorAuthority || options.operatorSource) && options.ownerContinuation
-        ? { ownerContinuation: true }
         : {}),
       ...(requester?.messageProvider &&
       requester.senderId &&
@@ -525,11 +531,6 @@ export function hasSessionEventOriginatingCaller(target: SessionEventTarget): bo
   );
 }
 
-/** Whether the producing turn was an owner under the target's captured operator source. */
-export function readSessionEventTargetOwnerContinuation(target: SessionEventTarget): boolean {
-  return targetScopes.get(target)?.ownerContinuation === true;
-}
-
 export type CommandOwnerRequester = Readonly<{
   channel: string;
   accountId?: string;
@@ -577,8 +578,6 @@ export function combineSessionEventTargetsForHost(
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||
-      readSessionEventTargetOwnerContinuation(target) !==
-        readSessionEventTargetOwnerContinuation(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
       readSessionEventTargetScheduledRequester(target) !==

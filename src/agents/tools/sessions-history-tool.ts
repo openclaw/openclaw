@@ -1,5 +1,6 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
 import { ArrayOptions, ObjectOptions } from "typebox/type";
 import {
@@ -8,14 +9,20 @@ import {
   type ChatHistoryDeltaResult,
   type ChatPendingInputsPage,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { capArrayByJsonBytes } from "../../gateway/session-transcript-readers.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../../shared/tool-block-contract.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
+import { isThinkingLikeBlock } from "../thinking-block.js";
 import {
   describeSessionLinkRule,
   describeSessionsHistoryTool,
@@ -68,6 +75,7 @@ const SessionsHistoryToolSchema = Type.Object({
       "Transcript session id that owns messageId. Requires messageId; omit for the latest tail.",
   }),
   includeTools: Type.Optional(Type.Boolean()),
+  conversationOnly: Type.Optional(Type.Boolean()),
 });
 
 const SessionsHistoryOutputSchema = Type.Union([
@@ -90,7 +98,7 @@ const SessionsHistoryOutputSchema = Type.Union([
       pendingInputs: Type.Optional(
         Type.Object(
           {
-            ...ChatPendingInputsPageSchema.properties,
+            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput"]).properties,
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,
@@ -127,7 +135,7 @@ type ChatHistoryPaginationMetadata = Partial<
 
 function sanitizeHistoryMessage(
   message: unknown,
-  maxChars = SESSIONS_HISTORY_TEXT_MAX_CHARS,
+  { maxChars = SESSIONS_HISTORY_TEXT_MAX_CHARS, stripToolAndSignatureBlocks = false } = {},
 ): {
   message: unknown;
   truncated: boolean;
@@ -148,18 +156,34 @@ function sanitizeHistoryMessage(
   for (const field of ["details", "usage", "cost"]) {
     if (field in entry) {
       delete entry[field];
-      truncated = true;
     }
   }
 
   if (typeof entry.content === "string") {
     entry.content = sanitizeText(entry.content);
   } else if (Array.isArray(entry.content)) {
-    entry.content = entry.content.map((block: unknown) => {
+    // Filter blocks, not their parent rows: message IDs and paging still refer to those rows.
+    const rawBlocks: unknown[] = entry.content;
+    const blocks: unknown[] = [];
+    for (const block of rawBlocks) {
       if (!block || typeof block !== "object") {
-        return block;
+        blocks.push(block);
+        continue;
       }
-      const content = { ...(block as Record<string, unknown>) };
+      const record = block as Record<string, unknown>;
+      if (
+        stripToolAndSignatureBlocks &&
+        (isToolCallContentType(record.type) ||
+          isToolResultContentType(record.type) ||
+          isContractToolCallBlock(block) ||
+          isContractToolResultBlock(block) ||
+          (isThinkingLikeBlock(record) &&
+            !normalizeOptionalString(record.thinking) &&
+            !normalizeOptionalString(record.text)))
+      ) {
+        continue;
+      }
+      const content = { ...record };
       const fields =
         content.type === "thinking" ? ["text", "thinking", "partialJson"] : ["text", "partialJson"];
       for (const field of fields) {
@@ -167,8 +191,9 @@ function sanitizeHistoryMessage(
           content[field] = sanitizeText(content[field]);
         }
       }
-      return content;
-    });
+      blocks.push(content);
+    }
+    entry.content = blocks;
   }
   if (typeof entry.text === "string") {
     entry.text = sanitizeText(entry.text);
@@ -188,7 +213,9 @@ function boundPendingInputs(page: ChatPendingInputsPage) {
   );
   let truncated = false;
   const items = page.items.map((item, index) => {
-    const result = sanitizeHistoryMessage(item.message, Math.max(1, Math.floor(messageBudget / 8)));
+    const result = sanitizeHistoryMessage(item.message, {
+      maxChars: Math.max(1, Math.floor(messageBudget / 8)),
+    });
     const record = asOptionalRecord(result.message);
     const media = asOptionalRecord(record?.["__openclaw"])?.media;
     const message = { role: "user", content: record?.content, ...(media ? { media } : {}) };
@@ -349,6 +376,7 @@ function resolveSessionsHistoryPaginationMetadata(params: {
 export function createSessionsHistoryTool(opts?: {
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
+  sessionReadAgentOnly?: boolean;
   requesterAgentIdOverride?: string;
   sandboxed?: boolean;
   config?: OpenClawConfig;
@@ -378,7 +406,8 @@ export function createSessionsHistoryTool(opts?: {
       }
       // Keep redundant model arguments out of the strict Gateway pagination contract.
       const paginationOffset = messageId ? undefined : offset;
-      const includeTools = Boolean(params.includeTools);
+      const conversationOnly = params.conversationOnly === true;
+      const includeTools = !conversationOnly && Boolean(params.includeTools);
       const {
         cfg,
         mainKey,
@@ -396,11 +425,12 @@ export function createSessionsHistoryTool(opts?: {
       }).sessionAgentId;
       const normalizedInputKey = sessionKeyParam.trim();
       const isCurrentSession = normalizedInputKey === "current";
-      const isConfiguredMainAlias = isSessionToolMainAlias(normalizedInputKey, { mainKey, alias });
-      const inputStoreOwner =
-        shouldResolveSessionIdInput(sessionKeyParam) && !isConfiguredMainAlias
-          ? { kind: "none" as const }
-          : resolvePersistedSessionStoreOwnerForKey(cfg, sessionKeyParam);
+      const isSessionIdInput =
+        shouldResolveSessionIdInput(sessionKeyParam) &&
+        !isSessionToolMainAlias(normalizedInputKey, { mainKey, alias });
+      const inputStoreOwner = isSessionIdInput
+        ? { kind: "none" as const }
+        : resolvePersistedSessionStoreOwnerForKey(cfg, sessionKeyParam);
       const resolvedSession = await resolveSessionReference({
         action: "history",
         sessionKey: sessionKeyParam,
@@ -408,7 +438,9 @@ export function createSessionsHistoryTool(opts?: {
           ? { agentId: requesterAgentId }
           : inputStoreOwner.kind === "configured"
             ? { agentId: inputStoreOwner.agentId }
-            : {}),
+            : opts?.sessionReadAgentOnly && isSessionIdInput
+              ? { agentId: requesterAgentId }
+              : {}),
         keyAgentId: requesterAgentId,
         alias,
         mainKey,
@@ -474,6 +506,7 @@ export function createSessionsHistoryTool(opts?: {
         requesterAgentId,
         requesterSessionKey: effectiveRequesterKey,
         sessionReadScopeKey: opts?.sessionReadScopeKey ? effectiveRequesterKey : undefined,
+        sessionReadAgentOnly: opts?.sessionReadAgentOnly,
         mainSessionKey,
         authorizationTargetSessionKey: authorizationKey,
         targetAgentId,
@@ -518,8 +551,12 @@ export function createSessionsHistoryTool(opts?: {
       const rawMessages = Array.isArray(result?.messages) ? result.messages : [];
       const pending = result?.pendingInputs ? boundPendingInputs(result.pendingInputs) : undefined;
       const transcriptBudget = SESSIONS_HISTORY_MAX_BYTES - (pending?.bytes ?? 0);
-      const selectedMessages = includeTools ? rawMessages : stripToolMessages(rawMessages);
-      const sanitizedMessages = selectedMessages.map((message) => sanitizeHistoryMessage(message));
+      const selectedMessages = includeTools
+        ? rawMessages
+        : stripToolMessages(rawMessages, { allResultRoles: conversationOnly });
+      const sanitizedMessages = selectedMessages.map((message) =>
+        sanitizeHistoryMessage(message, { stripToolAndSignatureBlocks: conversationOnly }),
+      );
       const contentTruncated =
         sanitizedMessages.some((entry) => entry.truncated) || pending?.truncated === true;
       const sanitizedItems = sanitizedMessages.map((entry) => entry.message);

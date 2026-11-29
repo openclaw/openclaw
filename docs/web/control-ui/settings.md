@@ -31,7 +31,13 @@ change the selected provider, device, or project.
 
 In **Models**, choose **Add account** to save a provider sign-in or API key for an agent.
 **Accounts** lists saved access; keys supplied by config or the environment stay
-managed at their source. **Sign out** removes a saved sign-in. Removing a provider
+managed at their source. **Sign out** removes a saved sign-in. When a provider
+plugin supports it, the account shows **Sign out on this device** (removes the
+saved sign-in from this Gateway only; the provider grant and other devices keep
+working) and **Disconnect account** (asks the provider to revoke the grant, then
+removes the saved sign-in; if the provider refuses, the sign-in stays saved and
+you can try again). The plugin may name the disconnect action and add a link to
+the provider's connected-apps page. Removing a provider
 also removes its saved accounts and may stop active replies; the confirmation
 explains whether shared accounts and other agents are affected.
 
@@ -70,6 +76,8 @@ To set one agent's utility model, open **Settings → Agents → Overview → Mo
 Inbox account alerts distinguish **Sign in** from **Update API key**. Accounts without a known recovery method show **Review account**. These actions open **Models** so you can repair the saved account.
 
 Open panels share provider sign-in status. Configuration edits keep that status until the Gateway publishes updated authentication information; credential changes, reconnects, and expiry deadlines still refresh it.
+
+A Gateway without a model opens first-run **Models** (`/settings/model-providers?firstRun=1`), the same page as **Settings → Models** for the agent the app is using. Models found on the Gateway's computer, such as an on-device model or a saved sign-in, appear above **Connect a provider**; nothing is tested or used until you choose it. **Find local models** checks local model servers such as Ollama, LM Studio and llama.cpp. A model activated from these first-run choices opens guided setup when it answers; an already configured model offers **Check model**, then **Continue setup**.
 
 During first-run **Models**, reloading the browser resumes an unfinished provider wizard on the same running Gateway without repeating your answers. Continue from its current question, or choose **Cancel** to release provider choices once the Gateway confirms cancellation. Unsubmitted input is not saved. If the Gateway restarted or no longer has the wizard, **Check again** refreshes the current setup without starting another provider attempt; the recovery guard remains until a model can be verified or the pending attempt expires.
 
@@ -508,6 +516,11 @@ creation. Keeping the app open lets creation finish when the agent is ready.
 
 Inside **Settings**, the dedicated sidebar puts the **Settings** title, agent picker, and any back arrow on one row, followed by a **Search settings** field for quickly finding settings sections. **Ask OpenClaw** sits above the **Preferences** group.
 
+To check an error in a ready **Ask OpenClaw** chat, send `explain error:` followed
+by the error text with private values removed. OpenClaw explains recognized
+errors and suggests one next step without running it or asking the configured
+model. If the panel can't start, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
+
 Form edits save automatically. If the connection changes while edits are pending,
 autosave pauses until you choose **Save** to keep them or **Reload Config** to
 discard them and load the current configuration. A successful reload resumes
@@ -526,6 +539,22 @@ If a field you edited was changed elsewhere in the meantime, Save writes
 nothing and names the field: **Reload** takes the newer value, **Overwrite**
 keeps yours. If the connection drops during Save, the dialog checks the saved
 configuration once reconnected and shows whether the change was saved.
+
+**Settings → Team → Roles** manages [named operator roles](/gateway/operator-scopes#named-operator-roles)
+for administrators (`operator.admin`). The list shows the role for people without
+one, how many GitHub logins are mapped, and each role with the people who
+currently resolve to it. Opening a role shows what it allows in the person's own
+sessions and in sessions they're invited to, then its settings: other people's
+sessions, sandboxing, agents, invited access, the agent's permission and tools
+on invited turns, and Gateway permissions. Role edits save only when you select
+**Save**; if someone else changed the role after you started editing, Save
+writes nothing and **Reload** shows their version. **New role** starts from a
+preset, **Duplicate** copies a role (optionally moving some of its people to the
+copy), **Assign people** changes each chosen person's role, and **Delete** first
+moves the role's people and GitHub mappings to another role. The default role
+can't be deleted. People whose role changes reconnect. This is the only place
+in the Control UI to change an existing person's role; Remote access shows each
+member's role and picks one only when inviting.
 
 Devices node-binding controls also pause while configuration reloads, so a pending
 read cannot overwrite a new selection.

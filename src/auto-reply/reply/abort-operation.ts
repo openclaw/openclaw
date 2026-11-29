@@ -327,6 +327,7 @@ export async function stopSubagentsForRequester(params: {
   requesterAgentId?: string;
   requesterSession?: RequesterSession;
   prepareRequesterSession?: () => Promise<RequesterSession | undefined>;
+  notifyStoppedSubagents?: boolean;
   assertCurrent?: () => void;
   acceptsRequest?: (identity: ExecRequestIdentity) => boolean;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
@@ -410,13 +411,15 @@ export async function stopSubagentsForRequester(params: {
   if (result.status === "error") {
     logVerbose(`abort: failed to stop subagents for ${requesterKey}: ${result.error}`);
   }
-  enqueueStoppedSubagentsNotice({
-    source: "channel-user",
-    requesterSessionKey: requesterKey,
-    requesterAgentId: controllerAgentId,
-    killed: result.killed,
-    labels: result.labels,
-  });
+  if (params.notifyStoppedSubagents) {
+    enqueueStoppedSubagentsNotice({
+      source: "channel-user",
+      requesterSessionKey: requesterKey,
+      requesterAgentId: controllerAgentId,
+      killed: result.killed,
+      labels: result.labels,
+    });
+  }
   return {
     stopped: result.killed,
     failed: result.status === "error" ? result.failed : 0,
@@ -503,6 +506,7 @@ export async function executeFastAbortRequest(
           cfg,
           requesterSessionKey: targetKey,
           requesterAgentId: agentId,
+          notifyStoppedSubagents: true,
           prepareRequesterSession: async () => {
             selection.target = await targetRead;
             if (
@@ -688,6 +692,7 @@ export async function executeFastAbortRequest(
   const { stopped, failed, execAborted } = await stopSubagentsForRequester({
     cfg,
     requesterSessionKey,
+    notifyStoppedSubagents: true,
     assertCurrent,
   });
   return {
