@@ -247,11 +247,6 @@
   max-height: 100%;
 }
 
-/* Keep root actions at the anchored edge while the panel shrinks from a longer view. */
-.agent-chat__capability-menu[data-view="root"] .agent-chat__capability-menu-body {
-  justify-content: safe end;
-}
-
 .agent-chat__capability-menu-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
