@@ -110,13 +110,21 @@ export async function authorizeGatewayConnectDevice(
     close(1008, truncateCloseReason(closeReason ?? message));
   };
   const roleConfiguredHumanOperator = role === "operator" && Boolean(configSnapshot.gateway?.roles);
+  if (roleConfiguredHumanOperator && authMethod === "bootstrap-token") {
+    // Verification has already bound the setup request to the signed device key.
+    // An explicit bootstrap credential selects the handoff lane even when a proxy
+    // identified the user. Only a fresh identity-authenticated connect may pair here.
+    failPairingHandshake({
+      message:
+        "device setup is pending: sign in through the trusted proxy or Tailscale and reconnect without the setup credential",
+      details: { code: ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED },
+    });
+    return undefined;
+  }
   const sharedSecretOwner = authMethod === "token" || authMethod === "password";
-  // Device credential exemptions still pass the pairing-grant checks below.
-  const pairedDeviceCredential = authMethod === "device-token" || authMethod === "bootstrap-token";
   if (
     roleConfiguredHumanOperator &&
     !sharedSecretOwner &&
-    !pairedDeviceCredential &&
     !authResult.user?.trim() &&
     state.remoteIngressPrincipal?.operatorRoleActor.kind !== "operator"
   ) {

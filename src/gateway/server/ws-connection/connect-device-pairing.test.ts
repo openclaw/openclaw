@@ -21,18 +21,13 @@ import { upsertSessionEntryCore } from "../../../config/sessions/session-accesso
 import type { GatewayAuthConfig } from "../../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { loadDeviceAuthToken as readDeviceAuthTokenForTest } from "../../../infra/device-auth-store.js";
-import { issueDeviceBootstrapToken } from "../../../infra/device-bootstrap.js";
 import * as pairingApprovals from "../../../infra/device-pairing-approval.js";
-import { ensureDeviceToken, revokeDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { ensureDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import * as pairingWorker from "../../../infra/device-pairing-worker.js";
 import * as devicePairing from "../../../infra/device-pairing.js";
 import { getPairedDevice, listDevicePairing } from "../../../infra/device-pairing.js";
 import { setLoggerOverride } from "../../../logging.js";
 import { testApi as loggerTest } from "../../../logging/logger.test-support.js";
-import {
-  CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
-  CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
-} from "../../../shared/device-bootstrap-profile.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -60,11 +55,7 @@ import {
 import { resolveSessionCatalogVisibility } from "../../server-methods/session-catalog-visibility.js";
 import { sessionReadHandlers } from "../../server-methods/sessions-read.js";
 import { usersHandlers } from "../../server-methods/users.js";
-import {
-  ConnectErrorDetailCodes,
-  CONTROL_UI_CLIENT,
-  openTailscaleWs,
-} from "../../server.auth.test-helpers.js";
+import { CONTROL_UI_CLIENT, openTailscaleWs } from "../../server.auth.test-helpers.js";
 import { sharingIdentity } from "../../session-sharing-policy.js";
 import type { SessionsListResult } from "../../session-utils.types.js";
 import {
@@ -670,125 +661,6 @@ describe("gateway connect pairing exemptions", () => {
       }
     },
   );
-
-  test("admits bootstrap and cached device credentials without granting unidentified operators role scopes", async () => {
-    const origin = "https://localhost";
-    const auth = { mode: "token", token: "local-secret" } as const;
-    await configureGateway(auth, origin, { roles: rolePolicy("guest") });
-    const started = await startServerWithClient(undefined, {
-      auth,
-      controlUiEnabled: true,
-      wsHeaders: { origin },
-    });
-    const clients: GatewayClient[] = [];
-    let boundaryWs: Awaited<ReturnType<typeof openTrackedWs>> | undefined;
-    try {
-      const issued = await issueDeviceBootstrapToken({
-        profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
-      });
-      const bootstrapIdentity = loadDeviceIdentity("roles-bootstrap-owner");
-      const bootstrapScopes = [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES];
-      const response = await connectReq(started.ws, {
-        skipDefaultAuth: true,
-        prePairDevice: false,
-        bootstrapToken: issued.token,
-        role: "operator",
-        scopes: bootstrapScopes,
-        client: CONTROL_UI_CLIENT,
-        deviceIdentityPath: bootstrapIdentity.identityPath,
-      });
-      // Exempting pairing admission does not supply a verified human or owner profile.
-      expect(response).toMatchObject({
-        ok: true,
-        payload: { type: "hello-ok", auth: { role: "operator", scopes: [] } },
-      });
-      expect(await getPairedDevice(bootstrapIdentity.identity.deviceId)).toMatchObject({
-        approvedScopes: bootstrapScopes,
-        tokens: { operator: { scopes: bootstrapScopes } },
-      });
-      expect(await rpcReq(started.ws, "sessions.list", {})).toMatchObject({
-        ok: false,
-        error: { code: "FORBIDDEN", message: "missing scope: operator.read" },
-      });
-
-      const loaded = loadDeviceIdentity("roles-device-token-owner");
-      const baseClientOptions = controlUiOptions(started.port, origin, loaded.identity);
-      const connect = (token?: string) =>
-        new Promise<{ client: GatewayClient; hello: HelloOk }>((resolve, reject) => {
-          const client = new GatewayClient({
-            ...baseClientOptions,
-            token,
-            onHelloOk: (hello) => resolve({ client, hello }),
-            onConnectError: reject,
-          });
-          clients.push(client);
-          client.start();
-        });
-      const provisioned = await connect(auth.token);
-      expect(provisioned.hello.auth.scopes).toEqual(["operator.read"]);
-      const deviceToken = provisioned.hello.auth.deviceToken;
-      if (!deviceToken) {
-        throw new Error("expected shared-secret connection to issue a device token");
-      }
-      expect(
-        (await readDeviceAuthTokenForTest({ deviceId: loaded.identity.deviceId, role: "operator" }))
-          ?.token,
-      ).toBe(deviceToken);
-      await provisioned.client.stopAndWait();
-
-      // The real client reloads the cached token without any shared secret.
-      const reconnected = await connect();
-      expect(reconnected.hello.auth.scopes).toEqual([]);
-      expect(await getPairedDevice(loaded.identity.deviceId)).toMatchObject({
-        approvedScopes: ["operator.read"],
-        tokens: { operator: { token: deviceToken, scopes: ["operator.read"] } },
-      });
-      await expect(reconnected.client.request("sessions.list", {})).rejects.toThrow(
-        "missing scope: operator.read",
-      );
-      await expect(reconnected.client.request("users.self", {})).rejects.toThrow();
-      await reconnected.client.stopAndWait();
-
-      // No helper pre-pairing or default shared secret may repair a denied credential.
-      const tokenOptions = {
-        client: CONTROL_UI_CLIENT,
-        role: "operator",
-        deviceToken,
-        deviceIdentityPath: loaded.identityPath,
-        skipDefaultAuth: true,
-        prePairDevice: false,
-      };
-      boundaryWs = await openTrackedWs(started.port, { origin });
-      expect(
-        await connectReq(boundaryWs, { ...tokenOptions, scopes: ["operator.write"] }),
-      ).toMatchObject({
-        ok: false,
-        error: { details: { code: ConnectErrorDetailCodes.AUTH_SCOPE_MISMATCH } },
-      });
-      expect((await getPairedDevice(loaded.identity.deviceId))?.approvedScopes).toEqual([
-        "operator.read",
-      ]);
-      boundaryWs.close();
-      expect(
-        await revokeDeviceToken({ deviceId: loaded.identity.deviceId, role: "operator" }),
-      ).toMatchObject({ ok: true });
-      boundaryWs = await openTrackedWs(started.port, { origin });
-      expect(
-        await connectReq(boundaryWs, { ...tokenOptions, scopes: ["operator.read"] }),
-      ).toMatchObject({
-        ok: false,
-        error: { details: { code: ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH } },
-      });
-      expect((await getPairedDevice(loaded.identity.deviceId))?.tokens?.operator).toMatchObject({
-        token: deviceToken,
-        revokedAtMs: expect.any(Number),
-      });
-    } finally {
-      boundaryWs?.close();
-      await Promise.all(clients.map((client) => client.stopAndWait()));
-      await closeServer(started);
-    }
-  });
 
   test.each([
     {
