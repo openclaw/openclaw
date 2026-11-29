@@ -50,6 +50,7 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
   | "evaluateUnavailable"
   | "errorText"
   | "noticeText"
+  | "passkeyPending"
 > {
   readonly stream: Pick<BrowserPanelStream, "ownsView">;
   readonly operations: Pick<
@@ -181,6 +182,15 @@ export class BrowserPanelInputOwner {
     this.handleTouchPointerDown(event);
   }
 
+  dismissPasskey(): void {
+    const targetId = this.host.activeTargetId;
+    if (targetId && this.host.passkeyPending) {
+      void this.host.runAction(async (client) => {
+        await sendBrowserOperatorInput(client, { targetId, inputs: [{ kind: "dismissPasskey" }] });
+      }, false);
+    }
+  }
+
   handleStageClick(event: MouseEvent): void {
     if (this.suppressStageClick) {
       // Inspect capture and touch scrolling must not also click the remote page.
@@ -192,6 +202,10 @@ export class BrowserPanelInputOwner {
     }
     // The empty input gives WebKit native Paste commands for the remote page.
     this.elements.input?.focus({ preventScroll: true });
+    if (this.host.passkeyPending) {
+      this.dismissPasskey();
+      return;
+    }
     const point = this.remotePoint(event);
     if (!point) {
       return;
@@ -403,6 +417,11 @@ export class BrowserPanelInputOwner {
       return;
     }
     event.preventDefault();
+    if (key === "Escape" && this.host.passkeyPending) {
+      event.stopPropagation();
+      this.dismissPasskey();
+      return;
+    }
     this.queueInput({ kind: "press", key });
   }
 

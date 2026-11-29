@@ -1,9 +1,8 @@
-import { expectDefined } from "@openclaw/normalization-core/expect";
-import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 // Preserve registry mocks before the cancellation entrypoints load.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
+import { withWorkerPreload } from "../../../test/helpers/runtime-preload.js";
 import * as subagentKill from "../../agents/subagents/registry/subagent-control-kill.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import {
@@ -12,21 +11,18 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
-import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { registerWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import {
   handleChatAbortRequest,
   handleChatAbortRequestWithLifecycle,
 } from "./chat-abort-handler.js";
-import { ACTIVE_LEAF_CHANGED_ERROR_REASON } from "./chat-send-active-leaf.js";
-import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import {
+  armTestProducer,
   createAbortTestRunState,
   createActiveRun,
   createChatAbortContext,
   invokeChatAbortHandler,
 } from "./chat.abort.test-helpers.js";
-import { sessionAbortHandlers } from "./sessions-abort.js";
 
 vi.mock("../../infra/worker-cpu.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../infra/worker-cpu.js")>();
@@ -50,20 +46,12 @@ vi.mock("../../infra/worker-cpu.js", async (importOriginal) => {
     createCpuTrackedWorker(
       ...[filename, options]: Parameters<typeof actual.createCpuTrackedWorker>
     ) {
-      return actual.createCpuTrackedWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-      });
+      return actual.createCpuTrackedWorker(filename, withWorkerPreload(options, preload));
     },
   };
 });
 
 const fixture = useChatAbortRegistryFixture();
-const abortSession = expectDefined(sessionAbortHandlers["sessions.abort"], "sessions.abort");
 
 async function queueCollector(sessionKey: string, groupId: string, runId: string) {
   fixture.queueRun({
@@ -160,112 +148,49 @@ it.each([false, true])(
   },
 );
 
-it.each([
-  "run",
-  "session",
-  "stop",
-  "stop-revoked",
-  "stop-leaf",
-  "sessions",
-  "queued",
-  "terminal",
-  "revoked",
-] as const)("reports the failed SQLite append through %s cancellation", async (route) => {
-  const scope = {
-    agentId: "main",
-    sessionKey: "agent:main:subagent:save-warning",
-    sessionId: "save-warning-session",
-  };
-  await replaceSessionEntry(scope, {
-    sessionId: scope.sessionId,
-    lifecycleRevision: "save-warning-original",
-    updatedAt: Date.now(),
-  });
-  const runId = "run-save-failure";
-  const active: RpcSourceRef = createActiveRun(scope.sessionKey, scope);
-  const refusal = new SessionMutationAuthorizationChangedError({
-    code: "FORBIDDEN",
-    message: "terminal authority changed",
-    details: { reason: "fixture-revocation" },
-  });
-  const assertCurrent = () => {
-    if (active.input.abortSignal.aborted) {
-      if (route === "stop-revoked") {
-        throw refusal;
-      }
-      if (route === "stop-leaf") {
-        throw new Error(ACTIVE_LEAF_CHANGED_ERROR_REASON);
-      }
-    }
-  };
-  const terminalFailure = route === "terminal" || route === "revoked";
-  if (terminalFailure) {
-    const error = route === "revoked" ? refusal : new Error("terminal write failed");
-    active.adapter.projectSessionTerminalPersistence = Promise.reject(error);
-    void active.adapter.projectSessionTerminalPersistence.catch(() => {});
-  }
-  if (route === "queued") {
-    await queueCollector(scope.sessionKey, "save-warning", "queued-save-warning");
-  }
-  const respond = vi.fn();
-  const context = createChatAbortContext({
-    getRuntimeConfig,
-    getSessionEventSubscriberConnIds: () => new Set(),
-    sources: [[runId, active]],
-    chatRunState: createAbortTestRunState([[runId, { buffer: "Already streamed reply" }]]),
-  });
-  const pending = invokeChatAbortHandler({
-    handler:
-      route === "stop" || route === "stop-revoked" || route === "stop-leaf"
-        ? (options) =>
-            handleDirectExternalChatSend({
-              ...options,
-              sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent },
-              params: {
-                sessionKey: scope.sessionKey,
-                message: "/stop",
-                idempotencyKey: "stop-warning",
-              },
-            })
-        : route === "sessions" || route === "queued" || terminalFailure
-          ? (options) =>
-              abortSession({
-                ...options,
-                params: { key: scope.sessionKey, ...(route === "queued" ? {} : { runId }) },
-              })
-          : handleChatAbortRequest,
-    context,
-    client: { connId: "save-warning-owner", connect: { scopes: ["operator.admin"] } },
-    request: { sessionKey: scope.sessionKey, ...(route === "run" ? { runId } : {}) },
-    respond,
-  });
-  if (terminalFailure || route === "stop-revoked") {
-    await expect(pending).rejects.toThrow(/terminal.*could not be saved to history/);
-    if (route === "revoked" || route === "stop-revoked") {
-      await expect(pending).rejects.toMatchObject({
-        error: { code: "FORBIDDEN", details: { reason: "fixture-revocation" } },
-      });
-    }
-  } else if (route === "stop-leaf") {
-    await pending;
-    expect(respond.mock.lastCall?.[2]).toMatchObject({
-      code: "INVALID_REQUEST",
-      details: { reason: ACTIVE_LEAF_CHANGED_ERROR_REASON },
-      message: expect.stringContaining("could not be saved to history"),
+it.each(["run", "session"] as const)(
+  "reports a failed SQLite append through the chat error event (%s Stop)",
+  async (route) => {
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:save-warning",
+      sessionId: "save-warning-session",
+    };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
+    const runId = "run-save-failure";
+    const active = createActiveRun(scope.sessionKey, scope);
+    const context = createChatAbortContext({
+      getRuntimeConfig,
+      getSessionEventSubscriberConnIds: () => new Set(),
+      sources: [[runId, active]],
+      chatRunState: createAbortTestRunState([[runId, { buffer: "Already streamed reply" }]]),
     });
-  } else {
-    await pending;
-    expect(respond.mock.lastCall?.[2]).toBeUndefined();
-    expect(respond.mock.lastCall?.[0]).toBe(true);
-    expect(respond.mock.lastCall?.[1]).toMatchObject({
-      warning: expect.stringContaining("could not be saved to history"),
+    armTestProducer(context, runId, active);
+    const respond = await invokeChatAbortHandler({
+      handler: handleChatAbortRequest,
+      context,
+      client: { connId: "save-warning-owner", connect: { scopes: ["operator.admin"] } },
+      request: { sessionKey: scope.sessionKey, ...(route === "run" ? { runId } : {}) },
     });
-  }
-  expect(active.input.abortSignal.aborted).toBe(true);
-
-  expect(await loadTranscriptEvents(scope)).not.toContainEqual(
-    expect.objectContaining({
-      message: expect.objectContaining({ idempotencyKey: "run-save-failure:assistant" }),
-    }),
-  );
-});
+    expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ aborted: true }));
+    await expect(active.adapter.abortedPartialSave).resolves.toContain(
+      "could not be saved to history",
+    );
+    // The fixture's SQLite trigger, not snapshot preparation, refused the write.
+    expect(context.logGateway.warn).toHaveBeenCalledWith(
+      expect.stringContaining("fixture transcript write failed"),
+    );
+    expect(context.broadcast).toHaveBeenCalledWith(
+      "chat",
+      expect.objectContaining({
+        runId,
+        state: "error",
+        stopReason: "aborted-partial-persistence-failed",
+      }),
+      expect.anything(),
+    );
+    expect(JSON.stringify(await loadTranscriptEvents(scope))).not.toContain(
+      "Already streamed reply",
+    );
+  },
+);

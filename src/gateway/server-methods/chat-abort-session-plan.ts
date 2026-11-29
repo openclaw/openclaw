@@ -45,13 +45,6 @@ import {
   resolveAuthorizedQueuedTurnsForSession,
 } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
-import {
-  abortedPartialPersistenceError,
-  captureAbortedPartial,
-  deferAbortedPartialPersistence,
-  type AbortedPartialSnapshot,
-} from "./chat-aborted-partial.js";
-import { persistAbortedPartials } from "./chat-transcript-persistence.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
@@ -148,11 +141,11 @@ export function prepareChatSessionAbort(
   const hasUnauthorizedProtectedOwner =
     hasUnauthorizedProtectedActiveRuns || queuedPlan.hasUnauthorizedProtectedRuns;
   const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
-  const canRunLifecycleCleanup = !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
+  const canRunLifecycleCleanup =
+    !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
   // Keep ordinary chat.abort's admin worker behavior; only the injected broad
   // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
   const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
-  const snapshots: AbortedPartialSnapshot[] = [];
   const capturedTargets = [...queuedPlan.authorized, ...authorizedRuns];
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
   const targets =
@@ -176,12 +169,14 @@ export function prepareChatSessionAbort(
       (input) =>
         input.target?.storeScope === storePath && matchesGateway(input) && includesSource(input),
     ),
-    operations: candidates.operations.filter(
-      (operation) =>
-        getSessionControllerEntryForOperation(operation).target?.storeScope === storePath &&
-        matchesGateway(operation) &&
-        (params.requiredSessionId === undefined || sessionKeys.includes(operation.key)),
-    ),
+    operations: params.requester.participationOnly
+      ? []
+      : candidates.operations.filter(
+          (operation) =>
+            getSessionControllerEntryForOperation(operation).target?.storeScope === storePath &&
+            matchesGateway(operation) &&
+            (params.requiredSessionId === undefined || sessionKeys.includes(operation.key)),
+        ),
     effects: canRunLifecycleCleanup
       ? candidates.effects.filter(
           (effect) =>
@@ -344,27 +339,6 @@ export function prepareChatSessionAbort(
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
-        onAbortPrepared: () => {
-          if (!authorizedRuns.some((candidate) => candidate.entry === entry)) {
-            return undefined;
-          }
-          const text = params.context.chatRunState.resolveBuffer(runId, { final: true }).text;
-          if (!text?.trim()) {
-            return undefined;
-          }
-          const snapshot = captureAbortedPartial({
-            runId,
-            sessionKey: identity.sessionKey,
-            sessionId: identity.sessionId,
-            agentId: identity.agentId ?? params.agentId,
-            text,
-            abortOrigin: params.abortOrigin,
-            resolveTerminalProducer: entry.adapter.resolveTerminalProducer,
-            session: params.session,
-          });
-          snapshots.push(snapshot);
-          return deferAbortedPartialPersistence(snapshot, params.context);
-        },
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
     };
@@ -457,15 +431,9 @@ export function prepareChatSessionAbort(
         stopFailure = error;
       }
       const abortedRunIds = new Set(result.runIds);
-      const [worker, partial, terminal, exec] = await waitForChatAbortAcknowledgment(
+      const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
-          result.aborted && snapshots.length > 0
-            ? persistAbortedPartials({
-                context: params.context,
-                snapshots: snapshots.filter((snapshot) => abortedRunIds.has(snapshot.runId)),
-              })
-            : undefined,
           Promise.all([
             ...terminalWrites,
             ...capturedTargets
@@ -476,12 +444,11 @@ export function prepareChatSessionAbort(
         ]),
       );
 
-      // A captured session failure can also surface through partial persistence.
       const failures = new Set<unknown>();
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
       }
-      for (const settled of [worker, partial, terminal, exec]) {
+      for (const settled of [worker, terminal, exec]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
         }
@@ -489,17 +456,12 @@ export function prepareChatSessionAbort(
       if (params.session && !params.session.ok) {
         failures.add(params.session.error);
       }
-      const warning = partial.status === "fulfilled" ? partial.value : undefined;
       if (failures.size > 0) {
         const errors = [...failures];
-        throw abortedPartialPersistenceError(
-          errors.length === 1
-            ? errors[0]
-            : new AggregateError(errors, "Chat cancellation persistence failed"),
-          warning,
-        );
+        throw errors.length === 1
+          ? errors[0]
+          : new AggregateError(errors, "Chat cancellation persistence failed");
       }
-      return warning;
     },
   };
 }

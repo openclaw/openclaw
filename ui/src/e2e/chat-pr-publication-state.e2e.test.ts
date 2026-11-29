@@ -70,6 +70,53 @@ function emitPrs(
 }
 
 suite.define(() => {
+  it("shows an agent-published PR in Details instead of the conversation", async () => {
+    await suite.withPage(
+      { ...publicationContextOptions(), viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        const request = pullRequest(
+          44,
+          "agent/quiet-publish",
+          "Keep the session list in view",
+          "open",
+        );
+        const report = `Published synthetic/publication-demo branch ${request.branch}: ${request.url} Using @agent-bot (Own account).`;
+        const timestamp = Date.now();
+        const gateway = await installPublicationGateway(page, {
+          historyMessages: [
+            { role: "user", content: "Publish the session list fix.", timestamp: timestamp - 1000 },
+            {
+              role: "assistant",
+              provider: "openclaw",
+              model: "gateway-publication",
+              responseId: "github-publication:task-publish",
+              openclawGitHubPublicationStatus: "published",
+              content: report,
+              timestamp,
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = page.locator(".chat-thread-inner");
+        await thread.getByText("Publish the session list fix.", { exact: true }).waitFor();
+        const key = await waitForWatchedSessionKey(gateway);
+        await emitPrs(gateway, key, {
+          repository,
+          pullRequests: [],
+          taskPullRequests: [
+            { ...request, sourceAgentId: "main", sourceSessionKey: `${key}:publication` },
+          ],
+          taskPullRequestCount: 1,
+        });
+        const details = await openDetailsPullRequests(page);
+        const link = details.locator(`a.chat-pr__link[href="${request.url}"]`);
+        await link.waitFor();
+        expect(await thread.getByText("Own account", { exact: false }).count()).toBe(0);
+        expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
+      },
+    );
+  });
+
   it.each(["link", "actions"] as const)(
     "keeps accepted publication pending and enriches the confirmed %s in place",
     async (focus) => {
@@ -242,7 +289,6 @@ suite.define(() => {
     await suite.withPage(publicationContextOptions(), async ({ page }) => {
       const gateway = await installPublicationGateway(page);
       await page.goto(suite.server.baseUrl + "chat");
-      await openChatDetails(page);
       const key = await waitForWatchedSessionKey(gateway);
       const emit = (status: "ready" | "unavailable", state: "open" | "merged" = "open") =>
         emitPrs(gateway, key, {
@@ -299,8 +345,8 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
-      await openChatDetails(page);
       const key = await waitForWatchedSessionKey(gateway);
+      await gateway.waitForRequest(githubOptions);
       await openChatPublication(page);
       await page.getByText(failure.nextAction, { exact: true }).waitFor({ state: "attached" });
       await emitPrs(gateway, key, {
@@ -383,7 +429,6 @@ suite.define(() => {
       await gateway.waitForRequest(githubOptions, { after: beforeRetirement });
       await expect.poll(() => history.count()).toBe(0);
       await page.reload();
-      await openChatDetails(page);
       const reloadedKey = await waitForWatchedSessionKey(gateway);
       await gateway.waitForRequest(githubOptions);
       await emitPrs(gateway, reloadedKey, published);
@@ -461,7 +506,6 @@ suite.define(() => {
         return key;
       };
       await page.goto(suite.server.baseUrl + "chat");
-      await openChatDetails(page);
       const key = await showBranch();
       await openChatPublication(page);
       const optionsRequest = await gateway.waitForRequest(githubOptions);

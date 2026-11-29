@@ -71,9 +71,19 @@ function resolveNextCooldownModel(
   if (!isActiveUnusableWindow(existing.cooldownUntil, now)) {
     return modelId;
   }
-  // Keep an active scope only while every failure names the same model.
-  // An already profile-wide window cannot narrow until it expires.
   const previousModel = existing.cooldownModel;
+  // Missing models do not establish shared profile failure. This single-model
+  // window retains the latest miss rather than blocking unrelated fallbacks.
+  if (
+    reason === "model_not_found" &&
+    existing.cooldownReason === "model_not_found" &&
+    previousModel &&
+    modelId
+  ) {
+    return modelId;
+  }
+  // Other active scopes stay narrow only while every failure names the same model.
+  // An already profile-wide window cannot narrow until it expires.
   return !previousModel || previousModel === modelId ? previousModel : undefined;
 }
 
@@ -102,6 +112,11 @@ function computeRateLimitUsageStats(params: {
     lastRateLimitAt: now,
     cooldownUntil: Math.max(activeUntil, providerUntil),
     cooldownReason: "rate_limit",
+    // An existing backoff can outlast this response, and the enforced scope can span models.
+    rateLimitReset:
+      activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
+        ? existing.rateLimitReset
+        : { at: providerUntil, model: params.modelId },
     cooldownClassification: undefined,
     cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
   };
@@ -170,6 +185,9 @@ export function computeNextProfileUsageStats(params: {
   if (disabledFailureReason) {
     updatedStats.disabledReason = disabledFailureReason;
   } else {
+    if (updatedStats.cooldownUntil !== existingUntil) {
+      updatedStats.rateLimitReset = undefined;
+    }
     updatedStats.cooldownReason = params.reason;
     updatedStats.cooldownModel = resolveNextCooldownModel(
       params.existing,

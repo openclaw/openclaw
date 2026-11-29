@@ -140,6 +140,21 @@ afterEach(() => {
 });
 
 describe("chat Details presentation", () => {
+  it("starts discovery without rendering an error in empty desktop Details", async () => {
+    const started = Promise.withResolvers<void>();
+    const observe = vi.fn(() => started.resolve());
+    const { element } = await fixture(
+      props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
+      600,
+      false,
+      "desktop",
+    );
+    await started.promise;
+    flush();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(element.querySelector(".lazy-view-error")).toBeNull();
+  });
+
   it("retains docking after connection admits geometry measured while offline", async () => {
     await page.viewport(1700, 900);
     stubResizeObserver();
@@ -296,7 +311,7 @@ describe("chat Details presentation", () => {
   );
 
   it.each(["transcript paint", "explicit open"] as const)(
-    "holds automatic content until %s and retains it through later hydration",
+    "keeps automatic Details quiet until %s and retains it through later hydration",
     async (release) => {
       // A cold lazy import must not accidentally satisfy the initial hold assertion.
       await import("./chat-details-session.tsx");
@@ -314,17 +329,34 @@ describe("chat Details presentation", () => {
         panel.getBoundingClientRect().left,
       );
       expect(panel.querySelector(".chat-details-session")).toBeNull();
+      expect(getComputedStyle(panel).visibility).toBe("hidden");
+      expect(getComputedStyle(panel).opacity).toBe("0");
 
       if (release === "transcript paint") {
         update({ contentPending: false });
       } else {
         open(trigger);
       }
+      flush();
+      const fade = panel
+        .getAnimations()
+        .find(
+          (animation) =>
+            animation instanceof CSSTransition && animation.transitionProperty === "opacity",
+        );
+      expect(fade).toBeDefined();
+      fade!.pause();
+      fade!.currentTime = Number(fade!.effect!.getTiming().duration) / 2;
+      expect(Number(getComputedStyle(panel).opacity)).toBeGreaterThan(0);
+      expect(Number(getComputedStyle(panel).opacity)).toBeLessThan(1);
+      fade!.finish();
       await expect.poll(() => panel.querySelector(".chat-details-session")).not.toBeNull();
+      expect(getComputedStyle(panel).visibility).toBe("visible");
       const session = panel.querySelector(".chat-details-session");
       update({ contentPending: true });
       flush();
       expect(panel.querySelector(".chat-details-session")).toBe(session);
+      expect(getComputedStyle(panel).visibility).toBe("visible");
       expect(panel.querySelector("openclaw-panel-loading-skeleton")).toBeNull();
     },
   );
@@ -666,6 +698,43 @@ describe("chat Details presentation", () => {
     flush();
     expect(sessionSection.checkVisibility()).toBe(true);
     expect(progressSection.open).toBe(false);
+  });
+
+  it("keeps wrapped progress steps compact when reopening desktop Details", async () => {
+    const { panel, trigger } = await fixture(
+      props({
+        progressCard: {
+          ...card,
+          steps: [
+            { step: "Map the review queue and check the reference layout", status: "completed" },
+            {
+              step: "Build the local dashboard and cross-check the open changes",
+              status: "in_progress",
+            },
+          ],
+        },
+      }),
+      700,
+      false,
+      "desktop",
+    );
+    const togglePanel = () => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      flush();
+    };
+    togglePanel();
+    const rows = () => [...panel.querySelectorAll(".session-progress-card__step")];
+    await expect.poll(() => rows().length).toBe(2);
+    await document.fonts.ready;
+    const heights = () => rows().map((row) => row.getBoundingClientRect().height);
+    const initial = heights();
+    expect(initial[0]).toBeGreaterThan(30);
+    togglePanel();
+    await expect.poll(() => getComputedStyle(panel).display).toBe("none");
+    togglePanel();
+    // Read the first painted layout, not the synchronous layout inside the click handler.
+    await new Promise(requestAnimationFrame);
+    expect(heights()).toEqual(initial);
   });
 
   it("constrains the popover to its conversation and above the composer after narrowing", async () => {

@@ -76,7 +76,7 @@ describe("tool descriptions", () => {
     const processWithCron = createProcessTool({ hasCronTool: true });
 
     expect(execWithCron.description).toContain(
-      "When the running result says its exit wakes this conversation, end the turn instead of polling",
+      "If only waiting remains, follow the running result: end the turn for an exit wake, call sessions_yield if directed",
     );
     expect(processWithCron.description).toContain("completion without auto-wake");
     expect(processWithCron.description).toContain("write, send-keys, submit, paste, kill");
@@ -88,7 +88,7 @@ describe("tool descriptions", () => {
     );
     expect(execTool.description).not.toContain("use cron instead");
     expect(processTool.description).not.toContain("scheduled follow-ups");
-    expect(execTool.description).toContain("otherwise process poll collects the result");
+    expect(execTool.description).toContain("otherwise collect with process poll");
     expect(processTool.description).toContain("completion without auto-wake");
     expect(processTool.description).toContain("write, send-keys, submit, paste, kill");
   });

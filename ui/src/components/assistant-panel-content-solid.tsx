@@ -86,6 +86,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
             <HomeSession
               sessionKey={props.sessionKey}
               agentId={props.agentId}
+              homeDock={props.destination === "home"}
               workContext={workContext()}
             />
           ) : (
@@ -97,7 +98,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
   {
     properties: {
       active: { default: false, type: Boolean },
-      destination: { default: "custodian" },
+      destination: { default: "custodian", reflect: true },
       sessionKey: { default: "" },
       agentId: { default: "" },
       sessionContext: { default: undefined, attribute: false },

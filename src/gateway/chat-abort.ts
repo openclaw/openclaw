@@ -22,6 +22,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import {
   captureSessionTarget,
   type SessionTarget,
@@ -160,9 +161,6 @@ export function registerChatAbortController(params: {
   authProviderId?: string;
   controlUiVisible?: boolean;
   projectSessionActive?: boolean;
-  resolveTerminalProducer?: (
-    entry: RpcSourceRef,
-  ) => ReturnType<NonNullable<RpcSourceAdapter["resolveTerminalProducer"]>>;
   onRemoved?: () => void;
   onQueueTimeout?: (entry: RpcSourceRef) => void;
   kind?: RpcSourceAdapter["kind"];
@@ -241,9 +239,6 @@ export function registerChatAbortController(params: {
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
     params.onCancel?.(adapter.abortStopReason);
   };
-  adapter.resolveTerminalProducer = params.resolveTerminalProducer
-    ? () => params.resolveTerminalProducer?.(entry)
-    : undefined;
   // This forwarding handle owns no independent cancellation state.
   const controller: AbortController = {
     signal: input.abortSignal,
@@ -383,6 +378,7 @@ export function abortChatRunById(
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
     expectedEntry?: RpcSourceRef;
+    pendingInputEndCause?: "user-stop";
     /** Shutdown can cancel retained cleanup without replacing an already published terminal. */
     preserveTerminal?: boolean;
     presentation?: ReturnType<typeof captureChatRunAbortPresentation>;
@@ -424,7 +420,15 @@ export function abortChatRunById(
     projectSessionTerminalPending: active.adapter.projectSessionTerminalPending,
     projectSessionTerminalObservedAt: active.adapter.projectSessionTerminalObservedAt,
   };
-  runProjection.abortMarker = createChatAbortMarker();
+  const abortMarker = createChatAbortMarker();
+  const target = active.input.target;
+  if (params.pendingInputEndCause && target?.agentId) {
+    abortMarker.pendingInputCancellation = {
+      chat: chatRef({ agentId: target.agentId, storePath: target.storeScope, sessionKey }),
+      endCause: params.pendingInputEndCause,
+    };
+  }
+  runProjection.abortMarker = abortMarker;
   if (stopReason) {
     active.adapter.abortStopReason = stopReason;
   }

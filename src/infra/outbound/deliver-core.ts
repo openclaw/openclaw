@@ -19,13 +19,15 @@ import { createChannelHandler } from "./deliver-channel.js";
 import type { ChannelHandler, DeliverOutboundPayloadsCoreParams } from "./deliver-contracts.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import {
+  normalizeEmptyPayloadForDelivery,
+  stripInternalRuntimeScaffoldingFromPayload,
+} from "./deliver-payload-normalize.js";
+import {
   buildPayloadSummary,
   deliveryKindForPayload,
   maybeNotifyAfterDeliveredPayload,
   maybePinDeliveredMessage,
-  normalizeEmptyPayloadForDelivery,
   resolveChannelHandlerParams,
-  stripInternalRuntimeScaffoldingFromPayload,
 } from "./deliver-payload.js";
 import {
   OutboundDeliveryError,
@@ -672,9 +674,6 @@ async function recordConfirmedTranscript(input: {
   threadId: string | number | null | undefined;
 }): Promise<void> {
   const { params } = input;
-  if (params.skipDestinationHistory) {
-    return;
-  }
   // An adapter that moved the send into another thread invalidates the caller's route.
   const threadChanged =
     input.threadId != null &&

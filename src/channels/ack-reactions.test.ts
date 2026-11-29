@@ -35,6 +35,7 @@ describe("shouldAckReaction", () => {
   });
   it("defaults to group-mentions gating", () => {
     expect(ack({ scope: undefined })).toBe(true);
+    expect(ack({ scope: undefined, effectiveWasMentioned: false })).toBe(false);
   });
   it("requires mention gating for group-mentions", () => {
     expect(ack({})).toBe(true);
@@ -70,7 +71,7 @@ describe("createAckReactionHandle", () => {
   });
 
   it("reports a synchronous scope failure during deferred ack removal", async () => {
-    const error = new Error("Plugin invocation scope is closed");
+    const error = new Error("Plugin fixture was reloaded or disabled");
     const { handle } = makeAck({
       remove: () => {
         throw error;

@@ -131,7 +131,7 @@ function updateReadContext(
     .mockReturnValueOnce(first)
     .mockReturnValueOnce(second);
   const context = configContext({
-    gateway: connectedGateway(["update.status"]),
+    gateway: connectedGateway(["update.status", "update.run"]),
     overlays: {
       refreshUpdateStatus,
       snapshot: { updateStatusBanner: { ...(source ? { source } : {}), tone: "warn", text } },
@@ -270,7 +270,7 @@ it("renders Web Push registration publications and dispatches Unsubscribe withou
   snapshot.loading = false;
   snapshot.preferences = { durableIdentity: true, user, device, effective: { ...user, ...device } };
   publishConfigSource(webPush);
-  expect(buttonNamed(container, "Send test").disabled).toBe(false);
+  expect(buttonNamed(container, "Test all browsers").disabled).toBe(false);
   expect(container.textContent).toContain("Subscribed");
   expect(container.textContent).not.toContain("Checking");
   expect(
