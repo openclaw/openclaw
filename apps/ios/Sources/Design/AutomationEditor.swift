@@ -34,10 +34,13 @@ struct AutomationEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(text: self.$draft.name, prompt: Text("Name").font(OpenClawType.headline)) {
-                        Text("Name").font(OpenClawType.headline)
+                    // A new automation is named by the Gateway from its prompt.
+                    if self.job != nil {
+                        TextField(text: self.$draft.name, prompt: Text("Name").font(OpenClawType.headline)) {
+                            Text("Name").font(OpenClawType.headline)
+                        }
+                        .font(OpenClawType.headline).accessibilityIdentifier("automation.name")
                     }
-                    .font(OpenClawType.headline).accessibilityIdentifier("automation.name")
                     if self.job == nil || self.job?.instructionsKey != nil {
                         TextField(
                             text: self.$draft.instructions,
@@ -45,7 +48,7 @@ struct AutomationEditor: View {
                             axis: .vertical)
                         {
                             Text("Instructions").font(OpenClawType.body)
-                        }.font(OpenClawType.body).lineLimit(2...8)
+                        }.font(OpenClawType.body).lineLimit(self.job == nil ? 3...8 : 2...8)
                             .accessibilityIdentifier("automation.instructions")
                     }
                 }
@@ -112,17 +115,19 @@ struct AutomationEditor: View {
                     }
                 Section {
                     Picker(selection: self.$draft.target) {
-                        Text("Separate chat").font(OpenClawType.body).tag("isolated")
+                        Text("New chat each run").font(OpenClawType.body).tag("isolated")
                         Text("Main chat").font(OpenClawType.body).tag("main")
                         if !["isolated", "main"]
                             .contains(self.original.target)
                         {
-                            Text(self.original.target == "current" ? "Current chat" : "Existing chat")
+                            Text(self.original.target == "current" ? "Original chat" : "Linked chat")
                                 .font(OpenClawType.body).tag(self.original.target)
                         }
                     } label: { Text("Run in").font(OpenClawType.body) }.tint(Color.secondary)
                         .disabled(self.job != nil && self.job?.payload["kind"]?.stringValue != "agentTurn" || self.job?
                             .payloadSource != nil)
+                } footer: {
+                    Text(Self.targetDescription(self.draft.target)).font(OpenClawType.footnote)
                 }
                 if let errorText {
                     Text(verbatim: errorText).font(OpenClawType.footnote).foregroundStyle(OpenClawBrand.danger)
@@ -161,6 +166,16 @@ struct AutomationEditor: View {
                 Button(role: .cancel) {} label: { Text("Keep editing").font(OpenClawType.body) }
                 Button(role: .destructive) { self.dismiss() } label: { Text("Discard").font(OpenClawType.body) }
             }
+        }
+    }
+
+    /// Says where each run happens and where its reply appears, without opening the menu.
+    private static func targetDescription(_ target: String) -> LocalizedStringResource {
+        switch target {
+        case "isolated": "Each run starts a new chat."
+        case "main": "Runs and replies in the agent’s main chat."
+        case "current": "Runs and replies in the chat where it was created."
+        default: "Runs and replies in a specific existing chat."
         }
     }
 

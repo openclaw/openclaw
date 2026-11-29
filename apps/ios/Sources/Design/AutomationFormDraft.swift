@@ -69,10 +69,16 @@ struct AutomationFormDraft: Equatable {
         let title = self.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let message = self.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasInstructions = job == nil || job?.instructionsKey != nil
-        guard !title.isEmpty, !hasInstructions || !message.isEmpty else { throw AutomationFormError.invalid }
+        // Without a name, cron.add titles a new automation from its prompt.
+        guard job == nil || !title.isEmpty, !hasInstructions || !message.isEmpty else {
+            throw AutomationFormError.invalid
+        }
         var fields = AutomationGateway.Params()
-        if job == nil || self.name != original
-            .name { fields[job?.displayName == nil ? "name" : "displayName"] = .init(title) }
+        if job != nil, self.name != original.name {
+            fields[job?.displayName == nil ? "name" : "displayName"] = .init(title)
+        } else if job == nil, !title.isEmpty {
+            fields["name"] = .init(title)
+        }
         if hasInstructions, job == nil || self.instructions != original.instructions {
             fields["payload"] = .init([
                 "kind": job?.payload["kind"]?.stringValue ?? "agentTurn",

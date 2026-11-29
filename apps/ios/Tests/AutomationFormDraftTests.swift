@@ -19,6 +19,21 @@ struct AutomationFormDraftTests {
         #expect(schedule["staggerMs"]?.intValue == 0)
     }
 
+    @Test func `a new automation needs only its prompt`() throws {
+        let now = try Date("2026-11-28T20:00:00Z", strategy: .iso8601)
+        let draft = AutomationFormDraft(now: now)
+        var edited = draft
+        edited.instructions = "Summarize the day."
+        let params = try edited.parameters(job: nil, original: draft, agentID: "main", now: now)
+        #expect(params["name"] == nil)
+        let payload = try #require(params["payload"]?.dictionaryValue)
+        #expect(payload["message"]?.stringValue == "Summarize the day.")
+        edited.instructions = "  "
+        #expect(throws: AutomationFormError.self) {
+            try edited.parameters(job: nil, original: draft, agentID: "main", now: now)
+        }
+    }
+
     @Test func `renaming preserves unknown schedule and payload options`() throws {
         let job = try JSONDecoder().decode(
             AutomationGateway.Definition.self,

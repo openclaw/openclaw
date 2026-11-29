@@ -22,7 +22,7 @@ struct AutomationDetail: View {
                     if let key = job.instructionsKey,
                        let text = job.payload[key]?.stringValue { Text(verbatim: text).font(OpenClawType.body) }
                     Label { Text(verbatim: job.scheduleLabel).font(OpenClawType.body) } icon: {
-                        Image(systemName: "clock").foregroundStyle(Color.secondary)
+                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage).foregroundStyle(Color.secondary)
                     }
                 }
                 Section {
@@ -162,7 +162,9 @@ private struct AutomationRuns: View {
                 ProgressView()
             } else if self.entries.isEmpty {
                 ContentUnavailableView {
-                    Label { Text("No runs yet").font(OpenClawType.headline) } icon: { Image(systemName: "clock") }
+                    Label { Text("No runs yet").font(OpenClawType.headline) } icon: {
+                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
+                    }
                 } description: { Text("Past runs appear here.").font(OpenClawType.body) }
             }
             ForEach(Array(self.entries.enumerated()), id: \.offset) { _, entry in

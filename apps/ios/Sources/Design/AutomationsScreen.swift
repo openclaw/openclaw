@@ -21,7 +21,7 @@ struct AutomationsScreen: View {
             } else if self.resolved {
                 ContentUnavailableView {
                     Label { Text("Connect to view automations").font(OpenClawType.headline) } icon: {
-                        Image(systemName: "clock")
+                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
                     }
                 } actions: { Button { self.retry += 1 } label: { Text("Retry").font(OpenClawType.body) } }
             } else {
@@ -60,7 +60,8 @@ private struct AutomationList: View {
             if !self.introduced, self.gateway.canManage, !self.jobs.isEmpty {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: "clock.arrow.circlepath").font(.title2).foregroundStyle(Color.secondary)
+                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage).font(.title2)
+                            .foregroundStyle(Color.secondary)
                             .accessibilityHidden(true)
                         Text("Put a task on a schedule").font(OpenClawType.headline)
                         Text("Choose what your agent should do and when.")
@@ -79,7 +80,7 @@ private struct AutomationList: View {
             } else if self.jobs.isEmpty {
                 ContentUnavailableView {
                     Label { Text("No automations yet").font(OpenClawType.headline) } icon: {
-                        Image(systemName: "calendar.badge.clock")
+                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
                     }
                 } description: {
                     if self.gateway.canManage {
@@ -94,28 +95,8 @@ private struct AutomationList: View {
                 }
             }
             ForEach(self.jobs) { job in
-                Button { self.selected = job } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .foregroundStyle(Color.secondary).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: job.displayName ?? job.name).font(OpenClawType.headline)
-                                .foregroundStyle(Color.primary)
-                            if let schedule = job
-                                .timing(ChatInfoAutomationSchedule())
-                            {
-                                Text(verbatim: schedule).font(OpenClawType.subheadMedium)
-                                    .foregroundStyle(Color.secondary)
-                            }
-                            if let status = job
-                                .status
-                            {
-                                Text(verbatim: status).font(OpenClawType.footnote).foregroundStyle(Color.secondary)
-                            }
-                        }
-                        Spacer()
-                    }.padding(.vertical, 4)
-                }
+                Button { self.selected = job } label: { AutomationRow(job: job) }
+                    .accessibilityIdentifier("automation-" + job.id)
             }
             if let offset = self.nextOffset {
                 Button { Task { await self.load(offset) } } label: { Text("Show more").font(OpenClawType.body) }
