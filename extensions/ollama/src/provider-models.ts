@@ -411,10 +411,11 @@ export function buildOllamaModelDefinition(
   capabilities?: string[],
   opts?: OllamaModelShowInfo,
 ): ModelDefinitionConfig {
+  const cloudModel = resolveOllamaCloudDefaultModel(modelId);
+  const remote = opts?.remote || isCloudModelRef(modelId);
+  const inputCapabilities = capabilities ?? (remote ? cloudModel?.capabilities : undefined);
   const resolvedContext =
-    contextWindow ??
-    resolveOllamaCloudDefaultModel(modelId)?.contextWindow ??
-    OLLAMA_DEFAULT_CONTEXT_WINDOW;
+    contextWindow ?? cloudModel?.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
   return {
     id: modelId,
     name: modelId,
@@ -426,7 +427,7 @@ export function buildOllamaModelDefinition(
         (capabilities === undefined
           ? isReasoningModelHeuristic(modelId)
           : capabilities.includes("thinking")),
-    input: capabilities?.includes("vision") ? ["text", "image"] : ["text"],
+    input: inputCapabilities?.includes("vision") ? ["text", "image"] : ["text"],
     cost: OLLAMA_DEFAULT_COST,
     contextWindow: resolvedContext,
     maxTokens:
