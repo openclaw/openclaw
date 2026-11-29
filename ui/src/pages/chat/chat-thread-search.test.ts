@@ -17,6 +17,13 @@ const messageGroups = (props: Partial<CachedChatItemsProps>) =>
   groupsOf(buildCachedChatItems(createProps(props)));
 
 it.each([
+  ["JSON Tree member", '"status": "ready"', '{"status":"ready"}'],
+  ["fenced JSON Tree member", '"id": 9007199254740993', '```json\n{"id":9007199254740993}\n```'],
+  [
+    "Raw JSON across lines",
+    '"left":"alpha", "right":"beta"',
+    '{\n  "left":"alpha",\n  "right":"beta"\n}',
+  ],
   ["inline code", "Title: fix(review)", "Title: `fix(review): keep proof`"],
   ["emphasis", "ready for review", "**Ready** for _review_"],
   ["plain prose whitespace", "17.\tSynthetic", "Transcript 0 message 17.\nSynthetic detail."],
