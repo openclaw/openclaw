@@ -150,6 +150,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   unverifiedExecutionPolicy?: true;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
+  recordedInputProvenance?: InputProvenance;
   awaitSessionDiffBaseline?: () => Promise<void>;
   watchdogAttempt?: HookContext["watchdogAttempt"];
   /** Execution owner's current deadline, without lane cleanup grace. */
