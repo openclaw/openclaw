@@ -120,6 +120,32 @@ it("does not read background subagents after a local Esc", async () => {
   expect(h.listSessions).not.toHaveBeenCalled();
 });
 
+it("counts background subagents across every page of the child list", async () => {
+  const h = abortHarness({ activeChatRunId: "run-active" });
+  const page = (sessions: ReturnType<typeof child>[], hasMore: boolean) => ({
+    ts: 0,
+    path: "",
+    count: sessions.length,
+    hasMore,
+    sessions,
+  });
+  h.listSessions
+    .mockResolvedValueOnce(
+      page(
+        [child("subagent:new", { status: "done" }), child("subagent:a", { status: "running" })],
+        true,
+      ),
+    )
+    .mockResolvedValueOnce(page([child("subagent:old", { status: "running" })], false));
+  await h.abortActive();
+
+  expect(h.listSessions.mock.calls).toEqual([
+    [{ spawnedBy: "agent:main:main" }],
+    [{ spawnedBy: "agent:main:main", offset: 2 }],
+  ]);
+  expect(h.addSystem).toHaveBeenCalledWith("Stopped turn (2 background subagents still running)");
+});
+
 it.each([
   ["registered pending run", null, null, false, true],
   ["optimistic pending run", "hello", null, false, true],
