@@ -98,6 +98,7 @@ export async function recordRestartResumeFailure(params: {
       runId: `restart-resume:${runId ?? `${entry.sessionId}:${entry.updatedAt}`}`,
       error: diagnostic,
       notice:
+        "Before retrying, check whether earlier actions took effect or any workers are still running. " +
         `The Gateway restarted, but this run could not resume. ${diagnostic} ` +
         "Resolve this error, then send a new message to continue.",
       assertCommitAllowed: () => signal.throwIfAborted(),

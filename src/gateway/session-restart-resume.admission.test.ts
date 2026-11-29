@@ -96,7 +96,9 @@ it.for(["current-writer", undefined] as const)(
       expect(report).toMatchObject({
         ok: true,
         value: {
-          content: `The Gateway restarted, but this run could not resume. ${refusal} Resolve this error, then send a new message to continue.`,
+          content:
+            "Before retrying, check whether earlier actions took effect or any workers are still running. " +
+            `The Gateway restarted, but this run could not resume. ${refusal} Resolve this error, then send a new message to continue.`,
           details: { error: refusal },
         },
       });
@@ -420,6 +422,14 @@ it.each([
         if (mode === "revoked" || mode === "read-only" || mode === "foreign-session") {
           expect(resumed).toEqual([]);
           expect(warn).toHaveBeenCalledWith(expect.stringContaining("Skipped restart resume"));
+          if (mode === "revoked") {
+            const report = await readLatestSessionTranscriptReport(target, [
+              "run-failed-before-reply",
+            ]);
+            expect(report.ok && report.value?.content).toContain(
+              "Before retrying, check whether earlier actions took effect or any workers are still running. The Gateway restarted, but this run could not resume.",
+            );
+          }
         } else {
           expect(resumed, JSON.stringify(warn.mock.calls)).toEqual([
             {
