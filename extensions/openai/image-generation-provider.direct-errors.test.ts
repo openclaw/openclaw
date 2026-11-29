@@ -156,6 +156,31 @@ describe("OpenAI direct image HTTP errors without a prepared auth store", () => 
   });
 });
 
+it("cancels an in-flight Images API request before the provider responds", async () => {
+  const controller = new AbortController();
+  const disconnected = Promise.withResolvers<void>();
+  await withServer(
+    (_request, response) => {
+      response.once("close", disconnected.resolve);
+      controller.abort(new Error("image request cancelled"));
+    },
+    async (origin) => {
+      await expect(
+        provider.generateImage({
+          provider: "openai",
+          model: "gpt-image-2",
+          prompt: "Synthetic image",
+          cfg: openAIImageConfig({ baseUrl: `${origin}/v1`, apiKey: "synthetic-openai-key" }),
+          ssrfPolicy: { allowedOrigins: [origin] },
+          signal: controller.signal,
+          timeoutMs: 2_000,
+        }),
+      ).rejects.toThrow("image request cancelled");
+      await disconnected.promise;
+    },
+  );
+});
+
 it("returns the image when the same route succeeds", async () => {
   const { outcome, requests } = await generateAgainst({
     status: 200,

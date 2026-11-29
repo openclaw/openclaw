@@ -334,24 +334,20 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   const openSessionSelector = async () => {
     const request = beginPickerRequest();
     const { selection, isCurrent } = captureTuiSessionIncarnation(state);
+    const selector = new FilterableSelectList(9, filterableSelectListTheme);
+    const isCurrentPicker = () => request === pickerRequest && isCurrent();
+    openSelector(selector, setSession, request);
     try {
       const sessions = await loadRecentSessions(client, { agentId: selection.agentId });
-      if (request !== pickerRequest || !isCurrent()) {
+      if (isCurrentPicker()) {
+        selector.setItems(buildSessionChoices(sessions));
+        tui.requestRender();
         return;
       }
-      const selector = new FilterableSelectList(
-        buildSessionChoices(sessions),
-        9,
-        filterableSelectListTheme,
-      );
-      openSelector(selector, setSession, request);
     } catch (err) {
-      if (request !== pickerRequest || !isCurrent()) {
-        return;
-      }
-      chatLog.addSystem(`sessions list failed: ${formatTuiErrorMessage(err)}`);
-      tui.requestRender();
+      reportCurrentSessionError(isCurrentPicker, "sessions list failed", err);
     }
+    selector.onCancel?.();
   };
 
   const openSettings = () => {
