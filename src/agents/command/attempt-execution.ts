@@ -418,17 +418,17 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           params.sessionEntry = entry ?? params.sessionEntry;
           return Boolean(entry);
         };
-        const clearCliBinding = async (expectedCliSessionId?: string) => {
-          if (!mutableCliSessionStore) {
-            return false;
-          }
-          const cleared = await clearCliSessionInStore({
-            provider: cliExecutionProvider,
-            ...(expectedCliSessionId !== undefined ? { expectedCliSessionId } : {}),
-            ...mutableCliSessionStore,
-          });
-          return applyBindingUpdate(cleared);
-        };
+        const clearCliBinding = async (expectedCliSessionId?: string) =>
+          mutableCliSessionStore
+            ? applyBindingUpdate(
+                await clearCliSessionInStore({
+                  provider: cliExecutionProvider,
+                  ...(expectedCliSessionId !== undefined ? { expectedCliSessionId } : {}),
+                  activeSessionEntry: params.sessionEntry,
+                  ...mutableCliSessionStore,
+                }),
+              )
+            : false;
         const prepareCliSessionBinding = async () => {
           if (!isClaudeCliProvider(cliExecutionProvider) || !cliSessionBinding?.sessionId) {
             return;

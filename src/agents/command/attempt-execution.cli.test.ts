@@ -1300,6 +1300,72 @@ describe("CLI attempt execution", () => {
     expectBindingIds(sessionStore, sessionKey, concurrentCliSessionId);
   });
 
+  it("clears the CLI binding before fresh-session retry when cached sessionStore has an older activeWriterRunId than the admitted session", async () => {
+    const sessionKey = "agent:main:direct:cli-stale-cached-writer-recovery";
+    const cliSessionId = "expired-native-session";
+    const { sessionEntry, sessionStore, runCli } = await createBoundSession(
+      sessionKey,
+      cliSessionId,
+    );
+    const staleCachedEntry = {
+      ...sessionEntry,
+      activeWriterRunId: "prior-writer-run",
+    };
+    const admittedEntry = {
+      ...sessionEntry,
+      activeWriterRunId: "admitted-writer-run",
+    };
+    await replaceSessionEntry({ sessionKey, storePath }, admittedEntry);
+    sessionStore[sessionKey] = staleCachedEntry;
+
+    runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
+      expect(runArgs.onBeforeFreshCliSessionRetry).toBeTypeOf("function");
+      await expect(cliRetry(runArgs, cliSessionId)).resolves.toBe(true);
+      expect(claudeBinding(readSessionStore()[sessionKey])).toBeUndefined();
+      expect(claudeBinding(sessionStore[sessionKey])).toBeUndefined();
+      return makeCliResult("recovered on fresh session", "fresh-native-session");
+    });
+
+    await runCli({ sessionEntry: staleCachedEntry });
+
+    expectBindingIds(sessionStore, sessionKey, "fresh-native-session");
+  });
+
+  it("refuses to clear the CLI binding before fresh-session retry when a newer writer replaces activeWriterRunId after admission", async () => {
+    const sessionKey = "agent:main:direct:cli-replaced-writer-recovery";
+    const cliSessionId = "expired-native-session";
+    const { sessionEntry, sessionStore, runCli } = await createBoundSession(
+      sessionKey,
+      cliSessionId,
+    );
+    const admittedEntry = {
+      ...sessionEntry,
+      activeWriterRunId: "admitted-writer-run",
+    };
+    await replaceSessionEntry({ sessionKey, storePath }, admittedEntry);
+    sessionStore[sessionKey] = {
+      ...sessionEntry,
+      activeWriterRunId: "prior-writer-run",
+    };
+    const recoveryError = Object.assign(new Error("session_expired"), {
+      name: "AbortError",
+    });
+
+    runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
+      await replaceSessionEntry(
+        { sessionKey, storePath },
+        { ...admittedEntry, activeWriterRunId: "replacement-writer-run" },
+      );
+      expect(runArgs.onBeforeFreshCliSessionRetry).toBeTypeOf("function");
+      await expect(cliRetry(runArgs, cliSessionId)).resolves.toBe(false);
+      throw recoveryError;
+    });
+
+    await expect(runCli({ sessionEntry: sessionStore[sessionKey] })).rejects.toBe(recoveryError);
+
+    expect(claudeBinding(readSessionStore()[sessionKey])?.sessionId).toBe(cliSessionId);
+  });
+
   it("preserves a stopped Claude session whose transcript is in CLAUDE_CONFIG_DIR", async () => {
     const sessionKey = "agent:main:direct:claude-config-root";
     const cliSessionId = "configured-root-session";
