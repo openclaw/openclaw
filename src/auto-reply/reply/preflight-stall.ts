@@ -36,12 +36,16 @@ export function startMemoryFlushStallGuard(
     setModel(provider: string, modelId: string) {
       modelRef = formatCompactionModelRef(provider, modelId);
     },
-    /** Content deltas from the live flush keep both the reply watchdog and this window alive. */
-    progress(flushSignal: AbortSignal) {
-      if (!flushSignal.aborted && !stall) {
-        replyOperation.watchdog.progress("semantic", "memory_flush:model_output");
-        timer.refresh();
-      }
+    runObservers(flushSignal: AbortSignal) {
+      return {
+        onRecoveryCompactionWindow: replyOperation.watchdog.beginRecoveryCompactionWindow,
+        onMemoryFlushModelProgress() {
+          if (!flushSignal.aborted && !stall) {
+            replyOperation.watchdog.progress("semantic", "memory_flush:model_output");
+            timer.refresh();
+          }
+        },
+      };
     },
     stop() {
       clearTimeout(timer);
