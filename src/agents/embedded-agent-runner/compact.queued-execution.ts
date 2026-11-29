@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseNonNegativeByteSize } from "../../config/byte-size.js";
+import type { InternalSessionEntry } from "../../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import {
   captureSessionActorStorageOwner,
@@ -95,22 +96,22 @@ export async function runPrimaryNativeCompactionInLanes<T>(
   params: CompactEmbeddedAgentSessionParams & { sessionTarget: SessionTranscriptRuntimeTarget },
   expectedEntry: Parameters<typeof acceptCompactionSuccessor>[0]["expectedEntry"],
   host: QueuedCompactionHostOptions,
-  run: () => Promise<T>,
+  run: (entry: InternalSessionEntry) => Promise<T>,
 ): Promise<T> {
   return await enqueueCompactionInLanes(params, async () => {
     host.assertActive?.();
-    await withSessionEntryReadOnlyInWorker(
+    const entry = await withSessionEntryReadOnlyInWorker(
       { ...params.sessionTarget, readConsistency: "latest" },
       () => host.assertActive?.(),
       async (read) => {
         if (!read.ok) {
           throw read.error;
         }
-        requireCompactionWriterEntry(read.value, expectedEntry);
+        return requireCompactionWriterEntry(read.value, expectedEntry);
       },
     );
     host.assertActive?.();
-    return run();
+    return run(entry);
   });
 }
 

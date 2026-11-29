@@ -2,6 +2,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import {
+  loadPersistedSessionEntry,
+  seedSessionStore,
+  withTempSessionStore,
+} from "../command/session-store.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type CliRunParams = Parameters<typeof import("../cli-runner.js").runCliAgent>[0];
@@ -32,7 +37,7 @@ vi.mock("../auth-profiles/store-runtime.js", async (importOriginal) => ({
   loadAuthProfileStoreForRuntimeAsync: async () => ({ version: 1, profiles: storedProfiles }),
 }));
 
-const { compactNativeCliSession } = await import("./compact.js");
+const { compactEmbeddedAgentSessionDirect, compactNativeCliSession } = await import("./compact.js");
 
 function compactParams(overrides: Record<string, unknown> = {}) {
   cliBackendsTesting.setDepsForTest({
@@ -178,5 +183,41 @@ describe("session pin conversion for the CLI child", () => {
     expect(result?.reason).toContain('No credentials found for profile "anthropic:missing"');
     expect(result?.reason).toContain("then run /compact again");
     expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+});
+
+it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
+  await withTempSessionStore(async ({ storePath }) => {
+    const sessionKey = "agent:main:fork";
+    const sessionId = "local-child";
+    const binding = {
+      sessionId: "native-parent",
+      resumeCheckpointId: "checkpoint",
+      forkNextResume: true as const,
+    };
+    await seedSessionStore(storePath, {
+      [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
+    });
+    runCliAgentMock.mockImplementationOnce(async (run) => {
+      expect(run.forkCliSessionOnResume).toBe(true);
+      expect(await run.claimCliSessionFork?.()).toBe(true);
+      await run.persistCliSessionForkSuccessor?.("native-child");
+      return { meta: { durationMs: 1 } };
+    });
+    const result = await compactEmbeddedAgentSessionDirect(
+      compactParams({
+        sessionKey,
+        sessionId,
+        sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
+        agentHarnessId: "claude-cli",
+        cliSessionBinding: binding,
+      }),
+    );
+    expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+    const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
+      "claude-cli"
+    ];
+    expect(saved?.sessionId).toBe("native-child");
+    expect(saved?.forkNextResume).toBeUndefined();
   });
 });
