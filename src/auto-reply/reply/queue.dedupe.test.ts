@@ -218,7 +218,6 @@ describe("followup queue deduplication", () => {
   it.each([
     { storage: "pending", cap: 2, siblings: 1 },
     { storage: "retained-summary", cap: 1, siblings: 1 },
-    { storage: "elided-summary", cap: 1, siblings: 2 },
   ])(
     "releases an aborted $storage source while the reply queue stays dormant",
     async ({ storage, cap, siblings }) => {
@@ -241,14 +240,7 @@ describe("followup queue deduplication", () => {
         );
       }
       const queue = getExistingFollowupQueue(key);
-      const sources =
-        storage === "pending"
-          ? queue?.items
-          : storage === "retained-summary"
-            ? queue?.summaryEntries.map((entry) => entry.source)
-            : queue?.summaryElisions.flatMap((entry) =>
-                entry.entries.map((summary) => summary.source),
-              );
+      const sources = storage === "pending" ? queue?.items : queue?.summarySources;
       expect(
         sources?.some((run) => run.turnAdoptionLifecycle === first.turnAdoptionLifecycle),
       ).toBe(true);

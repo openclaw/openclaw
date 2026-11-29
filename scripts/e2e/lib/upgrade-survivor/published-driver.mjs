@@ -37,6 +37,7 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const [candidateArg, artifactsArg, driverTag = "latest"] = process.argv.slice(2);
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
+const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
 const linkedRoot = process.env.OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT === "1";
 // An install-cli.sh-shaped prefix (`tools/node-v<version>` beside a `tools/node` link) is one
@@ -542,6 +543,34 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       assert.equal(retained.ownerId, holder.ownerId, "Crash lost its legacy lock");
       writeJson("crashed-gateway-lock", { lockPath, holder: retained });
     }
+    const retainedWikiConfig = {
+      ingest: { autoCompile: false },
+      render: { createBacklinks: false },
+      obsidian: { useOfficialCli: false },
+    };
+    const legacyWikiConfig = {
+      ingest: { ...retainedWikiConfig.ingest, maxConcurrentJobs: 4, allowUrlIngest: false },
+      render: { ...retainedWikiConfig.render, preserveHumanBlocks: false },
+      obsidian: { ...retainedWikiConfig.obsidian, openAfterWrites: true },
+    };
+    // Ollama setup in 2026.11.6 saved the full window as the output cap. A user
+    // can author the same value; the published updater's --yes is not consent to remove it.
+    const cloudModel = "deepseek-v4.1-flash:cloud";
+    if (scopedRestore) {
+      const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      beforeUpdate.plugins.entries ??= {};
+      beforeUpdate.plugins.entries["memory-wiki"] = { config: legacyWikiConfig };
+      beforeUpdate.models ??= {};
+      beforeUpdate.models.providers ??= {};
+      beforeUpdate.models.providers.ollama = {
+        api: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+        models: [
+          { id: cloudModel, name: cloudModel, contextWindow: 1_048_576, maxTokens: 1_048_576 },
+        ],
+      };
+      fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, `${JSON.stringify(beforeUpdate)}\n`);
+    }
     let update;
     let updateFailure;
     const sqliteBefore = legacySqlite ? inspectPublishedDriverSqlite(state, 0) : undefined;
@@ -667,7 +696,23 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Second maintenance repeated conversion",
       );
     }
-    if (process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1") {
+    if (scopedRestore) {
+      const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      assert.equal(
+        afterUpdate.models.providers.ollama.models.find((row) => row.id === cloudModel)?.maxTokens,
+        1_048_576,
+        "Unattended update removed or changed the saved Ollama Cloud output cap",
+      );
+      assert.deepEqual(
+        readJson(env.OPENCLAW_CONFIG_PATH + ".pre-update").plugins.entries["memory-wiki"].config,
+        legacyWikiConfig,
+        "Update backup lost the original Memory Wiki settings",
+      );
+      assert.deepEqual(
+        afterUpdate.plugins.entries["memory-wiki"].config,
+        retainedWikiConfig,
+        "Update must remove only the retired Memory Wiki settings",
+      );
       await run("stop-before-scoped-restore", path.join(bin, "systemctl"), [
         "--user",
         "stop",

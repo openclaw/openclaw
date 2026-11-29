@@ -59,6 +59,7 @@ it("recovers bounded text and pages stored rows through the embedded history ada
             text: final,
             textSignature: JSON.stringify({ v: 1, id: "part-f", phase: "final_answer" }),
           },
+          { type: "toolCall", id: "history-tool-call", name: "read", arguments: {} },
         ],
       }),
     );
@@ -77,9 +78,11 @@ it("recovers bounded text and pages stored rows through the embedded history ada
         sessionKey: "current",
         offset: first.nextOffset,
         maxChars: 64_000,
+        conversationOnly: true,
       }),
     );
     expect(second).toMatchObject({ hasMore: false });
+    expect(JSON.stringify(second.messages)).not.toContain("history-tool-call");
     const recovered = [second, first].flatMap((page) => {
       expect(Number(page.bytes)).toBeLessThanOrEqual(80 * 1024);
       return (Array.isArray(page.messages) ? page.messages : []).map((message: unknown) => {

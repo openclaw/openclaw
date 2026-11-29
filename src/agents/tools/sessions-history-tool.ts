@@ -1,5 +1,6 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
 import { ArrayOptions, ObjectOptions } from "typebox/type";
 import {
@@ -8,6 +9,7 @@ import {
   type ChatHistoryDeltaResult,
   type ChatPendingInputsPage,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { messageHasToolResultShape } from "../../gateway/chat-display-projection.canvas.js";
@@ -20,9 +22,14 @@ import { capArrayByJsonBytes } from "../../gateway/session-transcript-readers.js
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../../shared/tool-block-contract.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
+import { isThinkingLikeBlock } from "../thinking-block.js";
 import {
   describeSessionLinkRule,
   describeSessionsHistoryTool,
@@ -83,6 +90,7 @@ const SessionsHistoryToolSchema = Type.Object({
       "Transcript session id that owns messageId. Requires messageId; omit for the latest tail.",
   }),
   includeTools: Type.Optional(Type.Boolean()),
+  conversationOnly: Type.Optional(Type.Boolean()),
 });
 
 const SessionsHistoryOutputSchema = Type.Union([
@@ -142,7 +150,7 @@ type ChatHistoryPaginationMetadata = Partial<
 
 function sanitizeHistoryMessage(
   message: unknown,
-  maxChars = SESSIONS_HISTORY_TEXT_MAX_CHARS,
+  { maxChars = SESSIONS_HISTORY_TEXT_MAX_CHARS, stripToolAndSignatureBlocks = false } = {},
 ): {
   message: unknown;
   truncated: boolean;
@@ -185,15 +193,31 @@ function sanitizeHistoryMessage(
   if (typeof entry.content === "string") {
     entry.content = sanitizeText(entry.content);
   } else if (Array.isArray(entry.content)) {
-    entry.content = entry.content.map((block: unknown) => {
+    // Filter blocks, not their parent rows: message IDs and paging still refer to those rows.
+    const rawBlocks: unknown[] = entry.content;
+    const blocks: unknown[] = [];
+    for (const block of rawBlocks) {
       if (!block || typeof block !== "object") {
-        return block;
+        blocks.push(block);
+        continue;
       }
-      const rawContent = block as Record<string, unknown>;
-      const visibleText = isAssistantTextContentBlockType(rawContent.type);
+      const record = block as Record<string, unknown>;
+      if (
+        stripToolAndSignatureBlocks &&
+        (isToolCallContentType(record.type) ||
+          isToolResultContentType(record.type) ||
+          isContractToolCallBlock(block) ||
+          isContractToolResultBlock(block) ||
+          (isThinkingLikeBlock(record) &&
+            !normalizeOptionalString(record.thinking) &&
+            !normalizeOptionalString(record.text)))
+      ) {
+        continue;
+      }
+      const visibleText = isAssistantTextContentBlockType(record.type);
       // Reuse the display owner for non-prose, including nested tool-result content.
-      const preview = visibleText ? undefined : sanitizeChatHistoryContentBlock(rawContent);
-      const content = { ...asOptionalRecord(preview?.block ?? rawContent) };
+      const preview = visibleText ? undefined : sanitizeChatHistoryContentBlock(record);
+      const content = { ...asOptionalRecord(preview?.block ?? record) };
       if (preview?.truncated) {
         entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"]);
         truncated = true;
@@ -207,8 +231,9 @@ function sanitizeHistoryMessage(
           content[field] = sanitizeText(content[field], fieldMaxChars);
         }
       }
-      return content;
-    });
+      blocks.push(content);
+    }
+    entry.content = blocks;
   }
   if (typeof entry.text === "string") {
     entry.text = sanitizeText(entry.text);
@@ -228,7 +253,9 @@ function boundPendingInputs(page: ChatPendingInputsPage) {
   );
   let truncated = false;
   const items = page.items.map((item, index) => {
-    const result = sanitizeHistoryMessage(item.message, Math.max(1, Math.floor(messageBudget / 8)));
+    const result = sanitizeHistoryMessage(item.message, {
+      maxChars: Math.max(1, Math.floor(messageBudget / 8)),
+    });
     const record = asOptionalRecord(result.message);
     const media = asOptionalRecord(record?.["__openclaw"])?.media;
     const message = { role: "user", content: record?.content, ...(media ? { media } : {}) };
@@ -423,7 +450,8 @@ export function createSessionsHistoryTool(opts?: {
       }
       // Keep redundant model arguments out of the strict Gateway pagination contract.
       const paginationOffset = messageId ? undefined : offset;
-      const includeTools = Boolean(params.includeTools);
+      const conversationOnly = params.conversationOnly === true;
+      const includeTools = !conversationOnly && Boolean(params.includeTools);
       const {
         cfg,
         mainKey,
@@ -571,9 +599,11 @@ export function createSessionsHistoryTool(opts?: {
       const rawMessages = Array.isArray(result?.messages) ? result.messages : [];
       const pending = result?.pendingInputs ? boundPendingInputs(result.pendingInputs) : undefined;
       const transcriptBudget = SESSIONS_HISTORY_MAX_BYTES - (pending?.bytes ?? 0);
-      const selectedMessages = includeTools ? rawMessages : stripToolMessages(rawMessages);
+      const selectedMessages = includeTools
+        ? rawMessages
+        : stripToolMessages(rawMessages, { allResultRoles: conversationOnly });
       const sanitizedMessages = selectedMessages.map((message) =>
-        sanitizeHistoryMessage(message, maxChars),
+        sanitizeHistoryMessage(message, { maxChars, stripToolAndSignatureBlocks: conversationOnly }),
       );
       const contentTruncated =
         sanitizedMessages.some((entry) => entry.truncated) || pending?.truncated === true;

@@ -306,6 +306,9 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               }
             }}
           >
+            <Show when={session().titlePending && !rename()}>
+              <span class="sidebar-recent-session__title-skeleton" aria-hidden="true" />
+            </Show>
             <Show when={rename()} fallback={marqueeLabel()}>
               {(target) => (
                 <Loading>

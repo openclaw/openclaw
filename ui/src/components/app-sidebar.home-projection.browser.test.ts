@@ -393,6 +393,44 @@ it("recovers an off-window pinned child using Gateway involvement membership", a
   ).toEqual([parent]);
 });
 
+it("keeps an expanded pin's off-page grandchild only when it involves the viewer", async () => {
+  const parent = "agent:main:planning";
+  const child = "agent:main:project";
+  const review = pinRow("agent:main:review", { spawnedBy: child, label: "Review notes" });
+  const other = pinRow("agent:main:travel", { spawnedBy: child });
+  const middle = pinRow(child, { spawnedBy: parent, childSessions: [review.key, other.key] });
+  const { sidebar, sessions, result } = await mountRoster(undefined, [middle], undefined, [
+    pinRow(parent, { childSessions: [child] }),
+  ]);
+  const list = sessions.list.getMockImplementation()!;
+  sessions.list.mockImplementation((query) => {
+    if (!query?.spawnedBy) {
+      return list(query);
+    }
+    const rows =
+      query.spawnedBy === child ? (query.involvingMe ? [review] : [review, other]) : [middle];
+    return Promise.resolve({ ...result, sessions: rows, count: rows.length });
+  });
+  sidebar.sidebarEntries = [`session:${parent}`];
+  const pins = '[data-session-section="pinned"]';
+  const toggle = (key: string) =>
+    sidebar.querySelector<HTMLButtonElement>(`${pins} [data-child-session-toggle="${key}"]`);
+  const row = (key: string) => sidebar.querySelector(`${pins} [data-session-key="${key}"]`);
+  for (const key of [parent, child]) {
+    const button = await vi.waitFor(() => expectDefined(toggle(key), "branch disclosure"));
+    button.click();
+  }
+  await vi.waitFor(() => expect(row(other.key)).not.toBeNull());
+  expect(row(review.key)?.textContent).toContain("Review notes");
+  await selectFilter(sidebar, "involving-me");
+  await settleRoster(sidebar);
+  await vi.waitFor(() => {
+    expect(row(other.key)).toBeNull();
+    expect(row(review.key)?.textContent).toContain("Review notes");
+    expect(toggle(child)?.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
 it("uses the accepted roster, not the chip window, for a pin's child membership", async () => {
   const parent = "agent:main:project";
   const admitted = pinRow("agent:main:participated-child", { spawnedBy: parent });
