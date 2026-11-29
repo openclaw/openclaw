@@ -24,6 +24,7 @@ import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import { canNotificationRecipientReceive } from "./notification-authority.js";
 import {
   approvalNotificationIntent,
+  approvalRequestDetail,
   renderNotificationCopy,
   type NotificationIntent,
 } from "./notification-intent.js";
@@ -124,9 +125,11 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
   const source = isRecord(params.record.request) ? params.record.request : undefined;
   const agentId = normalizeOptionalString(source?.agentId);
   const sessionKey = normalizeOptionalString(source?.sessionKey);
+  const detail = approvalRequestDetail(source);
   const intent = approvalNotificationIntent({
     approvalId: params.record.id,
     terminal: false,
+    ...(detail ? { detail } : {}),
     ...(agentId ? { agentId } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     canReceive: ({ cfg, client, sessionAccess }) =>

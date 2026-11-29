@@ -2,14 +2,18 @@
 // intents once; every destination renders and gates the same intent.
 import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
+import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
+import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
@@ -76,7 +80,65 @@ export type NotificationIntent = {
   urgency: "normal" | "high";
   /** The producer's visibility rule. Destinations reach it only through the shared recheck. */
   canReceive: (access: NotificationRecipientAccess) => boolean;
+  /** Sanitized conversation content shown only at the `detailed` level, under the body. */
+  detail?: string;
+  /** What a `detailed` utility-model summary describes; it replaces `detail` when generated. */
+  summarySource?: NotificationSummarySource;
+  /**
+   * The intent's one summary, set by delivery when `summarySource` is present. Destinations
+   * call it only after a `detailed` recipient passes the recheck; it never rejects.
+   */
+  readSummary?: () => Promise<string | undefined>;
 };
+
+/** Conversation content a utility model condenses into a `detailed` notification body. */
+export type NotificationSummarySource =
+  | { kind: "agent-finished"; sessionKey: string; agentId?: string; reply: string }
+  | { kind: "agent-question"; sessionKey: string; agentId?: string; question: string };
+
+const NOTIFICATION_DETAIL_MAX_LENGTH = 240;
+const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
+const QUESTION_DETAIL_MAX_LENGTH = 160;
+
+/**
+ * Flattens conversation content, masks secrets as chat egress does, escapes it with the push
+ * label sanitizer, then bounds it.
+ */
+export function sanitizeNotificationDetail(
+  value: string | undefined,
+  maxLength = NOTIFICATION_DETAIL_MAX_LENGTH,
+): string | undefined {
+  const text = sanitizeExecApprovalDisplayText(
+    redactSensitiveText(flattenMarkdownToPlainText(value ?? ""))
+      .replace(/\s+/gu, " ")
+      .trim(),
+  );
+  if (text.length <= maxLength) {
+    return text || undefined;
+  }
+  return `${truncateUtf16Safe(text, maxLength - 1).trimEnd()}…`;
+}
+
+/** Visible text of a projected chat message, keeping the end, where replies conclude. */
+function readChatMessageText(message: unknown): string | undefined {
+  const content = isRecord(message) ? message.content : undefined;
+  const text = (
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content
+            .flatMap((part) =>
+              isRecord(part) && part.type === "text" && typeof part.text === "string"
+                ? [part.text]
+                : [],
+            )
+            .join("\n")
+        : ""
+  ).trim();
+  return text.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
+    ? text.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
+    : text || undefined;
+}
 
 function identifiedWithAgent(body: string, agentId: string | undefined): string {
   const agentLabel = normalizeWebPushDisplayLabel(agentId);
@@ -131,6 +193,12 @@ export function resolveEventNotificationIntent(
     const id = normalizeWebPushDisplayLabel(value.id) ?? "pending";
     const questionId = normalizeOptionalString(value.id);
     const body = "An agent has a question for you.";
+    const questions = (Array.isArray(value.questions) ? value.questions : []).flatMap((question) =>
+      isRecord(question) && typeof question.question === "string" ? [question.question] : [],
+    );
+    const questionText = questions.join("\n").trim();
+    const sessionKey = normalizeOptionalString(value.sessionKey);
+    const detail = sanitizeNotificationDetail(questions[0], QUESTION_DETAIL_MAX_LENGTH);
     return {
       category: "agent-question",
       title: "OpenClaw needs an answer",
@@ -141,6 +209,20 @@ export function resolveEventNotificationIntent(
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
       urgency: "normal",
       ...routing,
+      ...(detail ? { detail } : {}),
+      // A short single question is its own gist; longer or several questions get one.
+      ...(sessionKey &&
+      questionText &&
+      (questions.length > 1 || questionText.length > QUESTION_DETAIL_MAX_LENGTH)
+        ? {
+            summarySource: {
+              kind: "agent-question",
+              sessionKey,
+              ...(agentId ? { agentId } : {}),
+              question: questionText.slice(0, NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH),
+            },
+          }
+        : {}),
     };
   }
   if (
@@ -151,6 +233,8 @@ export function resolveEventNotificationIntent(
   ) {
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
     const body = "An agent completed its response.";
+    const sessionKey = normalizeOptionalString(value.sessionKey);
+    const reply = readChatMessageText(value.message);
     return {
       category: "agent-finished",
       title: "OpenClaw agent finished",
@@ -161,6 +245,16 @@ export function resolveEventNotificationIntent(
       requiredScopes: [READ_SCOPE],
       urgency: "normal",
       ...routing,
+      ...(sessionKey && reply
+        ? {
+            summarySource: {
+              kind: "agent-finished",
+              sessionKey,
+              ...(agentId ? { agentId } : {}),
+              reply,
+            },
+          }
+        : {}),
     };
   }
   if (event === "cron" && value.action === "finished" && value.status === "error") {
@@ -205,6 +299,8 @@ export type HumanMentionNotification = {
   agentId: string;
   senderLabel?: string;
   sessionTitle?: string;
+  /** The mentioning message's stored excerpt. */
+  excerpt?: string;
   prepare: () => Promise<void>;
   isCurrent: () => boolean;
 };
@@ -218,6 +314,7 @@ export function humanMentionNotificationIntent(
   const id = createHash("sha256").update(mention.id).digest("base64url");
   const agentId = normalizeOptionalString(mention.agentId);
   const sessionKeys = [mention.sessionKey];
+  const snippet = sanitizeNotificationDetail(mention.excerpt, 200);
   return {
     category: "human-mentioned",
     title: "OpenClaw mention",
@@ -235,6 +332,7 @@ export function humanMentionNotificationIntent(
     },
     urgency: "normal",
     canReceive: sessionEventVisibility({ event: "human-mentioned", agentId, sessionKeys }),
+    ...(snippet ? { detail: `“${snippet}”` } : {}),
   };
 }
 
@@ -245,6 +343,8 @@ export function approvalNotificationIntent(params: {
   agentId?: string;
   sessionKey?: string;
   canReceive: NotificationIntent["canReceive"];
+  /** The request's own text from `approvalRequestDetail`; terminal copy carries none. */
+  detail?: string;
 }): NotificationIntent & { path: string } {
   // Terminal copy replaces the request in place and names no agent.
   const agentLabel = params.terminal ? undefined : normalizeWebPushDisplayLabel(params.agentId);
@@ -265,7 +365,18 @@ export function approvalNotificationIntent(params: {
     requiredScopes: [APPROVALS_SCOPE, READ_SCOPE],
     urgency: "high",
     canReceive: params.canReceive,
+    ...(params.detail && !params.terminal ? { detail: params.detail } : {}),
   };
+}
+
+/** What an approval asks for, from its request: an exec command or a plugin approval's title. */
+export function approvalRequestDetail(request: unknown): string | undefined {
+  const source = isRecord(request) ? request : undefined;
+  const command = normalizeOptionalString(source?.command);
+  if (command) {
+    return sanitizeNotificationDetail(`Command: ${command}`);
+  }
+  return sanitizeNotificationDetail(normalizeOptionalString(source?.title));
 }
 
 /** Access → People, where join requests and member devices are decided. */
@@ -373,20 +484,43 @@ export function openclawIdAttentionIntent(params: {
   };
 }
 
-/** Renders intent copy at one detail level; `sessionLabel` applies only to `labelsSession` intents. */
+/**
+ * Renders intent copy at one detail level; `sessionLabel` applies only to `labelsSession`
+ * intents. At `detailed`, a generated `summary` replaces the generic sentence after the same
+ * label, and otherwise the intent's `detail` follows the identified body on its own line.
+ */
 export function renderNotificationCopy(
   intent: NotificationIntent,
   detailLevel: NotificationDetailLevel,
   sessionLabel?: string,
+  summary?: string,
 ): { title: string; body: string } {
   if (detailLevel === "private") {
     return { title: intent.title, body: intent.body };
   }
+  const label = intent.labelsSession && sessionLabel ? sessionLabel : undefined;
+  if (detailLevel === "detailed" && summary) {
+    const lead = label ?? normalizeWebPushDisplayLabel(intent.agentId);
+    return { title: intent.title, body: lead ? `${lead}: ${summary}` : summary };
+  }
+  const body = label ? `${label}: ${intent.body}` : intent.identifiedBody;
   return {
     title: intent.title,
-    body:
-      intent.labelsSession && sessionLabel
-        ? `${sessionLabel}: ${intent.body}`
-        : intent.identifiedBody,
+    body: detailLevel === "detailed" && intent.detail ? `${body}\n${intent.detail}` : body,
   };
+}
+
+/** Agent and session labels the recipient may see, for layouts with a separate context line. */
+export function notificationContextLabels(
+  intent: NotificationIntent,
+  detailLevel: NotificationDetailLevel,
+  sessionLabel?: string,
+): string[] {
+  if (detailLevel === "private") {
+    return [];
+  }
+  const agentLabel = intent.accountWide ? undefined : normalizeWebPushDisplayLabel(intent.agentId);
+  return [agentLabel, intent.labelsSession ? sessionLabel : undefined].filter(
+    (label): label is string => Boolean(label),
+  );
 }

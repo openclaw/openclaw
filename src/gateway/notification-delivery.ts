@@ -1,10 +1,11 @@
+// Fans transport-neutral notification intents out to their destinations.
 import {
   humanMentionNotificationIntent,
   resolveEventNotificationIntent,
   type HumanMentionNotification,
   type NotificationIntent,
+  type NotificationSummarySource,
 } from "./notification-intent.js";
-// Fans transport-neutral notification intents out to their destinations.
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 
 /**
@@ -20,15 +21,29 @@ import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
  * - sends a targeted intent only to `currentNotificationRecipientProfileId`, and only while
  *   `intent.recipient.isCurrent()` holds, checked with no awaited work before the send;
  * - applies the recipient's notification preferences and renders copy with
- *   `renderNotificationCopy`.
+ *   `renderNotificationCopy`;
+ * - when a `detailed` recipient passes the recheck, may await `intent.readSummary` after
+ *   releasing session facts, then checks `intent.recipient.isCurrent()` again before sending.
  */
 export type NotificationDestination = {
   deliver: (intent: NotificationIntent) => void;
 };
 
-/** Produces each notification once and hands the same intent to every destination. */
-export function createNotificationDelivery(destinations: readonly NotificationDestination[]) {
-  const deliver = (intent: NotificationIntent) => {
+/**
+ * Produces each notification once and hands the same intent to every destination. An intent
+ * with a summary source gets one lazy summary shared by every destination and recipient.
+ */
+export function createNotificationDelivery(
+  destinations: readonly NotificationDestination[],
+  summarize?: (source: NotificationSummarySource) => Promise<string | undefined>,
+) {
+  const deliver = (produced: NotificationIntent) => {
+    const source = produced.summarySource;
+    let summary: Promise<string | undefined> | undefined;
+    const intent =
+      source && summarize
+        ? { ...produced, readSummary: () => (summary ??= summarize(source)) }
+        : produced;
     for (const destination of destinations) {
       destination.deliver(intent);
     }

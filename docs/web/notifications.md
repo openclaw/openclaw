@@ -61,7 +61,15 @@ The detail levels are:
 
 - **Private** — generic attention text only.
 - **Names only** — may include a sanitized person, session, device, agent, task, or automation label.
-- **Detailed** — currently uses the same bounded, sanitized producer-owned labels. Message excerpts, raw prompts, command arguments, output, environment values, and errors never enter the push payload.
+- **Detailed** — adds a short description of what happened, drawn from the conversation:
+  - **Agent finished**: one or two sentences from the [utility model](/gateway/config-agents/models) on what the agent did and whether anything is needed from you.
+  - **Agent has a question**: the question itself when it is short, otherwise a one-line gist from the utility model.
+  - **Someone mentions me**: a short excerpt of the mentioning message.
+  - **Approval requested**: the command, or the plugin approval's title.
+
+Detailed text is flattened to plain text, bounded, and passed through the same sanitizer as approval commands, which redacts secrets. The summary prompt tells the model never to include tool output, file contents, or secrets. Raw prompts, tool output, environment values, and errors never enter a notification at any level.
+
+The Gateway generates at most one summary per notification, only after a recipient with **Detailed** passes the access recheck, and reuses it for every browser and chat app. It waits at most 4 seconds. On a timeout, a refusal by the session owner's model policy, a disabled utility model, or any error, the notification is sent with the **Names only** wording instead; nothing retries.
 
 For browser **Agent finished** alerts, **Names only** and **Detailed** include the
 current explicit session label when the event has exactly one authoritative
@@ -81,7 +89,7 @@ The Gateway sends Web Push directly to the browser vendor's push service. This w
 
 After subscribing in a supported browser or installed Control UI PWA, turn on **Someone mentions me** under **Settings → Notifications**. The category is **off by default** and requires a signed-in Gateway profile. Account defaults can enable it across your devices. The current browser can override or mute it. These category controls appear for subscribed web clients, not the native macOS notification settings.
 
-Only browsers bound to the mentioned profile receive the alert. Each delivery rechecks the device, current profile and role, read scope, and session visibility. It then applies the category setting, quiet hours, and agent filter. Being online is not required. With **Private** detail, the alert says only that someone mentioned you in a conversation. **Names only** and **Detailed** may include the sanitized sender and session labels, never the message excerpt. Selecting it opens the session through the normal authenticated Control UI route.
+Only browsers bound to the mentioned profile receive the alert. Each delivery rechecks the device, current profile and role, read scope, and session visibility. It then applies the category setting, quiet hours, and agent filter. Being online is not required. With **Private** detail, the alert says only that someone mentioned you in a conversation. **Names only** may include the sanitized sender and session labels. **Detailed** adds a short, sanitized excerpt of the message. Selecting it opens the session through the normal authenticated Control UI route.
 
 Your [mentions Inbox](/concepts/multi-user#temporary-mentions-inbox) does not depend on Web Push permission or this setting. Its entries and dismissals survive Gateway restarts within the seven-day retention window. Opening the Inbox, reconnecting, or restarting the Gateway does not resend old entries as browser notifications. The service worker shows browser alerts. The live Inbox update does not create a second OS notification. Human mention alerts are not implemented through the native macOS or iOS/Android push paths.
 
@@ -107,6 +115,43 @@ Open **Settings → Notifications → Chat apps**. Each linked account is listed
 - Categories use your **Account defaults** unless the account overrides them. Quiet hours and the agent filter always come from the account defaults.
 - **Message detail** defaults to **Private** for chat apps, whatever the browser default is. Private messages say only what happened, such as "An agent has a question for you."
 - When the Gateway has a `gateway.publicOrigin`, each message ends with a link to the conversation, question, approval, or automation in the Control UI.
+
+### Message layout
+
+Chat app messages use OpenClaw's channel-neutral [message presentation](/plugins/message-presentation): a bold title, a context line naming the agent and session (above **Private**, and only when the body does not already name them), the body, and a link button. The button reads **Answer** for questions, **Review approval** for approvals, and **Open in OpenClaw** otherwise. It only opens the Control UI; approving, denying, or answering never happens in the chat app.
+
+Each channel renders the presentation natively where it can. For example, an **Agent finished** message at **Detailed** arrives in Slack as these blocks:
+
+```json
+[
+  { "type": "header", "text": { "type": "plain_text", "text": "OpenClaw agent finished" } },
+  {
+    "type": "section",
+    "text": {
+      "type": "mrkdwn",
+      "text": "Login fix: Fixed the redirect loop and pushed the branch. Nothing is needed from you."
+    }
+  },
+  {
+    "type": "actions",
+    "elements": [
+      {
+        "type": "button",
+        "text": { "type": "plain_text", "text": "Open in OpenClaw" },
+        "url": "https://claw.example/chat/research/login-fix"
+      }
+    ]
+  }
+]
+```
+
+Telegram sends the text with an inline URL button, and Discord uses message components. A channel without rich message support receives the same content as plain text:
+
+```text
+OpenClaw agent finished
+Login fix: Fixed the redirect loop and pushed the branch. Nothing is needed from you.
+Open in OpenClaw: https://claw.example/chat/research/login-fix
+```
 
 Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail and are logged once; OpenClaw does not retry them.
 

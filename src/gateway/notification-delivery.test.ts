@@ -11,6 +11,7 @@ import {
 } from "./notification-delivery.js";
 import {
   approvalNotificationIntent,
+  approvalRequestDetail,
   renderNotificationCopy,
   resolveEventNotificationIntent,
   type NotificationIntent,
@@ -236,5 +237,133 @@ describe("notification session facts", () => {
       expect(facts.publication(prepare)).toBe(prepare);
       expect(facts.publication()).toBeUndefined();
     });
+  });
+});
+
+describe("detailed notification content", () => {
+  const finished = {
+    state: "final",
+    runId: "run-1",
+    sessionKey: "agent:research:main",
+    message: { role: "assistant", content: [{ type: "text", text: "Fixed the login redirect." }] },
+  };
+
+  it("generates one summary per intent, shared by every destination", async () => {
+    const summarize = vi.fn(async () => "Fixed the login redirect. Nothing needed.");
+    const first = recordingDestination();
+    const second = recordingDestination();
+    const delivery = createNotificationDelivery([first.destination, second.destination], summarize);
+
+    delivery.handleEvent("chat", finished, {
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+    });
+    const [a, b] = [first.intents[0]!, second.intents[0]!];
+    const summaries = await Promise.all([a.readSummary?.(), b.readSummary?.(), a.readSummary?.()]);
+
+    expect(summaries).toEqual(Array(3).fill("Fixed the login redirect. Nothing needed."));
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(summarize).toHaveBeenCalledWith({
+      kind: "agent-finished",
+      sessionKey: "agent:research:main",
+      agentId: "research",
+      reply: "Fixed the login redirect.",
+    });
+
+    delivery.handleEvent("chat", { ...finished, runId: "run-2" }, { agentId: "research" });
+    await first.intents[1]!.readSummary?.();
+    expect(summarize).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves intents without conversation content unsummarized", () => {
+    const summarize = vi.fn(async () => "unused");
+    const { intents, destination } = recordingDestination();
+    createNotificationDelivery([destination], summarize).handleEvent("chat", {
+      state: "final",
+      runId: "run-1",
+    });
+    expect(intents[0]!.readSummary).toBeUndefined();
+  });
+
+  it("shows summaries and snippets only at the detailed level", () => {
+    const intent = resolveEventNotificationIntent("chat", finished, { agentId: "research" })!;
+    const summary = "Fixed the login redirect. Nothing needed.";
+
+    expect(renderNotificationCopy(intent, "private", "Login fix", summary).body).toBe(
+      "An agent completed its response.",
+    );
+    expect(renderNotificationCopy(intent, "identified", "Login fix", summary).body).toBe(
+      "Login fix: An agent completed its response.",
+    );
+    expect(renderNotificationCopy(intent, "detailed", "Login fix", summary).body).toBe(
+      `Login fix: ${summary}`,
+    );
+    expect(renderNotificationCopy(intent, "detailed", undefined, summary).body).toBe(
+      `research: ${summary}`,
+    );
+    // Without a summary, detailed falls back to the identified copy.
+    expect(renderNotificationCopy(intent, "detailed", "Login fix").body).toBe(
+      "Login fix: An agent completed its response.",
+    );
+
+    const { intents, destination } = recordingDestination();
+    createNotificationDelivery([destination]).deliverMention({
+      id: "m1",
+      recipientProfileId: "bob",
+      sessionKey: "agent:research:main",
+      agentId: "research",
+      senderLabel: "Alice",
+      sessionTitle: "Launch",
+      excerpt: "**@bob** can you check the\nrelease notes?",
+      prepare: async () => {},
+      isCurrent: () => true,
+    });
+    expect(renderNotificationCopy(intents[0]!, "identified").body).toBe(
+      "Alice mentioned you in Launch.",
+    );
+    expect(renderNotificationCopy(intents[0]!, "detailed").body).toBe(
+      "Alice mentioned you in Launch.\n“@bob can you check the release notes?”",
+    );
+  });
+
+  it("uses a short question as its own gist and summarizes long ones", () => {
+    const question = (text: string) =>
+      resolveEventNotificationIntent("question.requested", {
+        id: "q1",
+        sessionKey: "agent:research:main",
+        questions: [{ questionId: "target", header: "Target", question: text, options: [] }],
+      })!;
+    const short = question("Deploy to staging or production?");
+    expect(short.detail).toBe("Deploy to staging or production?");
+    expect(short.summarySource).toBeUndefined();
+
+    const long = question(`Which of these should I do first? ${"context ".repeat(40)}`);
+    expect(long.summarySource).toMatchObject({ kind: "agent-question" });
+    expect(long.detail?.endsWith("…")).toBe(true);
+  });
+
+  it("shows an approval's request text at the detailed level only", () => {
+    const detail = approvalRequestDetail({ command: "pnpm test --filter gateway" });
+    const intent = approvalNotificationIntent({
+      approvalId: "a1",
+      terminal: false,
+      agentId: "research",
+      canReceive: () => true,
+      ...(detail ? { detail } : {}),
+    });
+    expect(renderNotificationCopy(intent, "identified").body).toBe(
+      "Open OpenClaw to review an approval for research.",
+    );
+    expect(renderNotificationCopy(intent, "detailed").body).toBe(
+      "Open OpenClaw to review an approval for research.\nCommand: pnpm test --filter gateway",
+    );
+    expect(
+      approvalNotificationIntent({
+        approvalId: "a1",
+        terminal: true,
+        canReceive: () => true,
+        detail,
+      }).detail,
+    ).toBeUndefined();
   });
 });
