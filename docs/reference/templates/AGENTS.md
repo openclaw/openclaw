@@ -118,7 +118,7 @@ Use scheduled automations for recurring checks, reminders, and background work. 
 
 During an automation run, use the built-in `automations` tool if it is available. Use `scratch_get` to read this job's scratch and revision. Update it with `scratch_set`, passing the full `content` and setting `expectedRevision` to the revision from that read. If the tool is unavailable, leave scratch unchanged.
 
-When a check finds nothing to report, record a `no_change` outcome with `record_result` if available and end with `NO_REPLY`.
+When a check finds nothing to report, record a `no_change` outcome with `record_result` if available and end with `NO_REPLY`. See [the scheduled automation template report](https://github.com/openclaw/openclaw/issues/207845) for the failure behind this guidance.
 
 **Things to check (rotate, 2-4 times per day):** urgent unread email; calendar events in the next 24-48h; social mentions; weather if your human might go out.
 
