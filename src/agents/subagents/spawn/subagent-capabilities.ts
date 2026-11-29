@@ -232,6 +232,18 @@ function isStoredSubagentEnvelopeSession(
   );
 }
 
+/** A dashboard key alone does not make a spawned session visible. */
+export function isVisibleSpawnedSession(
+  sessionKey: string,
+  opts: { cfg?: OpenClawConfig; entry?: SessionCapabilityEntry },
+): boolean {
+  return (
+    isDashboardSessionKey(sessionKey) &&
+    opts.entry?.createdVia === "spawn" &&
+    isStoredSubagentEnvelopeSession({ sessionKey, ...opts })
+  );
+}
+
 export function isSubagentEnvelopeSession(
   sessionKey: string | undefined | null,
   opts?: {

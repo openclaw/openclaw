@@ -25,6 +25,7 @@ import {
   getAgentEventLifecycleGeneration,
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
@@ -228,12 +229,22 @@ export async function captureSessionEventTargetForHost(
       options.producerPolicy?.settings && callerSettings
         ? narrowSessionEventSettings(options.producerPolicy.settings, callerSettings)
         : (options.producerPolicy?.settings ?? callerSettings);
+    // Hidden helpers report through completion rather than posting raw event turns.
+    const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
+      await import("../../agents/subagents/spawn/subagent-capabilities.js");
+    const hiddenSubagent =
+      deliver === undefined &&
+      isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
+      !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
+      !(await listSessionBindingsBySessionAsync(sessionKey)).some(
+        (binding) => binding.status === "active",
+      );
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
       storePath,
       toolsAllow,
-      deliver,
+      deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
       // Empty identity pins absence until normal admission creates the first session.
       sessionId: entry?.sessionId ?? "",

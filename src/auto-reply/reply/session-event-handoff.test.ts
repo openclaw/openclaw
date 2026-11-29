@@ -26,6 +26,11 @@ import * as sessionEntryRead from "../../config/sessions/session-entry-read-runt
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
+  registerSessionBindingAdapter,
+  unregisterSessionBindingAdapter,
+  type SessionBindingRecord,
+} from "../../infra/outbound/session-binding-service.js";
+import {
   enqueueRequiredSystemEventEntry,
   isSystemEventTurnOwned,
   peekSystemEventEntries,
@@ -130,6 +135,59 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it.each([
+    ["agent:main:subagent:helper", {}, false, false],
+    ["agent:main:subagent:helper", {}, true, undefined],
+    [
+      "agent:main:dashboard:helper",
+      { createdVia: "spawn", spawnDepth: 1, spawnedBy: sessionKey },
+      false,
+      undefined,
+    ],
+    ["agent:main:ordinary", {}, false, undefined],
+  ] as const)(
+    "keeps the appropriate event route for %s (%j, bound=%s)",
+    async (childKey, spawn, bound, deliver) => {
+      await withTargetFixture(async ({ env }) => {
+        const adapter = {
+          channel: "telegram",
+          accountId: "event-account",
+          listBySession: (key: string): SessionBindingRecord[] =>
+            key === childKey
+              ? [
+                  {
+                    bindingId: "telegram:thread",
+                    targetSessionKey: childKey,
+                    targetKind: "subagent",
+                    conversation: {
+                      channel: "telegram",
+                      accountId: "event-account",
+                      conversationId: "42",
+                    },
+                    status: "active",
+                    boundAt: 1,
+                  },
+                ]
+              : [],
+          resolveByConversation: () => null,
+        };
+        if (bound) registerSessionBindingAdapter(adapter);
+        try {
+          writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env }), childKey, {
+            sessionId: "child-session",
+            updatedAt: 1,
+            delivery: normalizeSessionDeliveryState({ context: route }),
+            ...spawn,
+          });
+          const target = await captureSessionEventTargetForHost("main", childKey, { env });
+          expect(target.deliveryContext).toEqual(route);
+          expect(target.deliver).toBe(deliver);
+        } finally {
+          if (bound) unregisterSessionBindingAdapter({ ...adapter, adapter });
+        }
+      });
+    },
+  );
   it("preserves cold event capture across an empty usage refresh", async () => {
     const { refreshCostUsageCacheForAgent } =
       await import("../../infra/session-cost-usage-aggregation.js");
