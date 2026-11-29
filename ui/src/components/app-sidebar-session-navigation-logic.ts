@@ -341,13 +341,20 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel, selectedK
   }));
   const visibleRows = sections.flatMap((section) => section.rows);
   const pins = model.pinnedSessions.map((row) => restoreSnapshotSession(row, selectedKey));
+  const ownerScopedPinKeys = model.ownerId ? new Set(model.ownerScopedPinKeys) : null;
   return {
     sections,
     visibleRows,
     zone: {
       entries: model.entries.flatMap((entry) => {
         const parsed = parseSidebarEntry(entry);
-        return parsed ? [parsed] : [];
+        return parsed &&
+          (!ownerScopedPinKeys ||
+            parsed.type !== "session" ||
+            parsed.rail ||
+            ownerScopedPinKeys.has(parsed.key))
+          ? [parsed]
+          : [];
       }),
       sidebarEntries: model.entries,
       sessionRows: new Map([...visibleRows, ...pins].map((row) => [row.key, row])),
