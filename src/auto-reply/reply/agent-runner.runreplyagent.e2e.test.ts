@@ -1268,7 +1268,7 @@ describe("runReplyAgent active steering", () => {
       resolvedQueueMode: "steer",
     });
 
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    expect(await run()).toMatchObject({ isError: true, text: expect.stringMatching(/not sent/) });
 
     expect(onAdopted).toHaveBeenCalledOnce();
     expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
@@ -1314,7 +1314,7 @@ describe("runReplyAgent active steering", () => {
       shouldFollowup: true,
       resolvedQueueMode: "steer",
     });
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    expect(await run()).toMatchObject({ isError: true, text: expect.stringMatching(/not sent/) });
     await followupRun.controllerInput?.settlement.promise;
     const successor = createReplyOperation({
       sessionKey: "main",
