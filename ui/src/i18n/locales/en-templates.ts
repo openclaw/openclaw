@@ -16,7 +16,6 @@ const enTemplates = {
     reviewingArchive: "Reviewing template…",
     importingArchive: "Importing…",
     incompleteImport: "Installation did not complete. Inspect the agent before retrying.",
-    explore: "Templates",
     exploreDescription: "Ready-made Claws that get the job done",
     title: "Templates",
     featured: "Featured",
@@ -86,7 +85,6 @@ const enTemplates = {
     backToCategory: "Back to {category}",
     description: "Description",
     content: "Content",
-    instructionAdded: "Added to the workspace",
     trustReview: "ClawHub flagged this package for review. Read the warning before adding.",
     reviewTitle: "Review before adding",
     reviewDescription:
@@ -95,7 +93,6 @@ const enTemplates = {
     dependencyClawHub: "ClawHub · Version {version}",
     dependencyBundled: "Bundled with template",
     contentsLoading: "Loading template contents…",
-    noVersion: "This template has no published release yet.",
   },
   templatesTrustWarning: {
     title: "ClawHub security review",

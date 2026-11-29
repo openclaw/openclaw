@@ -128,7 +128,7 @@ export function parseArgs(argv: string[]) {
         repo: { type: "string", default: "openclaw/openclaw" },
         after: { type: "string" },
         "attach-timeout": { type: "string", default: "900" },
-        timeout: { type: "string", default: "3600" },
+        timeout: { type: "string" },
         interval: { type: "string", default: "120" },
         completion: { type: "string", default: "rollup" },
         once: { type: "boolean", default: false },
@@ -153,7 +153,10 @@ export function parseArgs(argv: string[]) {
       ? {}
       : { after: positiveInteger(parsed.values.after, "--after") }),
     attachTimeout: positiveInteger(parsed.values["attach-timeout"], "--attach-timeout"),
-    timeout: positiveInteger(parsed.values.timeout, "--timeout"),
+    timeout:
+      parsed.values.timeout === undefined
+        ? undefined
+        : positiveInteger(parsed.values.timeout, "--timeout"),
     interval: positiveInteger(parsed.values.interval, "--interval"),
     completion,
     once: parsed.values.once,
@@ -739,7 +742,7 @@ export async function pollUntilDeadline<T>({
   now = Date.now,
   wait = sleep,
 }: {
-  deadline: number;
+  deadline: number | (() => number);
   interval: number;
   poll: () => T | undefined | Promise<T | undefined>;
   // One-shot callers keep the deadline as the evidence-read budget, not a wait.
@@ -752,7 +755,7 @@ export async function pollUntilDeadline<T>({
     if (result !== undefined || once) {
       return result;
     }
-    const remaining = deadline - now();
+    const remaining = (typeof deadline === "function" ? deadline() : deadline) - now();
     if (remaining <= 0) {
       return undefined;
     }
@@ -849,14 +852,25 @@ async function main(argv = process.argv.slice(2)) {
   const runId = attached.id;
   console.log(`ATTACHED run=${runId} url=https://github.com/${args.repo}/actions/runs/${runId}`);
 
-  const watchDeadline = Date.now() + args.timeout * 1000;
+  const windowMs = (args.timeout ?? Math.max(3600, args.interval + 60)) * 1000;
+  let watchDeadline = Date.now() + windowMs;
+  const pending = (checksPending: boolean, run?: RunStatus) => {
+    if (
+      args.timeout === undefined &&
+      !args.once &&
+      (checksPending || run?.status === "queued" || run?.status === "in_progress")
+    ) {
+      watchDeadline = Date.now() + windowMs;
+    }
+    return undefined;
+  };
   let lastState = "NONE";
   let lastPending: number | "unknown" = 0;
   let pendingLabel = "pending";
   // Reuse the previous poll's request shape, never its check state.
   let detailedPoll = false;
   const watchResult = await pollUntilDeadline({
-    deadline: watchDeadline,
+    deadline: () => watchDeadline,
     interval: args.interval,
     once: args.once,
     poll: () => {
@@ -878,7 +892,7 @@ async function main(argv = process.argv.slice(2)) {
           if (result.verdict === "GREEN") {
             return emit("GREEN", 0);
           }
-          return undefined;
+          return pending(false, run);
         }
         const initial = readRollup(watchDeadline, detailedPoll);
         const summary = initial.page;
@@ -918,7 +932,7 @@ async function main(argv = process.argv.slice(2)) {
                 return emit("GREEN", 0);
               }
             }
-            return undefined;
+            return pending(lastState === "PENDING", run);
           }
         }
         detailedPoll = true;
@@ -992,6 +1006,7 @@ async function main(argv = process.argv.slice(2)) {
           }
           return emit("GREEN", 0);
         }
+        return pending(result.pendingCount > 0, run);
       } catch (error) {
         retry("watch", error);
       }
