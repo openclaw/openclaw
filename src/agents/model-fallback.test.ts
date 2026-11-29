@@ -83,7 +83,6 @@ const authSourceCheckMock = vi.hoisted(() => ({
 vi.mock("./auth-profiles/source-check.js", () => authSourceCheckMock);
 
 const authRuntimeMock = vi.hoisted(() => {
-  // Keep stores in memory while using the canonical cooldown and reason policy.
   const stores = new Map<string, AuthProfileStore>();
   const keyFor = (agentDir?: string) => agentDir ?? "__main__";
   const getStore = (agentDir?: string): AuthProfileStore =>
@@ -129,6 +128,7 @@ const authRuntimeMock = vi.hoisted(() => {
   };
 });
 
+// mock-isolation: Keep credential reads in the fixture's in-memory store and use the real cooldown policy.
 vi.mock("./auth-profiles.runtime.js", async () => {
   const usage = await import("./auth-profiles/usage-state.js");
   return {
