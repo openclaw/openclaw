@@ -183,19 +183,16 @@ export async function compactNativeCliSession(params: {
         runId,
         cliSessionId,
         forkCliSessionOnResume: forkOnResume,
-        ...(forkOnResume && target?.storePath && target.sessionKey && entry
-          ? buildCliSessionForkRunParams(
-              {
-                agentId: sessionAgentId,
-                provider: runtime,
-                sessionKey: target.sessionKey,
-                storePath: target.storePath,
-                sessionStore: { [target.sessionKey]: entry },
-                expectedCliSessionId: cliSessionId,
-                abortSignal: params.compactParams.abortSignal,
-              },
-              () => {},
-            )
+        ...(forkOnResume && target?.storePath && target.sessionKey
+          ? buildCliSessionForkRunParams({
+              agentId: sessionAgentId,
+              provider: runtime,
+              sessionKey: target.sessionKey,
+              storePath: target.storePath,
+              expectedSession: entry,
+              expectedCliSessionId: cliSessionId,
+              abortSignal: params.compactParams.abortSignal,
+            })
           : {}),
         ...(cliSessionBinding ? { cliSessionBinding } : {}),
         ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),

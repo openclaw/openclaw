@@ -320,7 +320,7 @@ src/agents/cli-runner/prepare.ts	3
 src/agents/cli-runner/session-history.ts	11
 src/agents/cli-runner/tool-authority.ts	1
 src/agents/cli-runner/types.ts	1
-src/agents/cli-session-store.ts	19
+src/agents/cli-session-store.ts	17
 src/agents/cli-session.ts	1
 src/agents/code-mode-runtime.ts	1
 src/agents/code-mode-session-store.ts	1

@@ -152,7 +152,7 @@ export type CliSessionBinding = {
   sessionId: string;
   /** Last successful assistant boundary accepted by the backend's resume contract. */
   resumeCheckpointId?: string;
-  /** Resume with the backend's fork argument once, then clear before process start. */
+  /** Fork this source on resume until a distinct successor is saved. */
   forkNextResume?: true;
   /** Trust an explicitly attached CLI session even when auth, prompt, or MCP fingerprints drift. */
   forceReuse?: boolean;

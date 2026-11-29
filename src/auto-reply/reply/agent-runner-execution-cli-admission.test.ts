@@ -354,7 +354,7 @@ it.each([
   );
 });
 
-it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
+it.each(["success", "claim-aborted", "successor-aborted"])(
   "honors a forked child's one-shot marker and current owner (%s)",
   async (operation) => {
     const sessionKey = "agent:main:cli-fork-child";
@@ -392,17 +392,11 @@ it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
         return { meta: { aborted: true, stopReason: "stop" } };
       }
       expect(await claim).toBe(true);
-      expect(readBinding()?.forkNextResume).toBeUndefined();
-      if (operation === "restore-aborted") {
-        controller.abort(abortError);
-        await params.restoreCliSessionFork?.();
-        return { meta: { aborted: true, stopReason: "stop" } };
-      }
+      expect(readBinding()).toEqual(parentBinding);
       const successor = params.persistCliSessionForkSuccessor?.(successorBinding.sessionId);
       if (operation === "successor-aborted") {
         controller.abort(abortError);
         await expect(successor).rejects.toThrow("fork cancelled");
-        await params.restoreCliSessionFork?.();
         return { meta: { aborted: true, stopReason: "stop" } };
       }
       await successor;
