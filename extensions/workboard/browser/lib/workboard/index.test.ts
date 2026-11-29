@@ -46,6 +46,27 @@ it("loads another bounded page on demand and refreshes the held window", async (
   expect(state.nextCursor).toBeNull();
 });
 
+it("opens and refreshes a linked card outside the held page without walking the other pages", async () => {
+  const first = createWorkboardCard();
+  const linked = createWorkboardCard({ id: "linked", position: 50000 });
+  const cursor = { id: first.id, position: first.position, createdAt: first.createdAt };
+  const { ctx, state } = setup((method, params) => {
+    if (method === "workboard.cards.runs") {
+      expect(params).toEqual({ id: linked.id });
+      return { card: linked, attempts: [] };
+    }
+    expect(params).toEqual({});
+    return { cards: [first], nextCursor: cursor };
+  });
+  await loadWorkboard({ ...ctx, includeCardId: linked.id });
+  expect(state.cards.map((card) => card.id)).toEqual([first.id, linked.id]);
+  state.detailCardId = linked.id;
+  await refreshWorkboard({ ...ctx, source: "manual" });
+  expect(state.error).toBeNull();
+  expect(state.nextCursor).toEqual(cursor);
+  expect(state.cards.map((card) => card.id)).toEqual([first.id, linked.id]);
+});
+
 it("shares dependency lookup work without mixing interleaved card arrays", () => {
   const reads = { first: 0, second: 0 };
   const children = ["first-child", "second-child"].map((id) =>

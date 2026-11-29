@@ -46,7 +46,7 @@ import {
   BoardModal,
   type BoardDraft,
 } from "./view-board-modal.tsx";
-import { getVisibleDetailCard } from "./view-card-details.tsx";
+import { getVisibleDetailCard, openCardDetails } from "./view-card-details.tsx";
 import {
   isWorkboardSessionChoice,
   workboardErrorMessage,
@@ -102,6 +102,7 @@ export function createWorkboardPage(
     let metadataError: string | null = null;
     let observedScope: string | null | undefined;
     let redirectedBoard = "";
+    let lastLinkedCard: string | undefined;
     const client = host;
     const state = workboard.state;
     const publishPresentation = () => {
@@ -228,12 +229,37 @@ export function createWorkboardPage(
           shouldDefer: () => Boolean(boardDraft || sessionsBoard.busy || sessionsBoard.draggedKey),
           refresh: selectedBoard?.kind === "sessions" ? sessionsBoard.read : undefined,
         });
-        void loadWorkboard({
+        const linkedCard = context.props.cardId || undefined;
+        const openLinkedCard = linkedCard && lastLinkedCard !== linkedCard;
+        if (lastLinkedCard !== linkedCard && lastLinkedCard === state.detailCardId) {
+          state.detailCardId = null;
+        }
+        lastLinkedCard = linkedCard;
+        const read = loadWorkboard({
           host: workboard,
           client,
-          force,
+          force: force || Boolean(openLinkedCard),
+          includeCardId: linkedCard,
           refreshDiagnostics: host.connection.canWrite && selectedBoard?.kind !== "sessions",
         });
+        if (openLinkedCard) {
+          const navigation = navigationGeneration;
+          void read.then((loaded) => {
+            if (!loaded || disposed || !context.presented || navigation !== navigationGeneration) {
+              return;
+            }
+            const card = state.cards.find((entry) => entry.id === linkedCard);
+            if (
+              card &&
+              !card.metadata?.archivedAt &&
+              workboardCardBoardId(card) === boardId &&
+              matchesAgentScope(card, defaultAgentId, host.agents.scopeId)
+            ) {
+              openCardDetails(state, card);
+              publishPresentation();
+            }
+          });
+        }
         resumeWorkboardLiveRefresh(workboard);
       } else {
         stop();
@@ -628,6 +654,7 @@ export function createWorkboardPage(
       update(next) {
         if (
           context.presented !== next.presented ||
+          context.props.cardId !== next.props.cardId ||
           context.props.boardId !== next.props.boardId ||
           context.props.boardFilter !== next.props.boardFilter
         ) {
@@ -638,6 +665,9 @@ export function createWorkboardPage(
       },
       dispose() {
         disposed = true;
+        if (lastLinkedCard && state.detailCardId === lastLinkedCard) {
+          state.detailCardId = null;
+        }
         metadataGeneration += 1;
         unsubscribeHost();
         unsubscribeState();

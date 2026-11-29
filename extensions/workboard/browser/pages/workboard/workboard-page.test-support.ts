@@ -13,7 +13,7 @@ import { createWorkboardPage } from "./workboard-page.tsx";
 export { sessionPicker } from "./view.test-support.ts";
 
 export function mountPage(
-  params: { boardId?: string; connected?: boolean; presented?: boolean } = {},
+  params: { boardId?: string; cardId?: string; connected?: boolean; presented?: boolean } = {},
 ) {
   const fixture = workboardTestHost();
   const { host } = fixture;
@@ -53,7 +53,10 @@ export function mountPage(
   document.body.append(container);
   let context = createViewContext<Readonly<Record<string, string>>>(
     host,
-    params.boardId ? { boardId: params.boardId } : {},
+    {
+      ...(params.boardId ? { boardId: params.boardId } : {}),
+      ...(params.cardId ? { cardId: params.cardId } : {}),
+    },
     params.presented ?? true,
   );
   const registerBoardNavigation = vi.fn();
