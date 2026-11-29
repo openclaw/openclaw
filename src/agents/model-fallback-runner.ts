@@ -313,14 +313,10 @@ async function runWithModelFallbackInternal<T>(
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
     ) => observeDecision({ decision, ...candObs, ...extra });
-    const pushSkippedAttempt = (error: string, reason: FailoverReason, authMode?: string) =>
-      attempts.push({
-        ...candidateRef,
-        error,
-        reason,
-        code: MODEL_FALLBACK_SKIPPED_CODE,
-        authMode,
-      });
+    const pushSkippedAttempt = (
+      reason: FailoverReason,
+      details: Pick<FallbackAttempt, "error" | "authMode" | "rateLimitResetAt">,
+    ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
       await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
@@ -387,7 +383,7 @@ async function runWithModelFallbackInternal<T>(
           ? `run \`${reauthCommand}\` to re-authenticate`
           : "re-authenticate that provider";
         const error = `Skipping ${candidate.provider}/${candidate.model}: recent ${skipReason} failure in this session (${reauthHint})`;
-        pushSkippedAttempt(error, skipReason as FailoverReason);
+        pushSkippedAttempt(skipReason as FailoverReason, { error });
         await observeCandidateDecision("skip_candidate", {
           reason: skipReason as FailoverReason,
           error,
@@ -438,7 +434,11 @@ async function runWithModelFallbackInternal<T>(
             decision.type === "skip"
               ? decision.error
               : `Provider ${candidate.provider} is in cooldown`;
-          pushSkippedAttempt(error, decision.reason, authMode);
+          const rateLimitResetAt =
+            !hasFallbackCandidates && decision.reason === "rate_limit"
+              ? authRuntime.getStoredRateLimitResetAt(authStore, profileIds, candidate.model)
+              : undefined;
+          pushSkippedAttempt(decision.reason, { error, authMode, rateLimitResetAt });
 
           // Only record terminal session suspension when no remaining candidate
           // can serve the turn. Provider cooldown state prevents repeat probes.
@@ -481,7 +481,7 @@ async function runWithModelFallbackInternal<T>(
           const isTransientCooldownReason = shouldUseTransientCooldownProbeSlot(decision.reason);
           if (isTransientCooldownReason && cooldownProbeUsedProviders.has(candidate.provider)) {
             const error = `Provider ${candidate.provider} is in cooldown (check already attempted this run)`;
-            pushSkippedAttempt(error, decision.reason, authMode);
+            pushSkippedAttempt(decision.reason, { error, authMode });
             await observeCandidateDecision("skip_candidate", {
               reason: decision.reason,
               error,
