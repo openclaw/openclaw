@@ -114,7 +114,7 @@ is not. This applies to temporary batch keys, not titles or people's names.
 References must match the key exactly: `@morgan_hale` or `[[@morgan_hale|Morgan Hale]]`.
 
 Typed ID positions accept `@key`, including forward references, dependencies,
-entities, owner, endpoints, source_page, identity candidates and continuity IDs.
+entities, owner, endpoints, source_page and continuity IDs.
 Page edit `id` must identify an existing record, never `@key`. Authored body
 wikilinks can use `[[ @key|label ]]` **without the spaces**, e.g.
 `[[@meeting|Review]]` or `[[@person|Morgan]]`; these become stable-ID links at
