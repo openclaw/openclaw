@@ -265,7 +265,7 @@ describe("dedicated worker RPC", () => {
 const request = { generation: "surface", toolId: "tool", toolCallId: "call", arguments: {} };
 const { invoke, cancel } = methods;
 
-async function connectTools(withTools = true, sendUpdate?: boolean) {
+async function connectTools(withTools: boolean, sendUpdate?: boolean) {
   vi.useFakeTimers();
   const protocolFeatures = ATTACHED_IDENTITY.protocolFeatures.filter(
     (feature) => withTools || feature !== toolFeature,
