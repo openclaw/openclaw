@@ -258,11 +258,14 @@ export async function isServiceRestartHeld(runId: string | undefined): Promise<b
 
 /**
  * A held run's Doctor stops the old Gateway before the updater verifies the new package, so the
- * updater never probes a live old Gateway; the unit stays down until the waiter restarts it.
+ * updater never probes a live old Gateway. A failed stop fails the Doctor: the updater then rolls
+ * back and the waiter starts the held unit on the previous package once the updater exits.
  */
-export async function stopHeldServiceUnit(runId: string | undefined): Promise<boolean> {
+export async function stopHeldServiceUnit(
+  runId: string | undefined,
+): Promise<"not-held" | "stopped" | "stop-failed"> {
   if (!runId || !(await isServiceRestartHeld(runId))) {
-    return false;
+    return "not-held";
   }
   const shown = await execSystemctl(
     ["show", holdUnit(runId), "-p", "Environment", "--value"],
@@ -270,10 +273,11 @@ export async function stopHeldServiceUnit(runId: string | undefined): Promise<bo
     5_000,
   );
   const unit = /(?:^|\s)OPENCLAW_UPDATE_HELD_UNIT=(\S+)/u.exec(shown.stdout)?.[1];
-  if (unit && UNIT_NAME.test(unit)) {
-    await execSystemctl(["stop", unit], undefined, 120_000);
+  if (shown.code !== 0 || !unit || !UNIT_NAME.test(unit)) {
+    return "stop-failed";
   }
-  return true;
+  const stopped = await execSystemctl(["stop", unit], undefined, 120_000);
+  return stopped.code === 0 ? "stopped" : "stop-failed";
 }
 
 /** A held run's post-core child leaves plugin convergence to the service's own boot. */

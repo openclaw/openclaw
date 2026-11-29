@@ -42,6 +42,7 @@ const native = vi.hoisted(() => ({
   restart: "no",
   holdActive: true,
   existingHold: false,
+  stopCode: 0,
   calls: [] as string[][],
 }));
 vi.mock("../../daemon/systemd-scope.js", async (importOriginal) => ({
@@ -85,7 +86,7 @@ vi.mock("../../daemon/systemd-exec.js", async (importOriginal) => ({
     const held =
       native.holdActive &&
       (native.existingHold || native.calls.some((call) => call[0] === "systemd-run"));
-    const code = args[0] === "is-active" && !held ? 3 : 0;
+    const code = args[0] === "is-active" && !held ? 3 : args[0] === "stop" ? native.stopCode : 0;
     return { stdout, stderr: "", code, termination: "exit" };
   },
 }));
@@ -172,6 +173,7 @@ beforeEach(() => {
   native.restart = "no";
   native.holdActive = true;
   native.existingHold = false;
+  native.stopCode = 0;
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     stdout += String(chunk);
     return true;
@@ -460,12 +462,16 @@ describe("candidate admission for a system unit run by another account", () => {
 describe("Doctor and post-core children of a held run", () => {
   it("stops the held unit before the installed updater verifies the new package", async () => {
     native.existingHold = true;
-    expect(await stopHeldServiceUnit(context.run.id)).toBe(true);
+    expect(await stopHeldServiceUnit(context.run.id)).toBe("stopped");
     expect(native.calls.at(-1)).toEqual(["systemctl", "stop", "openclaw-gateway.service"]);
 
     native.calls = [];
+    native.stopCode = 1;
+    expect(await stopHeldServiceUnit(context.run.id)).toBe("stop-failed");
+
+    native.calls = [];
     native.existingHold = false;
-    expect(await stopHeldServiceUnit(context.run.id)).toBe(false);
+    expect(await stopHeldServiceUnit(context.run.id)).toBe("not-held");
     expect(native.calls.map((call) => call[1])).toEqual(["is-active"]);
   });
 

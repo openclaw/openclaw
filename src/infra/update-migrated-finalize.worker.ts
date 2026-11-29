@@ -434,15 +434,22 @@ async function runDelegatedDoctor(input: DecodedUpdateDoctorInput): Promise<void
       }
       const { stopHeldServiceUnit } =
         await import("../cli/update-cli/update-command-restart-hold.js");
-      if (await stopHeldServiceUnit(input.runId)) {
+      const held = await stopHeldServiceUnit(input.runId);
+      if (held !== "not-held") {
         // The held unit is stopped before verification and migrates its own state on start.
         await writeUpdatePostInstallDoctorResult({
           resultPath,
           result: {
-            status: "ok",
+            status: held === "stopped" ? "ok" : "error",
             databaseWrites: { unchanged: true, generations: input.databaseGenerations ?? {} },
           },
         });
+        if (held === "stop-failed") {
+          process.stderr.write(
+            "The held Gateway service could not be stopped before verification.\n",
+          );
+          process.exitCode = 1;
+        }
         return;
       }
       const { runDoctorHealthFlow } = await import("../flows/doctor-health.js");

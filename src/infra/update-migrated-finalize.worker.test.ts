@@ -76,7 +76,7 @@ const fixture = vi.hoisted(() => ({
   terminal: vi.fn(),
   writeFile: vi.fn(),
   stopService: vi.fn(),
-  held: vi.fn<(runId: string | undefined) => Promise<boolean>>(),
+  held: vi.fn<(runId: string | undefined) => Promise<"not-held" | "stopped" | "stop-failed">>(),
   writeDoctorResult: vi.fn(),
   createCapture:
     vi.fn<typeof import("./update-doctor-result.js").createUpdateDoctorDatabaseWriteCapture>(),
@@ -231,7 +231,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   fixture.stopService.mockReset().mockResolvedValue({ stopped: false });
-  fixture.held.mockReset().mockResolvedValue(false);
+  fixture.held.mockReset().mockResolvedValue("not-held");
   stdout.length = 0;
   stderr.length = 0;
   loggingState.forceConsoleToStderr = false;
@@ -328,25 +328,29 @@ it("installs the one-shot database role before delegated Doctor maintenance", as
   expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
 });
 
-it("leaves a held system service's state to its own boot instead of running root's Doctor", async () => {
-  fixture.held.mockResolvedValue(true);
-  const doctor = vi.fn();
-  await runDoctorWorker(doctor, { databaseGenerations: { "/root/state.sqlite": "g1" } });
+it.each(["stopped", "stop-failed"] as const)(
+  "leaves a held system service's state to its own boot instead of running root's Doctor (%s)",
+  async (held) => {
+    fixture.held.mockResolvedValue(held);
+    const doctor = vi.fn();
+    await runDoctorWorker(doctor, { databaseGenerations: { "/root/state.sqlite": "g1" } });
 
-  expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
-  expect(doctor).not.toHaveBeenCalled();
-  expect(fixture.stopService).not.toHaveBeenCalled();
-  expect(fixture.createCapture).not.toHaveBeenCalled();
-  expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
-    resultPath: "/synthetic/doctor.json",
-    // Unchanged generations keep the driver's rollback evidence complete.
-    result: {
-      status: "ok",
-      databaseWrites: { unchanged: true, generations: { "/root/state.sqlite": "g1" } },
-    },
-  });
-  expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
-});
+    expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
+    expect(doctor).not.toHaveBeenCalled();
+    expect(fixture.stopService).not.toHaveBeenCalled();
+    expect(fixture.createCapture).not.toHaveBeenCalled();
+    expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
+      resultPath: "/synthetic/doctor.json",
+      // Unchanged generations keep the driver's rollback evidence complete.
+      result: {
+        status: held === "stopped" ? "ok" : "error",
+        databaseWrites: { unchanged: true, generations: { "/root/state.sqlite": "g1" } },
+      },
+    });
+    // A Gateway that may still serve the replaced package must fail the step so the updater rolls back.
+    expect(process.exitCode, stderr.join("")).toBe(held === "stopped" ? originalExitCode : 1);
+  },
+);
 
 it.each(["database", "native"] as const)(
   "retains PostgreSQL services when the %s owner drain rejects",
