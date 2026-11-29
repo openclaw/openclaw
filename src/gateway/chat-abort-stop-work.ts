@@ -102,24 +102,26 @@ async function recordStoppedRuns(
   );
   // A save that never settles still gets its notice at the bound; the run itself has stopped.
   const counted = await waitForChatAbortAcknowledgment(settled).catch(() => stopped);
-  const bySession = new Map<string, { agentId?: string; runs: number }>();
-  for (const session of counted) {
-    if (session) {
-      const current = bySession.get(session.sessionKey);
-      bySession.set(session.sessionKey, {
-        agentId: session.agentId,
-        runs: (current?.runs ?? 0) + 1,
+  const bySession = new Map<string, StoppedRun & { runs: number }>();
+  for (const run of counted) {
+    if (run) {
+      bySession.set(run.sessionKey, {
+        ...run,
+        runs: (bySession.get(run.sessionKey)?.runs ?? 0) + 1,
       });
     }
   }
-  for (const [stoppedKey, { agentId, runs: count }] of bySession) {
+  for (const [stoppedKey, { agentId, sessionId, lifecycleRevision, runs }] of bySession) {
     // A stopped run recorded this profile when it started, so its display entry exists.
     const name = getResidentUserProfileDisplay(profileId).displayName ?? "a former member";
     const notice = await injectGatewayAssistantMessage(context, {
       sessionKey: stoppedKey,
       agentId,
-      message: accessLossStopText(count, name),
+      message: accessLossStopText(runs, name),
       literal: true,
+      // A reset or replacement since the stop gets no notice about the old conversation.
+      expectedSessionId: sessionId,
+      expectedLifecycleRevision: lifecycleRevision,
     });
     if (!notice.ok) {
       context.logGateway.warn(
@@ -130,7 +132,15 @@ async function recordStoppedRuns(
 }
 
 /** A run that stopped; `saved` settles once its partial output and children settle. */
-type StoppedRun = { runId: string; sessionKey: string; agentId?: string; saved: Promise<void> };
+type StoppedRun = {
+  runId: string;
+  sessionKey: string;
+  sessionId: string;
+  agentId?: string;
+  /** The conversation lifecycle the run stopped in; undefined skips that fence. */
+  lifecycleRevision?: string | null;
+  saved: Promise<void>;
+};
 
 /** The ordinary exact-run Stop: partial output, its children, then transcript settlement. */
 async function stopRun(
@@ -190,5 +200,9 @@ async function stopRun(
     }
   });
   void saved.catch(() => {});
-  return { runId, sessionKey, agentId, saved };
+  const lifecycleRevision =
+    session.ok && session.value.entry?.sessionId === sessionId
+      ? (session.value.entry.lifecycleRevision ?? null)
+      : undefined;
+  return { runId, sessionKey, sessionId, agentId, lifecycleRevision, saved };
 }

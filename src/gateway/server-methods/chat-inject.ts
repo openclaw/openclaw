@@ -9,6 +9,7 @@ import {
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
@@ -42,6 +43,9 @@ export type GatewayAssistantInjection = {
   /** Keep host-authored text as written instead of parsing model delivery directives. */
   literal?: true;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
+  /** Data fence: write nothing if the conversation was reset or replaced since the caller saw it. */
+  expectedSessionId?: string;
+  expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
 };
 
 export type GatewayAssistantInjectionContext = Pick<
@@ -141,6 +145,8 @@ export async function injectGatewayAssistantMessage(
           // Authority can end while the write waits for its target or queue.
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: params.onMessageCommitted,
+          expectedSessionId: params.expectedSessionId,
+          expectedLifecycleRevision: params.expectedLifecycleRevision,
           sessionId,
           storePath,
           agentId,
