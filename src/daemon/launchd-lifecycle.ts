@@ -162,7 +162,9 @@ export async function repairLaunchAgentBootstrap(args: {
   }
   return { ok: true as const, status: "already-loaded" as const };
 }
-type LaunchAgentRestoreResult = { loaded: true } | { loaded: false; detail: string };
+type LaunchAgentRestoreResult =
+  | { loaded: true; stopped?: boolean }
+  | { loaded: false; detail: string };
 
 function writeLaunchAgentActionLine(
   stdout: NodeJS.WritableStream,
@@ -192,7 +194,16 @@ async function ensureLaunchAgentLoadedAfterFailure(params: {
   const probe = await execLaunchctl(["print", params.serviceTarget], params.deadline);
   params.assertCurrent?.();
   if (probe.code === 0) {
-    return { loaded: true };
+    try {
+      const { runtime } = parseLaunchctlJob(probe.stdout || probe.stderr, params.serviceTarget);
+      return {
+        loaded: true,
+        stopped: !runtime.pid && (runtime.state === "not running" || runtime.state === "waiting"),
+      };
+    } catch {
+      // A successful print still confirms registration when its output is unfamiliar.
+      return { loaded: true };
+    }
   }
   try {
     await bootstrapLaunchAgentOrThrow({
@@ -213,15 +224,21 @@ async function ensureLaunchAgentLoadedAfterFailure(params: {
 async function rethrowLaunchAgentActivationFailure(
   params: Parameters<typeof ensureLaunchAgentLoadedAfterFailure>[0],
   error: unknown,
+  action: "start" | "restart",
 ): Promise<never> {
   if (hasCommandProcessCleanupError(error)) {
     throw error;
   }
   const restored = await ensureLaunchAgentLoadedAfterFailure(params);
   const failure = error instanceof Error ? error.message : String(error);
+  const loaded = `LaunchAgent ${params.serviceTarget} is loaded`;
+  const loadedMessage =
+    restored.loaded && restored.stopped
+      ? `${loaded}, but OpenClaw couldn't start it. Fix the error above and retry the ${action} command.`
+      : `${loaded}. Run openclaw gateway status --deep to inspect startup.`;
   throw new Error(
     restored.loaded
-      ? `${failure}\nLaunchAgent ${params.serviceTarget} is loaded; launchd can retry its KeepAlive job. Run openclaw gateway status --deep to inspect startup.`
+      ? `${failure}\n${loadedMessage}`
       : [
           failure,
           `LaunchAgent ${params.serviceTarget} is not loaded and could not be restored: ${restored.detail}`,
@@ -326,7 +343,7 @@ async function prepareLaunchAgentActivation(
       }
     },
     rethrow: (error: unknown, retryPendingTeardown = preserveDefinition) =>
-      rethrowLaunchAgentActivationFailure({ ...bootstrap, retryPendingTeardown }, error),
+      rethrowLaunchAgentActivationFailure({ ...bootstrap, retryPendingTeardown }, error, action),
   };
 }
 
