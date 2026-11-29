@@ -17,10 +17,13 @@ Session-list failures appear in the sidebar while that list is active and clear
 when it recovers or you change filters. A failed session action, such as a
 rename, keeps its error with that action instead of adding a list error.
 
-On phones, swipe right starting within 32 CSS pixels of the chat’s left edge to
-open navigation, or tap **Expand sidebar** in the header. The opening strip starts
-after any device safe-area inset, including in landscape. Swipes farther inside
-the content stay with that content, such as a 3D viewer’s orbit controls.
+On phones, swipe right from the chat’s left edge to open navigation, or tap
+**Expand sidebar** in the header. On Android, start a little in from the screen
+edge to leave the system Back gesture alone: the first 80 CSS pixels of ordinary
+chat text or empty transcript space accept the swipe. Other mobile browsers keep
+their 32 CSS-pixel opening strip. Both are measured after any device safe-area
+inset, including in landscape. The wider Android strip does not extend over
+interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
