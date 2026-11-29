@@ -464,24 +464,32 @@ function GatewayUpdates(props: UpdatesViewProps) {
         <SettingsToggleRow
           title={t("updates.page.automaticUpdates")}
           description={
-            settings().extendedStable
-              ? t("updates.page.extendedStableAutomaticHint")
-              : devPackageInstall()
-                ? t("updates.page.devPackageAutomaticHint")
-                : checksDisabled()
-                  ? t("updates.page.checksDisabledAutomaticHint")
-                  : t("updates.page.automaticUpdatesDescription")
+            props.connected && !props.canUpdate
+              ? t("updates.page.hostManaged")
+              : settings().extendedStable
+                ? t("updates.page.extendedStableAutomaticHint")
+                : devPackageInstall()
+                  ? t("updates.page.devPackageAutomaticHint")
+                  : checksDisabled()
+                    ? t("updates.page.checksDisabledAutomaticHint")
+                    : t("updates.page.automaticUpdatesDescription")
           }
           checked={!settings().extendedStable && settings().autoEnabled}
           disabled={
-            props.configBusy || checksDisabled() || settings().extendedStable || devPackageInstall()
+            !props.canUpdate ||
+            props.configBusy ||
+            checksDisabled() ||
+            settings().extendedStable ||
+            devPackageInstall()
           }
           onChange={props.onAutomaticUpdatesChange}
         />
         <Show when={!settings().extendedStable && !devPackageInstall()}>
           <UpdatesSchedule
             expression={settings().expression}
-            disabled={props.configBusy || checksDisabled() || !settings().autoEnabled}
+            disabled={
+              !props.canUpdate || props.configBusy || checksDisabled() || !settings().autoEnabled
+            }
             onChange={(expression) => props.onAutomaticScheduleChange(expression)}
           />
         </Show>
@@ -623,16 +631,7 @@ function GatewayUpdates(props: UpdatesViewProps) {
         <Show when={!run()}>
           <CommitList {...props} />
         </Show>
-        <Show
-          when={props.canUpdate}
-          fallback={
-            <SettingsRow
-              title={t(
-                props.connected ? "updates.page.hostManaged" : "updates.dialog.reconnecting",
-              )}
-            />
-          }
-        >
+        <Show when={props.canUpdate}>
           <SettingsRow
             title={t("updates.page.updateNow")}
             description={t(

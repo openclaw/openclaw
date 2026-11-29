@@ -139,8 +139,12 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       : "Update: immutable · installation facts unavailable";
   }
   const parts: string[] = [];
+  // Unbuilt TypeScript checkouts report source freshness; installed JavaScript
+  // must verify runtime artifacts even when build metadata is missing.
   const runtimeMissing =
-    update.git?.artifacts?.ready === false && !process.env.OPENCLAW_DEV_SOURCE_ROOT;
+    update.git?.artifacts?.ready === false &&
+    !process.env.OPENCLAW_DEV_SOURCE_ROOT &&
+    (Boolean(update.git.builtSha) || !import.meta.url.endsWith(".ts"));
 
   if (update.installKind === "git" && update.git) {
     const branch = update.git.branch ? `git ${update.git.branch}` : "git";

@@ -527,7 +527,7 @@ describe("update formatting", () => {
       const line = formatUpdateOneLiner(
         buildUpdate({
           installKind: "git",
-          git: { ...cleanGit, artifacts: { ready: false } },
+          git: { ...cleanGit, sha: "abc123", builtSha: "abc123", artifacts: { ready: false } },
         }),
       );
       if (source) {

@@ -33,6 +33,7 @@ import {
   createLegacyLauncherFixture,
   runLegacyLauncher,
 } from "../update/legacy-launcher.test-support.js";
+import type * as GatewayMethodList from "./server-methods-list.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import { prepareGatewayPluginBootstrap as prepareGatewayBootstrap } from "./server-startup-plugins.js";
 
@@ -177,7 +178,8 @@ vi.mock("../plugins/runtime.js", async (importOriginal) => ({
   setActivePluginRegistry,
 }));
 
-vi.mock("./server-methods-list.js", () => ({
+vi.mock("./server-methods-list.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof GatewayMethodList>()),
   listGatewayMethods,
 }));
 

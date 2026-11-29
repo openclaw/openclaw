@@ -40,11 +40,13 @@ async function expectRadiosDisabled(page: Page) {
 }
 
 suite.define(() => {
-  it("explains app-managed Gateway updates instead of offering an update", async () => {
+  it("keeps app-managed automatic policy read-only while release channel stays editable", async () => {
     await suite.withPage(
       { ...pageOptions, viewport: { width: 1280, height: 1000 } },
       async ({ page }) => {
-        const config = { update: { channel: "stable", auto: { enabled: false } } };
+        const config = {
+          update: { channel: "stable", auto: { enabled: true, schedule: "0 3 * * *" } },
+        };
         const gateway = await installMockGateway(page, {
           featureMethods: ["config.get", "config.set", "update.status"],
           operatorScopes: ["operator.read", "operator.admin"],
@@ -62,21 +64,47 @@ suite.define(() => {
         const section = page.locator(".settings-section").filter({
           has: page.getByRole("heading", { name: "Update status", exact: true }),
         });
+        const policy = page.locator(".settings-section").filter({
+          has: page.getByRole("heading", { name: "Update policy", exact: true }),
+        });
         const frame = await takeControlUiScreenshotFrame(
           page,
-          section,
-          [section.getByText("Status", { exact: true })],
-          { animations: "disabled", elements: [section], scrollTo: section },
+          policy,
+          [
+            policy.getByText("Automatic updates", { exact: true }),
+            section.getByText("Status", { exact: true }),
+          ],
+          { animations: "disabled", elements: [policy, section], scrollTo: policy },
         );
         await writeFile(path.join(suite.artifactDir, "app-managed-gateway.png"), frame.png);
         await writeFile(
           path.join(suite.artifactDir, "app-managed-gateway-section.png"),
-          frame.elements[0]!.png,
+          frame.elements[1]!.png,
         );
+        expect(
+          await page.getByRole("switch", { name: "Automatic updates", exact: true }).isDisabled(),
+        ).toBe(true);
+        expect(await page.getByLabel("Time of day", { exact: true }).isDisabled()).toBe(true);
+        expect(
+          await policy
+            .getByRole("radiogroup", { name: "Update schedule", exact: true })
+            .getByRole("radio")
+            .evaluateAll(
+              (radios) => radios.length > 0 && radios.every((radio) => radio.matches(":disabled")),
+            ),
+        ).toBe(true);
+        expect(
+          await policy
+            .getByRole("radiogroup", { name: "Release channel", exact: true })
+            .getByRole("radio")
+            .evaluateAll(
+              (radios) => radios.length > 0 && radios.every((radio) => !radio.matches(":disabled")),
+            ),
+        ).toBe(true);
         expect(
           await page.getByRole("button", { name: "Update Gateway…", exact: true }).count(),
         ).toBe(0);
-        expect(await section.textContent()).toContain(
+        expect(await policy.textContent()).toContain(
           "Updates are managed by the app or host that runs this Gateway.",
         );
         expect(await gateway.getRequests("update.run")).toHaveLength(0);
