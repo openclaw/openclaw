@@ -8,6 +8,7 @@ import type {
   CliSessionBinding,
   InternalSessionEntry as SessionEntry,
 } from "../../config/sessions/types.js";
+import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import {
   persistCliSessionBindingResult,
   persistStoppedFirstCliSessionInStore,
@@ -82,7 +83,14 @@ export function withAdmittedCliCandidate(
         publishContext:
           target && workingEntry
             ? (tokens) =>
-                publishSessionContext(target, workingEntry, assertSettlementCurrent, tokens)
+                publishSessionContext(target, workingEntry, assertSettlementCurrent, tokens, () =>
+                  emitSessionLifecycleEvent({
+                    agentId: target.agentId,
+                    sessionKey: target.sessionKey,
+                    reason: "metadata",
+                    scope: "session-entry",
+                  }),
+                )
             : undefined,
         cliSessionBinding: getCliSessionBinding(sessionEntry, params.provider),
         assertSettlementCurrent,

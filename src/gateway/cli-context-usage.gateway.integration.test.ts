@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 it(
-  "shows measured CLI context through sessions.list before the result arrives",
+  "publishes measured CLI context to subscribers before the result arrives",
   { timeout: 120_000 },
   async () => {
     await withOpenClawTestState(
@@ -25,7 +25,19 @@ it(
         const key = "agent:main:cli-context";
         const model = "anthropic/claude-sonnet-4-6";
         const token = "synthetic-cli-context-token";
+        let publishedTokens: number | undefined;
         const gateway = await startGatewayWithClient({
+          onEvent: ({ event, payload }) => {
+            const session = asNullableRecord(asNullableRecord(payload)?.session);
+            if (
+              event === "sessions.changed" &&
+              session?.key === key &&
+              session.totalTokensFresh === true &&
+              typeof session.totalTokens === "number"
+            ) {
+              publishedTokens = session.totalTokens;
+            }
+          },
           token,
           scopes: ["operator.admin"],
           configPath: state.configPath,
@@ -54,7 +66,7 @@ it(
                 includeUnknown: true,
               })
             ).sessions.find((entry) => entry.key === key);
-          const observed: Array<number | undefined> = [];
+          await gateway.client.request("sessions.subscribe", {});
           let turnOffset = 0;
           const execute: CliBackendExecute = async function* () {
             if (turnOffset === 0) {
@@ -69,19 +81,10 @@ it(
               };
               yield claudeStreamEvent({ type: "message_start", message: { id, usage } });
               yield claudeTextDelta("Progress " + index);
-              // The transport requests the next record only after consuming the preceding records.
-              // Withhold the assistant snapshot and terminal result while the public reader polls.
-              const expected = 14 + cacheRead + turnOffset;
-              const until = Date.now() + 3_000;
-              let sample = await row();
-              while (
-                (sample?.totalTokens !== expected || sample.totalTokensFresh !== true) &&
-                Date.now() < until
-              ) {
-                await delay(50);
-                sample = await row();
-              }
-              observed.push(sample?.totalTokensFresh ? sample.totalTokens : undefined);
+              // Hold the terminal result until an already-connected subscriber has the new row.
+              await expect
+                .poll(() => publishedTokens, { timeout: 3_000 })
+                .toBe(14 + cacheRead + turnOffset);
               yield {
                 type: "assistant",
                 message: {
@@ -146,7 +149,6 @@ it(
               totalTokensFresh: true,
             });
           }
-          expect(observed).toEqual([19_302, 28_517, 19_402, 28_617]);
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "CLI context test complete" });

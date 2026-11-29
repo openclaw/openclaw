@@ -41,6 +41,7 @@ export async function publishSessionContext(
   }: { sessionId: string; lifecycleRevision?: string; activeWriterRunId?: string },
   assertCurrent: SessionSourceAssertion,
   contextTokens: number,
+  refreshSubscribers?: () => void,
 ): Promise<void> {
   try {
     await applySessionEntryOperation(
@@ -56,6 +57,8 @@ export async function publishSessionContext(
       },
       { ...sessionEntryCommitGuardOptions(assertCurrent), preserveActivity: true, result: "none" },
     );
+    // A replaced writer can settle as a no-op. A refresh reads the current row in either case.
+    refreshSubscribers?.();
   } catch (error) {
     log.warn(`request context accounting failed: ${String(error)}`);
   }
