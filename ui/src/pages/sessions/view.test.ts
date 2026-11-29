@@ -224,6 +224,39 @@ describe("sessions view", () => {
     expect(queryAll(".session-data-row")).toHaveLength(1);
   });
 
+  it("names agent groups before identity hydration and distinguishes matches across pages", async () => {
+    const rows = ["design-ops", "editor-east", "editor-west", "intake-bot"].map((id) =>
+      createRow(`agent:${id}:main`),
+    );
+    const options = {
+      agents: [
+        { id: "design-ops", name: "Design desk" },
+        { id: "editor-east", identity: { name: "Editorial" } },
+        { id: "editor-west", name: "Editorial" },
+      ],
+      groupBy: "agent" as const,
+      pageSize: 2,
+    };
+    await renderSettled(rows, options);
+    expectTexts(".session-group-row__label", ["Design desk", "Editorial (editor-east)"]);
+    await renderSettled(rows, { ...options, page: 1 });
+    expectTexts(".session-group-row__label", ["Editorial (editor-west)", "intake-bot"]);
+    await renderSettled(rows, {
+      ...options,
+      pageSize: 4,
+      agentIdentityById: {
+        "design-ops": { agentId: "design-ops", name: "Workspace alias", emoji: "🎨" },
+        "intake-bot": { agentId: "intake-bot", name: "Assistant", nameSource: "default" },
+      },
+    });
+    expectTexts(".session-group-row__label", [
+      "🎨 Design desk",
+      "Editorial (editor-east)",
+      "Editorial (editor-west)",
+      "intake-bot",
+    ]);
+  });
+
   it("offers person grouping and labels the durable profile", async () => {
     await renderSettled(
       [

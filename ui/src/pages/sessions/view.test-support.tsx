@@ -55,6 +55,7 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     transcriptSearchQuery: "",
     transcriptSearch: null,
     agentIdentityById: {},
+    agents: [],
     sortColumn: "updated",
     sortDir: "desc",
     groupBy: "none",
