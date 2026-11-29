@@ -50,7 +50,6 @@ import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
-import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
@@ -415,7 +414,6 @@ export async function runPluginCommandScheduledTurn(params: {
               agentId: schedule.parent.agentId,
               runId,
               runSessionKey: schedule.parent.sessionKey,
-              executionSessionDelivery: deliveryContextFromSession(entry),
               toolsAllow,
               operatorAuthority,
             }),

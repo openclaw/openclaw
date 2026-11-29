@@ -339,10 +339,9 @@ export async function admitScheduledOccurrence(
       }
       const blockedTelegramAccounts =
         result.status === "ready" &&
-        (job.sessionTarget === "isolated" ||
-          result.facts.placement === "detached" ||
-          (result.facts.placement === "in-session" &&
-            !hasExternalDeliveryTarget(run.executionSessionDelivery)))
+        (params.trigger === "cron" ||
+          result.facts.placement !== "in-session" ||
+          !hasExternalDeliveryTarget(run.executionSessionDelivery))
           ? foreignTelegramAccounts(run.cfg, run.agentId)
           : undefined;
       const lease = generation;

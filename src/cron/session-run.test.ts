@@ -326,41 +326,6 @@ describe("scheduled session prompts", () => {
     });
   });
 
-  it.each([undefined, { channel: "telegram", to: "source-chat" }])(
-    "uses only the captured session route %j as chat evidence, not the job destination",
-    async (deliveryContext) => {
-      fixture.capture.mockResolvedValue({
-        ...target,
-        generation: "target-generation",
-        deliveryContext,
-      });
-      const params = input();
-      params.job.delivery = { mode: "announce", channel: "telegram", to: "elsewhere" };
-      const plan = { source: "delivery", mode: "announce", requested: true } as const;
-      const resolved = {
-        ok: true,
-        mode: "explicit",
-        channel: "telegram",
-        to: "elsewhere",
-      } as const;
-      fixture.delivery.mockResolvedValue({
-        deliveryPlan: plan,
-        deliveryRequested: true,
-        deliverySystemPrompt: undefined,
-        messageToolFormatPrompt: undefined,
-        resolvedDelivery: resolved,
-        sourceDelivery: resolveCronSourceDeliveryPlan({
-          deliveryPlan: plan,
-          resolvedDelivery: resolved,
-        }),
-      });
-      await runCronSessionTurn(params);
-      const options = fixture.enqueue.mock.calls[0]?.[1];
-      expect(options?.deliveryContext?.to).toBe("elsewhere");
-      expect(options?.scheduledAutomation?.executionSessionDelivery).toEqual(deliveryContext);
-    },
-  );
-
   it.each([
     { mode: "announce", messageToolAvailable: true },
     { mode: "announce", messageToolAvailable: false },

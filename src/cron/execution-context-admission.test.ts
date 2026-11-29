@@ -108,8 +108,9 @@ describe("admitScheduledOccurrence", () => {
     ["cron", "main", undefined, ["other"]],
     ["cron", "session:agent:main:named", { channel: "webchat", to: "internal" }, ["other"]],
     ["cron", "session:agent:main:named", { channel: "telegram" }, ["other"]],
-    ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, undefined],
-    ["cron", "main", { channel: "telegram", to: "123" }, undefined],
+    ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "main", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "current", { channel: "telegram", to: "123" }, ["other"]],
     ["event", "isolated", undefined, ["other"]],
     ["event", "session:agent:main:hook", undefined, ["other"]],
     ["event", "session:agent:main:hook", { channel: "telegram", to: "123" }, undefined],
@@ -137,14 +138,22 @@ describe("admitScheduledOccurrence", () => {
           { agentId: "main", match: { channel: "telegram", accountId: "*" } },
         ],
       };
+      if (sessionTarget === "current") {
+        readSessionEntryInWorker.mockResolvedValue({
+          sessionId: LINKED_JOB.sourceConversation.sessionId,
+        });
+      }
       const occurrence = await admitScheduledOccurrence({
         cfg,
-        job: job({ sessionTarget }),
+        job: job({ ...(sessionTarget === "current" ? LINKED_JOB : {}), sessionTarget }),
         agentId: "main",
         trigger,
         ingressBoundary: "gateway.hooks.agent",
       });
       const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
+      if (sessionTarget === "current") {
+        expect(run.result).toMatchObject({ status: "ready", facts: { placement: "child" } });
+      }
       const instance = createOperationalRunInstanceRef(RUN.runId);
       try {
         run.bind(instance, () => {});

@@ -56,7 +56,6 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
             agentId: params.followupRun.run.agentId,
             runId,
             runSessionKey: sessionKey,
-            executionSessionDelivery: automation.executionSessionDelivery,
             toolsAllow: resolveCronRunToolsAllow(automation.job),
             operatorAuthority: params.followupRun.operatorAuthority,
           }),
