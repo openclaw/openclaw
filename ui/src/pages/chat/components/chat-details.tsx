@@ -35,7 +35,10 @@ import {
 } from "./chat-details-geometry.ts";
 import { ChatDetailsLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
-import { hasDesktopDetailsPeople } from "./chat-details-people-data.ts";
+import {
+  desktopDetailsPeopleState,
+  desktopPeopleSnapshotUpdate,
+} from "./chat-details-people-data.ts";
 import "../../../styles/chat/details.css";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -138,6 +141,12 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const [observers, setObservers] = createSignal<DesktopDetailsObservers>();
   const app = useOptionalApplication();
   const gateway = app ? projectGateway(app.gateway) : undefined;
+  const self = () => gateway?.read().snapshot.selfUser;
+  const people = createMemo(() => desktopDetailsPeopleState(props.chat, self()));
+  // Capture here, not in the section: a settled personal pane has no mounted Details body.
+  const peopleReceipt = createMemo(() =>
+    desktop() ? desktopPeopleSnapshotUpdate(props.chat, self(), people()) : undefined,
+  );
   const [sections, setSections] = createSignal(0);
   const retainSection = () => {
     setSections((count) => count + 1);
@@ -149,7 +158,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     return Boolean(
       chat?.progressCard ||
       chat?.progressCardError === "access-denied" ||
-      hasDesktopDetailsPeople(chat, gateway?.read().snapshot.selfUser?.identity) ||
+      people() === "shown" ||
       (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
       chat?.githubPublication?.result?.status === "published" ||
       (observers()?.hasKnownContent() ??
@@ -550,6 +559,12 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       mobile={props.mobile ? "" : undefined}
       hidden={!available()}
     >
+      <Show when={peopleReceipt()} keyed>
+        {(receipt) => {
+          onSettled(() => receipt.write({ selfOnlyPeople: receipt.selfOnlyPeople }));
+          return null;
+        }}
+      </Show>
       {/* An open panel can use its cache immediately; unknown closed sessions discover off the chat boot path. */}
       <Show
         when={visible() && observeDesktop() && !props.contentPending && !discoveryAdmitted()}

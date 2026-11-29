@@ -84,6 +84,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
   Pick<
     ChatThreadProps,
     | "selectedSession"
+    | "userId"
     | "subagentSessions"
     | "subagentParentKey"
     | "subagentSessionsHydrated"
@@ -94,6 +95,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     | "onScrollPortRef"
   > & {
     sharing?: import("../../../api/types.ts").SessionMembersListEvidenceResult;
+    sharingPending?: boolean;
     cachedDetails?: ChatDetailsSnapshot;
     /** The session observation has accepted current facts; cached rows are display only. */
     sessionFactsReady?: boolean;

@@ -138,6 +138,39 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
   await waitForSolid(() => expect(section()).not.toBeNull());
   publish({ ...gateway.snapshot, selfUser: undefined });
   await waitForSolid(() => expect(section()).not.toBeNull());
+  // The pane projects its account-scoped display profile while hello is pending. A
+  // solitary matching profile still isn't proof that the previous People list settled.
+  await updateDetails(element, { sessionFactsReady: false, userId: self.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, {
+    cachedDetails: {
+      locale: "en",
+      selfOnlyPeople: true,
+      session: { createdActor: actor, participantCount: 0 },
+    },
+  });
+  expect(section()).toBeNull();
+  await select({ ...onlySelf, participantCount: 2 }, true);
+  await select({ ...onlySelf, createdActor: { type: "human", id: "untyped" } }, true);
+  await select({ ...onlySelf, participants: [other] }, true);
+  await select(onlySelf, false);
+  await updateDetails(element, {
+    sharing: {
+      sessionKey: "agent:main:details",
+      members: [{ identityId: "silent", addedAt: 1 }],
+      identities: [{ type: "human", id: "silent" }],
+      role: "owner",
+      allowedVisibilities: ["shared"],
+    },
+  });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { sharing: undefined });
+  expect(section()).toBeNull();
+  await updateDetails(element, { userId: other.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { userId: self.identity.id });
+  publish({ ...gateway.snapshot, selfUser: null });
+  await waitForSolid(() => expect(section()).not.toBeNull());
 });
 it("omits empty linked-work disclosures and opens arriving pull requests", async () => {
   const element = await mount();

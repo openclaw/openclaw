@@ -22,7 +22,7 @@ import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
 import { ChatDetailsDesktopLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
 import "../../../styles/chat/details-desktop.css";
-import { hasDesktopDetailsPeople, resolveDetailsSession } from "./chat-details-people-data.ts";
+import { desktopDetailsPeopleState, resolveDetailsSession } from "./chat-details-people-data.ts";
 import { ChatDetailsPeopleSummary } from "./chat-details-people.tsx";
 import { ChatDetailsProcesses } from "./chat-details-processes.tsx";
 import { ChatDetailsProgress } from "./chat-details-progress.tsx";
@@ -436,12 +436,14 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                   {(presentation) => (
                     <>
                       <Show
-                        when={hasDesktopDetailsPeople(
-                          props.props,
-                          gateway?.read().snapshot.selfUser?.identity,
-                          session(),
-                          desktopPeople(),
-                        )}
+                        when={
+                          desktopDetailsPeopleState(
+                            props.props,
+                            gateway?.read().snapshot.selfUser,
+                            session(),
+                            desktopPeople(),
+                          ) === "shown"
+                        }
                       >
                         <ChatDetailsDesktopSection
                           section="people"

@@ -305,7 +305,13 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           }
         : undefined;
     const detailsProgress = this.detailsProgressCardPresentation;
-    const cached = captureChatDetailsSnapshot(state);
+    const cached =
+      !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
+        ? captureChatDetailsSnapshot(state)
+        : undefined;
+    const sharing =
+      selectedSession &&
+      this.collaboration.sharingStates.get(this.sessionSharingCacheKey(selectedSession.key));
     const conversationMain =
       (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
@@ -320,11 +326,9 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             sidebarLayout,
           ]),
           chat: merge(paneChatProps, detailsActions, detailsOutputs, {
-            sharing: selectedSession
-              ? this.collaboration.sharingStates.get(
-                  this.sessionSharingCacheKey(selectedSession.key),
-                )?.result
-              : undefined,
+            sharing:
+              sharing?.sessionId === selectedSession?.sessionId ? sharing?.result : undefined,
+            sharingPending: sharing?.loading && !sharing.result,
             cachedDetails: cached?.details,
             displayPullRequests: this.visibleDetailsPullRequests,
             sessionFactsReady:
