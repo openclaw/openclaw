@@ -363,6 +363,10 @@ export function agentRouteFromPath(pathname: string, basePath = ""): AgentRouteP
   };
 }
 
+export function memoryImportSearch(agentId: string | null): string {
+  return agentId ? `?agent=${encodeURIComponent(agentId)}` : "";
+}
+
 export function pathForMemoryTab(tab: MemoryRouteTab, basePath = ""): string {
   const memoryPath = pathForRoute("memory", basePath);
   return tab === "overview" ? memoryPath : `${memoryPath}/${tab}`;

@@ -441,7 +441,12 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
         />
       }
     >
-      <Show when={props.view.agents.length > 1}>
+      <Show
+        when={
+          props.view.agents.length > 1 ||
+          (props.view.agents.length === 1 && !props.view.selectedAgentId)
+        }
+      >
         <SettingsRow
           title={t("memoryImport.agent")}
           control={
@@ -454,6 +459,7 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
                 agent,
               }))}
               prop:value={props.view.selectedAgentId ?? ""}
+              prop:placeholder={t("memoryImport.chooseAgent")}
               prop:accessibleLabel={t("memoryImport.agent")}
               prop:disabled={busy()}
               prop:onSelect={props.view.onSelectAgent}
@@ -666,7 +672,9 @@ export function MemoryImport(props: MemoryImportViewProps) {
       <div class="memory-import" data-test-id="memory-import-page">
         <SettingsPage>
           <IntroSection view={props} />
-          <BackfillSection view={props} />
+          <Show when={props.selectedAgentId}>
+            <BackfillSection view={props} />
+          </Show>
           <Show when={props.error}>
             <InlineAlert tone="danger" role="alert">
               <div>{t("memoryImport.loadFailed")}</div>
