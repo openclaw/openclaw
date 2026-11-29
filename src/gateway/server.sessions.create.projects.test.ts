@@ -115,7 +115,7 @@ function mockDispatch() {
 }
 async function remoteProjectFixture<T = Awaited<ReturnType<typeof registerProjectRegistry>>>(
   prefix: string,
-  options: { sandboxed?: boolean; alias?: boolean; recordInput?: boolean } = {},
+  options: { sandboxed?: boolean; alias?: boolean; recordInput?: boolean },
 ) {
   const root = tempDirs.make(prefix);
   const workspace = await initializeRepository(root, "workspace");
@@ -167,10 +167,7 @@ function createSession(
 ) {
   return request<CreatedSession>("sessions.create", { agentId: "main", ...params }, options);
 }
-function createRemoteSession(
-  context: Record<string, unknown>,
-  params: Record<string, unknown> = { worktree: true, worktreeName: "retry-worktree" },
-) {
+function createRemoteSession(context: Record<string, unknown>, params: Record<string, unknown>) {
   return createSession(
     {
       message: "Inspect the remote project",
