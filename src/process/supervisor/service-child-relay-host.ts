@@ -249,7 +249,7 @@ export async function createServiceChildRelayAdapter(
   const cleanupDeadline = createServiceChildCleanupDeadline({
     enabled: () => !useWindowsJobAnchor && !completionSettled,
     expire: expireCleanup,
-    force: (hard) => (hard ? retireAnchor(child, anchorPid, state, loseIdentity) : kill("SIGKILL")),
+    force: (hard) => (hard ? retireAnchor(child, anchorPid, state, loseIdentity, custody) : kill()),
   });
   const recordControlError = (error: unknown) => {
     // A broken write cannot replace the receipt and native extinction join.
