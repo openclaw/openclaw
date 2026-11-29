@@ -12,6 +12,7 @@ import {
   USAGE_COST_PARTITION_SCOPE,
   usageCostPartitionKey,
 } from "../session-cost-usage-partitions.js";
+import { repairDoctorSessionWindowOrphans } from "../state-migrations.session-window-repair.js";
 import { loadAgentPortDescriptor } from "./agent-port-descriptor.js";
 import { inspectDatabasePort, migrateDatabasePortSource } from "./port.worker.js";
 import { admitStoreSearch } from "./search-admission.js";
@@ -19,6 +20,30 @@ import { loadSqliteVecExtension } from "./sqlite-vec.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const cacheRow = (scope: string, key: string, value_json: string) => ({ scope, key, value_json });
+
+it.each(["port", "orphan-window repair"])(
+  "names safe recovery when schema markers disagree during %s",
+  async (operation) => {
+    const descriptor = await loadAgentPortDescriptor();
+    using db = openNodeSqliteDatabase(":memory:");
+    db.exec(`${descriptor.sqlite}
+      PRAGMA user_version = ${currentVersion};
+      INSERT INTO schema_meta VALUES ('primary', 'agent', ${currentVersion - 1}, 'main', NULL, 1, 1);`);
+    await expect(
+      Promise.resolve().then(async () =>
+        operation === "port"
+          ? descriptor.inspectSqliteSource!(db)
+          : repairDoctorSessionWindowOrphans(db, "retained.sqlite", () => {}),
+      ),
+    ).rejects.toThrow(
+      /Agent schema markers disagree.*stop the Gateway.*preserve the state directory.*openclaw backup restore <archive\.tar\.gz> --target <fresh-directory>.*repair-and-recovery#agent-schema-markers-disagree/,
+    );
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(currentVersion);
+    expect(db.prepare("SELECT schema_version FROM schema_meta").get()?.schema_version).toBe(
+      currentVersion - 1,
+    );
+  },
+);
 
 it("backs up a schema-36 store without requiring the later cold archive chunk table", async () => {
   const descriptor = await loadAgentPortDescriptor(36);

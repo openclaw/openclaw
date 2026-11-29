@@ -132,7 +132,6 @@ export function buildGatewayCronService(params: {
   const cronScriptsEnabled = cronTriggersEnabled && !hostExecutionDisabled;
   const scriptRuntime = cronScriptsEnabled
     ? createCronScriptRuntime({
-        config: params.cfg,
         loadPluginRegistry: loadPreparedInboundPluginRegistry,
         resolveGatewayContext: scheduledGatewayContextResolver,
       })
@@ -642,6 +641,7 @@ export function buildGatewayCronService(params: {
         try {
           // Consume an already-owned exit during drain without admitting a new payload.
           await cron.updateWithPrecondition(job.id, { enabled: false }, completionToken, {
+            watchedCommandExited: true,
             commitGuard: controls.commitGuard,
           });
           controls.onReserved();

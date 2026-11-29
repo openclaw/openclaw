@@ -55,7 +55,6 @@ type EnglishCatalog = TranslationMap & {
       | "reactions"
       | "sessionHeader"
       | "board"
-      | "taskSuggestions"
       | "view"
       | "workspaceConflict"
       | "skillLearned"
@@ -443,7 +442,7 @@ const startupEnglish = {
     running: "Running",
     queued: "Queued",
     completed: "Completed",
-    cancelled: "Cancelled",
+    cancelled: "Canceled",
     linked: "Linked",
     mode: "Mode",
     system: "System",
@@ -757,7 +756,6 @@ const startupEnglish = {
     provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
-    backgroundWorkRunning: "Background work running",
     subagentsWorking: "Subagents working",
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
@@ -1122,7 +1120,6 @@ const startupEnglish = {
     },
     errors: {},
     wizard: {},
-    waitingForApproval: {},
     providerConnected: {},
   },
   memoryImport: {},
@@ -1150,12 +1147,9 @@ const startupEnglish = {
     thinking: {},
     earlier: {},
     requestFailed: {},
-    connectionChanged: {},
     sessionRestarted: {},
-    unsupportedGateway: {},
     accessRequired: {},
     autoSetup: { thisComputer: "This computer" },
-    panel: {},
     history: {},
     nudge: {},
   },
@@ -1533,6 +1527,8 @@ const startupEnglish = {
     },
     agentDatabaseWarming: "This agent is still starting. Retry in a moment.",
     historyRequestTimedOut: "Couldn’t load the conversation in time. Try again.",
+    historySessionChanged:
+      "This session changed before OpenClaw could finish checking for updates. Try again.",
     clawhub: {},
     modelAccounts: {
       section: "Account",
@@ -1586,10 +1582,11 @@ const startupEnglish = {
     sessionsPausedNote: "{count} sessions are paused",
     handoffResumed: "Resumed · {duration} later",
     continuationSource: {
-      exec: "Background command finished",
-      restart: "Gateway restarted",
-      subagent: "Agent finished",
+      exec: "A background command finished",
+      restart: "The Gateway restarted",
+      subagent: "Picked up after an agent finished",
     },
+    continuationDelay: "{duration} later",
     handoffSessionsOne: "1 session",
     handoffSessions: "{count} sessions",
     handoffSessionStatus: {
@@ -1666,7 +1663,6 @@ const startupEnglish = {
       "Codex supervision is off. Enable it in plugin settings to continue this session.",
     openCodexSettings: "Open settings",
     catalog: {},
-    taskSuggestions: {},
     pullRequests: {
       open: "Open",
       draft: "Draft",
@@ -1720,8 +1716,6 @@ const startupEnglish = {
     outboxRecoveryGoal: {},
     outboxRecoveryReply: {},
     outboxRecoveryAttachments: {},
-    outboxRecoveryUnconfirmedLabel: {},
-    outboxRecoveryUnconfirmed: {},
     outboxRecoveryAttachmentMissing: {},
     outboxRecoveryDelete: {},
     outboxRecoveryDeleteTitle: {},

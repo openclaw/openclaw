@@ -70,6 +70,7 @@ const enCron = {
     },
     tabs: {
       filterLabel: "Automation status",
+      history: "History",
       all: "All",
       active: "Active",
       paused: "Paused",
@@ -281,6 +282,8 @@ const enCron = {
       to: "Recipient",
       toPlaceholder: "+1555… or chat ID",
       toHelp: "A chat ID, phone number, or user ID. Leave blank to use the channel’s default.",
+      recipientSuggestionsUnavailable:
+        "Couldn’t load recipient suggestions. You can enter the recipient in the editor under {advanced} → {results}. Details: {details}",
       advanced: "Advanced",
       advancedTask: "Task",
       advancedConditions: "Conditions",
@@ -388,6 +391,7 @@ const enCron = {
     },
     jobState: {
       nextRelative: "Next {at}",
+      lastRunAt: "Last run {at}",
       waiting: "Waiting: {reason} since {since}",
     },
     runEntry: {
@@ -421,6 +425,7 @@ const enCron = {
       unavailable:
         "MCP Events is unavailable. Enable and configure the plugin to manage this source.",
       discoveryFailed: "Couldn’t load events. Refresh the catalog before saving.",
+      catalogUnavailable: "Couldn’t load events. Try {action}. Details: {error}",
       catalogMismatch: "The event catalog returned a different server. Refresh and try again.",
       catalogCursor: "The event catalog repeated a page. Check the MCP server and refresh.",
       catalogLimit:
@@ -451,6 +456,13 @@ const enCron = {
       reload: "Reload scratch",
       save: "Save scratch",
       clear: "Remove scratch",
+      loadFailed: "Couldn’t load scratch. Use Load scratch to try again.",
+      reloadFailed:
+        "Couldn’t reload scratch. Copy any edits you want to keep before trying Reload scratch again.",
+      saveUnconfirmed:
+        "OpenClaw couldn’t confirm the save. Copy any edits you want to keep, then use Reload scratch to check what’s saved.",
+      removeUnconfirmed:
+        "OpenClaw couldn’t confirm removal. Copy any edits you want to keep, then use Reload scratch to check what’s saved.",
       empty:
         "No scratch saved yet. Saving an empty editor creates empty scratch; removing it leaves scratch unset.",
       limit: "{bytes} / {max} bytes",
@@ -474,7 +486,7 @@ const enCron = {
       refreshing: "Refreshing...",
       paused: "Paused",
       tasksTab: "Automations",
-      runHistory: "Run history",
+      runHistory: "All runs",
     },
   },
 } satisfies TranslationMap;

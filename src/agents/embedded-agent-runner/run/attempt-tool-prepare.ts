@@ -214,6 +214,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   // Compaction summaries omit screenshot image blocks. Frames are bound to this
   // generation so retained tool-result text cannot authorize stale coordinates.
   const computerContextEpoch: ComputerContextEpoch = { value: 0 };
+  const spillOwner = {
+    agentId: params.setup.sessionAgentId,
+    sessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
+  };
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
@@ -250,7 +254,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     requireExplicitMessageTarget,
     config: toolSearchRuntimeConfig,
     sessionKey: params.setup.sandboxSessionKey,
-    runSessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
+    runSessionKey: spillOwner.sessionKey,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
     agentDir: params.agentDir,
@@ -345,6 +349,22 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   };
   let webSearchUnconfigured = false;
   let messageToolAvailable = true;
+  const toolHookContext = {
+    getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
+    awaitSessionDiffBaseline,
+    watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
+    agentId: params.setup.sessionAgentId,
+    config: attempt.config,
+    cwd: params.setup.effectiveCwd,
+    sessionKey: params.setup.sandboxSessionKey,
+    sessionId: attempt.sessionId,
+    runId: attempt.runId,
+    approvalReviewerDeviceId: participationCeiling ? undefined : attempt.approvalReviewerDeviceId,
+    channelId: attempt.currentChannelId,
+    trace: toolRunContext.trace,
+    onToolOutcome: attempt.onToolOutcome,
+    allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
+  };
   const constructTools = async (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
     abortSignal: AbortSignal,
@@ -361,11 +381,13 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
         awaitSessionDiffBaseline,
-        getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
+        getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
+        watchdogAttempt: toolHookContext.watchdogAttempt,
         pluginExecutionSkillsSnapshot,
         assertInvocationCurrent: assertActive,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
+        spillOwner,
         ...buildConversationContext(),
         exec: {
           ...attempt.execOverrides,
@@ -509,24 +531,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       bindRunAbortDeadline: (source: () => number | undefined) => {
         getRunAbortDeadlineAtMs = source;
       },
-      toolHookContext: {
-        getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
-        awaitSessionDiffBaseline,
-        watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
-        agentId: params.setup.sessionAgentId,
-        config: attempt.config,
-        cwd: params.setup.effectiveCwd,
-        sessionKey: params.setup.sandboxSessionKey,
-        sessionId: attempt.sessionId,
-        runId: attempt.runId,
-        approvalReviewerDeviceId: participationCeiling
-          ? undefined
-          : attempt.approvalReviewerDeviceId,
-        channelId: attempt.currentChannelId,
-        trace: params.runTrace,
-        onToolOutcome: attempt.onToolOutcome,
-        allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
-      },
+      toolHookContext,
       get toolAbortSignal() {
         return toolAbortSignal;
       },
@@ -575,6 +580,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       codeModeControlsEnabledForRun,
       codeModeSkills,
       computerContextEpoch,
+      spillOwner,
       skillInstructionDeliveryCache,
       get messageToolAvailable() {
         return messageToolAvailable;

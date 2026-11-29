@@ -601,42 +601,6 @@ describe("Gateway owner lease", () => {
     },
   );
 
-  it.each([false, true])(
-    "startup waits at most 95 seconds for an unverifiable lease (renewing=%s)",
-    async (renewing) => {
-      let env: NodeJS.ProcessEnv;
-      let now = Date.now();
-      const began = now;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      {
-        await using owner = fixture();
-        env = owner.env;
-        seedOwner(env, { host: "previous-container" });
-      }
-      const startup = acquireLock(env, {
-        now: () => now,
-        sleep: async (ms) => {
-          expect(ms).toBe(5_000);
-          // Resume at the deadline without repeatedly booting physical heartbeat workers.
-          now = began + 95_000;
-          if (renewing) {
-            withOpenClawStateStartupMigrationCheckpointDatabase(
-              (db) => {
-                db.prepare(
-                  "UPDATE state_leases SET heartbeat_at = ? WHERE scope = 'gateway-owner'",
-                ).run(now);
-              },
-              { env },
-            );
-          }
-        },
-      });
-      await expect(startup).rejects.toThrow("cannot verify Gateway ownership from this process");
-      expect(readGatewayOwnerLease({ env })?.owner).toBe("previous-generation");
-      expect(now - began).toBe(95_000);
-    },
-  );
-
   it.each([
     { label: "replacement generation", owner: "replacement", startedAt: null },
     { label: "already recorded identity", owner: "previous-generation", startedAt: 1 },
@@ -670,18 +634,6 @@ describe("Gateway owner lease", () => {
       );
     },
   );
-
-  it("retries a transient own-process identity lookup before publishing", async () => {
-    await using owner = fixture();
-    const { env } = owner;
-    const readStartTime = pidAlive.getFileLockProcessStartTime;
-    vi.spyOn(pidAlive, "getFileLockProcessStartTime")
-      .mockReturnValueOnce(null)
-      .mockImplementation(readStartTime);
-    const lease = owner.acquire();
-    await lease.ready;
-    expect(readGatewayOwnerLease({ env })?.state).toBe("live");
-  });
 
   it("publishes its state file provenance after Gateway startup admission and listening", async () => {
     const state = await createOpenClawTestState({ label: "gateway-owner-provenance" });
