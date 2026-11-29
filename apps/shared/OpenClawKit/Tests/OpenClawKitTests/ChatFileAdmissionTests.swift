@@ -172,6 +172,21 @@ struct ChatFileAdmissionTests {
         #expect(model.errorText == "Too large to send: \(rejectedName)")
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func `video and inline files respect their separate and combined budgets`(separate: Bool) async {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: FileAdmissionTransport(
+            limits: .init(maxBytes: 4, maxImageBytes: 4, maxVideoUploadBytes: separate ? 10 : nil)))
+        defer { model.detachTransport() }
+        let video = OpenClawPendingAttachment(url: nil, data: Data(count: 6), fileName: "clip.mp4", mimeType: "video/mp4", preview: nil)
+        let document = OpenClawPendingAttachment(url: nil, data: Data(count: 4), fileName: "notes.txt", mimeType: "text/plain", preview: nil)
+        let scope = model.currentSessionSnapshot()
+        let fits = await model.validateAttachmentBudgetForSend([video, document], session: scope)
+        #expect(fits == separate)
+        let tooMany = await model.validateAttachmentBudgetForSend([document, document, video], session: scope)
+        #expect(!tooMany)
+    }
+
     @Test(arguments: [Int?.none, 6, 8])
     @MainActor
     func `outbox admission preserves an oversized draft`(maximumBytes: Int?) async throws {

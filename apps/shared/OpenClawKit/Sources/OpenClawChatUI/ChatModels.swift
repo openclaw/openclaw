@@ -1557,8 +1557,10 @@ public struct OpenClawChatAttachmentPayload: Codable, Sendable, Hashable {
     public let mimeType: String
     public let fileName: String
     public let content: String
+    public let videoUploadID: String?
 
-    public init(type: String, mimeType: String, fileName: String, content: String) {
+    public init(type: String, mimeType: String, fileName: String, content: String, videoUploadID: String? = nil) {
+        self.videoUploadID = videoUploadID
         self.type = type
         self.mimeType = mimeType
         self.fileName = fileName

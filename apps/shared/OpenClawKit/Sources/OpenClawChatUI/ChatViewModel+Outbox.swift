@@ -1232,6 +1232,15 @@ extension OpenClawChatViewModel {
             return update == .updated ? .continueAndReconcile(Self.deliveryTarget(for: command)) : .stop
         }
         self.setOutboxState(.sending, forCommandID: command.id)
+        let attachments: [OpenClawChatAttachmentPayload]
+        do {
+            attachments = try await routeLease.attachments(for: command)
+        } catch {
+            // No chat request was made. Keep the complete command for an explicit retry.
+            let update = await self.failOutboxCommand(command, outbox: outbox, retryCount: command.retryCount,
+                                                      reason: error.localizedDescription)
+            return update == .unavailable ? .stop : .continueFlush
+        }
         do {
             var target = OpenClawChatSendTarget(
                 agentID: command.agentID,
@@ -1252,13 +1261,7 @@ extension OpenClawChatViewModel {
                     agentID: command.agentID,
                     sessionRoutingContract: command.routingContract),
                 idempotencyKey: command.id,
-                attachments: command.attachments.map {
-                    OpenClawChatAttachmentPayload(
-                        type: $0.type,
-                        mimeType: $0.mimeType,
-                        fileName: $0.fileName,
-                        content: $0.data.base64EncodedString())
-                })
+                attachments: attachments)
             if response.status == "error" || response.status == "timeout" {
                 if isReplayingUnconfirmedSend {
                     return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
