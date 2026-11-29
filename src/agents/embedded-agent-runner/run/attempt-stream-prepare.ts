@@ -275,7 +275,13 @@ function prepareStream(
             }
             const currentState = input.getRunState();
             if (
-              !completionCheck?.unfinishedPlan ||
+              !completionCheck ||
+              (!completionCheck.unfinishedPlan &&
+                !(
+                  (attempt.currentInboundEventKind === "user_request" ||
+                    attempt.inputProvenance?.kind === "external_user") &&
+                  event.messages.some((message) => message.role === "toolResult")
+                )) ||
               completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
@@ -301,7 +307,7 @@ function prepareStream(
               {
                 customType: "openclaw.plan-completion-check",
                 display: false,
-                content: `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
+                content: `Continue remaining assigned work from the current results. Reconcile uncertain actions before retrying. If the outcome or blocker is already reported, reply ${SILENT_REPLY_TOKEN}.`,
               },
               { deliverAs: "followUp" },
             );

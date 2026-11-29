@@ -176,7 +176,7 @@ it.each([
         const check = context.messages.findLast(
           (message) =>
             message.role === "user" &&
-            JSON.stringify(message.content).includes("latest successfully saved plan"),
+            JSON.stringify(message.content).includes("Continue remaining assigned work"),
         );
         expect(check).toBeDefined();
         expect(JSON.stringify(check?.content)).toContain(SILENT_REPLY_TOKEN);
@@ -202,6 +202,33 @@ it.each([
     expect(session.messages.filter((message) => message.role === "toolResult")).toHaveLength(3);
   },
 );
+
+it("advances tool work without requiring a plan or Goal", async () => {
+  const repair = vi.fn(async () => ({
+    content: [{ type: "text" as const, text: "ok" }],
+    details: {},
+  }));
+  const { session } = await createTestSession({
+    customTools: [{ ...createStubTool("repair"), execute: repair }],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false, checked: false },
+      inputProvenance: { kind: "external_user" },
+    },
+  });
+  mockTurns(
+    [toolCall("first", "repair")],
+    "Review finished; one repair remains.",
+    [toolCall("remaining", "repair")],
+    "Verified.",
+  );
+  await session.prompt("Repair both failures.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(repair).toHaveBeenCalledTimes(2);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+});
 
 it.each(["no pending plan", "consumed check", "optional status", "authored silence"])(
   "does not continue after %s",
