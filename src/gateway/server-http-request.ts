@@ -728,6 +728,14 @@ export function createGatewayHttpRequestHandler(
         respondPlainText(res, 503, "Plugin runtime is starting");
         return undefined;
       }
+      // Crash-loop safe mode withholds channel accounts, and with them their webhook
+      // routes, until the stable window clears. Providers drop 404s permanently.
+      if (opts.isChannelAutostartSuppressed?.() === true) {
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Retry-After", "1");
+        respondPlainText(res, 503, "Channel autostart is suppressed by crash-loop safe mode");
+        return undefined;
+      }
 
       respondNotFound(res);
       return undefined;
