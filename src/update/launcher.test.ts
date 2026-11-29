@@ -84,6 +84,7 @@ async function fixture(newSource: string, oldSource = "console.log('OLD'); ready
         if (delay < 1) return schedule(callback, delay, ...args);
         const timer = schedule(() => {}, 2147483647);
         timers.set(timer, { at: now + delay, run: () => callback(...args) });
+        console.log("TIMER " + delay);
         return timer;
       };
       globalThis.clearTimeout = (timer) => { timers.delete(timer); cancel(timer); };
@@ -375,11 +376,23 @@ describe("resident update launcher", () => {
     },
   );
 
-  it("propagates terminal exit 78 without restarting", async () => {
-    const { prefix, launcher } = await fixture("process.exit(78);");
+  it("restarts a serving release exiting 78 after 1, 2 and 5 seconds", async () => {
+    const { prefix, launcher, clock } = await fixture("console.log('START'); process.exit(78);");
     await switchLink("releases/new/openclaw", prefix);
-    const run = start(launcher);
-    expect((await run.exited)[0]).toBe(78);
+    const run = start(launcher, undefined, clock);
+    let starts = 1;
+    for (const delay of [1000, 2000, 5000]) {
+      await output(run.child, `TIMER ${delay}\n`, run.stdout);
+      run.child.stdin.write(
+        JSON.stringify({ advance: delay - 1, label: `before-${delay}` }) + "\n",
+      );
+      await output(run.child, `CLOCK before-${delay}`, run.stdout);
+      expect(run.stdout().match(/START/g)).toHaveLength(starts);
+      run.child.stdin.write(JSON.stringify({ advance: 1, label: `after-${delay}` }) + "\n");
+      const nextDelay = delay === 1000 ? 2000 : delay === 2000 ? 5000 : 10000;
+      await output(run.child, `TIMER ${nextDelay}\n`, run.stdout);
+      expect(run.stdout().match(/START/g)).toHaveLength(++starts);
+    }
   });
 
   it("rolls back a trial whose new build refuses the configuration with exit 78", async () => {
@@ -493,13 +506,18 @@ describe("resident update launcher", () => {
   });
 });
 
-it("upgrades a legacy reader without downgrading a current or newer frozen format", async () => {
+it("refreshes old format-4 content once without downgrading a newer launcher", async () => {
   const { prefix, launcher } = await fixture("ready();");
   expect(await writeLauncher(path.relative(process.cwd(), prefix))).toBe(launcher);
-  await fs.writeFile(launcher, "// OpenClaw launcher format: 3\n");
+  await fs.writeFile(launcher, "// OpenClaw launcher format: 4\n// old launcher content\n");
   await writeLauncher(prefix);
-  expect(await fs.readFile(launcher, "utf8")).toContain("// OpenClaw launcher format: 4\n");
-  for (const format of [4, Number.MAX_SAFE_INTEGER]) {
+  const refreshed = await fs.readFile(launcher, "utf8");
+  expect(refreshed).toContain("// OpenClaw launcher format: 4\n");
+  expect(refreshed).not.toContain("// old launcher content");
+  const installed = await fs.stat(launcher);
+  await writeLauncher(prefix);
+  expect((await fs.stat(launcher)).ino).toBe(installed.ino);
+  for (const format of [5, Number.MAX_SAFE_INTEGER]) {
     const content = `// OpenClaw launcher format: ${format}\n`;
     await fs.writeFile(launcher, content);
     await writeLauncher(prefix);

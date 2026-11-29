@@ -10,6 +10,55 @@ import { setupGatewaySessionsTestHarness } from "./test/server-sessions.test-hel
 
 const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
 
+test("invalidates selected-session history when a transcript publication rejects", async ({
+  signal,
+}) => {
+  const { storePath } = await createSessionStoreDir();
+  const target = {
+    agentId: "main",
+    sessionId: "sess-main",
+    sessionKey: "agent:main:main",
+    storePath,
+  };
+  await writeSessionStore({
+    entries: { main: { sessionId: target.sessionId, updatedAt: Date.now() } },
+    storePath,
+  });
+  const message = {
+    role: "user",
+    content: [{ type: "text", text: "prompt behind a failed read" }],
+    timestamp: Date.now(),
+  };
+  await persistSessionTranscriptTurn(target, {
+    messages: [{ eventId: "msg-rejected", message }],
+    updateMode: "none",
+  });
+  const { ws } = await openClient({ scopes: ["operator.read"] });
+  await using cleanup = { [Symbol.asyncDispose]: () => closeGatewayTestWebSocket(ws) };
+  void cleanup;
+  await rpcReq(ws, "sessions.messages.subscribe", { key: "main" });
+
+  using _ = vi
+    .spyOn(historyWorker, "readSessionHistoryPageInWorker")
+    .mockRejectedValueOnce(new Error("history worker failed"));
+  const changed = waitForSessionEvent(
+    ws,
+    "sessions.changed",
+    { sessionKey: target.sessionKey },
+    signal,
+  );
+  emitSessionTranscriptUpdate({ target, message, messageId: "msg-rejected" });
+  const invalidation = await changed;
+  expect(invalidation.payload).toMatchObject({ sessionKey: target.sessionKey, phase: "message" });
+  expect(invalidation.payload).not.toHaveProperty("messageSeq");
+
+  // The refetch the invalidation asks for recovers the committed message.
+  const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+    sessionKey: target.sessionKey,
+  });
+  expect(history.payload?.messages).toMatchObject([message]);
+});
+
 test.for(["by-id", "count"] as const)(
   "delivers selected-session %s updates after worker overload",
   async (read, { signal }) => {
