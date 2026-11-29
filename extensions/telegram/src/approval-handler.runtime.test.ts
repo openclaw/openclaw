@@ -136,7 +136,10 @@ async function deliver(
 }
 async function deliverSystemCard(request: SystemAgentApprovalRequest, to: string) {
   sendTyping.mockResolvedValue(undefined);
-  sendMessage.mockImplementation(async (to: string) => ({ chatId: sentChat(to), messageId: "m1" }));
+  sendMessage.mockImplementation(async (target: string) => ({
+    chatId: sentChat(target),
+    messageId: "m1",
+  }));
   const entry = await deliver({
     ...base,
     request,
