@@ -15,7 +15,7 @@ export function SidebarRequestItem(props: {
 }) {
   const view = () => {
     const entry = props.entry;
-    if (entry.type === "question")
+    if (entry.type === "question") {
       return {
         title: t("attention.questionTitle"),
         detail: entry.question.questions[0]?.question ?? "",
@@ -25,6 +25,7 @@ export function SidebarRequestItem(props: {
         href: decisionHref(props.basePath, "question", entry.question.id),
         navigate: undefined,
       };
+    }
     const r = entry.review,
       link = inboxReviewLink(r, props.basePath);
     return {
@@ -50,7 +51,9 @@ export function SidebarRequestItem(props: {
           href={view().href}
           onClick={(event) => {
             const navigate = view().navigate;
-            if (navigate) handleNavigationClick(event, navigate);
+            if (navigate) {
+              handleNavigationClick(event, navigate);
+            }
           }}
         >
           {view().label}

@@ -16,18 +16,21 @@ const panels = new WeakMap<ApplicationContext["gateway"], () => string>();
 export function watchInboxTab(gateway: ApplicationContext["gateway"], tab: () => string) {
   panels.set(gateway, tab);
   return () => {
-    if (panels.get(gateway) === tab) panels.delete(gateway);
+    if (panels.get(gateway) === tab) {
+      panels.delete(gateway);
+    }
   };
 }
 export function inboxReviewLink(review: InboxReview, basePath: string) {
   const target = review.target;
-  if (target.route !== "chat")
+  if (target.route !== "chat") {
     return {
       route: target.route,
       href: pathForRoute(target.route, basePath),
       options: undefined,
       label: t("attention.reviewRequest"),
     };
+  }
   return {
     route: target.route,
     ...sessionNavigationTarget({
@@ -62,10 +65,13 @@ export function showInboxNotification(
     signal.aborted ||
     document.visibilityState === "hidden" ||
     (sessionKey && sessionViewerPresenceForGateway(context.gateway).isViewing(sessionKey))
-  )
+  ) {
     return;
+  }
   const tab = panels.get(context.gateway)?.();
-  if (tab === "all" || tab === (arrival.kind === "mention" ? "mentions" : "requests")) return;
+  if (tab === "all" || tab === (arrival.kind === "mention" ? "mentions" : "requests")) {
+    return;
+  }
   const id =
     arrival.kind === "mention"
       ? arrival.item.id
@@ -81,7 +87,9 @@ export function showInboxNotification(
   if (arrival.kind === "review") {
     const review = arrival.review,
       link = inboxReviewLink(review, context.basePath);
-    if (location.pathname === new URL(link.href, location.href).pathname) return;
+    if (location.pathname === new URL(link.href, location.href).pathname) {
+      return;
+    }
     showToast({
       ...common,
       message: review.title,
@@ -89,7 +97,9 @@ export function showInboxNotification(
       actionLabel: link.label,
       actionHref: link.href,
       onAction: (event) => {
-        if (event) handleNavigationClick(event, () => context.navigate(link.route, link.options));
+        if (event) {
+          handleNavigationClick(event, () => context.navigate(link.route, link.options));
+        }
       },
     });
     return;

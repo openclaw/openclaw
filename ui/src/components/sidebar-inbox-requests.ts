@@ -23,10 +23,11 @@ export function bindInboxRequests(
       changed();
     },
     (review) => {
-      if (!review.dismissal || !dismissed(review.dismissal))
+      if (!review.dismissal || !dismissed(review.dismissal)) {
         reviewsCards.show(review.id, (signal) =>
           sources.onArrival?.({ kind: "review", review }, signal),
         );
+      }
     },
   );
   const stops = [
@@ -45,7 +46,7 @@ export function bindInboxRequests(
     sources.overlays.subscribe((overlay, approval) => {
       approvalCards.retain((id) => overlay.approvalQueue.some((row) => row.id === id));
       changed();
-      if (approval && canDecideApproval(approval, overlay.approvalCanGrant))
+      if (approval && canDecideApproval(approval, overlay.approvalCanGrant)) {
         approvalCards.show(approval.id, (signal) =>
           sources.onArrival?.(
             {
@@ -56,6 +57,7 @@ export function bindInboxRequests(
             signal,
           ),
         );
+      }
     }),
     sources.gateway.subscribeEvents((event) => {
       if (event.event === "device.pair.requested" || event.event === "device.pair.resolved") {
@@ -81,12 +83,13 @@ export function bindInboxRequests(
               (review) => review.target.route === "chat" && review.target.key === sessionKey,
             ) &&
               ["delete", "archive", "sharing", "placement"].includes(reason))
-          )
+          ) {
             void reviews.sessionChanged(
               sessionKey,
               typeof event.payload.agentId === "string" ? event.payload.agentId : undefined,
               reason,
             );
+          }
         }
       }
     }),
@@ -111,7 +114,9 @@ export function bindInboxRequests(
     reset,
     refresh(pairingOnly = false) {
       opened = true;
-      if (!pairingOnly) void reviews.refresh("sessions");
+      if (!pairingOnly) {
+        void reviews.refresh("sessions");
+      }
       void reviews.refresh("devices");
       void reviews.refresh("channels");
     },

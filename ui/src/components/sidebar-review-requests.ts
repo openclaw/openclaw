@@ -29,10 +29,13 @@ function sessionReviews(row: GatewaySessionRow, profileId: string): InboxReview[
     row.incognito ||
     owner?.actor.type !== "human" ||
     owner.actor.id !== profileId
-  )
+  ) {
     return [];
+  }
   const agentId = row.agentId ?? parseAgentSessionKey(row.key)?.agentId;
-  if (!agentId) return [];
+  if (!agentId) {
+    return [];
+  }
   const target = { route: "chat" as const, key: row.key, agentId };
   const title = resolveSessionDisplayName(row.key, row);
   const reviews: InboxReview[] = [];
@@ -110,8 +113,9 @@ export class SidebarReviewRequests {
       !client ||
       !profile ||
       !canCallGatewayMethod(snapshot, "sessions.describe", "operator.read")
-    )
+    ) {
       return;
+    }
     const previous = this.rows.sessions.filter(
       (r) => r.target.route === "chat" && r.target.key === key,
     );
@@ -132,7 +136,9 @@ export class SidebarReviewRequests {
               key,
               agentId,
             });
-      if (!current()) return;
+      if (!current()) {
+        return;
+      }
       const next = described?.session ? sessionReviews(described.session, profile) : [];
       this.changesDuringList?.set(key, next);
       this.rows.sessions = [
@@ -140,9 +146,13 @@ export class SidebarReviewRequests {
         ...next,
       ];
       this.changed();
-      if (reason === "owner")
-        for (const row of next)
-          if (row.dismissal && !previous.some((p) => p.id === row.id)) this.arrival(row);
+      if (reason === "owner") {
+        for (const row of next) {
+          if (row.dismissal && !previous.some((p) => p.id === row.id)) {
+            this.arrival(row);
+          }
+        }
+      }
     } catch {
       if (current()) {
         this.rows.sessions = this.rows.sessions.filter(
@@ -151,7 +161,9 @@ export class SidebarReviewRequests {
         this.changed();
       }
     } finally {
-      if (this.sessionReads.get(key) === token) this.sessionReads.delete(key);
+      if (this.sessionReads.get(key) === token) {
+        this.sessionReads.delete(key);
+      }
     }
   }
   reset() {
@@ -198,18 +210,22 @@ export class SidebarReviewRequests {
       if (source === "sessions" && profile) {
         const changes = (this.changesDuringList = new Map<string, InboxReview[]>());
         let offset = 0;
-        do {
+        for (;;) {
           const page = await client.request<SessionsListResult>("sessions.list", {
             profileRelation: { profileId: profile, relationship: "owned" },
             rowMode: "compact",
             limit: 100,
             offset,
           });
-          if (!current()) return;
+          if (!current()) {
+            return;
+          }
           rows.push(...page.sessions.flatMap((row) => sessionReviews(row, profile)));
-          if (!page.hasMore || page.nextOffset == null || page.nextOffset <= offset) break;
+          if (!page.hasMore || page.nextOffset == null || page.nextOffset <= offset) {
+            break;
+          }
           offset = page.nextOffset;
-        } while (true);
+        }
         rows = rows
           .filter((row) => row.target.route !== "chat" || !changes.has(row.target.key))
           .concat(...changes.values());
@@ -243,20 +259,27 @@ export class SidebarReviewRequests {
       }
     } catch {
       if (current()) {
-        if (source === "sessions") this.changesDuringList = undefined;
+        if (source === "sessions") {
+          this.changesDuringList = undefined;
+        }
         this.rows[source] = [];
         this.changed();
       }
       return;
     }
-    if (!current()) return;
+    if (!current()) {
+      return;
+    }
     const previous = this.rows[source];
     this.rows[source] = rows;
     this.changed();
-    if (liveId)
+    if (liveId) {
       for (const row of rows) {
         const match = row.target.route === "devices" && row.id === liveId;
-        if (match && !previous.some((old) => old.id === row.id)) this.arrival(row);
+        if (match && !previous.some((old) => old.id === row.id)) {
+          this.arrival(row);
+        }
       }
+    }
   }
 }

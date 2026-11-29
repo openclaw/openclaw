@@ -280,7 +280,9 @@ export function handleQuestionPromptEvent(
     scheduleExpiry(state);
     state.onChange();
     const arrived = !previous && onArrival ? state.prompts.get(record.id) : undefined;
-    if (arrived?.status === "pending" && arrived.expiresAtMs > Date.now()) onArrival?.(arrived);
+    if (arrived?.status === "pending" && arrived.expiresAtMs > Date.now()) {
+      onArrival?.(arrived);
+    }
     return true;
   }
   if (event.event !== "question.resolved") {

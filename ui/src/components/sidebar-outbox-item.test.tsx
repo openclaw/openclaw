@@ -50,6 +50,7 @@ it.each([
         throw new Error("not used by renderer");
       },
       refreshOpenClawId: vi.fn(),
+      refreshReviews: vi.fn(),
       dismiss: vi.fn(),
       subscribe: () => () => {},
       dispose() {},

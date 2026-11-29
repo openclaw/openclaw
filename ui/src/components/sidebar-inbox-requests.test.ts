@@ -18,7 +18,9 @@ describe("personal Inbox requests", () => {
   }
   function gateway(request: Parameters<typeof client>[0], authenticated = false) {
     const harness = createGatewayHarness(client(request));
-    if (authenticated) harness.update({ selfUser: { id: "alice", name: "Alice" } });
+    if (authenticated) {
+      harness.update({ selfUser: { id: "alice", name: "Alice" } });
+    }
     return harness;
   }
   function activate(harness: ReturnType<typeof createGatewayHarness>) {
@@ -106,13 +108,15 @@ describe("personal Inbox requests", () => {
       expect(
         reviews()
           .map((r) => r.title)
-          .sort(),
-      ).toEqual(["Sam", "Studio Mac", "release", "staged changes"].sort()),
+          .toSorted(),
+      ).toEqual(["Sam", "Studio Mac", "release", "staged changes"].toSorted()),
     );
     expect(notify).not.toHaveBeenCalled();
     const handoff = reviews().find((r) => r.title === "release")?.dismissal;
     expect(handoff?.kind).toBe("assignment");
-    if (!handoff) throw new Error("Expected a dismissible handoff");
+    if (!handoff) {
+      throw new Error("Expected a dismissible handoff");
+    }
     store.dismiss(handoff);
     expect(reviews().length).toBe(3);
     current = row("incoming", owner("alice", "Kim"));

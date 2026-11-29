@@ -43,9 +43,13 @@ function createFeed(gateway: ApplicationGateway) {
       scope = nextScope;
       publish();
     }
-    if (connected) admitted = allowed;
+    if (connected) {
+      admitted = allowed;
+    }
     const next = allowed ? snapshot.client : null;
-    if (state.client === next) return;
+    if (state.client === next) {
+      return;
+    }
     setQuestionPromptClient(state, next);
     if (next && isGatewayMethodAdvertised(snapshot, "question.list")) {
       const current = state;
@@ -71,9 +75,13 @@ function createFeed(gateway: ApplicationGateway) {
         stops = [
           gateway.subscribe(sync),
           gateway.subscribeEvents((event) => {
-            if (!state.client) return;
+            if (!state.client) {
+              return;
+            }
             handleQuestionPromptEvent(state, event, (q) => {
-              for (const listener of arrivals) listener(q);
+              for (const listener of arrivals) {
+                listener(q);
+              }
             });
           }),
         ];
@@ -82,7 +90,9 @@ function createFeed(gateway: ApplicationGateway) {
     },
     release() {
       if (--users === 0) {
-        for (const stop of stops) stop();
+        for (const stop of stops) {
+          stop();
+        }
         stops = [];
         disposeQuestionPromptState(state);
       }
