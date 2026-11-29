@@ -4,6 +4,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { killSubagentRunAdmin } from "../../agents/subagents/registry/subagent-control-kill.js";
 import { ensureSubagentControllerOwnsRun } from "../../agents/subagents/registry/subagent-control-scope.js";
 import {
@@ -286,6 +287,33 @@ export function abortDormantSubagentSession(
   })();
 }
 
+type DescendantStop = Awaited<ReturnType<typeof abortControlledSubagents>>;
+
+function mergeDescendantStops(merged: DescendantStop, next: DescendantStop): DescendantStop {
+  if (!merged || !next) {
+    return merged ?? next;
+  }
+  const combined = {
+    killed: merged.killed + next.killed,
+    labels: [...merged.labels, ...next.labels],
+    cancelledRequesters: [...merged.cancelledRequesters, ...next.cancelledRequesters],
+    execAborted: merged.execAborted || next.execAborted,
+    ...(merged.continuationRetired || next.continuationRetired
+      ? { continuationRetired: true as const }
+      : {}),
+  };
+  if (merged.status === "error" || next.status === "error") {
+    const failures = [merged, next].filter((stop) => stop.status === "error");
+    return {
+      ...combined,
+      status: "error",
+      failed: failures.reduce((sum, stop) => sum + stop.failed, 0),
+      error: failures.map((stop) => stop.error).join("; "),
+    };
+  }
+  return { ...merged, ...combined };
+}
+
 export async function abortChatRunsForSessionKeyWithPartials(
   initialParams: ChatSessionAbortParams,
   prepareSession?: () => Promise<ChatAbortSessionSnapshot>,
@@ -315,7 +343,8 @@ export async function abortChatRunsForSessionKeyWithPartials(
         return { execCancellation: plan.commands, sessionOrigin: plan.sessionOrigin };
       }
     : undefined;
-  let descendants: Awaited<ReturnType<typeof abortControlledSubagents>>;
+  let descendants: DescendantStop;
+  let turnCustody: Map<string, ReturnType<typeof captureExecRequestCancellation>> | undefined;
   let failure: { error: unknown } | undefined;
   try {
     if (params.cascadeDescendants && plan.canCascade) {
@@ -341,11 +370,50 @@ export async function abortChatRunsForSessionKeyWithPartials(
       if (prepare) {
         await prepare();
       }
+      if (params.announceRunStopped && !params.cascadeDescendants && !params.runId) {
+        // Native custody can end when the parent unwinds. Capture only the prepared
+        // Stop's targets, then cascade only to runs this Stop actually cancelled.
+        turnCustody = new Map(
+          plan.selectedRunIds.map((runId) => [
+            runId,
+            captureExecRequestCancellation(
+              {
+                runId,
+                sessionKey: params.sessionKey,
+                sessionId: params.sessionId,
+                agentId: params.agentId,
+              },
+              plan.acceptsRequest,
+            ),
+          ]),
+        );
+      }
       plan.abort();
     }
     if (!result.unauthorized && !result.error) {
       params.assertCurrent?.();
       params.onCancellationStarted?.();
+    }
+    for (const runId of turnCustody ? [...result.runIds] : []) {
+      const execCancellation = turnCustody?.get(runId);
+      if (!execCancellation) {
+        continue;
+      }
+      descendants = mergeDescendantStops(
+        descendants,
+        await abortControlledSubagents({
+          cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          requesterTurnRunId: runId,
+          execCancellation,
+          lifecycleRevision: params.session?.ok
+            ? params.session.value.entry?.lifecycleRevision
+            : undefined,
+          parentStopAccepted: () => true,
+        }),
+      );
     }
   } catch (error) {
     failure = { error };

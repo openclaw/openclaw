@@ -30,6 +30,7 @@ import {
   captureExecRequestOwners,
   withExecRequestOwners,
   withExecRequestTurn,
+  type ExecRequestCustody,
   type ExecRequestIdentity,
 } from "../../infra/exec-request-context.js";
 import {
@@ -132,6 +133,101 @@ function installNativeCancellation(
 }
 
 describe("descendant cascade ownership", () => {
+  it.for(["run-less", "exact-run"] as const)(
+    "%s Stop cancels only the stopped turn's children",
+    async (scope) => {
+      await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+      const turn = mainRun({ connId: "request-owner" });
+      const side = createActiveRun(mainIdentity.sessionKey, {
+        ...mainIdentity,
+        owner: { connId: "request-owner" },
+        turnKind: "btw",
+      });
+      const context = createChatAbortContext({
+        sources: [
+          ["parent-turn", turn],
+          ["side-turn", side],
+        ],
+      });
+      const cancelInference = vi.fn(() => ["worker-turn"]);
+      context.workerEnvironmentService = createWorkerInferenceCancellationService(
+        mainIdentity.sessionId,
+        ["worker-turn"],
+        cancelInference,
+      );
+      const turns = ["parent-turn", "side-turn", "worker-turn", "earlier-turn"];
+      for (const requesterTurnRunId of turns) {
+        const key = `agent:main:subagent:child-of-${requesterTurnRunId}`;
+        await writeSession(key, `${requesterTurnRunId}-child`);
+        await registerDescendant(`${requesterTurnRunId}-child`, key, { requesterTurnRunId });
+      }
+
+      const respond = await stop({
+        context,
+        request:
+          scope === "run-less"
+            ? { sessionKey: mainIdentity.sessionKey, preserveSideRuns: true }
+            : { sessionKey: mainIdentity.sessionKey, runId: "parent-turn" },
+        client: requestOwner,
+      });
+
+      expect(requireLastRespondCall(respond)[0]).toBe(true);
+      expect(turn.input.abortSignal.aborted).toBe(true);
+      expect(side.input.abortSignal.aborted).toBe(false);
+      expect(cancelInference).not.toHaveBeenCalled();
+      for (const runId of turns) {
+        const child = expectDefined(
+          await getSubagentRunByChildSessionKey(`agent:main:subagent:child-of-${runId}`),
+          "registered child",
+        );
+        if (runId === "parent-turn") {
+          expect(child).toMatchObject({ endedReason: "subagent-killed" });
+        } else {
+          expect(child.execution.endedAt).toBeUndefined();
+        }
+      }
+    },
+  );
+
+  it("retains native descendant custody for each run stopped without a run id", async () => {
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    const turns = ["first-turn", "second-turn"].map((runId) => {
+      const identity = { ...mainIdentity, runId, ownerConnId: "request-owner" };
+      const run = mainRun({ connId: "request-owner" });
+      const unwound = createDeferred();
+      run.input.abortSignal.addEventListener("abort", () => unwound.resolve(), { once: true });
+      let custody: ExecRequestCustody | undefined;
+      const live = withExecRequestTurn({ identity }, async () => {
+        custody = expectDefined(captureExecRequestCustody(identity), "turn custody");
+        await unwound.promise;
+      });
+      return { runId, run, live, unwound, custody: () => custody, cancel: vi.fn() };
+    });
+    installNativeCancellation((params, run) =>
+      run(async () => {
+        const selected = turns.filter((turn) => {
+          const custody = turn.custody();
+          return custody && params.acceptsRequest(custody);
+        });
+        selected.forEach((child) => child.cancel());
+        return { killed: selected.length, cancelledRequesters: [] };
+      }),
+    );
+    try {
+      const response = await stop({
+        context: createChatAbortContext({ sources: turns.map(({ runId, run }) => [runId, run]) }),
+        request: { sessionKey: mainIdentity.sessionKey },
+        client: requestOwner,
+      });
+      expect(requireLastRespondCall(response)[0]).toBe(true);
+      for (const turn of turns) {
+        expect(turn.cancel).toHaveBeenCalledOnce();
+      }
+    } finally {
+      turns.forEach((turn) => turn.unwound.resolve());
+      await Promise.all(turns.map((turn) => turn.live));
+    }
+  });
   it.for(["session", "exact run"])(
     "keeps text produced during %s Stop preparation",
     async (scope, { signal }) => {
