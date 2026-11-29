@@ -31,14 +31,7 @@ struct AutomationsScreen: View {
         .navigationTitle("Automations")
         .toolbar {
             if let header {
-                // A 44pt glass circle like the detail's Close button; the toolbar's own glass would add padding
-                // and turn it into a capsule.
-                ToolbarItem(placement: .topBarLeading) {
-                    OpenClawSidebarControlButton(action: header)
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                }
-                .sharedBackgroundVisibility(.hidden)
+                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading, glass: .regular.interactive())
             }
         }
         .task(id: self.retry) {
@@ -120,6 +113,7 @@ private struct AutomationList: View {
                     .disabled(self.busy)
             }
         }
+        .contentMargins(.horizontal, OpenClawProMetric.pagePadding, for: .scrollContent)
         .navigationTitle("Automations").refreshable { await self.load() }.task { await self.load() }
         .safeAreaBar(edge: .bottom) {
             if self.jobs.isEmpty, self.revision != nil, self.errorText == nil, self.gateway.canManage {

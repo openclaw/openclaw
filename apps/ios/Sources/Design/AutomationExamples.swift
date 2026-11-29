@@ -140,8 +140,8 @@ struct AutomationExamplesSection: View {
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
 
     var body: some View {
-        // The intro lives in the section header so it can start on the large title's edge;
-        // a row of its own would be clipped by the card's rounded corner.
+        // The intro lives in the section header so it starts on the page margin (`pagePadding`, set on the
+        // list), like the large title; a row of its own would be clipped by the card's rounded corner.
         Section {
             ForEach(self.examples) { example in
                 Button { self.open(example) } label: { self.row(example) }

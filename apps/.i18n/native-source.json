@@ -1571,7 +1571,6 @@
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.472e88743ad96449","source":"Show more"},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-call","surface":"apple","id":"native.apple.cec469bca79a29dc","source":"Agent"},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-call","surface":"apple","id":"native.apple.addaba7d7374d016","source":"Cancel"},
-    {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-call","surface":"apple","id":"native.apple.50ae97042e9ad1b0","source":"Close"},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-call","surface":"apple","id":"native.apple.2718a02d13a49cdc","source":"Delete"},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-call","surface":"apple","id":"native.apple.e73dbe1a03e1fa2f","source":"Delete automation"},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-call","surface":"apple","id":"native.apple.155be3c965dce4f9","source":"Details"},

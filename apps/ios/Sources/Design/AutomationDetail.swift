@@ -66,9 +66,7 @@ struct AutomationDetail: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button { self.dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel(Text("Close"))
-            }
+            OpenClawSheetCloseItem { self.dismiss() }
             if let job {
                 // The big title scrolls away; a small one takes its place, as in a native large title.
                 ToolbarItem(placement: .principal) {
