@@ -107,7 +107,7 @@ export type ScribeSnapshot = {
   jobs: ScribeJob[];
   /** The last run's status line: a scheduled or Run now run, or a once run's answer. */
   result?: ScribeResult;
-  confirmedWrites?: { count: number; morePossible: boolean };
+  savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   /** How the automation's run message compares with the one Knowledge generates now. */
   runMessage?: RunMessageCheck;
 };
@@ -403,13 +403,13 @@ async function latestRunResult(
   return result && { result, at, run };
 }
 
-async function confirmedRunWrites(
+async function findSavedRecords(
   feature: Page["feature"],
   sessionKey: string | undefined,
   sessionId: string | undefined,
   since: number | undefined,
   until: number | undefined,
-): Promise<ScribeSnapshot["confirmedWrites"]> {
+): Promise<ScribeSnapshot["savedRecords"]> {
   if (!sessionKey || !sessionId || since === undefined || until === undefined || since > until) {
     return undefined;
   }
@@ -421,13 +421,18 @@ async function confirmedRunWrites(
   }
   // Only currently visible, published record writes are returned. A bounded page may omit
   // a write recovered later, so it proves a lower bound, never an exact zero when truncated.
-  const count = writes.items.filter(({ at }) => {
+  const inRun = writes.items.filter(({ at }) => {
     const time = Date.parse(at);
     return time >= since && time <= until;
-  }).length;
-  return count || writes.nextBefore === null
-    ? { count, morePossible: writes.nextBefore !== null }
-    : undefined;
+  });
+  if (!inRun.length && writes.nextBefore !== null) {
+    return undefined;
+  }
+  return {
+    count: new Set(inRun.map((item) => item.id)).size,
+    kind: inRun.every((item) => item.kind === "claim") ? "claims" : "records",
+    morePossible: writes.nextBefore !== null,
+  };
 }
 
 /** Load every scribe's conversation, automation and last status line for one agent. */
@@ -472,7 +477,7 @@ export async function loadScribes(
       if (feature && (result?.state === "done" || result?.state === "on")) {
         const history = run?.run;
         const beforeAnswer = messages.slice(0, answer.index);
-        snapshot.confirmedWrites = await confirmedRunWrites(
+        snapshot.savedRecords = await findSavedRecords(
           feature,
           history ? history.sessionKey : session?.key,
           history ? history.sessionId : session?.sessionId,

@@ -23,10 +23,15 @@ it("separates what a finished scribe said from writes confirmed in that turn", a
       ],
     },
   });
-  const write = (ms: number) => ({ at: new Date(ms).toISOString(), kind: "claim" });
-  invoke.mockResolvedValue({ items: [write(1000)], nextBefore: null });
+  const write = (ms: number, id: string, kind = "claim") => ({
+    at: new Date(ms).toISOString(),
+    id,
+    kind,
+  });
+  const earlier = write(1000, "old-claim");
+  invoke.mockResolvedValue({ items: [earlier], nextBefore: null });
   const list = await render();
-  expect(list.textContent).toContain("Done · No confirmed Knowledge writes");
+  expect(list.textContent).toContain("Done · No saves found for this run");
   expect(list.textContent).not.toContain("1 claim written");
   expect(invoke).toHaveBeenCalledWith(
     "session_activity",
@@ -37,12 +42,15 @@ it("separates what a finished scribe said from writes confirmed in that turn", a
     }),
   );
   ui.s.scribe = "memory";
-  invoke.mockResolvedValue({ items: [write(3000), write(1000)], nextBefore: null });
+  const claim = write(3000, "new-claim");
+  invoke.mockResolvedValue({ items: [write(3500, "new-claim"), claim, earlier], nextBefore: null });
   const detail = await render();
-  expect(detail.textContent).toContain("1 confirmed record write");
+  expect(detail.textContent).toContain("1 claim saved");
   expect(detail.textContent).toContain("Scribe reported: 1 claim written.");
+  invoke.mockResolvedValue({ items: [write(3500, "page", "page"), claim], nextBefore: 1 });
+  expect((await render()).textContent).toContain("At least 2 records saved");
   invoke.mockRejectedValue(new Error("offline"));
-  expect((await render()).textContent).toContain("Knowledge writes not verified");
+  expect((await render()).textContent).toContain("Couldn’t check what was saved");
 });
 
 it("asks for the Granola plugin before the Granola scribe can start", async () => {

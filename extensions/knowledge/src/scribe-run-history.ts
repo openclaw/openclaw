@@ -59,20 +59,18 @@ export function runsSummary(runs: ScribeRun[]) {
 }
 
 export function resultSummary(snapshot: ScribeSnapshot) {
-  const { result, confirmedWrites } = snapshot;
+  const { result, savedRecords } = snapshot;
   if (result?.state !== "done" && result?.state !== "on") {
     return result?.summary ?? "";
   }
-  if (!confirmedWrites) {
-    return t("knowledge.scribes.writesUnknown");
+  if (!savedRecords) {
+    return t("knowledge.scribes.savesUnknown");
   }
-  if (!confirmedWrites.count) {
-    return t("knowledge.scribes.noWrites");
+  if (!savedRecords.count) {
+    return t("knowledge.scribes.noSaves");
   }
-  return plural(
-    confirmedWrites.morePossible ? "knowledge.scribes.atLeastWrites" : "knowledge.scribes.writes",
-    confirmedWrites.count,
-  );
+  const key = savedRecords.morePossible ? "atLeastSaved" : "saved";
+  return plural(`knowledge.scribes.${key}.${savedRecords.kind}`, savedRecords.count);
 }
 
 // Keep diagnostic failure details in the run’s own view.
