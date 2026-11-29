@@ -18,7 +18,7 @@ export class UpdateActivationTimeoutError extends UpdateCommandRecoveryPendingEr
 }
 
 export function assertWindowsPackageActivationBudget(
-  remainingMs: number,
+  remainingMs: number | undefined,
   retainedRuntimeDurationMs: number | undefined,
 ): void {
   // Budget for a local package-tree pass at this host's observed speed, plus the service
@@ -27,7 +27,7 @@ export function assertWindowsPackageActivationBudget(
     (retainedRuntimeDurationMs ?? 0) +
     GATEWAY_SERVICE_STOP_TIMEOUT_MS +
     GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS;
-  if (remainingMs < minimumMs) {
+  if (remainingMs !== undefined && remainingMs < minimumMs) {
     throw new UpdatePreMutationError(
       "insufficient-activation-budget",
       `Only ${Math.floor(remainingMs / 1_000)}s remain; this Windows package update needs at least ${Math.ceil(minimumMs / 1_000)}s before stopping the Gateway. The running installation was left unchanged. Retry without --timeout or with a longer overall timeout.`,

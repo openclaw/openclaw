@@ -483,21 +483,23 @@ export async function executeMutableUpdate(
       selected: preManagedServiceStop,
       phase: "before-stop",
     });
+    if (
+      process.platform === "win32" &&
+      params.updateInstallKind === "package" &&
+      preManagedServiceStop?.running &&
+      !servicePrepared
+    ) {
+      assertWindowsPackageActivationBudget(
+        originalRun?.deadline?.remainingMs() ?? params.timeoutMs,
+        params.retainedRuntimeDurationMs,
+      );
+    }
     // Activation is this run's first state change. Copy the originals after the last
     // pre-stop refusal, while the Gateway still serves, and before the activation clock
     // starts: a refused run copies nothing and the copy never spends activation time.
     await originalRun?.captureOriginal?.();
     assertExecutionCurrent();
     const activationTimeoutMs = params.opts.run?.deadline?.remainingMs() ?? params.timeoutMs;
-    if (
-      process.platform === "win32" &&
-      params.updateInstallKind === "package" &&
-      preManagedServiceStop?.running &&
-      !servicePrepared &&
-      activationTimeoutMs !== undefined
-    ) {
-      assertWindowsPackageActivationBudget(activationTimeoutMs, params.retainedRuntimeDurationMs);
-    }
     await parkForegroundUpdateForActivation(params, assertExecutionCurrent);
     await prepareMutableUpdate(env, activationTimeoutMs);
     assertExecutionCurrent();

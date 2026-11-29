@@ -1,5 +1,8 @@
-import { expect, it, vi } from "vitest";
-import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import * as sqlite from "../../infra/node-sqlite.js";
+import { createUpdateRun } from "../../infra/update-run-ledger.js";
+import { createTempHomeEnv } from "../../test-utils/temp-home.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { executeMutableUpdate } from "./update-command-execution.js";
 import {
   bindExecutionGuards,
@@ -18,14 +21,27 @@ export function registerExecutionTimeoutTests() {
     "preserves the serving Windows Gateway before a package switch ($remaining ms)",
     async ({ remaining, refused }) => {
       const params = executionParams("package");
+      const captureOriginal = vi.fn(async () => {}).mockName("captureOriginal");
+      if (refused) {
+        const home = await createTempHomeEnv("windows-activation-budget-");
+        onTestFinished(home.restore);
+        const { runId } = createUpdateRun({ trigger: "cli" });
+        params.opts.run = { runId, env: process.env, captureOriginal };
+        // Service selection uses Windows semantics. The real SQLite ledger still
+        // opens its file through the host VFS, including the readiness receipt.
+        const host = process.platform;
+        const { resolveExistingSqliteFileUri } = sqlite;
+        vi.spyOn(sqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
+          resolveExistingSqliteFileUri(file, host),
+        );
+      }
       vi.spyOn(schema, "captureUpdateActivationSchemas").mockResolvedValue({
         previousSchemaVersions: undefined,
         schemaVersions: undefined,
         pendingMigrations: [],
       });
       mocks.runPackageUpdate.mockImplementation(async ({ beforeActivate }) => {
-        mockProcessPlatform("win32");
-        await beforeActivate();
+        await withMockedPlatform("win32", () => beforeActivate());
         return successfulUpdate;
       });
       const execution = await executeMutableUpdate(
@@ -43,6 +59,7 @@ export function registerExecutionTimeoutTests() {
           "insufficient-activation-budget",
         );
         expect(mocks.maybeRestartService).not.toHaveBeenCalled();
+        expect(captureOriginal).not.toHaveBeenCalled();
       }
     },
   );
