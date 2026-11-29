@@ -36,7 +36,7 @@ type FollowupDeliveryOptions = {
   onDeliveredTerminalDuplicate?: () => void;
 };
 
-/** Normalize delivery and retain the implicit quote budget across terminal payload batches. */
+/** One threading budget for every deliverable batch of a queued answer. */
 export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
   const replyMessageProvider = resolveOriginMessageProvider({
     originatingChannel: params.originatingChannel,
