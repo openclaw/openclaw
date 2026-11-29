@@ -320,7 +320,7 @@ it.each([
   { path: "session-target", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 },
   { path: "isolated", expr: "*/5 * * * *", resetMs: 20 * 60_000 + 30_000 },
 ] as const)(
-  "persists a $path job ($expr) at its first slot after the provider's reset",
+  "keeps the $path job ($expr) at its first slot after the provider's reset across restart",
   async ({ path, expr, resetMs }) => {
     const store = timerRegressionFixtures.makeStorePath();
     const now = Date.parse("2026-08-03T06:00:00.000Z");
@@ -353,7 +353,18 @@ it.each([
     await onTimer(state);
     expect(run).toHaveBeenCalledOnce();
     const [persisted] = (await loadCronStore(store.storePath)).jobs;
-    expect(persisted?.state.nextRunAtMs).toBe(computeJobNextRunAtMs(persisted!, resetAt - 1));
+    const expectedNext = computeJobNextRunAtMs(job, resetAt - 1);
+    expect(persisted?.state.nextRunAtMs).toBe(expectedNext);
+
+    const missedSlot = computeJobNextRunAtMs(job, now)!;
+    const restarted = createCronServiceState({
+      storePath: store.storePath,
+      nowMs: () => missedSlot + 1_000,
+      runIsolatedAgentJob: run,
+      runSessionEvent: run,
+    });
+    await runMissedJobs(restarted, { deferAgentWork: true });
+    expect((await loadCronStore(store.storePath)).jobs[0]?.state.nextRunAtMs).toBe(expectedNext);
   },
 );
 
