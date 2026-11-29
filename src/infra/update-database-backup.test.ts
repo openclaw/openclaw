@@ -806,6 +806,29 @@ it.each(["large", "live-reads-admitted"] as const)(
   },
 );
 
+it.each([true, false])(
+  "lets the backup worker classify originals from their capture only when Doctor discards incomplete captures (%s)",
+  async (discards) => {
+    const f = await originalCaptureFixture();
+    const worker = vi.spyOn(inspection, "runUpdateStateInspectionWorker");
+    await using scope = maintenanceScope();
+    await scope.run(() =>
+      f.captureOriginal(
+        `discard-${discards}`,
+        { mode: "maintenance-owner" },
+        discards ? { discardIncompleteOnFailure: { assertCurrent: () => {} } } : {},
+      ),
+    );
+    const [request] = worker.mock.calls.flatMap(([{ input }]) =>
+      input.mode === "database-backup" ? [input] : [],
+    );
+    // The worker classifies custody originals from their images only with this flag.
+    expect(request).toMatchObject({ originalState: true, postgresOffline: true });
+    expect(request?.discardsIncompleteCapture).toBe(discards);
+    expect(request?.originalCaptureSourcePaths).toContain(f.shared);
+  },
+);
+
 it("rejects an already-aborted in-process size inventory", async () => {
   const signal = AbortSignal.abort(new Error("inventory aborted"));
   await expect(
