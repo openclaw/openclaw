@@ -2048,7 +2048,8 @@ private fun ChatMessageList(
                 }
               }
               item(key = "history-older") {
-                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty() && !historyLoading) {
+                // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
+                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
                   readerScroll.navigation.pause()
                   onLoadHistoryPage(true)
                 }

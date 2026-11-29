@@ -518,6 +518,19 @@ class ChatControllerMessageIdentityTest {
   }
 
   @Test
+  fun pendingSendPreservesCanonicalActivityOrder() {
+    val anchor = textMessage("anchor", "assistant", "Started", 1000L)
+    val activity =
+      textMessage("activity", "assistant", "Finished", 4000L).copy(
+        displayPosition = ChatHistoryPosition("source", 4, ChatHistoryActivityPosition(1, "task", 0)),
+      )
+    val later = textMessage("later", "assistant", "Another reply", 2000L)
+    val pending = textMessage("pending", "user", "Sending", 3000L)
+    val merged = mergeOptimisticMessages(listOf(anchor, activity, later), listOf(pending))
+    assertEquals(listOf("anchor", "activity", "later", "pending"), merged.map { it.id })
+  }
+
+  @Test
   fun mergeOptimisticMessagesKeepsOutgoingUserTurnWhenHistoryOmitsIt() {
     val optimistic =
       textMessage(id = "local-user", role = "user", text = "Testing testing 1 2 3", timestampMs = 1000L)
