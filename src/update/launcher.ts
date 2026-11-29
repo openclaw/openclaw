@@ -234,8 +234,6 @@ if (!gatewayRun) {
       const exitCode = code ?? (signal ? 1 : 0);
       if (stopping) process.exit(exitCode);
       const current = readTrial();
-      // 78 refuses the configuration: terminal for a serving release, a failed candidate in a trial.
-      if (exitCode === 78 && current?.phase !== "trial") process.exit(78);
       if (exitCode === 78 && current?.phase === "trial") rollback(current, "new build refused the configuration (exit 78)");
       if (budgetExpired && current?.phase === "trial") rollback(current, budgetReason);
       let delay = 0;
@@ -264,7 +262,7 @@ export async function writeLauncher(prefix: string): Promise<string> {
     return null;
   });
   const format = current?.match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
-  if (!current || !format || Number(format[1]) < LAUNCHER_FORMAT) {
+  if (current !== LAUNCHER_SOURCE && (!format || Number(format[1]) <= LAUNCHER_FORMAT)) {
     const temporary = `${launcher}.${process.pid}`;
     const handle = await fs.open(temporary, "w", 0o755);
     try {
