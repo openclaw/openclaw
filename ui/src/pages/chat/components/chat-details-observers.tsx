@@ -1,5 +1,4 @@
 import { Show, createMemo, onSettled } from "solid-js";
-import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { projectMutableSource } from "../../../lib/reactive/projection.ts";
 import { scopedSessionArtifactKey } from "../../../lib/sessions/session-key.ts";
@@ -7,7 +6,6 @@ import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
 import { hasListedDetailsSubagents } from "../chat-subagent-wait.ts";
 import { ProcessesPanelData } from "../processes-panel-data.ts";
 import { hasDesktopEnvironment } from "./chat-details-environment-data.ts";
-import { hasDesktopDetailsPeople } from "./chat-details-people-data.ts";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { getChatOutputsCount, hasChatDesktopOutputs } from "./chat-outputs-data.ts";
@@ -33,14 +31,12 @@ export function ChatDetailsObservers(props: {
   onReady: (observers: DesktopDetailsObservers) => void;
 }) {
   const app = useOptionalApplication();
-  const gateway = app ? projectGateway(app.gateway) : undefined;
   const hasEnvironment = createMemo(() => Boolean(props.chat && hasDesktopEnvironment(props.chat)));
   const hasKnownContent = createMemo(() => {
     const chat = props.chat;
     return Boolean(
       chat &&
       (hasEnvironment() ||
-        hasDesktopDetailsPeople(chat, gateway?.read().snapshot.selfUser?.identity) ||
         hasListedDetailsSubagents(chat) ||
         (!hasLoadedDetailsSubagents(chat) &&
           !chat.subagentSessionsUnavailable &&

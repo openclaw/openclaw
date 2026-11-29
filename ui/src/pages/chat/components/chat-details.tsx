@@ -12,6 +12,8 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuHandle } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -33,6 +35,7 @@ import {
 } from "./chat-details-geometry.ts";
 import { ChatDetailsLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
+import { hasDesktopDetailsPeople } from "./chat-details-people-data.ts";
 import "../../../styles/chat/details.css";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -133,17 +136,20 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const canDock = (wide = wideEnough()) => !isMobile() && isConversationAnchor() && wide;
   const wantsPanel = () => intent() === "open" || (intent() === "auto" && canDock());
   const [observers, setObservers] = createSignal<DesktopDetailsObservers>();
+  const app = useOptionalApplication();
+  const gateway = app ? projectGateway(app.gateway) : undefined;
   const [sections, setSections] = createSignal(0);
   const retainSection = () => {
     setSections((count) => count + 1);
     return () => setSections((count) => count - 1);
   };
-  const knownContent = () => {
+  const knownContent = createMemo(() => {
     const chat = props.chat;
     const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
     return Boolean(
       chat?.progressCard ||
       chat?.progressCardError === "access-denied" ||
+      hasDesktopDetailsPeople(chat, gateway?.read().snapshot.selfUser?.identity) ||
       (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
       chat?.githubPublication?.result?.status === "published" ||
       (observers()?.hasKnownContent() ??
@@ -151,7 +157,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           ? environment.worktree || environment.branch
           : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch)),
     );
-  };
+  });
   const available = () =>
     !desktop() || knownContent() || observers()?.hasContent() || sections() > 0;
   // Discovery stays active when it alone found the current rows.

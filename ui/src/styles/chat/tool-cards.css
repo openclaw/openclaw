@@ -1008,6 +1008,7 @@
 /* An adjacent standalone activity is not part of this run. Keep its neighbor's
    identity available, without reserving a second row between operations. */
 .chat-virtual-row--compact-activity > .chat-group.assistant {
+  --chat-opening-activity-inset: 0px;
   grid-template: auto / [avatar] var(--chat-avatar-column) [message] minmax(0, 1fr) fit-content(30%);
 }
 
