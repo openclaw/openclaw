@@ -47,7 +47,7 @@ function makeTurnParams(
   runId: string,
   overrides: Partial<Omit<TurnParams, "request">> & {
     request?: Partial<TurnParams["request"]>;
-  } = {},
+  },
 ): TurnParams {
   return {
     assertCurrent: () => {},
