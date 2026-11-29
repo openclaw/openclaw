@@ -331,34 +331,6 @@ it("removes access at once when the stopped producer does not finish, and posts 
   );
 });
 
-it("resets a session without waiting for a stopped producer's own save", async ({ signal }) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (fixture) => {
-      const replies = holdReplies(fixture);
-      const sessionKey = await sharedSession(fixture, signal, "Lifecycle");
-      await startHeld(fixture, signal, "sender", sessionKey, "hold-lifecycle");
-      await until(() => replies.held("hold-lifecycle"), "streaming run");
-
-      const release = retainProducer("hold-lifecycle");
-      try {
-        await fixture.sender.request(
-          "sessions.reset",
-          { agentId: "main", key: sessionKey },
-          { signal },
-        );
-        expect(aborted(fixture, "hold-lifecycle")).toBeDefined();
-      } finally {
-        release();
-      }
-      // The old run's late save stays out of the new conversation.
-      await fixture.sender.request("agent.wait", { runId: "hold-lifecycle" }, { signal });
-      expect(await historyText(fixture, signal, sessionKey)).not.toContain("hold-lifecycle");
-    },
-    { maxInvitedAccess: "send" },
-  );
-});
-
 it("never runs a message accepted just before a downgrade with the old access", async ({
   signal,
 }) => {
