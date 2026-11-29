@@ -181,8 +181,9 @@ terminal stops, not provider failures or requests to try another model. The
 existing run deadline and cost limits still apply.
 
 Local session-coordination errors also stop fallback. For example, when prepared
-session capability metadata changes, OpenClaw surfaces that error without trying
-another model. Changing providers cannot repair stale session authority.
+session capability metadata changes, or another write changes the session entry
+while a turn prepares its own write, OpenClaw surfaces that error without trying
+another model. Changing providers cannot repair stale session state.
 The `model-fallback/decision` logger records `local_runtime_coordination` for
 these stops and `transcript_not_continuable` when the transcript cannot continue.
 

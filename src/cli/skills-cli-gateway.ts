@@ -28,6 +28,7 @@ type ResolveSkillsWorkspaceOptions = {
 };
 
 export type ResolvedSkillsWorkspace = Awaited<ReturnType<typeof resolveSkillsWorkspace>>;
+export type SkillsRequestTarget = Pick<ResolvedSkillsWorkspace, "config" | "agentId">;
 
 export async function callSkillsGateway<T>(params: {
   config: ResolvedSkillsWorkspace["config"];
@@ -78,13 +79,25 @@ export async function resolveSkillsWorkspace(options?: ResolveSkillsWorkspaceOpt
   };
 }
 
+export async function resolveSkillsRequestTarget(agentId?: string): Promise<SkillsRequestTarget> {
+  const config = await captureRuntimeConfigAsyncReader()();
+  const explicit = normalizeAgentIdStrict(agentId);
+  if (explicit.ok) {
+    const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+    if (!(await isImplicitLocalGatewayTarget({ config }))) {
+      return { config, agentId: explicit.value };
+    }
+  }
+  return resolveSkillsWorkspace({ config, agentId });
+}
+
 /**
  * Sends one `skills.*` request for the resolved agent. Reads fall back to `loadLocal` only
  * when the implicit local Gateway is unavailable. A mutation chooses its route before sending
  * and never replays locally: it runs here only while no Gateway owns the state lock.
  */
 export async function routeSkillsCliRequest<T>(params: {
-  resolved: ResolvedSkillsWorkspace;
+  resolved: SkillsRequestTarget;
   method: string;
   params: Record<string, unknown>;
   mutation: boolean;
