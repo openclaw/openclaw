@@ -7,7 +7,9 @@ import {
   resolveProviderPluginChoice,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveAgentModelPrimaryValue } from "openclaw/plugin-sdk/provider-onboard";
+import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { expect, it, vi } from "vitest";
+import { runSingleProviderCatalog } from "../test-support/provider-model-test-helpers.js";
 import plugin from "./index.js";
 
 async function atlaraModel(id = "GLM-5.3"): Promise<Model<"openai-completions">> {
@@ -165,5 +167,31 @@ it("routes a streaming tool call to the Atlara endpoint with bearer auth and par
     expect(result.usage).toMatchObject({ input: 100, output: 20, totalTokens: 120 });
   } finally {
     fetchMock.mockRestore();
+  }
+});
+
+it("lists the workspace's models and keeps uncatalogued IDs out of default pickers", async () => {
+  // GET https://api.atlara.ai/v1/models carries IDs only and mixes in image and embedding models.
+  const listed = ["GLM-5.3", "sdxl-turbo", "openai/text-embedding-3-small", "some-new-model"];
+  const guardedFetch = vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockResolvedValue({
+    response: Response.json({ data: listed.map((id) => ({ id, object: "model" })) }),
+    finalUrl: "https://api.atlara.ai/v1/models",
+    release: vi.fn(async () => undefined),
+  });
+  try {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const catalog = await runSingleProviderCatalog(provider);
+    expect(guardedFetch.mock.calls[0]?.[0]?.url).toBe("https://api.atlara.ai/v1/models");
+    const byId = new Map(catalog.models.map((model) => [model.id, model]));
+    expect(byId.get("GLM-5.3")).toMatchObject({
+      contextWindow: 1_000_000,
+      cost: { input: 0.624, output: 2.6 },
+    });
+    expect(byId.get("GLM-5.3")?.inference?.chatEvidence).toBeUndefined();
+    for (const id of ["sdxl-turbo", "openai/text-embedding-3-small", "some-new-model"]) {
+      expect(byId.get(id)?.inference).toMatchObject({ chatEvidence: "unlikely" });
+    }
+  } finally {
+    guardedFetch.mockRestore();
   }
 });

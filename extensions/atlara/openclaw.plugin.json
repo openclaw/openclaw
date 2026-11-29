@@ -46,7 +46,7 @@
   ],
   "modelCatalog": {
     "discovery": {
-      "atlara": "static"
+      "atlara": "refreshable"
     },
     "providers": {
       "atlara": {

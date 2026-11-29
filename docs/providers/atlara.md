@@ -54,8 +54,9 @@ openclaw models set atlara/GLM-5.3
 
 ## Models
 
-The plugin ships a curated list of open models that support tool calling.
-Prices are USD per million tokens.
+After you sign in, the model picker lists the models enabled for your Atlara
+workspace, read live from `GET /v1/models`. The plugin carries curated limits and
+prices for these open models with tool calling (USD per million tokens):
 
 | Model ID                            | Input       | Context   | Input price | Output price |
 | ----------------------------------- | ----------- | --------- | ----------- | ------------ |
@@ -74,9 +75,10 @@ against Atlara's public
 [model catalogue](https://api.atlara.ai/v1/model-catalogue) (no key needed) on
 November 29, 2026.
 
-The list is static on purpose: Atlara's `GET /v1/models` returns every model
-enabled for the workspace, including image, audio and embedding models that are
-not chat models.
+Atlara's model list carries IDs only and also includes the workspace's image,
+audio and embedding models. A listed ID that the table above does not describe
+stays out of default pickers, but appears in `all` views and runs when you type or
+configure it, for example `openclaw models set atlara/<model-id>`.
 
 ## Supported API surface
 
