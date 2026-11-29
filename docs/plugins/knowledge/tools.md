@@ -388,6 +388,12 @@ Before authoring:
   unlinks a claim. A call with no changes is rejected. Nested `entities` or
   `addEvidence` are rejected with guidance naming the correct top-level fields;
   the compact input hint also includes both fields within its size budget.
+- `knowledge_annotate` `aliases: { add, remove }` changes an active page's
+  aliases while keeping its other aliases, title and body. Matching ignores case
+  and Unicode form; an added alias equal to the title or an existing alias is
+  dropped, and a call that changes nothing is rejected. An identity-key alias
+  such as `email:<address>` that another active page of the same type already
+  has is rejected with that page named; merge the pages if they are one entity.
 - Creates never overwrite an assertion. Use
   [corrections](/plugins/knowledge/corrections) for lifecycle changes.
 
