@@ -194,7 +194,9 @@ the new release holds the unit instead:
   root's own state, which the older updater checks afterwards; they never open the
   service's state.
 - The command exits without waiting for that restart and does not verify it;
-  its warning names the `systemctl status` and `journalctl -u` commands. Ignore
+  its warning names the `systemctl status` and `journalctl -u` commands. Two
+  minutes after the restart, the transient unit logs whether the unit is
+  active, at error priority when it is not. Ignore
   the older updater's own lines about skipped service restarts or
   `openclaw update repair`. `--no-restart` holds and starts the unit the same
   way, because the old Gateway cannot keep serving a replaced package.

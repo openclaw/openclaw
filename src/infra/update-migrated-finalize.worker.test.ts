@@ -333,13 +333,11 @@ it.each(["not-held", "stopped", "stop-failed"] as const)(
   async (held) => {
     fixture.held.mockResolvedValue(held);
     const doctor = vi.fn(() => {
-      // Root's own state is still migrated: the installed updater checks its schema.
       expect(fixture.held).toHaveBeenCalledExactlyOnceWith("synthetic-run");
     });
     await runDoctorWorker(doctor, {});
 
     if (held === "stop-failed") {
-      // A Gateway that may still serve the replaced package fails the step so the updater rolls back.
       expect(doctor).not.toHaveBeenCalled();
       expect(fixture.stopService).not.toHaveBeenCalled();
       expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({

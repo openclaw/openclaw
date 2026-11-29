@@ -28,13 +28,14 @@ const SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin";
 const UNIT_NAME = /^[A-Za-z0-9_.@:-]+\.service$/u;
 // systemd expands "$" and "%" in transient command lines and properties.
 const SAFE_ARGUMENT = /^[A-Za-z0-9_./@:+-]+$/u;
+const RESTART_SETTLE_SECONDS = 120;
 
 const holdUnit = (runId: string) => `openclaw-update-hold-${runId}.service`;
 
 // Runs in the transient unit, outside the package the updater replaces or rolls back.
 // Its source uses neither "$" nor "%" for the same expansion reason.
 const WAITER = `const fs = require("node:fs"), cp = require("node:child_process"), crypto = require("node:crypto");
-const [unit, pid, start, dropIn, buildInfo, build] = process.argv.slice(1);
+const [unit, pid, start, dropIn, buildInfo, build, settle] = process.argv.slice(1);
 const ctl = (...args) => cp.spawnSync("systemctl", args, { encoding: "utf8" });
 const alive = () => { try { return fs.readFileSync("/proc/" + pid + "/stat", "utf8").split(") ").pop().split(" ")[19] === start; } catch { return false; } };
 const digest = () => { try { return crypto.createHash("sha256").update(fs.readFileSync(buildInfo)).digest("hex"); } catch { return ""; } };
@@ -59,7 +60,9 @@ const timer = setInterval(() => {
   if (active && digest() === build) { console.log("Package unchanged and " + unit + " active; not restarted."); return; }
   // A stopped unit is started: units that refuse manual stops also refuse restart jobs.
   const r = ctl(active ? "restart" : "start", unit);
-  console.log("Updater exited; " + (active ? "restart " : "start ") + unit + (r.status === 0 ? "" : " failed: " + r.stderr.trim()) + "; is-active: " + ctl("is-active", unit).stdout.trim());
+  console.log("Updater exited; " + (active ? "restart " : "start ") + unit + (r.status === 0 ? "" : " failed: " + r.stderr.trim()) + "; checking it again in " + settle + " s.");
+  // Nobody watches the command any more; "<3>" logs a unit that did not come up at error priority.
+  setTimeout(() => { const state = ctl("is-active", unit).stdout.trim(); console.log(state === "active" ? unit + " is active " + settle + " s after the update." : "<3>" + unit + " is " + state + ", not active, " + settle + " s after the update. Check: journalctl -u " + unit); }, Number(settle) * 1000);
 }, 1000);`;
 
 type HoldResult = { held: true; message: string } | { held: false; reason: string };
@@ -166,7 +169,7 @@ export async function holdServiceRestartForShippedUpdater(params: {
       : !satisfies(version, engine, { includePrerelease: true }))
   ) {
     return refuse(
-      `the service runtime ${version || JSON.stringify(executable)} cannot run this package as ${account}`,
+      `the service runtime ${/^v?[\w.+-]{1,40}$/u.test(version) ? version : JSON.stringify(executable)} cannot run this package as ${account}`,
     );
   }
   const build = await fs
@@ -198,17 +201,14 @@ export async function holdServiceRestartForShippedUpdater(params: {
           dropIn,
           buildInfo,
           build,
+          String(RESTART_SETTLE_SECONDS),
         ],
         { timeout: 10_000 },
       );
-  if (scheduled.code !== 0) {
-    return refuse(
-      `the restart hold could not be scheduled (${scheduled.stderr.trim() || `exit ${scheduled.code}`})`,
-    );
-  }
   let restart = "";
   let forced = "";
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  // A timed-out systemd-run can still have started the waiter, so a failure cleans up below too.
+  for (let attempt = 0; scheduled.code === 0 && attempt < 50; attempt += 1) {
     const shown = await execSystemctl(
       ["show", unitName, "-p", "Restart", "-p", "RestartForceExitStatus", "-p", "DropInPaths"],
       undefined,
@@ -230,7 +230,7 @@ export async function holdServiceRestartForShippedUpdater(params: {
           : "then restarts it";
         return {
           held: true,
-          message: `${unitName} runs as ${account}: this update replaces only the package. ${unitName} stays stopped from the moment the old Gateway exits until this command exits, ${after} on the installed package; its boot as ${account} migrates the service's state. This command does not verify that restart. Check it with: systemctl status ${unitName}; journalctl -u ${unitName}. Lines from this updater about restarting the service, openclaw update repair or root's own state do not apply to ${unitName}.`,
+          message: `${unitName} runs as ${account}: this update replaces only the package. ${unitName} stops when the package is replaced and stays stopped until this command exits, ${after} on the installed package; its boot as ${account} migrates the service's state. This command does not verify that restart; ${RESTART_SETTLE_SECONDS} s later, journalctl -u ${hold} records whether ${unitName} is active. Check it with: systemctl status ${unitName}; journalctl -u ${unitName}. Lines from this updater about restarting the service, openclaw update repair or root's own state do not apply to ${unitName}.`,
         };
       }
       break;
@@ -245,6 +245,11 @@ export async function holdServiceRestartForShippedUpdater(params: {
     await execSystemctl(["stop", hold], undefined, 10_000);
     await fs.rm(dropIn, { force: true });
     await execSystemctl(["daemon-reload"], undefined, 10_000);
+  }
+  if (scheduled.code !== 0) {
+    return refuse(
+      `the restart hold could not be scheduled (${scheduled.stderr.trim() || `exit ${scheduled.code}`})`,
+    );
   }
   return refuse(
     `the restart hold did not take effect (effective Restart=${restart || "unknown"}${forced ? `, RestartForceExitStatus=${forced}` : ""})`,

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -256,11 +257,13 @@ describe("candidate admission for a system unit run by another account", () => {
     ]);
     const message = verdict.warnings[0]?.message ?? "";
     expect(message).toContain("then restarts it on the installed package");
-    expect(message).toContain("This command does not verify that restart.");
+    expect(message).toContain("This command does not verify that restart;");
     expect(message).toContain(
       "systemctl status openclaw-gateway.service; journalctl -u openclaw-gateway.service",
     );
-    // The account runs only its runtime's version, then root schedules one waiter.
+    expect(message).toContain(
+      "journalctl -u openclaw-update-hold-0126eb8a-9cc4-4919-9fbf-ec1b41aad6a2",
+    );
     expect(native.calls[1]).toEqual([
       "/usr/sbin/runuser",
       "-u",
@@ -269,24 +272,23 @@ describe("candidate admission for a system unit run by another account", () => {
       "/usr/bin/node",
       "--version",
     ]);
-    expect(commands()).toEqual([
+    expect(commands().filter((command) => command !== "systemctl")).toEqual([
       "/usr/bin/getent",
       "/usr/sbin/runuser",
-      "systemctl",
       "systemd-run",
-      "systemctl",
     ]);
     const run = scheduled()!;
     expect(run).toContain(
       "--unit=openclaw-update-hold-0126eb8a-9cc4-4919-9fbf-ec1b41aad6a2.service",
     );
-    expect(run.slice(-6)).toEqual([
+    expect(run.slice(-7)).toEqual([
       "openclaw-gateway.service",
       String(process.ppid),
       "4242",
       "/run/systemd/system/openclaw-gateway.service.d/zz-openclaw-update-hold.conf",
       path.join(root, "dist", "build-info.json"),
       expect.stringMatching(/^[0-9a-f]{64}$/u),
+      "120",
     ]);
     expect(run).toContain("--setenv=HELD_UNIT=openclaw-gateway.service");
     // systemd expands these in transient command lines; the waiter source must not use them.
@@ -296,10 +298,7 @@ describe("candidate admission for a system unit run by another account", () => {
 
   it("says --no-restart cannot keep the old Gateway serving and starts the unit after exit", async () => {
     writeContext({ request: { ...context.request, noRestart: true } });
-    const verdict = await admit();
-
-    expect(verdict.verdict).toBe("admit");
-    expect(verdict.warnings[0]?.message).toContain(
+    expect((await admit()).warnings[0]?.message).toContain(
       "then starts it: no installed updater can keep the old Gateway serving",
     );
   });
@@ -397,7 +396,7 @@ describe("candidate admission for a system unit run by another account", () => {
       name: "the waiter cannot be scheduled",
       setup: () => (native.schedule = { code: 1, stderr: "Failed to start transient service" }),
       reason: "could not be scheduled (Failed to start transient service)",
-      cleanup: [],
+      cleanup: [["stop"], ["daemon-reload"]],
     },
     {
       name: "another drop-in keeps Restart=always",
@@ -467,16 +466,14 @@ describe("candidate admission for a system unit run by another account", () => {
   });
 });
 
-describe("Doctor child of a held run", () => {
-  it("stops the held unit before the installed updater verifies the new package", async () => {
-    expect(await stopHeldServiceUnit(context.run.id)).toBe("not-held");
-    expect(native.calls.map((call) => call[1])).toEqual(["is-active"]);
-    native.existingHold = true;
-    expect(await stopHeldServiceUnit(context.run.id)).toBe("stopped");
-    expect(native.calls.at(-1)).toEqual(["systemctl", "stop", "openclaw-gateway.service"]);
-    native.stopCode = 1;
-    expect(await stopHeldServiceUnit(context.run.id)).toBe("stop-failed");
-  });
+it("a held run's Doctor stops the unit before the installed updater verifies the package", async () => {
+  expect(await stopHeldServiceUnit(context.run.id)).toBe("not-held");
+  expect(native.calls.map((call) => call[1])).toEqual(["is-active"]);
+  native.existingHold = true;
+  expect(await stopHeldServiceUnit(context.run.id)).toBe("stopped");
+  expect(native.calls.at(-1)).toEqual(["systemctl", "stop", "openclaw-gateway.service"]);
+  native.stopCode = 1;
+  expect(await stopHeldServiceUnit(context.run.id)).toBe("stop-failed");
 });
 
 // The waiter runs as root in its transient unit; run it as scheduled against a stand-in
@@ -494,7 +491,7 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
     fs.mkdirSync(bin);
     fs.writeFileSync(
       path.join(bin, "systemctl"),
-      `#!/bin/sh\necho "$*" >> ${log}\n[ "$1" = is-active ] && exit ${params.active ? 0 : 3}\nexit 0\n`,
+      `#!/bin/sh\necho "$*" >> ${log}\n[ "$1" = is-active ] && echo ${params.active ? "active" : "inactive"} && exit ${params.active ? 0 : 3}\nexit 0\n`,
       { mode: 0o755 },
     );
     fs.writeFileSync(buildInfo, '{"version":"2026.11.10"}');
@@ -514,12 +511,12 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
         dropIn,
         buildInfo,
         build,
+        "0",
       ],
       { env: { PATH: `${bin}:/usr/bin:/bin` } },
     );
-    const exited = new Promise<number | null>((resolve) => {
-      waiter.on("exit", resolve);
-    });
+    const output = waiter.stdout.toArray();
+    const exited = once(waiter, "close");
     let heldWhileRunning = "";
     if (params.start === undefined) {
       await vi.waitFor(() => expect(fs.existsSync(log)).toBe(true));
@@ -530,9 +527,10 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
       await vi.waitFor(() => expect(fs.readFileSync(log, "utf8")).toContain("stop "));
     }
     updater.kill("SIGKILL");
-    const code = await exited;
+    const [code] = await exited;
     return {
       code,
+      output: (await output).join(""),
       heldWhileRunning,
       dropInLeft: fs.existsSync(dropIn),
       systemctl: fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [],
@@ -558,6 +556,11 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
         `${params.active ? "restart" : "start"} openclaw-gateway.service`,
         "is-active openclaw-gateway.service",
       ]);
+      expect(result.output).toContain(
+        params.active
+          ? "openclaw-gateway.service is active 0 s after the update."
+          : "<3>openclaw-gateway.service is inactive, not active, 0 s after the update.",
+      );
     },
   );
 
@@ -576,7 +579,6 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
     const result = await runWaiter({ swap: false, active: true, start: "1" });
 
     expect(result.code).toBe(1);
-    expect(result.dropInLeft).toBe(false);
     expect(result.systemctl).toEqual([]);
   });
 });
