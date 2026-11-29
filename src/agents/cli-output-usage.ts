@@ -3,7 +3,9 @@ import type { CliJsonlStreamingParserOptions, CliUsage } from "./cli-output-cont
 import {
   isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
+  maxCliUsage,
   readCliUsage,
+  sumCliUsage,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
 import { deriveSessionTotalTokens } from "./usage.js";
@@ -14,6 +16,18 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   let parentStreamId: string | undefined;
   let refinedParentId: string | undefined;
   let measuredParentId: string | undefined;
+  // Latest usage of each top-level Claude call since the last result. The host ends a turn
+  // after a final source reply with a result that carries no usage; these sum to its total.
+  const callUsage = new Map<string, CliUsage>();
+  // Snapshots of one call only grow: message_start and assistant frames carry a partial
+  // output count and message_delta the final one, so keep the largest of each counter.
+  const recordCallUsage = (callId: string | undefined, next: CliUsage | undefined) => {
+    if (!callId || !next) {
+      return;
+    }
+    const previous = callUsage.get(callId);
+    callUsage.set(callId, previous ? maxCliUsage(previous, next) : next);
+  };
   return (
     parsed: Record<string, unknown>,
     previousUsage: CliUsage | undefined,
@@ -22,7 +36,7 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     let usage = previousUsage;
     const nextUsage = readCliUsage(parsed);
     const isClaudeTerminalResult = claudeStreamJson && parsed.type === "result";
-    const diagnosticUsage =
+    let diagnosticUsage =
       isClaudeTerminalResult && nextUsage && usage ? nextUsage : previousDiagnosticUsage;
     if (nextUsage) {
       params.onUsage?.(nextUsage, isClaudeTerminalResult);
@@ -42,6 +56,14 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
         refinedParentId = undefined;
       }
       const delta = evt?.type === "message_delta" && parentStreamId !== undefined;
+      if (delta) {
+        recordCallUsage(
+          parentStreamId,
+          isRecord(evt.usage) ? readCliUsage({ usage: evt.usage }) : undefined,
+        );
+      } else if (isRecord(message) && message.model !== "<synthetic>") {
+        recordCallUsage(id, readCliUsage({ usage: message.usage }));
+      }
       // Claude deltas refine the current call; null counters mean unchanged, not zero.
       const previous = delta && parentStreamId === measuredParentId ? usage : undefined;
       const patch = delta && isRecord(evt.usage) ? evt.usage : undefined;
@@ -77,6 +99,12 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       }
       if (evt?.type === "message_stop") {
         parentStreamId = undefined;
+      }
+      if (isClaudeTerminalResult) {
+        if (!nextUsage && callUsage.size > 0) {
+          diagnosticUsage = sumCliUsage(callUsage.values());
+        }
+        callUsage.clear();
       }
     } else if (
       !claudeStreamJson &&

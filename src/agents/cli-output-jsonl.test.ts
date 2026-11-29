@@ -273,6 +273,46 @@ describe("parseCliJsonl", () => {
     expect(parseCliJsonl(raw)).toEqual({ text, sessionId, usage });
   });
 
+  it("rebuilds the turn total from its calls when the terminal result carries no usage", () => {
+    // The host ends a turn after a final source reply with a usage-free result.
+    const frames = readFileSync("test/fixtures/cli/claude-2.1-thinking-progress.jsonl", "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const cliTotal = frames.find((frame) => frame.type === "result")?.usage;
+    const callFrames = frames.filter((frame) => frame.type !== "result");
+    const secondCall = callFrames.map((frame) =>
+      JSON.parse(JSON.stringify(frame).replaceAll("msg_01JsEVMBeuv1k63xPve8duB8", "msg_second")),
+    );
+    const parse = (...turn: Record<string, unknown>[]) =>
+      parseCliJsonl(
+        joinJsonlFrames(...turn, {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: "",
+        }),
+        createClaudeBackend("claude"),
+        "claude-cli",
+      ).diagnosticUsage;
+
+    const oneCall = parse(...callFrames);
+    expect(oneCall).toEqual(
+      parseCliJsonl(
+        joinJsonlFrames(...callFrames, { type: "result", result: "", usage: cliTotal }),
+        createClaudeBackend("claude"),
+        "claude-cli",
+      ).diagnosticUsage,
+    );
+    expect(oneCall).toMatchObject({ input: 4418, output: 534, cacheWrite: 36955 });
+    expect(parse(...callFrames, ...secondCall)).toMatchObject({
+      input: 8836,
+      output: 1068,
+      cacheWrite: 73910,
+      cacheWrite1h: 73910,
+    });
+  });
+
   it("captures the last Claude session_id when an ephemeral id precedes the canonical one", () => {
     // SessionStart hooks can emit ephemeral IDs whose transcripts never land on disk.
     const result = parseFrames(
