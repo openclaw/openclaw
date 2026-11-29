@@ -10,12 +10,15 @@ import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it.each(["access", "read", "stat"] as const)(
+it.each(["access", "read", "stat", "staged"] as const)(
   "releases the same file after aborting a sandbox %s command",
   async (phase) => {
     const root = tempDirs.make("sandbox-file-queue-abort-");
     await fs.writeFile(path.join(root, "same.txt"), "original\n");
     await fs.writeFile(path.join(root, "other.txt"), "independent\n");
+    // A staged reference holds on the check for a real workspace entry at its flat path.
+    const firstPath = phase === "staged" ? "media://inbound/same.txt" : "same.txt";
+    const heldPath = `/workspace/${phase === "staged" ? "media/inbound/" : ""}same.txt`;
     const entered = createDeferred();
     const release = createDeferred();
     const commandAborted = vi.fn();
@@ -27,12 +30,7 @@ it.each(["access", "read", "stat"] as const)(
         backend: {
           async runShellCommand({ script, args = [], signal }) {
             const identity = args[2] === "1";
-            if (
-              !held &&
-              !identity &&
-              args[0] === "/workspace/same.txt" &&
-              (phase !== "read" || statCompleted)
-            ) {
+            if (!held && !identity && args[0] === heldPath && (phase !== "read" || statCompleted)) {
               held = true;
               entered.resolve();
               const abort = () => {
@@ -60,12 +58,16 @@ it.each(["access", "read", "stat"] as const)(
       },
     });
     const controller = new AbortController();
-    const read = createSandboxedReadTool({ root: "/workspace", bridge });
+    const read = createSandboxedReadTool({
+      root: "/workspace",
+      bridge,
+      stagedMediaPaths: new Map([["media://inbound/same.txt", "same.txt"]]),
+    });
     const firstTool =
       phase === "stat" ? createSandboxedWriteTool({ root: "/workspace", bridge }) : read;
     const first = firstTool.execute(
       "run-a",
-      { path: "same.txt", content: "replacement" },
+      { path: firstPath, content: "replacement" },
       controller.signal,
     );
     const rejected = expect(first).rejects.toThrow(/abort/i);
@@ -77,9 +79,12 @@ it.each(["access", "read", "stat"] as const)(
         retryFinished = true;
         return result;
       });
-      await expect(read.execute("unrelated", { path: "other.txt" })).resolves.toMatchObject({
-        content: [{ type: "text", text: expect.stringContaining("independent") }],
-      });
+      // Path resolution holds admission for the whole scope, not only for the same file.
+      if (phase !== "staged") {
+        await expect(read.execute("unrelated", { path: "other.txt" })).resolves.toMatchObject({
+          content: [{ type: "text", text: expect.stringContaining("independent") }],
+        });
+      }
       expect(retryFinished).toBe(false);
       controller.abort();
       // Observer cancellation alone is insufficient: the container command must settle.

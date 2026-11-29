@@ -229,6 +229,7 @@ export function createPdfTool(options?: {
         cwd: options?.cwd,
         fsPolicy: options?.fsPolicy,
         sandbox: sandboxConfig,
+        signal,
       });
       if (resolvedPath === null) {
         throw new Error("PDF reference resolved without a path.");

@@ -160,7 +160,7 @@ interface ReadOperations {
   /** Resolve the physical identity used to order this backend's file operations. */
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
   /** Resolve a user-supplied path for this read backend. */
-  resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
+  resolvePath?: (filePath: string, cwd: string, signal?: AbortSignal) => string | Promise<string>;
   /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
@@ -282,8 +282,9 @@ async function resolveReadToolInputPath(
   ops: ReadOperations,
   filePath: string,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<string> {
-  return await (ops.resolvePath?.(filePath, cwd) ?? resolveToCwd(filePath, cwd));
+  return await (ops.resolvePath?.(filePath, cwd, signal) ?? resolveToCwd(filePath, cwd));
 }
 
 async function resolveReadToolPathFromAbsolute(
@@ -463,7 +464,7 @@ export function createReadToolDefinition(
             try {
               // Share write/edit ordering through capture, retaining only a bounded
               // text snapshot before releasing the path queue for rendering.
-              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
+              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd, signal);
               const queueKeysResolution = inputPathResolution.then(
                 async (absoluteInputPath) =>
                   await Promise.all(

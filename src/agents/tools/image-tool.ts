@@ -425,6 +425,7 @@ export function createImageTool(options?: {
             cwd: options?.cwd,
             fsPolicy: options?.fsPolicy,
             sandbox: sandboxConfig,
+            signal,
           });
           const resolvedImage = resolvedPath ?? normalizedRef;
           const mediaInboundRoots = resolveMediaToolInboundRoots({

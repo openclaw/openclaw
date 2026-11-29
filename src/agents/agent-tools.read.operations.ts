@@ -21,12 +21,18 @@ export function createSandboxReadOperations(params: SandboxFileOperationsParams)
   return {
     resolveQueueKey: (absolutePath: string, signal?: AbortSignal) =>
       resolveSandboxFileQueueKey(params, absolutePath, signal),
-    resolvePath: async (filePath: string) =>
+    resolvePath: async (filePath: string, _cwd: string, signal?: AbortSignal) =>
       (await resolveSandboxMediaStoreReadPath({
         source: filePath,
         stagedMediaPaths: params.stagedMediaPaths,
         exists: async (sandboxPath) =>
-          Boolean(await params.bridge.stat({ filePath: sandboxPath, cwd: params.root })),
+          Boolean(
+            await params.bridge.stat({
+              filePath: sandboxPath,
+              cwd: params.root,
+              signal: signal ?? params.abortSignal,
+            }),
+          ),
       })) ?? resolveContainerPathCandidate(filePath),
     decodeText: ({ buffer, absolutePath }: { buffer: Buffer; absolutePath: string }) =>
       params.bridge.resolvePath({ filePath: absolutePath, cwd: params.root }).hostPath
