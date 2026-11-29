@@ -171,6 +171,8 @@ alive:
 
 ```bash
 # 1) BEFORE stopping: capture the PID that owns the port
+#    18789 is the default; if this instance uses a different port, substitute it
+#    (the startup log line and the gateway config both show the effective value)
 lsof -nP -tiTCP:18789 -sTCP:LISTEN   # note this value
 
 # 2) Stop the service, then test whether that exact PID still exists
