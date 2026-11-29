@@ -198,6 +198,8 @@ export async function executeSnapshotAction(params: {
   profile?: string;
   signal?: AbortSignal;
   onTabActivity?: (targetId: string | undefined) => void | Promise<void>;
+  /** Only a direct snapshot passes this; post-action page state must not vouch for the action. */
+  onOnlyRead?: () => void;
 }): Promise<AgentToolResult<unknown>> {
   const { input, target, profile } = params;
   const getConfig = params.getConfig ?? getRuntimeConfig;
@@ -274,6 +276,12 @@ export async function executeSnapshotAction(params: {
     snapshot = await readSnapshot({ ...snapshotQuery, refs: "role" });
   }
   await params.onTabActivity?.(readStringValue(snapshot.targetId) ?? targetId);
+  // A refs retry hides whatever its refused first request started.
+  if (snapshot.onlyRead === true && !refsFallback) {
+    params.onOnlyRead?.();
+  }
+  // The receipt is for the host; ARIA results print the whole response for the model.
+  delete snapshot.onlyRead;
   const identity = { format: snapshot.format, targetId: snapshot.targetId, url: snapshot.url };
   const dialogState = {
     ...(snapshot.blockedByDialog ? { blockedByDialog: true } : {}),

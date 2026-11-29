@@ -244,6 +244,7 @@ model descriptor.
 - `profiles`: built-in tool profiles that expose the plugin tool by default. Valid values are `minimal`, `coding`, `messaging`, and `full`. These contributions merge into the corresponding profile allowlist; explicit operator allowlists and deny rules remain authoritative.
 - `optional`: marks the tool as non-required for plugin activation.
 - `replaySafe`: marks tool execution as safe to repeat during live model retry or overflow handling in the same process. It does not enable execution replay after a Gateway restart.
+- `replaySafeReads`: for a tool that both reads and acts. A call counts as safe to repeat, in the same way as `replaySafe`, only when it completes and reported through [`api.runtime.toolCalls.reportReadOnly()`](/plugins/sdk-runtime) that it only read. Every other call stays unsafe. It has no effect on a tool that is also `sideEffecting`, or on a tool name OpenClaw has not audited for read receipts (currently `browser`).
 - `sideEffecting`: marks execution as potentially changing durable or external state.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.

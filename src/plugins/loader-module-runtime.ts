@@ -72,6 +72,7 @@ const LAZY_RUNTIME_PROPERTIES = {
   modelConfig: true,
   capabilities: true,
   skills: true,
+  toolCalls: true,
 } satisfies Record<keyof PluginRuntime, true>;
 
 export function runPluginRegisterSyncInRegistry(

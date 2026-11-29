@@ -190,6 +190,8 @@ export async function executeBrowserTabAction(context: {
   opts?: BrowserScreenshotOptions;
   judgment?: { decisions: DecisionRuntimeV2; agentId: string };
   onTabActivity: (targetId: string | undefined, openedProfile?: string) => void | Promise<void>;
+  /** Issues the host's read receipt for this call. */
+  reportReadOnly?: () => unknown;
 }): Promise<AgentToolResult<unknown>> {
   const {
     getConfig,
@@ -306,6 +308,9 @@ export async function executeBrowserTabAction(context: {
       profile,
       signal,
     });
+    if (result.onlyRead === true) {
+      context.reportReadOnly?.();
+    }
     const wrapped = wrapBrowserExternalText({
       value: result.text,
       marker: "\n[truncated — retry with a narrower selector]",
@@ -554,6 +559,7 @@ export async function executeBrowserTabAction(context: {
       return await executeSnapshotAction({
         ...actionOptions,
         onTabActivity: touchTab,
+        onOnlyRead: context.reportReadOnly,
       });
     case "screenshot":
       return await executeScreenshotAction({

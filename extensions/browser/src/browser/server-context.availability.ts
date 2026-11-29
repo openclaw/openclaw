@@ -48,6 +48,7 @@ import {
   isProfileOperationCurrent,
   isProfileRestartRequiredError,
   isWithinProfileOperationLease,
+  noteBrowserStartOrOpen,
   prepareAddressWarmupForStart,
   ProfileRestartRequiredError,
   registerProfileHandle,
@@ -466,6 +467,8 @@ export function createProfileAvailability({
         recordManagedLaunchFailure(runtime, err);
       }
       throw err;
+    } finally {
+      noteBrowserStartOrOpen(runtime);
     }
   };
 
@@ -522,6 +525,7 @@ export function createProfileAvailability({
     }
     if (!httpReachable) {
       if ((attachOnly || remoteCdp) && opts.onEnsureAttachTarget) {
+        noteBrowserStartOrOpen(runtime);
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
         if (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) {
@@ -603,6 +607,7 @@ export function createProfileAvailability({
     // local ownership/restart handling; just run attach retries and surface attach errors.
     if (attachOnly || remoteCdp) {
       if (opts.onEnsureAttachTarget) {
+        noteBrowserStartOrOpen(runtime);
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
         if (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, { signal })) {

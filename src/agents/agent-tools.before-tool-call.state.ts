@@ -4,6 +4,7 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 const adjustedParamsByToolCallId = new Map<string, unknown>();
 export const preExecutionBlockedToolCallIds = new Set<string>();
 export const structuredReplaySafeToolCallIds = new Set<string>();
+export const completedReadToolCallIds = new Set<string>();
 // A tracked call starts pending (false), then crosses the implementation boundary (true).
 const trackedToolCallIds = new Map<string, boolean>();
 
@@ -95,9 +96,18 @@ export function consumeStructuredReplaySafeToolCall(toolCallId: string, runId?: 
   return structuredReplaySafeToolCallIds.delete(buildAdjustedParamsKey({ runId, toolCallId }));
 }
 
+export function recordCompletedReadToolCall(toolCallId: string, runId?: string): void {
+  completedReadToolCallIds.add(buildAdjustedParamsKey({ runId, toolCallId }));
+}
+
+export function consumeCompletedReadToolCall(toolCallId: string, runId?: string): boolean {
+  return completedReadToolCallIds.delete(buildAdjustedParamsKey({ runId, toolCallId }));
+}
+
 export function resetAdjustedParamsByToolCallIdForTests(): void {
   adjustedParamsByToolCallId.clear();
   preExecutionBlockedToolCallIds.clear();
   trackedToolCallIds.clear();
   structuredReplaySafeToolCallIds.clear();
+  completedReadToolCallIds.clear();
 }

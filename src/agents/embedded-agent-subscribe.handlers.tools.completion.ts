@@ -8,6 +8,7 @@ import { projectProgressCardChannelUpdate } from "../session-cards/progress-card
 import { normalizeAcceptedSessionSpawnResult } from "./accepted-session-spawn.js";
 import {
   consumeAdjustedParamsForToolCall,
+  consumeCompletedReadToolCall,
   consumePreExecutionBlockedToolCall,
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
@@ -149,6 +150,8 @@ export async function prepareToolExecutionEnd(
   const trackedExecutionStarted = consumeTrackedToolExecutionStarted(toolCallId, runId);
   const executionPrevented = consumePreExecutionBlockedToolCall(toolCallId, runId);
   const structuredReplaySafe = consumeStructuredReplaySafeToolCall(toolCallId, runId);
+  // Consume first so a failed call cannot leave its receipt for a later one.
+  const completedRead = consumeCompletedReadToolCall(toolCallId, runId) && !isToolError;
   const startArgs = asOptionalObjectRecord(adjustedArgs) ?? initialArgs;
   const explicitHideFromChannelProgress =
     evt.hideFromChannelProgress === true || startData?.hideFromChannelProgress === true;
@@ -159,6 +162,7 @@ export async function prepareToolExecutionEnd(
     initialCallSummary?.instanceReplaySafe === true,
     initialCallSummary?.ownerKey,
     structuredReplaySafe,
+    completedRead,
   );
   // A racing observer can consume the active wrapper boundary. Settled and
   // custom producers use their terminal fact, while policy blocks override it.

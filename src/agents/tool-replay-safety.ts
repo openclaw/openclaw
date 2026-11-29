@@ -1,4 +1,5 @@
 import { PluginHostObject } from "../plugins/plugin-instance-owned-values.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveCoreToolFacts } from "./tool-catalog.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 
@@ -68,6 +69,20 @@ export function isAgentToolReplaySafe(
   }
   const safety = resolveCoreToolFacts(normalizeToolPolicyName(tool.name ?? ""))?.replay;
   return ToolReplaySafety.get(tool) === "bounded-read" || safety === "both" || safety === "blind";
+}
+
+/**
+ * A tool that both reads and acts is never safe as a whole. Its calls may report
+ * read receipts only with an audited name and the owning manifest's opt-in.
+ */
+export function canAgentToolReportReadOnly(tool: Parameters<typeof getPluginToolMeta>[0]): boolean {
+  const meta = getPluginToolMeta(tool);
+  return (
+    meta?.replaySafeReads === true &&
+    !meta.sideEffecting &&
+    !meta.mcp &&
+    resolveCoreToolFacts(normalizeToolPolicyName(tool.name ?? ""))?.replay === "reported"
+  );
 }
 
 /**

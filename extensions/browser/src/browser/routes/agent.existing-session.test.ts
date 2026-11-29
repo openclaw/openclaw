@@ -208,7 +208,7 @@ const { resolveSafeRouteTabUrl, withRouteTabContext } = await import("./agent.sh
 function route(kind: "snapshot" | "screenshot" | "act" | "dialog", ssrfPolicy?: unknown) {
   const { app, getHandlers, postHandlers } = createBrowserRouteApp();
   const resolved = { evaluateEnabled: true, actionTimeoutMs: 60_000, ssrfPolicy };
-  const ctx = { state: () => ({ resolved }) } as never;
+  const ctx = { state: () => ({ resolved, profiles: new Map() }) } as never;
   const register =
     kind === "act"
       ? registerBrowserAgentActRoutes

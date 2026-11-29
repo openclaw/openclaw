@@ -375,6 +375,16 @@ export type PluginRuntime = PluginRuntimeCore & {
       skillSource?: "bundled" | "workspace";
     }) => boolean;
   };
+  /** Facts a plugin tool reports about its own executing call. */
+  toolCalls: {
+    /**
+     * Reports that the executing call only read, so the model turn may be retried after it.
+     * Requires `toolMetadata.<tool>.replaySafeReads` and a tool name OpenClaw audited for
+     * read receipts. Call it only when the call opened, navigated, wrote and sent nothing.
+     * Returns false when no receipt can be issued.
+     */
+    reportReadOnly: () => boolean;
+  };
   channel: PluginRuntimeChannel;
 };
 

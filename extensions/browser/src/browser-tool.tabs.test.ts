@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const browserClientMocks = vi.hoisted(() => ({
+  browserSnapshot: vi.fn(),
   browserTabs: vi.fn(
     async (
       ..._args: unknown[]
@@ -9,6 +10,16 @@ const browserClientMocks = vi.hoisted(() => ({
       tabs: [],
     }),
   ),
+}));
+
+const browserActionMocks = vi.hoisted(() => ({
+  browserNavigate: vi.fn(),
+  browserPageText: vi.fn(),
+}));
+
+vi.mock("./browser/client-actions.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./browser/client-actions.js")>()),
+  ...browserActionMocks,
 }));
 
 // Keep the real tool, dispatch, and external-content projection; isolate only
@@ -95,5 +106,53 @@ describe("browser tool tab output", () => {
         },
       ],
     });
+  });
+});
+
+describe("browser tool read receipts", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const page = { ok: true, targetId: "TAB", url: "https://example.com" };
+
+  it.each([
+    { input: { action: "snapshot" }, onlyRead: true, reports: 1 },
+    { input: { action: "snapshot" }, onlyRead: undefined, reports: 0 },
+    { input: { action: "text" }, onlyRead: true, reports: 1 },
+    { input: { action: "text" }, onlyRead: undefined, reports: 0 },
+    // Navigation reads the new page afterwards; that read must not vouch for the action.
+    { input: { action: "navigate", url: "https://example.com" }, onlyRead: true, reports: 0 },
+  ])("reports $reports read receipts for $input.action ($onlyRead)", async (scenario) => {
+    browserClientMocks.browserSnapshot.mockResolvedValue({
+      ...page,
+      format: "ai",
+      snapshot: "- heading",
+      onlyRead: scenario.onlyRead,
+    });
+    browserActionMocks.browserPageText.mockResolvedValue({
+      ...page,
+      text: "Hello",
+      truncated: false,
+      onlyRead: scenario.onlyRead,
+    });
+    browserActionMocks.browserNavigate.mockResolvedValue(page);
+    const reportReadOnly = vi.fn();
+
+    await createBrowserTool({ reportReadOnly }).execute("call-1", scenario.input);
+
+    expect(reportReadOnly).toHaveBeenCalledTimes(scenario.reports);
+  });
+
+  it("issues no receipt after a refs retry and keeps the flag from the model", async () => {
+    const aria = { ...page, format: "aria", nodes: [], onlyRead: true };
+    browserClientMocks.browserSnapshot
+      .mockRejectedValueOnce(new Error("refs=aria does not support selector snapshots yet"))
+      .mockResolvedValueOnce({ ...aria });
+    const reportReadOnly = vi.fn();
+    const tool = createBrowserTool({ reportReadOnly });
+
+    const retried = await tool.execute("call-1", { action: "snapshot", refs: "aria" });
+
+    expect(reportReadOnly).not.toHaveBeenCalled();
+    expect(firstResultText(retried)).not.toContain("onlyRead");
   });
 });

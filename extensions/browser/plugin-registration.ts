@@ -450,7 +450,11 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     (ctx: OpenClawPluginToolContext) => {
       const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
       return createLazyBrowserTool(
-        { ...createBrowserToolOptions(ctx), decisions: api.runtime.decisions },
+        {
+          ...createBrowserToolOptions(ctx),
+          decisions: api.runtime.decisions,
+          reportReadOnly: () => api.runtime.toolCalls.reportReadOnly(),
+        },
         config,
       );
     },

@@ -28,6 +28,8 @@ export type ProfileRuntimeState = {
     browserWebSocketUrl: string;
     headless: Promise<boolean | undefined>;
   };
+  /** Browser launches, activations and implicit tab opens; a read compares it to vouch. */
+  startsAndOpens?: number;
   managedLaunchFailure?: {
     consecutiveFailures: number;
     cooldownUntil?: number;

@@ -45,6 +45,7 @@ import {
 } from "../snapshot-delta-cache.js";
 import { appendSnapshotUrls } from "../snapshot-urls.js";
 import { normalizeBrowserTimerDelayMs } from "../timer-delay.js";
+import { snapshotResponder, watchBrowserStarts } from "./agent.read-report.js";
 import {
   browserNavigationPolicyForProfile,
   handleRouteError,
@@ -391,6 +392,8 @@ export function registerBrowserAgentSnapshotRoutes(
       return jsonError(res, 400, EXISTING_SESSION_LIMITS.snapshot.snapshotSelector);
     }
 
+    // Watched across the whole operation, which can restart the browser and run again.
+    const startedNothing = watchBrowserStarts(ctx, profileCtx.profile.name);
     try {
       await runProfileRouteOperation({
         profileCtx,
@@ -411,14 +414,10 @@ export function registerBrowserAgentSnapshotRoutes(
           }
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
-          const jsonSnapshot = (snapshot: Record<string, unknown>) =>
-            res.json({
-              ok: true,
-              format: plan.format,
-              targetId: tab.targetId,
-              url: tab.url,
-              ...snapshot,
-            });
+          // Labels write an image.
+          const head = { format: plan.format, targetId: tab.targetId, url: tab.url };
+          const onlyRead = () => !plan.labels && startedNothing();
+          const jsonSnapshot = snapshotResponder(res, head, onlyRead);
           const snapshotOptions = {
             interactive: plan.interactive,
             compact: plan.compact,

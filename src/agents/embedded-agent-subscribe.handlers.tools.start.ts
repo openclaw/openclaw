@@ -102,6 +102,7 @@ export function buildToolCallSummary(
   instanceReplaySafe: boolean,
   ownerKey: string | undefined,
   structuredReplaySafe: boolean,
+  completedRead = false,
 ): ToolCallSummary {
   const mutation = buildToolMutationState(toolName, args, ownerKey ? { ownerKey } : undefined);
   return {
@@ -111,7 +112,8 @@ export function buildToolCallSummary(
     ...(ownerKey ? { ownerKey } : {}),
     replaySafe:
       (instanceReplaySafe && !mutation.mutatingAction) ||
-      (structuredReplaySafe && mutation.replaySafe),
+      (structuredReplaySafe && mutation.replaySafe) ||
+      (completedRead && !mutation.mutatingAction),
   };
 }
 

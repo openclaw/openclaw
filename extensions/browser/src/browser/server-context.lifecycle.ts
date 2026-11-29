@@ -89,6 +89,11 @@ function createProfileLifecycleActor(): ProfileLifecycleActor {
   };
 }
 
+/** Records a browser launch, activation or implicit tab open on this profile. */
+export function noteBrowserStartOrOpen(runtime: ProfileRuntimeState): void {
+  runtime.startsAndOpens = (runtime.startsAndOpens ?? 0) + 1;
+}
+
 /** Internal lifecycle state stays outside the public Browser runtime API shape. */
 export function getProfileLifecycle(runtime: ProfileRuntimeState): ProfileLifecycleActor {
   let actor = profileLifecycles.get(runtime);

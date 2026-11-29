@@ -192,6 +192,34 @@ describe("local-managed browser snapshot routes", () => {
     expect(cdp.snapshotRoleViaCdp).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: "a request that started nothing", query: roleQuery, starts: false, onlyRead: true },
+    { name: "a start or tab open during it", query: roleQuery, starts: true, onlyRead: undefined },
+    {
+      name: "labels, which write an image",
+      query: { ...roleQuery, labels: "1" },
+      starts: false,
+      onlyRead: undefined,
+    },
+  ])("vouches for $name: $onlyRead", async ({ query, starts, onlyRead }) => {
+    const runtime = { running: null, startsAndOpens: 0 };
+    browserRuntime.profiles.set("openclaw", runtime);
+    pwMocks.screenshot = true;
+    createPwModule({
+      screenshotWithLabelsViaPlaywright: vi.fn(async () => ({ buffer: Buffer.from("labels") })),
+    });
+    // A page-derived field must not be able to claim the receipt.
+    cdp.snapshotRoleViaCdp.mockImplementation(async () => {
+      runtime.startsAndOpens += starts ? 1 : 0;
+      return { snapshot: "", refs: {}, onlyRead: true } as never;
+    });
+    const response = await snapshot(query);
+    browserRuntime.profiles.delete("openclaw");
+
+    expect(response.statusCode).toBe(200);
+    expect((response.body as { onlyRead?: boolean }).onlyRead).toBe(onlyRead);
+  });
+
   it("uses CDP first for unscoped managed role snapshots and publishes its refs", async () => {
     const pw = createPwModule();
     const response = await snapshot({

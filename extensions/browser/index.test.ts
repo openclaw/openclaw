@@ -169,6 +169,7 @@ it("describes and freezes only effective tab-bound actions when evaluation is di
   expect(runtimeApiMocks.createBrowserTool).toHaveBeenCalledWith({
     runToolBinding: tabBinding,
     toolCapabilities: expect.objectContaining({ tabBound: true }),
+    reportReadOnly: expect.any(Function),
   });
 });
 

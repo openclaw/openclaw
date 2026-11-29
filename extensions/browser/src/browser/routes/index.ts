@@ -203,6 +203,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
         pw.getPageTextViaPlaywright({ ...target, signal, selector, maxChars });
     },
     EXISTING_SESSION_LIMITS.text,
+    true,
   );
 
   register("get", "/dialogs", "dialog state", () => async (pw, target) => ({

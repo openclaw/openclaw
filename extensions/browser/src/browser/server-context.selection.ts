@@ -15,7 +15,7 @@ import {
   OPEN_TAB_DISCOVERY_POLL_MS,
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
-import { getProfileLifecycle } from "./server-context.lifecycle.js";
+import { getProfileLifecycle, noteBrowserStartOrOpen } from "./server-context.lifecycle.js";
 import type {
   BrowserTab,
   BrowserOperationOptions,
@@ -102,6 +102,7 @@ export function createProfileSelectionOps({
         return;
       }
       if (!openedTab && sawSuccessfulList && lastNonEmptyTabs.length === 0 && tabs.length === 0) {
+        noteBrowserStartOrOpen(runtime);
         openedTab = await openTab("about:blank", options);
       }
     };
