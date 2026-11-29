@@ -302,6 +302,8 @@ describe("an initialized workspace whose identity disappears", () => {
       cwd: tempDir,
       timeoutMs: 10_000,
       env: {
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_NOSYSTEM: "1",
         GIT_AUTHOR_NAME: "test",
         GIT_AUTHOR_EMAIL: "test@example.invalid",
         GIT_COMMITTER_NAME: "test",

@@ -134,6 +134,7 @@ describe("agent command bootstrap seeding", () => {
       writeFiles(workspace, { "README.md": "# task\n" });
       await prepareTurn(home, workspace, "first", false);
       const seeded = await readWorkspaceStateSnapshot(workspace);
+      expect(seeded.attestation?.generatedHashes.size).toBeGreaterThan(0);
 
       await prepareTurn(home, workspace, "one-shot", true);
       await prepareTurn(home, workspace, "persistent", false);
