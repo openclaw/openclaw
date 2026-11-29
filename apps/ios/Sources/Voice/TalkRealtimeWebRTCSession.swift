@@ -221,12 +221,17 @@ final class TalkRealtimeWebRTCSession: NSObject {
         var args: String
     }
 
+    private struct ConsultAborted: Error {
+        let userInitiated: Bool
+    }
+
     private struct AgentWaitResponse: Decodable {
         let status: String?
         let startedAt: Double?
         let error: String?
         let stopReason: String?
         let providerStarted: Bool?
+        let userInitiated: Bool?
     }
 
     init(
@@ -677,16 +682,17 @@ final class TalkRealtimeWebRTCSession: NSObject {
             self.submitToolResult(callId: callId, result: ["result": result])
         } catch is CancellationError {
             return
+        } catch let aborted as ConsultAborted {
+            guard !Task.isCancelled, !self.stopped else { return }
+            self.submitToolResult(callId: callId, result: aborted.userInitiated
+                ? Self.userStoppedConsultToolResult
+                : ["status": "cancelled", "message": "The task was canceled. Do not retry automatically."])
         } catch {
             Self.logger.error("realtime tool call failed: \(error.localizedDescription, privacy: .public)")
             if let run = activeToolRuns[callId] {
                 await Self.abortChatRun(gateway: self.gateway, run: run).value
             }
             if Task.isCancelled || self.stopped {
-                return
-            }
-            if (error as NSError).code == 15 {
-                self.submitToolResult(callId: callId, result: Self.userStoppedConsultToolResult)
                 return
             }
             let confirmationInstruction = Self.voiceConfirmationInstruction(from: error)
@@ -835,7 +841,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                         return OpenClawChatEventText.assistantText(from: chatEvent) ?? "OpenClaw finished with no text."
                     }
                     if chatEvent.state == "aborted" {
-                        throw Self.failure(9, "OpenClaw realtime tool call aborted")
+                        throw ConsultAborted(userInitiated: chatEvent.userInitiated == true)
                     }
                     if chatEvent.state == "error" {
                         throw Self.failure(10, "OpenClaw realtime tool call failed")
@@ -883,6 +889,9 @@ final class TalkRealtimeWebRTCSession: NSObject {
             if wait.startedAt != nil || wait.providerStarted == true {
                 sawProviderStart = true
             }
+            if status == "error", wait.userInitiated == true || wait.stopReason == "rpc" {
+                throw ConsultAborted(userInitiated: wait.userInitiated == true)
+            }
             switch status {
             case "ok":
                 if let text = try await Self.waitForAssistantTextFromHistory(
@@ -899,7 +908,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             case "error":
                 throw Self.failure(14, wait.error ?? "OpenClaw realtime tool call failed")
             case "aborted", "cancelled", "canceled":
-                throw Self.failure(15, wait.stopReason ?? "OpenClaw realtime tool call aborted")
+                throw ConsultAborted(userInitiated: wait.userInitiated == true)
             default:
                 break
             }

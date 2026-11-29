@@ -13,6 +13,62 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
         ])
     }
 
+    func testExplicitChatAbortDoesNotRetryOrSendAnotherAbort() async throws {
+        try await self.assertExplicitStop(viaWait: false)
+    }
+
+    func testExplicitWaitCancellationDoesNotRetryOrSendAnotherAbort() async throws {
+        try await self.assertExplicitStop(viaWait: true)
+    }
+
+    private func assertExplicitStop(viaWait: Bool) async throws {
+        let receivedWait = XCTestExpectation(description: "consult is waiting for its result")
+        let requests = ConsultRequestCapture()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let data: Data
+            switch message {
+            case let .data(value): data = value
+            case let .string(value): data = Data(value.utf8)
+            @unknown default: return
+            }
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            await requests.append(data)
+            let id = try XCTUnwrap(frame["id"] as? String)
+            switch frame["method"] as? String {
+            case "talk.client.toolCall":
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": id, "ok": true, "payload": ["runId": "owned-run"],
+                ])))
+            case "agent.wait":
+                receivedWait.fulfill()
+                let terminal: [String: Any]
+                if viaWait {
+                    terminal = ["type": "res", "id": id, "ok": true, "payload": [
+                        "status": "error", "stopReason": "rpc", "userInitiated": true,
+                    ]]
+                } else {
+                    terminal = ["type": "event", "event": "chat", "payload": [
+                        "runId": "owned-run", "sessionKey": "main", "state": "aborted", "userInitiated": true,
+                    ]]
+                }
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: terminal)))
+            case "chat.abort":
+                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+            default: break
+            }
+        })
+        let completed = XCTestExpectation(description: "consult returned to listening")
+        let delegate = ConsultCancellationDelegate()
+        delegate.onListening = { completed.fulfill() }
+        try await Self.withSubmittedConsult(socket: socket, delegate: delegate) { _ in
+            let finished = await XCTWaiter.fulfillment(of: [receivedWait, completed], timeout: 5)
+            XCTAssertEqual(finished, .completed)
+            let aborts = await requests.count(method: "chat.abort")
+            XCTAssertEqual(aborts, 0)
+            XCTAssertFalse(delegate.statuses.contains("OpenClaw unavailable"))
+        }
+    }
+
     func testHistoryFallbackWaitsForTheAcknowledgedRunInsteadOfANewerForeignReply() async throws {
         let completed = XCTestExpectation(description: "consult returned to listening")
         let requests = ConsultRequestCapture()
