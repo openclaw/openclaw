@@ -2,10 +2,12 @@ package ai.openclaw.app.chat
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -79,81 +81,64 @@ class ChatControllerHistoryCursorTest {
       assertFalse(controller.historyPaging.value.olderComplete)
     }
 
+  private fun pageWithOlder(
+    cursor: String,
+    vararg rows: String,
+  ) = page(rows.joinToString(","), """, "olderCursor":"$cursor"""")
+
+  private fun TestScope.openChatAndLoadOlder(reply: suspend (cursor: String?, limit: Int) -> String): ChatController {
+    val controller =
+      backgroundScope.createChatController { method, raw ->
+        if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+        val request = chatControllerTestJson.parseToJsonElement(requireNotNull(raw)).jsonObject
+        reply(request["cursor"]?.jsonPrimitive?.content, request["limit"]?.jsonPrimitive?.int ?: 200)
+      }
+    controller.load(key)
+    runCurrent()
+    controller.loadHistoryPage(older = true)
+    runCurrent()
+    return controller
+  }
+
   @Test
   fun configRefreshReloadsOlderPagesWithCurrentVisibilityAndDefaults() =
     runTest {
-      val fullRead = CompletableDeferred<String>()
-      val cursors = mutableListOf<String?>()
-      var configChanged = false
-      var rewritten = false
-
+      val initial = listOf(positioned("between", 2), positioned("a", 3), positioned("old-tail", 4))
+      var tail = CompletableDeferred(page(initial.joinToString(","), """, "olderCursor":"older", "deltaCursor":"old-cursor""""))
       val activity =
         """{"role":"assistant","content":"Task finished","__openclaw":{"id":"activity","transcriptPosition":{"source":"history","rawSeq":5,"activity":{"afterRawSeq":1,"scopeId":"task","startOrder":0}}}}"""
       val controller =
-        backgroundScope.createChatController { method, params ->
-          if (method != "chat.history") {
-            emptyChatGatewayResponse(method)
-          } else {
-            val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
-            val cursor = request["cursor"]?.jsonPrimitive?.content
-            cursors += cursor
-            when {
-              cursor == "older" -> {
-                page(positioned("reading-here", 1, """, "provider":"private", "model":"old-model""""))
-              }
-
-              !configChanged -> {
-                page(listOf(positioned("between", 2), positioned("a", 3), positioned("old-tail", 4)).joinToString(","), """, "olderCursor":"older", "deltaCursor":"old-cursor"""")
-              }
-
-              rewritten -> {
-                page(positioned("a", 3, source = "replacement"), """, "olderCursor":"replacement-older", "deltaCursor":"replacement-tail"""")
-              }
-
-              cursor == "fresh-older" -> {
-                assertEquals("3", request["limit"]?.jsonPrimitive?.content)
-                page(listOf(positioned("reading-here", 1), positioned("between", 2)).joinToString(","))
-              }
-
-              cursor == "old-cursor" -> {
-                delta("", "fresh-cursor")
-              }
-
-              cursor != null -> {
-                delta("", "next-cursor")
-              }
-
-              else -> {
-                fullRead.await()
-              }
-            }
+        openChatAndLoadOlder { cursor, limit ->
+          if (cursor == "fresh-older") assertEquals(3, limit)
+          when (cursor) {
+            null -> tail.await()
+            "older" -> page(positioned("reading-here", 1, """, "provider":"private", "model":"old-model""""))
+            "fresh-older" -> page(listOf(positioned("reading-here", 1), positioned("between", 2)).joinToString(","))
+            "fresh-cursor" -> delta(event(row("live")))
+            else -> error("Unexpected cursor $cursor")
           }
         }
-      controller.load(key)
-      runCurrent()
-      controller.loadHistoryPage(older = true)
-      runCurrent()
       val readingRow = controller.messages.value.first()
       assertEquals("old-model", readingRow.model)
-      configChanged = true
+      tail = CompletableDeferred()
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
       assertEquals(null, controller.defaultModelRef.value)
-      // The reply budget split the new tail from two older rows, and model visibility changed.
-      fullRead.complete(page(listOf(activity, positioned("a", 3)).joinToString(","), """, "olderCursor":"fresh-older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
+      val fresh = listOf(activity, positioned("a", 3))
+      tail.complete(page(fresh.joinToString(","), """, "olderCursor":"fresh-older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
       runCurrent()
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
       controller.invalidate()
       runCurrent()
       val refreshed = controller.messages.value
-      assertEquals(listOf("reading-here", "activity", "between", "a"), refreshed.map { it.entryId })
+      assertEquals(listOf("reading-here", "activity", "between", "a", "live"), refreshed.map { it.entryId })
       assertEquals(readingRow.id, refreshed.first().id)
       assertEquals(null, refreshed.first().model)
       assertEquals(null, refreshed.first().provider)
-      assertEquals(listOf(null, "older", null, "fresh-older", "fresh-cursor"), cursors)
+      assertEquals("updated-provider/model", controller.defaultModelRef.value)
       assertTrue(controller.historyPaging.value.olderComplete)
 
-      rewritten = true
+      tail = CompletableDeferred(pageWithOlder("replacement-older", positioned("a", 3, source = "replacement")))
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
       assertEquals(listOf("a"), controller.messages.value.map { it.entryId })
@@ -163,188 +148,89 @@ class ChatControllerHistoryCursorTest {
   @Test
   fun configRefreshReconfirmsExhaustedHiddenPrefix() =
     runTest {
-      var refresh = false
-      val olderReads = mutableListOf<String>()
+      val oldest = positioned("oldest-visible", 1001)
+      var tail = pageWithOlder("initial", oldest)
+      var reachedHiddenEnd = false
       val controller =
-        backgroundScope.createChatController { method, raw ->
-          if (method != "chat.history") {
-            emptyChatGatewayResponse(method)
-          } else {
-            val cursor =
-              chatControllerTestJson
-                .parseToJsonElement(requireNotNull(raw))
-                .jsonObject["cursor"]
-                ?.jsonPrimitive
-                ?.content
-            if (cursor != null) olderReads += cursor
-            when (cursor) {
-              null -> {
-                val before = if (refresh) "hidden-1" else "initial"
-                page(positioned("oldest-visible", 1001), """, "olderCursor":"$before", "deltaCursor":"tail"""")
-              }
-
-              "hidden-1" -> {
-                page("", """, "olderCursor":"hidden-2"""")
-              }
-
-              else -> {
-                page("")
-              }
-            }
+        openChatAndLoadOlder { cursor, _ ->
+          if (cursor == "end") reachedHiddenEnd = true
+          when (cursor) {
+            null -> tail
+            "initial", "end" -> page("")
+            "hidden-1" -> pageWithOlder("end")
+            else -> error("Unexpected cursor $cursor")
           }
         }
-      controller.load(key)
-      runCurrent()
-      controller.loadHistoryPage(older = true)
-      runCurrent()
-      assertTrue(controller.historyPaging.value.olderComplete)
-      refresh = true
+      tail = pageWithOlder("hidden-1", oldest, positioned("fresh-tail", 1002))
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
-      assertTrue("The confirmed beginning must survive a hidden prefix", controller.historyPaging.value.olderComplete)
-      assertEquals(listOf("initial", "hidden-1", "hidden-2"), olderReads)
+      assertTrue(reachedHiddenEnd)
+      assertEquals(listOf("oldest-visible", "fresh-tail"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.olderComplete)
     }
 
   @Test
   fun failedSettingsRefreshRetriesWithoutUsingRetiredPagingCursors() =
     runTest {
-      var refreshing = false
       var attempts = 0
-      val reads = mutableListOf<String?>()
+      val recoveryReads = mutableListOf<String?>()
       val controller =
-        backgroundScope.createChatController { method, raw ->
-          if (method != "chat.history") {
-            emptyChatGatewayResponse(method)
-          } else {
-            val cursor =
-              chatControllerTestJson
-                .parseToJsonElement(requireNotNull(raw))
-                .jsonObject["cursor"]
-                ?.jsonPrimitive
-                ?.content
-            reads += cursor
-            when (cursor) {
-              null -> {
-                if (refreshing && ++attempts == 1) error("Initial read timed out")
-                val older = if (refreshing) "middle" else "initial"
-                page(positioned("tail", 5), """, "olderCursor":"$older", "deltaCursor":"d"""")
-              }
-
-              "initial" -> {
-                page(listOf(positioned("reading-here", 3), positioned("middle", 4)).joinToString(","), """, "olderCursor":"retired"""")
-              }
-
-              "middle" -> {
-                page(positioned("middle", 4), """, "olderCursor":"last"""")
-              }
-
-              "last" -> {
-                if (attempts == 2) error("Older read timed out")
-                if (attempts == 3) """{"windowReset":true}""" else page(row("unavailable"), """, "olderCursor":"start"""")
-              }
-
-              "start" -> {
-                page(positioned("earlier", 2))
-              }
-
-              else -> {
-                error("Unexpected cursor $cursor")
-              }
+        openChatAndLoadOlder { cursor, _ ->
+          recoveryReads += cursor
+          if (cursor == null) {
+            attempts++
+            return@openChatAndLoadOlder when (attempts) {
+              1 -> page(positioned("tail", 5), """, "olderCursor":"initial", "deltaCursor":"retired-delta"""")
+              2 -> error("Initial read timed out")
+              else -> page(positioned("tail", 5), """, "olderCursor":"middle", "deltaCursor":"fresh-delta"""")
             }
           }
+          if (cursor == "last" && attempts == 4) return@openChatAndLoadOlder """{"windowReset":true}"""
+          when (cursor) {
+            "initial" -> pageWithOlder("retired", positioned("reading-here", 3), positioned("middle", 4))
+            "retired" -> page(positioned("stale", 2))
+            "retired-delta" -> delta("")
+            "middle" -> pageWithOlder("last", positioned("middle", 4))
+            "last" -> if (attempts == 3) error("Older read timed out") else pageWithOlder("start", row("unavailable"))
+            "start" -> page(positioned("earlier", 2))
+            else -> error("Unexpected cursor $cursor")
+          }
         }
-      controller.load(key)
-      runCurrent()
-      controller.loadHistoryPage(older = true)
-      runCurrent()
-      refreshing = true
+      recoveryReads.clear()
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
       controller.loadHistoryPage(older = true)
       runCurrent()
-      assertFalse("The old paging cursor must not admit another page", "retired" in reads)
-      assertEquals(
-        "reading-here",
-        controller.messages.value
-          .first()
-          .entryId,
-      )
+      assertEquals(listOf("reading-here", "middle", "tail"), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.failed)
       controller.loadHistoryPage(older = true)
       runCurrent()
       assertEquals(listOf("earlier", "unavailable", "middle", "tail"), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.olderComplete)
+      assertFalse("Recovery used a retired history cursor in $recoveryReads", "retired" in recoveryReads || "retired-delta" in recoveryReads)
     }
 
   @Test
   fun reopenedSettingsReadKeepsItsRequestedWindowSize() =
     runTest {
-      var refreshing = false
-      var rejected = false
-
-      fun rows(
-        first: Int,
-        last: Int,
-      ) = (first..last).joinToString(",") { positioned("note-$it", it) }
+      fun rows(range: IntRange) = range.joinToString(",") { positioned("note-$it", it) }
+      val tails = ArrayDeque(listOf(205 to "initial", 406 to "stale", 406 to "reopened"))
       val controller =
-        backgroundScope.createChatController { method, raw ->
-          if (method != "chat.history") {
-            emptyChatGatewayResponse(method)
-          } else {
-            val request = chatControllerTestJson.parseToJsonElement(requireNotNull(raw)).jsonObject
-            when (request["cursor"]?.jsonPrimitive?.content) {
-              null -> {
-                val end = if (refreshing) 406 else 205
-                val count = request["limit"]?.jsonPrimitive?.content?.toInt() ?: 200
-                val cursor =
-                  if (!refreshing) {
-                    "initial"
-                  } else if (rejected) {
-                    "reopened"
-                  } else {
-                    "stale"
-                  }
-                page(rows(end - count + 1, end), """, "olderCursor":"$cursor", "deltaCursor":"d"""")
-              }
-
-              "initial" -> {
-                page(rows(1, 5))
-              }
-
-              "stale" -> {
-                rejected = true
-                """{"windowReset":true}"""
-              }
-
-              "reopened" -> {
-                page(rows(1, 201))
-              }
-
-              else -> {
-                error("Unexpected history request")
-              }
-            }
+        openChatAndLoadOlder { cursor, limit ->
+          if (cursor == null) {
+            val (end, older) = tails.removeFirst()
+            return@openChatAndLoadOlder pageWithOlder(older, rows((end - limit + 1)..end))
+          }
+          when (cursor) {
+            "initial" -> page(rows(1..5))
+            "stale" -> """{"windowReset":true}"""
+            "reopened" -> page(rows(1..201))
+            else -> error("Unexpected cursor $cursor")
           }
         }
-      controller.load(key)
-      runCurrent()
-      controller.loadHistoryPage(older = true)
-      runCurrent()
-      refreshing = true
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
-      assertEquals(
-        "note-1",
-        controller.messages.value
-          .first()
-          .entryId,
-      )
-      assertEquals(
-        "note-406",
-        controller.messages.value
-          .last()
-          .entryId,
-      )
+      assertEquals((1..406).map { "note-$it" }, controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.olderComplete)
     }
 
