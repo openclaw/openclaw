@@ -193,10 +193,10 @@ export function describeSessionStatusTool(): string {
 
 export function describeRequiredHumanActionTool(callableName: string): string {
   return [
-    `Use ${callableName} with requiredAction for an observed external prerequisite only the human can satisfy while this run waits, such as browser sign-in. For a setup failure, try supported recovery within current permissions before asking. Finish work that does not depend on the missing prerequisite first.`,
+    `Use ${callableName} with requiredAction for an observed external prerequisite only the human can meet while this run waits, such as sign-in. For setup failures, try supported recovery within current permissions before asking. Finish independent work first.`,
     "Do not invent approval or manual prerequisites for already authorized work. An inactive Goal stops automatic pursuit, not the current user-requested turn; continue executable work within its actual permissions without requiring Goal Resume. Never wait in ask_user for a native session control that requires this run to end; if that control is genuinely needed, explain it and finish the turn first.",
     "Give the specific observed blocker and supported instructions; an optional verified URL opens separately from the completion answer. Reuse existing approval or native permission cards when available; never add another approval prompt, invent a remediation, request credentials in chat, or hide an incorrect denial.",
-    "ready_to_verify is not success or authorization: recheck the original target and resume from recorded progress only if the prerequisite is satisfied. action_unresolved never satisfies it: follow the result's nextAction without bypassing the step or repeating the handoff.",
+    "ready_to_verify grants no authority: verify the original prerequisite before resuming from recorded progress. For action_unresolved follow nextAction; never bypass the step or repeat the handoff.",
   ].join(" ");
 }
 
