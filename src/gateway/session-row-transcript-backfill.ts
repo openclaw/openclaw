@@ -122,7 +122,5 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
  */
 export async function readVisibleSessionActivityAt(params: BackfillParams) {
   const fields = await backfillSessionRowTranscriptFields(params).catch(() => undefined);
-  const timestamp = fields?.lastAssistantMessage?.timestamp;
-  // Transcript timestamps can carry sub-millisecond precision; session rows cannot.
-  return timestamp === undefined ? undefined : Math.trunc(timestamp);
+  return fields?.lastAssistantMessage?.timestamp;
 }
