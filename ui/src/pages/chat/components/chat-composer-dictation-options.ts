@@ -23,20 +23,16 @@ export function createComposerDictationOptions(
     dictationAvailable: devicePicker.dictationStatus === "ready",
     realtimeTalkActive: props.realtimeTalkActive === true,
     captureReview: () => {
-      if (state.developerSyntax) {
-        const review = state.developerSyntax.capture();
-        if (review) {
-          state.developerSyntaxHost?.request();
-        }
-        return review;
-      }
-      if (!requiresDeveloperDictationReview(loadSettings().developerDictation)) {
+      if (
+        !requiresDeveloperDictationReview(loadSettings().developerDictation) ||
+        state.developerSyntax?.choseProseFallback
+      ) {
         return undefined;
       }
-      state.developerSyntaxHost?.request();
+      // Do not downgrade an explicit review request to unreviewed insertion.
+      setError(t("chat.composer.dictationSyntaxAwaitingContract"));
       return false as const;
     },
-    reviewPending: () => state.developerSyntax?.blocksSend ?? false,
     onCommit: (transcript: string, late?: true, preservePreview?: true) => {
       const target = state.composerTextarea;
       const captured = state.dictationSelection;

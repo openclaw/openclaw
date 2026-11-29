@@ -8,8 +8,6 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { requiresDeveloperDictationReview } from "../../../app/settings-developer-dictation.ts";
-import { loadSettings } from "../../../app/settings.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -71,9 +69,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     createProjection(() => draftState() ?? {}, {}, { shallow: true }),
   );
   const goalComposer = createGoalComposer(() => currentProps, state);
-  const [developerRequested, setDeveloperRequested] = createSignal(
-    requiresDeveloperDictationReview(loadSettings().developerDictation),
-  );
+  const [developerRequested, setDeveloperRequested] = createSignal(false);
   const developerHost = {
     readProps: () => currentProps,
     request: () => setDeveloperRequested(true),

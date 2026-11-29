@@ -63,46 +63,6 @@ async function enableSyntaxReview(page: Page) {
   await page.getByRole("checkbox", { name: "Enable exact syntax review", exact: true }).check();
 }
 
-async function finalizeCapture(
-  page: Page,
-  gateway: Awaited<ReturnType<typeof installMockGateway>>,
-  textarea: Locator,
-  draft: string,
-) {
-  await page.getByRole("button", { name: "Start voice input", exact: true }).hover();
-  await page.mouse.down();
-  await gateway.waitForRequest("talk.session.create");
-  await page.mouse.up();
-  const spoken = "snake case customer account ID end identifier";
-  await gateway.emitGatewayEvent("talk.event", {
-    transcriptionSessionId: sessionId,
-    type: "partial",
-    text: spoken,
-  });
-  expect(await textarea.inputValue()).toBe(draft);
-  await page.getByRole("button", { name: "Stop and keep text", exact: true }).click();
-  await gateway.waitForRequest("talk.session.close");
-  await gateway.emitGatewayEvent("talk.event", {
-    transcriptionSessionId: sessionId,
-    type: "transcript",
-    text: spoken,
-    final: true,
-  });
-  await gateway.emitGatewayEvent("talk.event", {
-    transcriptionSessionId: sessionId,
-    type: "close",
-    reason: "completed",
-  });
-  const preview = page.getByRole("textbox", { name: "Exact preview", exact: true });
-  await preview.waitFor();
-  expect(await preview.inputValue()).toBe("customer_account_id");
-  expect(
-    await page.getByRole("textbox", { name: "Recognized original", exact: true }).inputValue(),
-  ).toBe(spoken);
-  expect(await textarea.inputValue()).toBe(draft);
-  return preview;
-}
-
 async function capture(page: Page, name: string, content: Locator[]) {
   if (!captureUiProofEnabled) {
     return;
@@ -150,74 +110,22 @@ suite.define(() => {
     }
   });
 
-  it("reviews a finalized capture, inserts exact unsent text and supports native undo", async () => {
+  it("declines review-required dictation before creating a transcription session", async () => {
     const { page, gateway, textarea } = await openDictationPage();
     await page.goto(`${suite.server.baseUrl}chat`);
     await textarea.waitFor();
     await enableSyntaxReview(page);
-    await capture(page, "settings", [textarea]);
     await setSyntaxSettingsOpen(page, false);
-    await textarea.fill("prefix: ");
-    const preview = await finalizeCapture(page, gateway, textarea, "prefix: ");
-    await capture(page, "review", [textarea, preview]);
-    await page.getByRole("button", { name: "Insert into draft", exact: true }).click();
-    await expect.poll(() => textarea.inputValue()).toBe("prefix: customer_account_id");
-    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-    await capture(page, "inserted-unsent", [textarea]);
-    await textarea.focus();
-    await textarea.press("ControlOrMeta+z");
-    await expect.poll(() => textarea.inputValue()).toBe("prefix: ");
-    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-    await capture(page, "native-undo", [textarea]);
-  });
-
-  it("declines required capture while syntax runtime loads, then retries exact review", async () => {
-    const { page, gateway, textarea } = await openDictationPage();
-    await page.goto(`${suite.server.baseUrl}chat`);
-    await textarea.waitFor();
-    await enableSyntaxReview(page);
-    const runtime = controlUiE2eBuiltModuleRequest(
-      "ui/src/pages/chat/composer-developer-syntax.ts",
-    );
-    const release = Promise.withResolvers<void>();
-    let held = false;
-    await page.route(runtime, async (route) => {
-      held = true;
-      await release.promise;
-      await route.continue();
-    });
+    await textarea.fill("unsent draft");
+    await page.getByRole("button", { name: "Start voice input", exact: true }).hover();
+    await page.mouse.down();
     try {
-      await page.reload();
-      await textarea.waitFor();
-      await expect.poll(() => held).toBe(true);
-      await textarea.fill("retained draft");
-      await page.getByRole("button", { name: "Start voice input", exact: true }).hover();
-      const holding = page.locator(".chat-talk-control--holding").filter({
-        has: page.getByRole("button", { name: "Start voice input", exact: true }),
-      });
-      await page.mouse.down();
-      await holding.waitFor();
-      await holding.waitFor({ state: "detached" });
-      await page.mouse.up();
-      expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
-      expect(
-        await page.evaluate(
-          () =>
-            (window as Window & { openclawTalkE2eState?: { constraints: unknown[] } })
-              .openclawTalkE2eState?.constraints,
-        ),
-      ).toEqual([]);
-      expect(await textarea.inputValue()).toBe("retained draft");
-      await capture(page, "runtime-pending", [textarea]);
-      release.resolve();
-      await setSyntaxSettingsOpen(page);
-      await setSyntaxSettingsOpen(page, false);
-      const preview = await finalizeCapture(page, gateway, textarea, "retained draft");
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      await capture(page, "runtime-retry-review", [textarea, preview]);
+      await page.getByText("Exact syntax review is unavailable", { exact: false }).waitFor();
     } finally {
-      release.resolve();
-      await page.unroute(runtime);
+      await page.mouse.up();
     }
+    expect(await textarea.inputValue()).toBe("unsent draft");
+    expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
   });
 });

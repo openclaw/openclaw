@@ -77,6 +77,9 @@ export class ComposerDeveloperSyntax extends EventTarget {
   get review() {
     return this.current?.phase === "review" ? this.current : null;
   }
+  get choseProseFallback(): boolean {
+    return this.invalidSettings && this.explicitProseFallback;
+  }
   get blocksSend() {
     return this.current !== null;
   }

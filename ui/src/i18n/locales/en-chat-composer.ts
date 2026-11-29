@@ -146,6 +146,8 @@ const catalog = {
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
       dictationSyntax: "Dictation syntax",
+      dictationSyntaxAwaitingContract:
+        "Exact syntax review is unavailable until the shared refinement contract ships. Choose Prose to continue dictating.",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
       talkCapabilityChecking: "Checking provider availability…",
