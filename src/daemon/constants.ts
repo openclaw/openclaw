@@ -30,6 +30,7 @@ const NODE_SYSTEMD_SERVICE_NAME = "openclaw-node";
 const NODE_WINDOWS_TASK_NAME = "OpenClaw Node";
 const NODE_SERVICE_MARKER = "openclaw";
 export const NODE_SERVICE_KIND = "node";
+export const NODE_SERVICE_DESCRIPTION = "OpenClaw Node Host";
 const NODE_WINDOWS_TASK_SCRIPT_NAME = "node.cmd";
 export const LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES: string[] = ["clawdbot-gateway"];
 
