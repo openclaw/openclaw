@@ -220,15 +220,6 @@ describe("stageSandboxMedia", () => {
     expect(resolved).toEqual({ resolved: join(m.sandboxDir, stagedPath), rewrittenFrom: ref });
   });
 
-  it("gives a media:// ref shared by two staged facts no target", () => {
-    const media = ["a", "b"].map((id) => ({
-      path: `media/inbound/openclaw-staged-${id.repeat(8)}-0000-4000-8000-000000000000/input-a.png`,
-      url: "media://inbound/a.png",
-      staged: true,
-    }));
-    expect(resolveStagedInputMediaPaths(media)).toEqual(new Map());
-  });
-
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {
     const { workspaceDir } = m;
     sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue(null);

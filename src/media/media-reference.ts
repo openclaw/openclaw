@@ -66,7 +66,7 @@ export function resolveMediaReferenceSandboxPath(
   }
   return {
     resolved:
-      stagedMediaPaths?.get(uri.normalizedSource) ??
+      stagedMediaPaths?.get(`media://inbound/${uri.id}`) ??
       path.posix.join(inboundDir.replace(/\\/g, "/"), uri.id),
     rewrittenFrom: uri.normalizedSource,
   };

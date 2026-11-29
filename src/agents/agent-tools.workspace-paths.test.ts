@@ -292,7 +292,7 @@ it("uses sandbox workspace for relative read/write/edit", async () => {
   await expectFile(path.join(sandboxDir, "new.txt"), "sandbox edit");
 });
 
-it("reads a media:// ref from the staged copy in a sandbox", async () => {
+it("reads an encoded media:// ref from the staged copy in a sandbox", async () => {
   const sandboxDir = tempDirs.make("openclaw-sandbox-");
   await fs.writeFile(path.join(sandboxDir, "staged.txt"), "staged media", "utf8");
   const { readTool } = workspaceTools(sandboxDir, {
@@ -300,9 +300,10 @@ it("reads a media:// ref from the staged copy in a sandbox", async () => {
       workspaceDir: sandboxDir,
       fsBridge: createHostSandboxFsBridge(sandboxDir),
     }),
-    stagedMediaPaths: new Map([["media://inbound/a.txt", "staged.txt"]]),
+    stagedMediaPaths: new Map([["media://inbound/é.txt", "staged.txt"]]),
   });
-  expect(await readText(readTool, "sbx-staged", "media://inbound/a.txt")).toContain("staged media");
+  const ref = `media://inbound/${encodeURIComponent("é.txt")}`;
+  expect(await readText(readTool, "sbx-staged", ref)).toContain("staged media");
 });
 
 const APPLY_PATCH_PAYLOAD =
