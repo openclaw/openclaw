@@ -169,8 +169,9 @@ async function seedNativeChildResults(params: {
       parseModelKey(modelKey).modelId,
       "-c",
       "features.multi_agent_v2=true",
-      "-c",
-      `model_reasoning_effort=${JSON.stringify(params.thinking)}`,
+      ...(params.thinking === "off"
+        ? []
+        : ["-c", `model_reasoning_effort=${JSON.stringify(params.thinking)}`]),
       "-c",
       'model_provider="openai"',
       "resume",
