@@ -5,14 +5,8 @@ import { en } from "./en.ts";
 const enSidebarAttention = {
   connection: {
     scopeUpgrade: {
-      limited: "This browser has limited access.",
       guidance: "Ask an admin to approve this browser in Devices.",
       roleGuidance: "Only admins can manage access. Ask an admin for access.",
-      roleState: "Access follows your role",
-      status: "Limited access",
-      inboxState: "Admin access required",
-      showDetails: "Show limited access details",
-      closeDetails: "Close limited access details",
       request: "Request admin",
       requesting: "Requesting admin access…",
       requestingAction: "Requesting…",
@@ -42,8 +36,6 @@ const enSidebarAttention = {
     mentions: {
       from: "{sender} mentioned you",
       open: "Open",
-      dismiss: "Dismiss",
-      dismissing: "Dismissing…",
       emptyTitle: "No mentions yet.",
       emptyBody: "When someone mentions you in a session, it appears here.",
       retention: "Mentions expire after 7 days.",
@@ -73,11 +65,7 @@ const enSidebarAttention = {
     modelAuthExpiredState: "{status} · {time}",
     modelAuthExpiredWithScope: "{scope} · {status} · {time}",
     reconnect: "Review account",
-    pendingApproval: "{count} pending approval",
-    pendingApprovals: "{count} pending approvals",
     alerts: {
-      updateQuestion:
-        "These are the available update facts:\n{facts}\nSummarize what is new and whether anything needs my attention before updating.",
       modelAuthExpiredQuestion:
         "These model-provider credentials need attention:\n{facts}\nExplain what expired and how to re-authenticate them.",
     },

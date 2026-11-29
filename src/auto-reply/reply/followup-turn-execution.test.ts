@@ -11,6 +11,8 @@ import {
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
+import { createQueueCase } from "./queue.case.test-support.js";
+import { clearFollowupQueue } from "./queue/state.js";
 import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import {
   REPLY_OPERATION_RUN_STATE,
@@ -54,6 +56,42 @@ function executeTestTurn(
     onCompactionNoticePayload: params.onCompactionNoticePayload ?? vi.fn(async () => {}),
   });
 }
+
+describe("executeFollowupTurn queue overflow notice", () => {
+  it.each([
+    [
+      "old",
+      [
+        'Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Grace".',
+      ],
+    ],
+    ["summarize", []],
+    ["new", []],
+  ] as const)("tells the next queued turn about drop:%s evictions", async (dropPolicy, notices) => {
+    // No drain runs while the four messages arrive, as during an active turn.
+    const q = createQueueCase({ mode: "followup", cap: 2, dropPolicy });
+    const sessionKey = `agent:agent:${q.key}`;
+    for (const sender of ["Ada", "Grace", "Linus", "Ana"]) {
+      q.enqueue({ prompt: `private note from ${sender}` }, { sessionKey, senderName: sender });
+    }
+    const session: AdmittedFollowupTurn["session"] = {
+      kind: "session",
+      key: sessionKey,
+      current: () => ({ sessionId: "session", updatedAt: 1 }),
+      publish: () => {},
+    };
+    await executeTestTurn({ turn: createTurn({ session }) });
+    await executeTestTurn({ turn: createTurn({ session }) });
+    const modelContexts = state.execute.mock.calls.map(
+      ([params]) =>
+        (params as AgentTurnParams).followupRun.currentInboundContext?.fragments?.map((fragment) =>
+          fragment.text.replace(/^System: \[[^\]]+\] /, ""),
+        ) ?? [],
+    );
+    expect(modelContexts).toEqual([notices, []]);
+    clearFollowupQueue(q.key);
+  });
+});
 
 describe("executeFollowupTurn", () => {
   it("keeps preflight ownership on source receipts without changing newer runner state", async () => {
