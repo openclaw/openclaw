@@ -213,7 +213,7 @@
               "llm"
             ],
             "envVars": [
-              "PARTICLE_API_KEY"
+              "ATLARA_API_KEY"
             ],
             "authChoices": [
               {
