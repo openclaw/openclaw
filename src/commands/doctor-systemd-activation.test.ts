@@ -10,7 +10,9 @@ import { testApi as configGuardTestApi } from "../cli/program/config-guard.js";
 import * as serviceInstallation from "../cli/run-main-service-installation.js";
 import { createGatewayDispatchStartupTrace } from "../cli/startup-trace.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import * as snapshotSource from "../infra/sqlite-snapshot-source.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
@@ -84,19 +86,22 @@ const runtime = {
 async function bootstrap() {
   configGuardTestApi.resetConfigGuardStateForTests();
   const argv = ["node", "openclaw", "gateway", "run"];
+  // The gateway run action enters activation under startup admission and live state reads.
   await withAgentDatabaseStartupAdmission(
     () =>
-      bootstrapGatewayRun({
-        opts: {},
-        runtime,
-        commandPath: ["gateway", "run"],
-        startupPolicy: resolveCliStartupPolicy({
-          argv,
+      withLiveStateReads(() =>
+        bootstrapGatewayRun({
+          opts: {},
+          runtime,
           commandPath: ["gateway", "run"],
-          jsonOutputMode: false,
+          startupPolicy: resolveCliStartupPolicy({
+            argv,
+            commandPath: ["gateway", "run"],
+            jsonOutputMode: false,
+          }),
+          startupTrace: createGatewayDispatchStartupTrace(argv, "cli.main"),
         }),
-        startupTrace: createGatewayDispatchStartupTrace(argv, "cli.main"),
-      }),
+      ),
     { deferInspections: false },
   );
 }
@@ -143,6 +148,28 @@ test("backs up and migrates a managed activation, preserving data and skipping r
     expect(
       runtime.log.mock.calls.filter(([line]) => String(line).startsWith("Systemd activation:")),
     ).toHaveLength(1);
+  });
+});
+
+test("reads a healthy, cleanly closed agent store in place on activation instead of copying it", async () => {
+  await fixture(async (pathname, home) => {
+    await bootstrap();
+    await cleanupSessionStateForTest({ stateDir: path.join(home, ".openclaw") });
+    {
+      // Runtime agent stores are WAL; the last clean close removes both sidecars.
+      using db = new DatabaseSync(pathname);
+      expect(db.prepare("PRAGMA journal_mode=WAL").get()).toEqual({ journal_mode: "wal" });
+    }
+    const family = await fs.readdir(path.dirname(pathname));
+    expect(family.filter((file) => /-(wal|shm|journal)$/.test(file))).toEqual([]);
+    const snapshots = vi.spyOn(snapshotSource, "prepareSqliteReadOnlyLocation");
+    runtime.log.mockClear();
+    await bootstrap();
+    const agentPath = await fs.realpath(pathname);
+    expect(snapshots.mock.calls.map(([source]) => source)).not.toContain(agentPath);
+    expect(
+      runtime.log.mock.calls.filter(([line]) => String(line).startsWith("Systemd activation:")),
+    ).toEqual([]);
   });
 });
 
