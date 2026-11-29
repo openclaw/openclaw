@@ -26,6 +26,7 @@ import {
 } from "./service-child-protocol.js";
 import {
   createPreReadyDiagnosis,
+  isTransportCloseError,
   routeControlLine,
   routeRelayMessage,
 } from "./service-child-relay-diagnostics.js";
@@ -326,8 +327,14 @@ export async function createServiceChildRelayAdapter(
       // `service child control pipe is closed`. Only a failure on a channel that
       // is still open is news. The Windows Job anchor has no control pipe and
       // keeps its IPC delivery failure authoritative.
+      // A transport-level write failure (the peer anchor is already gone) is not
+      // news either, even when the local socket is not yet marked destroyed: the
+      // close itself is what finishPosixAuthority reports, with the full pre-ready
+      // diagnosis. Charging it (identity loss is first-wins) would replace that
+      // line with the bare errno text (`write EPIPE`) before it can be built.
       const notificationIsAuthoritative =
-        useWindowsJobAnchor || (control !== null && !control.destroyed);
+        useWindowsJobAnchor ||
+        (control !== null && !control.destroyed && !isTransportCloseError(error));
       if ((state === "starting" || state === "active") && notificationIsAuthoritative) {
         loseIdentity(toErrorObject(error, "lineage notification failed").message);
       }

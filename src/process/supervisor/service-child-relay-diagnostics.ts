@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
+import { extractErrorCode } from "../../infra/errors.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import {
   readServiceChildMessage,
@@ -9,6 +10,19 @@ import {
 type AnchorChannelState = "starting" | "active" | "closing" | "closed" | "identity-lost";
 
 const ANCHOR_STDERR_CAPTURE_BYTES = 512;
+
+/**
+ * A control write to an anchor whose peer is already gone fails at the transport,
+ * not at the protocol. Such a failure carries the same fact as a closed channel —
+ * the close is the diagnosis — so it must not preempt the pre-ready missing-receipt
+ * line. Only errno-level close faults are treated this way; anything else stays news.
+ *
+ * Kept here rather than in the relay host so its capped source stays within budget.
+ */
+export function isTransportCloseError(error: unknown): boolean {
+  const code = extractErrorCode(error);
+  return code === "EPIPE" || code === "ERR_STREAM_DESTROYED" || code === "ERR_IPC_CHANNEL_CLOSED";
+}
 
 /**
  * Capture the anchor's first pre-`ready` stderr line for the no-receipt diagnosis.
