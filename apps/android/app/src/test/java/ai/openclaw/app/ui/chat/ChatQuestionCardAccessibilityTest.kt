@@ -146,7 +146,10 @@ class ChatQuestionCardAccessibilityTest {
     tacos.assertIsOn()
   }
 
-  private fun questionPrompt(multiSelect: Boolean, message: String): ChatQuestionPrompt {
+  private fun questionPrompt(
+    multiSelect: Boolean,
+    message: String,
+  ): ChatQuestionPrompt {
     val question =
       Question(
         questionId = "meal",

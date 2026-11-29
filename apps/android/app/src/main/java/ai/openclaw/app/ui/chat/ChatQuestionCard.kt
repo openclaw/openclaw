@@ -54,16 +54,17 @@ import java.util.Date
 
 private val questionMessageParser by lazy { Parser.builder().enabledBlockTypes(emptySet()).build() }
 
-private fun questionMessageText(message: String): AnnotatedString = buildAnnotatedString {
-  // Only carry text and typography into the decision card, not links, images, or HTML controls.
-  for (block in markdownSiblings(questionMessageParser.parse(message).firstChild)) {
-    if (block !is Paragraph) continue
-    if (length > 0) append("\n\n")
-    val inline = buildChatInlineMarkdown(block)
-    append(AnnotatedString(inline.text, spanStyles = inline.spanStyles))
+private fun questionMessageText(message: String): AnnotatedString =
+  buildAnnotatedString {
+    // Only carry text and typography into the decision card, not links, images, or HTML controls.
+    for (block in markdownSiblings(questionMessageParser.parse(message).firstChild)) {
+      if (block !is Paragraph) continue
+      if (length > 0) append("\n\n")
+      val inline = buildChatInlineMarkdown(block)
+      append(AnnotatedString(inline.text, spanStyles = inline.spanStyles))
+    }
+    if (length == 0) append(message)
   }
-  if (length == 0) append(message)
-}
 
 @Composable
 internal fun ChatQuestionCard(
