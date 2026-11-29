@@ -46,8 +46,10 @@ export async function applyResetModelOverride(params: {
     return;
   }
 
-  const tokens = rawBody.split(/\s+/);
-  const [first, second] = tokens;
+  // Only the leading one or two words can name a model; keep the prompt's own
+  // line breaks and indentation intact after them.
+  const leading = /^(\S+)(?:\s+(\S+))?/.exec(rawBody);
+  const [, first, second] = leading ?? [];
   if (!first) {
     return;
   }
@@ -146,7 +148,7 @@ export async function applyResetModelOverride(params: {
     return;
   }
 
-  const cleanedBody = tokens.slice(consumed).join(" ");
+  const cleanedBody = rawBody.replace(consumed === 2 ? /^\S+\s+\S+/ : /^\S+/, "").trim();
   params.sessionCtx.commandText = cleanedBody;
   params.sessionCtx.agentText = cleanedBody;
   params.sessionCtx.BodyStripped = cleanedBody;

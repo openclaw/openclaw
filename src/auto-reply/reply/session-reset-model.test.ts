@@ -293,6 +293,16 @@ describe("applyResetModelOverride", () => {
     },
   );
 
+  it.each([
+    ["minimax", "minimax fix these:\n1. cam\n\n  err=timeout"],
+    ["minimax m2.7", "minimax m2.7 fix these:\n1. cam\n\n  err=timeout"],
+    ["newline separator", "minimax/m2.7\nfix these:\n1. cam\n\n  err=timeout\n"],
+    ["default", "default\tfix these:\n1. cam\n\n  err=timeout"],
+  ])("keeps prompt line breaks after the %s hint", async (_name, body) => {
+    const { sessionCtx } = await applyResetFixture({}, body);
+    expect(sessionCtx.BodyStripped).toBe("fix these:\n1. cam\n\n  err=timeout");
+  });
+
   it("leaves /new default as prompt text when no default model is configured", async () => {
     const fixture = createResetFixture({ ...alternateModel, modelOverrideSource: "user" });
     fixture.sessionCtx.BodyStripped = "default summarize";
