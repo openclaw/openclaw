@@ -1,6 +1,8 @@
 import type { MarkdownIt, Token } from "markdown-it";
 import { ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE } from "../../../packages/markdown-core/src/assistant-transcript.js";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
+import type { SlashCommandDef } from "../lib/chat/commands.ts";
+import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
@@ -21,13 +23,14 @@ const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<
   MarkdownRenderOptions,
   "mode" | "humanMentions" | "assistantTranscriptRoleHeaders"
->;
+> & { userSkillCommands?: readonly SlashCommandDef[] };
 const visibleTexts = new WeakMap<
   object,
   {
     markdown: string;
     document: boolean;
     roleHeaders: boolean;
+    userSkillCommands: VisibleTextOptions["userSkillCommands"];
     humanMentions: VisibleTextOptions["humanMentions"];
     text: string;
   }
@@ -40,6 +43,7 @@ function collectVisibleText(tokens: readonly Token[], parts: string[]): void {
         collectVisibleText(token.children ?? [], parts);
         break;
       case "text":
+      case "skill_reference":
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
@@ -100,6 +104,7 @@ export function markdownVisibleText(
     cached.markdown === markdown &&
     cached.document === document &&
     cached.roleHeaders === roleHeaders &&
+    cached.userSkillCommands === options.userSkillCommands &&
     sameMentions
   ) {
     return cached.text;
@@ -127,6 +132,7 @@ export function markdownVisibleText(
         fileLinks: true,
         sessionLinks: true,
         ...options,
+        skillReferences: transcriptSkillReferences(markdown, options.userSkillCommands),
       });
       environment.humanMentionTokens = prepared.tokens;
       collectVisibleText(parser.parse(source, environment), parts);
@@ -142,6 +148,7 @@ export function markdownVisibleText(
       document,
       roleHeaders,
       humanMentions: mentions,
+      userSkillCommands: options.userSkillCommands,
       text,
     });
   }
