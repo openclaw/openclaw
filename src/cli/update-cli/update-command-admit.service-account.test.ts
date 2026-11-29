@@ -43,6 +43,7 @@ const native = vi.hoisted(() => ({
   holdActive: true,
   existingHold: false,
   stopCode: 0,
+  forced: "",
   calls: [] as string[][],
 }));
 vi.mock("../../daemon/systemd-scope.js", async (importOriginal) => ({
@@ -82,7 +83,7 @@ vi.mock("../../daemon/systemd-exec.js", async (importOriginal) => ({
         ? ""
         : args.includes("Environment")
           ? "LANG=C OPENCLAW_UPDATE_HELD_UNIT=openclaw-gateway.service\n"
-          : `Restart=${native.restart}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`;
+          : `Restart=${native.restart}\nRestartForceExitStatus=${native.forced}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`;
     const held =
       native.holdActive &&
       (native.existingHold || native.calls.some((call) => call[0] === "systemd-run"));
@@ -174,6 +175,7 @@ beforeEach(() => {
   native.holdActive = true;
   native.existingHold = false;
   native.stopCode = 0;
+  native.forced = "";
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     stdout += String(chunk);
     return true;
@@ -404,6 +406,13 @@ describe("candidate admission for a system unit run by another account", () => {
       reason: "did not take effect (effective Restart=always)",
       cleanup: [["stop"], ["daemon-reload"]],
     },
+    {
+      // systemd restarts on a forced exit status even under Restart=no.
+      name: "another drop-in keeps a forced restart status",
+      setup: () => (native.forced = "SIGUSR2 42"),
+      reason: "did not take effect (effective Restart=no, RestartForceExitStatus=SIGUSR2 42)",
+      cleanup: [["stop"], ["daemon-reload"]],
+    },
   ])("refuses and leaves no hold when $name", async ({ setup, reason, cleanup }) => {
     setup();
     const verdict = await admit();
@@ -562,7 +571,7 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
   ])("holds while the updater lives, then releases and restarts when $name", async (params) => {
     const result = await runWaiter(params);
 
-    expect(result.heldWhileRunning).toBe("[Service]\nRestart=no\n");
+    expect(result.heldWhileRunning).toBe("[Service]\nRestart=no\nRestartForceExitStatus=\n");
     expect(result.dropInLeft).toBe(false);
     expect(result.systemctl).toEqual([
       "daemon-reload",

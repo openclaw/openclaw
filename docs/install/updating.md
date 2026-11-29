@@ -181,8 +181,8 @@ the new release holds the unit instead:
   same `runuser … --version` probe, no state reads) and schedules one transient
   root unit, `openclaw-update-hold-<run>.service`. That unit adds a runtime
   drop-in, `/run/systemd/system/<unit>.d/zz-openclaw-update-hold.conf`, with
-  `Restart=no`, and the new release confirms that systemd now reports
-  `Restart=no` for the Gateway unit.
+  `Restart=no` and an empty `RestartForceExitStatus=`, and the new release
+  confirms that systemd now reports both for the Gateway unit.
 - As soon as the package is replaced, the transient unit stops the old Gateway
   (the update's Doctor step also stops it before the updater verifies the new
   package), and the unit stays stopped until the updater process exits. The
@@ -208,7 +208,7 @@ The older updater still refuses, and you follow the manual steps below, when:
 the service's state; root cannot read the unit or its `EnvironmentFile=`; the
 unit's `User=` does not resolve; no root-owned `runuser` exists; the runtime
 probe fails; the transient unit cannot be scheduled; or another drop-in keeps
-the unit's `Restart=` from becoming `no`. In each case nothing is held and the
+the unit's `Restart=` from becoming `no` or keeps a `RestartForceExitStatus=`. In each case nothing is held and the
 old Gateway keeps serving.
 
 If an older updater refuses this layout before installing the new package, do

@@ -42,7 +42,7 @@ const alive = () => { try { return fs.readFileSync("/proc/" + pid + "/stat", "ut
 const digest = () => { try { return crypto.createHash("sha256").update(fs.readFileSync(buildInfo)).digest("hex"); } catch { return ""; } };
 if (!alive()) { console.log("Updater " + pid + " already exited; " + unit + " not held."); process.exit(1); }
 fs.mkdirSync(dropIn.slice(0, dropIn.lastIndexOf("/")), { recursive: true });
-fs.writeFileSync(dropIn, "[Service]\\nRestart=no\\n");
+fs.writeFileSync(dropIn, "[Service]\\nRestart=no\\nRestartForceExitStatus=\\n");
 ctl("daemon-reload");
 console.log("Holding " + unit + " while updater " + pid + " runs.");
 process.on("SIGTERM", () => process.exit(0));
@@ -207,9 +207,10 @@ export async function holdServiceRestartForShippedUpdater(params: {
     );
   }
   let restart = "";
+  let forced = "";
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const shown = await execSystemctl(
-      ["show", unitName, "-p", "Restart", "-p", "DropInPaths"],
+      ["show", unitName, "-p", "Restart", "-p", "RestartForceExitStatus", "-p", "DropInPaths"],
       undefined,
       5_000,
     );
@@ -220,8 +221,10 @@ export async function holdServiceRestartForShippedUpdater(params: {
         .map((line) => line.split("=", 2)),
     );
     restart = properties.Restart ?? "";
+    forced = properties.RestartForceExitStatus ?? "";
     if (properties.DropInPaths?.split(" ").includes(dropIn)) {
-      if (restart === "no") {
+      // Forced exit statuses restart a unit even under Restart=no.
+      if (restart === "no" && !forced) {
         const after = params.noRestart
           ? `then starts it: no installed updater can keep the old Gateway serving after the package is replaced, so --no-restart cannot leave it running`
           : "then restarts it";
@@ -243,7 +246,9 @@ export async function holdServiceRestartForShippedUpdater(params: {
     await fs.rm(dropIn, { force: true });
     await execSystemctl(["daemon-reload"], undefined, 10_000);
   }
-  return refuse(`the restart hold did not take effect (effective Restart=${restart || "unknown"})`);
+  return refuse(
+    `the restart hold did not take effect (effective Restart=${restart || "unknown"}${forced ? `, RestartForceExitStatus=${forced}` : ""})`,
+  );
 }
 
 /** Doctor and post-core steps of a held run leave state to the service's own boot. */
