@@ -791,6 +791,24 @@ queued, running, failed, or canceled CI prevents recovery: cancellation does not
 prove a provider failure or that tests never executed, so the sweeper never
 automatically re-executes those workflows.
 
+### New Plugin Notifications
+
+`New Plugin Notifications` runs on pushes to `main` that touch an
+`extensions/*/openclaw.plugin.json` manifest. It posts one **New plugin alert!**
+message to the Discord maintainers channel listing each plugin whose manifest
+was added since the previous `main` commit, with its name, ID, description and
+the merge commit link. Edited manifests and moved or renamed plugin directories
+stay silent.
+
+The message is sent by the Barnacle Discord bot. Save the bot token as the
+`BARNACLE_DISCORD_BOT_TOKEN` repository secret and the maintainers channel ID
+as `DISCORD_MAINTAINERS_CHANNEL_ID`; the bot needs View Channel and Send
+Messages there. Mentions and link embeds are disabled. Transient Discord errors
+get bounded retries that reuse a per-commit nonce, so Discord returns the
+original message instead of posting a duplicate; a manual rerun after a few
+minutes can post again. Missing secrets or exhausted retries fail only this
+workflow.
+
 ### Comment automation
 
 Comment jobs reject known no-ops before acquiring a hosted runner. Maintainer
