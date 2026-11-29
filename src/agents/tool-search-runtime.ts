@@ -36,7 +36,7 @@ import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
 } from "./tool-execution-error.js";
-import { isAgentToolReplaySafe } from "./tool-replay-safety.js";
+import { completedCatalogReadResults, isAgentToolReplaySafe } from "./tool-replay-safety.js";
 import { isToolResultError, resolveToolResultFailureKind } from "./tool-result-error.js";
 import {
   resolveToolResultBudget,
@@ -225,11 +225,23 @@ function sanitizeToolCallIdPart(value: string): string {
   return safe.slice(0, 120) || "call";
 }
 
+function isReplaySafeCatalogEntry(entry: ToolSearchCatalogEntry): boolean {
+  if (entry.source !== "openclaw") {
+    return false;
+  }
+  const pluginMeta = getPluginToolMeta(entry.tool);
+  if (pluginMeta) {
+    return !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true;
+  }
+  return !getChannelAgentToolMeta(entry.tool as never) && isAgentToolReplaySafe(entry.tool);
+}
+
 export class ToolSearchRuntime {
   readonly sourceReplyCell = new ToolSourceReplyCell();
   readonly resultBudget: ToolResultBudget | undefined;
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
+  completedReadCalls = 0;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
   private readonly networkInvocations = new Map<string, { active: number; observed: boolean }>();
@@ -376,28 +388,6 @@ export class ToolSearchRuntime {
     return this.terminalTargetBatchByParent.delete(parent) && terminal;
   }
 
-  isReplaySafeExactId = (id: string): boolean => {
-    let entry: ToolSearchCatalogEntry;
-    try {
-      entry = findEntry(resolveCatalog(this.ctx), id, undefined, "exact-id");
-    } catch {
-      return false;
-    }
-    if (entry.source !== "openclaw") {
-      return false;
-    }
-    const pluginMeta = getPluginToolMeta(entry.tool as Parameters<typeof getPluginToolMeta>[0]);
-    if (pluginMeta) {
-      return pluginMeta.mcp
-        ? false
-        : pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true;
-    }
-    if (getChannelAgentToolMeta(entry.tool as never)) {
-      return false;
-    }
-    return isAgentToolReplaySafe(entry.tool);
-  };
-
   private readonly callEntry = (
     id: string,
     input?: unknown,
@@ -535,10 +525,24 @@ export class ToolSearchRuntime {
       ...this.options,
       validateInput: validateExecution,
     });
+    const signal = options?.signal ?? this.ctx.abortSignal;
+    const invocation = Object.freeze({
+      tool: executionTool,
+      toolId: entry.id,
+      toolName: entry.name,
+      source: entry.source,
+      sourceName: entry.sourceName,
+      toolCallId,
+      parentToolCallId: options?.parentToolCallId,
+      replaySafe: isReplaySafeCatalogEntry(entry),
+      input: normalizedInput,
+      signal,
+      onUpdate: options?.onUpdate,
+      acceptResultBeforeProjection,
+    });
     const runExecution = async () => {
       this.pluginRuntimeRefresh.assertCurrent();
       const parentToolCallId = options?.parentToolCallId ?? toolCallId;
-      const signal = options?.signal ?? this.ctx.abortSignal;
       const networkInvocation =
         entry.tool.resultContentSource === "network"
           ? (this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false })
@@ -548,20 +552,7 @@ export class ToolSearchRuntime {
         this.networkInvocations.set(parentToolCallId, networkInvocation);
       }
       try {
-        const result = await executeTool({
-          tool: executionTool,
-          toolId: entry.id,
-          toolName: entry.name,
-          source: entry.source,
-          sourceName: entry.sourceName,
-          toolCallId,
-          parentToolCallId: options?.parentToolCallId,
-          replaySafe: this.isReplaySafeExactId(entry.id),
-          input: normalizedInput,
-          signal,
-          onUpdate: options?.onUpdate,
-          acceptResultBeforeProjection,
-        });
+        const result = await executeTool(invocation);
         if (networkInvocation && !preExecutionRefused) {
           networkInvocation.observed = true;
         }
@@ -606,6 +597,13 @@ export class ToolSearchRuntime {
           )
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);
+      if (
+        invocation.replaySafe &&
+        result === acceptedResult &&
+        completedCatalogReadResults.get(invocation) === acceptedResult
+      ) {
+        this.completedReadCalls++;
+      }
       if (options?.parentToolCallId) {
         this.terminalTargetBatchByParent.set(
           options.parentToolCallId,
