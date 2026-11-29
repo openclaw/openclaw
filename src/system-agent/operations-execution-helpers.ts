@@ -420,7 +420,12 @@ async function verifyCurrentSetupInference(runtime: RuntimeEnv): Promise<{
     );
   }
   const { verifySetupInferenceConfig } = await import("./setup-inference.js");
-  const verification = await verifySetupInferenceConfig({ config: beforeConfig, runtime });
+  // Pass the snapshot so this view borrows the published runtime's resolved keys, as the gate did.
+  const verification = await verifySetupInferenceConfig({
+    config: beforeConfig,
+    configSnapshot: before,
+    runtime,
+  });
   if (!verification.ok) {
     throw new Error(
       `OpenClaw setup requires working inference first. The configured route failed a live check: ${verification.error} Run \`openclaw onboard\` on the machine running OpenClaw, then retry.`,
