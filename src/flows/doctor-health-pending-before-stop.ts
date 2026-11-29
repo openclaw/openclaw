@@ -169,6 +169,7 @@ export async function decideDoctorPendingBeforeStop(params: {
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   let failure: string | undefined;
   let agentDatabasePaths: string[] = [];
+  const readStores = new Set<string>();
   const { withDoctorProgress } = await import("./doctor-health-startup.js");
   await withDoctorProgress(
     formatDoctorProgressPhase("doctor.pending-before-stop"),
@@ -192,14 +193,20 @@ export async function decideDoctorPendingBeforeStop(params: {
                       preflight.agentDatabaseMigrationDiscovery?.discovery.targets.map(
                         (target) => target.path,
                       ) ?? [];
-                    await decideSteps({
-                      ...params,
-                      preflight,
-                      decide,
-                      deferAfter: (step) => {
-                        deferredAfter ??= step;
-                      },
-                    });
+                    const { collectDoctorLiveStoreReads } =
+                      await import("../commands/doctor-live-store-pending.js");
+                    // A check may read an agent database the preflight did not list, one the
+                    // serving Gateway registered since; its readers close with the rest.
+                    await collectDoctorLiveStoreReads(readStores, () =>
+                      decideSteps({
+                        ...params,
+                        preflight,
+                        decide,
+                        deferAfter: (step) => {
+                          deferredAfter ??= step;
+                        },
+                      }),
+                    );
                   },
                   // Its own scope, closed here rather than when the command exits.
                   { signal: signal ?? new AbortController().signal, deadlineOwnedByCaller: false },
@@ -214,9 +221,11 @@ export async function decideDoctorPendingBeforeStop(params: {
             // retained shared-state and agent-database readers (idle TTL 30 minutes). Holding a
             // store's WAL sidecars across the stop would change how the stop reads it, so none
             // may stay open; a later read reopens what it needs.
-            await closeReadersBeforeStop(agentDatabasePaths).catch((error: unknown) => {
-              failure ??= `reader-retirement:${formatErrorMessage(error).replace(/\s+/gu, "_").slice(0, 160)}`;
-            });
+            await closeReadersBeforeStop([...agentDatabasePaths, ...readStores]).catch(
+              (error: unknown) => {
+                failure ??= `reader-retirement:${formatErrorMessage(error).replace(/\s+/gu, "_").slice(0, 160)}`;
+              },
+            );
           }
         },
         () => ({

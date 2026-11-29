@@ -276,6 +276,25 @@ describe("Doctor pending decisions before the stop", () => {
     }
   });
 
+  it("closes its readers of an agent database registered after the archive preflight", async () => {
+    const preflight = await prepare();
+    // The serving Gateway registers another agent after the archive warm-up and keeps it open.
+    databases.agent("ops");
+    const opsPath = databases.agentPath("ops");
+    await closeStores();
+    removeEmptySqliteSidecars(state.root);
+    const gateway = holdStores([databases.statePath, databases.agentPath("main"), opsPath]);
+    try {
+      await once(gateway.stdout, "data");
+      await decide(preflight);
+      expect(isOpenClawAgentDatabaseOpen(opsPath)).toBe(false);
+    } finally {
+      gateway.stdin.end();
+      await once(gateway, "exit");
+    }
+    expect(listSqliteSidecars(path.dirname(opsPath))).toEqual([]);
+  });
+
   it("leaves every decision to the stop when the archive preflight is missing", async () => {
     const preflight = await import("../commands/doctor-database-preflight.js");
     const prepared = vi.spyOn(preflight, "prepareDoctorDatabasePreflight");
