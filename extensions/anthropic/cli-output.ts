@@ -172,8 +172,8 @@ export function createClaudeCompactionValidator() {
   let confirmed = false;
   let afterBoundary = false;
   let failed = false;
-  let skipped = false;
-  let checkpoint: string | null = null;
+  let skipReason: string | undefined;
+  let checkpoint: string | null | undefined;
   return {
     observeLine(line: string) {
       const event = parseClaudeJsonlRecord(line);
@@ -191,8 +191,13 @@ export function createClaudeCompactionValidator() {
       ) {
         checkpoint = event.uuid.trim();
       }
-      if (failed && event.type === "result" && event.subtype === "success") {
-        skipped = event.result === "Not enough messages to compact.";
+      if (
+        failed &&
+        event.type === "result" &&
+        event.subtype === "success" &&
+        event.result === "Not enough messages to compact."
+      ) {
+        skipReason = event.result;
       }
       failed ||=
         event.type === "system" && event.subtype === "status" && event.compact_result === "failed";
@@ -203,11 +208,14 @@ export function createClaudeCompactionValidator() {
       confirmed ||= afterBoundary || event.compact_result === "success";
     },
     finish() {
-      if (skipped) {
-        return { ok: true as const, compacted: false };
+      if (skipReason) {
+        return { ok: true as const, compacted: false as const, reason: skipReason };
       }
       return confirmed
-        ? { ok: true as const, resumeCheckpointId: checkpoint }
+        ? {
+            ok: true as const,
+            ...(checkpoint !== undefined ? { resumeCheckpointId: checkpoint } : {}),
+          }
         : { ok: false as const, reason: "Claude CLI did not confirm that native compaction ran." };
     },
   };

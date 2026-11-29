@@ -544,7 +544,7 @@ line and uses `finish()` for the validation result. Return
 `{ ok: true, resumeCheckpointId }` when a new transcript row can anchor a fork.
 Omit the checkpoint to preserve the stored value, or return `null` for the
 checkpoint when compaction invalidates it. Return `{ ok: true, compacted: false }`
-when the command skipped compaction.
+when the command skipped compaction. Include an optional `reason` to explain the skip in chat.
 
 ## MCP tool bridge
 

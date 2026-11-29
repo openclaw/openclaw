@@ -134,6 +134,26 @@ it("resumes the bound backend session with the backend-owned command", async () 
   );
 });
 
+it("leaves a backend's unexplained compaction skip without a cause", async () => {
+  runCliAgentMock.mockResolvedValueOnce({
+    meta: {
+      durationMs: 1,
+      agentMeta: {
+        provider: "anthropic",
+        model: "opus",
+        sessionId: "native-session",
+        compactionCount: 0,
+      },
+    },
+  });
+  const result = await compactNativeCliSession({
+    runtime: "claude-cli",
+    compactParams: compactParams(),
+  });
+  expect(result).toMatchObject({ ok: true, compacted: false });
+  expect(result.reason).toBeUndefined();
+});
+
 it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
   await withTempSessionStore(async ({ storePath }) => {
     const sessionKey = "agent:main:fork";

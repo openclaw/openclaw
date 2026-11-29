@@ -656,7 +656,7 @@ export async function executeCliProcess(params: {
     });
   }
 
-  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput) {
+  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput && !compactionValidator) {
     throw createCliFailoverError(
       `CLI stdout exceeded ${CLI_RUNNER_OUTPUT_PARSE_BYTES} bytes; refusing to parse truncated output.`,
       "format",
@@ -678,8 +678,9 @@ export async function executeCliProcess(params: {
       text: "",
       rawText: "",
       sessionId: parsedStructuredOutput?.sessionId,
-      resumeCheckpointId: validation.resumeCheckpointId,
-      ...(validation.compacted === false ? { nativeCompaction: { compactionCount: 0 } } : {}),
+      ...(validation.compacted === false
+        ? { nativeCompaction: { compactionCount: 0, compactionSkipReason: validation.reason } }
+        : { resumeCheckpointId: validation.resumeCheckpointId }),
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };

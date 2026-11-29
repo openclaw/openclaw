@@ -18,6 +18,7 @@ import {
   supervisorSpawnMock,
   wrapPreparedCliRunWithTestAdmission,
 } from "./execute.test-support.js";
+import { createPreparedCliContext } from "./prepared-context.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const runPreparedCliAgent = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgentImpl);
@@ -86,6 +87,50 @@ describe("CLI stream-json output limit", () => {
     });
     const result = await runPreparedCliAgent(context);
     expect(result.meta.agentMeta?.cliSessionBinding?.resumeCheckpointId).toBe("summary");
+  });
+
+  it("accepts a control-only JSONL acknowledgement beyond the raw capture", async () => {
+    const context = createPreparedCliContext(
+      {
+        provider: "fixture-cli",
+        model: "fixture",
+        runId: "large-control-only",
+        controlOperation: "compact",
+      },
+      {
+        id: "fixture-cli",
+        config: { command: process.execPath, output: "jsonl" },
+        bundleMcp: false,
+      },
+      { reusableCliSession: { mode: "reuse", sessionId: "native-session" } },
+    );
+    const acknowledgement = JSON.stringify({ type: "compaction_skipped" });
+    const skip = { ok: true, compacted: false, reason: "Already compacted." } as const;
+    const missing = { ok: false as const, reason: "Missing compaction acknowledgement" };
+    context.backendResolved.manualCompaction = {
+      input: "arg",
+      buildPrompt: () => "/compact",
+      validateOutput: (output) => (output.includes(acknowledgement) ? skip : missing),
+      createJsonlValidator() {
+        let skipped = false;
+        return {
+          observeLine(line) {
+            skipped ||= line === acknowledgement;
+          },
+          finish: () => (skipped ? skip : missing),
+        };
+      },
+    };
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      input.onStdout?.(JSON.stringify({ progress: "x".repeat(1024 * 1024) }) + "\n");
+      input.onStdout?.(acknowledgement + "\n");
+      return createManagedRun(createSuccessfulProcessExit());
+    });
+    const result = await runPreparedCliAgent(context);
+    expect(result.meta.agentMeta).toMatchObject({
+      compactionCount: 0,
+      compactionSkipReason: "Already compacted.",
+    });
   });
 
   it.each(["before", "after"] as const)(

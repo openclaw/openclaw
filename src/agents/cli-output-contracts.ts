@@ -57,6 +57,7 @@ export type CliOutput = {
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {
     compactionCount: number;
+    compactionSkipReason?: string;
     compactionTokensBefore?: number;
     compactionTokensAfter?: number;
   };

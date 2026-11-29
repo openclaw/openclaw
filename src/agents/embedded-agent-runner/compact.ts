@@ -261,7 +261,7 @@ export async function compactNativeCliSession(params: {
     preparedRunAdmission.close();
   }
   if (compactedMeta?.compactionCount === 0) {
-    return { ok: true, compacted: false, reason: "Not enough messages to compact." };
+    return { ok: true, compacted: false, reason: compactedMeta.compactionSkipReason };
   }
   // Sizes come from the backend's own compaction record, when it reports one.
   const tokensBefore = compactedMeta?.compactionTokensBefore;
