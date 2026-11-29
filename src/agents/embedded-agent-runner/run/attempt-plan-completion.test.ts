@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProgressCardPutResult } from "../../../../packages/gateway-protocol/src/index.js";
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import type { Context, Model } from "../../../llm/types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
@@ -176,10 +175,9 @@ it.each([
         const check = context.messages.findLast(
           (message) =>
             message.role === "user" &&
-            JSON.stringify(message.content).includes("Continue remaining assigned work"),
+            JSON.stringify(message.content).includes("Continue unfinished work"),
         );
         expect(check).toBeDefined();
-        expect(JSON.stringify(check?.content)).toContain(SILENT_REPLY_TOKEN);
         return respond(model, [toolCall("remaining-repair", "repair")], "toolUse");
       },
       "Both repairs verified.",
@@ -204,7 +202,7 @@ it.each([
 );
 
 it("checks the original assignment after a child settles", async () => {
-  const repair = vi.fn(async () => ({
+  const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
     details: {},
   }));
@@ -220,12 +218,20 @@ it("checks the original assignment after a child settles", async () => {
       silentExpected: true,
     },
   });
-  mockTurns("Review finished; one repair remains.", [toolCall("remaining", "repair")], "Verified.");
+  mockTurns(
+    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
+    (model, context) => {
+      const reminder = JSON.stringify(context.messages.at(-1)?.content);
+      expect(reminder).toContain("If nothing can advance");
+      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
+    },
+    "Verified.",
+  );
   await session.prompt(
-    "The first child found an invalid approach. The second identified a repairable failure. Drive qualifying work home.",
+    "One child cannot deploy without operator approval. Another found an independent, repairable failure. Finish everything that can advance.",
   );
   await prepared.subscription.waitForPendingEvents();
-  expect(repair).toHaveBeenCalledTimes(1);
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["independent-repair"]);
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
 });
 
