@@ -93,7 +93,7 @@ const toolFactSources = new WeakMap<
 // Conversion precedes observation, including the first request. Weak keys carry only
 // removed-carrier identities to that exact request without retaining its payload.
 // Null records a conversion with no removals; absence cannot explain a history edit.
-const runtimeContextRemovals = new WeakMap<readonly Message[], readonly string[] | null>();
+const runtimeContextRemovals = new WeakMap<readonly AgentMessage[], readonly string[] | null>();
 const MAX_PROMPT_FACT_SOURCE_CHARS = 32_768;
 const MAX_TOOL_FACT_SOURCE_CHARS = 16_384;
 const trackers = new Map<string, PromptCacheTracker>();
@@ -509,6 +509,20 @@ export function recordRuntimeContextProjection(
     converted,
     removed?.map((message, index) => `${index}:${message.timestamp}`) ?? null,
   );
+}
+
+/** Keep conversion facts with this request when tool-result projection replaces its array. */
+export function preserveRuntimeContextProjection(
+  source: readonly AgentMessage[],
+  projected: AgentMessage[],
+): AgentMessage[] {
+  if (source !== projected) {
+    const removed = runtimeContextRemovals.get(source);
+    if (removed !== undefined) {
+      runtimeContextRemovals.set(projected, removed);
+    }
+  }
+  return projected;
 }
 
 export function declarePromptToolPin(params: PromptCacheIdentity): void {
