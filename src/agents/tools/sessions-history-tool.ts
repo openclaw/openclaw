@@ -419,6 +419,7 @@ function resolveSessionsHistoryPaginationMetadata(params: {
 }
 
 export function createSessionsHistoryTool(opts?: {
+  historyAfter?: (key: string) => number | undefined;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
@@ -454,7 +455,10 @@ export function createSessionsHistoryTool(opts?: {
         throw new ToolInputError("sessionId requires messageId");
       }
       // Keep redundant model arguments out of the strict Gateway pagination contract.
-      const paginationOffset = messageId ? undefined : offset;
+      // A Scribe needs the tail page's pagination metadata before checkpointing it.
+      const paginationOffset = messageId
+        ? undefined
+        : (offset ?? (opts?.sessionReadAgentOnly ? 0 : undefined));
       const conversationOnly = params.conversationOnly === true;
       const includeTools = !conversationOnly && Boolean(params.includeTools);
       const {
@@ -604,9 +608,20 @@ export function createSessionsHistoryTool(opts?: {
       const rawMessages = Array.isArray(result?.messages) ? result.messages : [];
       const pending = result?.pendingInputs ? boundPendingInputs(result.pendingInputs) : undefined;
       const transcriptBudget = SESSIONS_HISTORY_MAX_BYTES - (pending?.bytes ?? 0);
+      const after = messageId ? undefined : opts?.historyAfter?.(displayKey);
+      // Ignore already learned messages before text clipping or byte budgeting. Their contents cannot leave a gap in the new window.
+      const windowMessages =
+        after === undefined
+          ? rawMessages
+          : rawMessages.filter((message) => {
+              const stamp = asOptionalRecord(message)?.timestamp;
+              return typeof stamp !== "number" || stamp > after;
+            });
+      const oldest = asOptionalRecord(rawMessages[0])?.timestamp;
+      const reachedCursor = after !== undefined && typeof oldest === "number" && oldest <= after;
       const selectedMessages = includeTools
-        ? rawMessages
-        : stripToolMessages(rawMessages, { allResultRoles: conversationOnly });
+        ? windowMessages
+        : stripToolMessages(windowMessages, { allResultRoles: conversationOnly });
       const sanitizedMessages = selectedMessages.map((message) =>
         sanitizeHistoryMessage(message, {
           maxChars,
@@ -649,9 +664,13 @@ export function createSessionsHistoryTool(opts?: {
       const pagination = resolveSessionsHistoryPaginationMetadata({
         messages: hardened.items,
         result,
-        requestedOffset: offset,
+        requestedOffset: paginationOffset,
         requestedMessageId: messageId,
       });
+      if (reachedCursor && !droppedMessages && !hardened.hardCapped && !contentTruncated) {
+        pagination.hasMore = false;
+        delete pagination.nextOffset;
+      }
       return jsonResult({
         sessionKey: displayKey,
         messages: hardened.items,
