@@ -236,10 +236,7 @@ it("keeps turn usage when a message-tool reply already delivered the answer", as
   ]);
   expect(sanitizeChatHistoryMessages(messages)).toEqual([]);
   // A retried commit reuses the same row.
-  await persist({
-    text: "",
-    usage: messages[0]!.role === "assistant" ? messages[0]!.usage : undefined,
-  });
+  await persist({ text: "", usage: (messages[0] as AssistantMessage).usage });
   expect(await transcriptMessages(target)).toHaveLength(1);
 });
 
