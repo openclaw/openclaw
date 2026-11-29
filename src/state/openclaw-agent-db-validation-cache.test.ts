@@ -49,11 +49,6 @@ import {
   releaseOpenClawAgentDatabaseReadValidation as releaseReadValidation,
   setOpenClawAgentDatabaseValidation as setValidation,
 } from "./openclaw-agent-db-validation-cache.js";
-import {
-  agentDatabaseValidationKey,
-  describeAgentDatabaseValidationMismatch,
-  revokeAgentDatabaseValidation,
-} from "./openclaw-agent-db-validation-facts.js";
 import { publishAgentValidationSchema } from "./openclaw-agent-db-validation-schema.js";
 import {
   closeOpenClawAgentDatabaseByPath as closePath,
