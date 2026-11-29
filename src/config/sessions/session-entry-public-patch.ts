@@ -46,6 +46,7 @@ function generationValidPrivateFieldsForSameSession(
     ...(existingEntry.resumeAfterRestart
       ? { resumeAfterRestart: existingEntry.resumeAfterRestart }
       : {}),
+    ...(existingEntry.rateLimitResume ? { rateLimitResume: existingEntry.rateLimitResume } : {}),
   };
   return Object.keys(state).length > 0 ? state : undefined;
 }
