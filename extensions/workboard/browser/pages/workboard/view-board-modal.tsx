@@ -215,7 +215,7 @@ export function BoardModal(props: {
       const opening = original?.sessions
         ? normalizeWorkboardSessionsBoardSpec(original.sessions)
         : undefined;
-      const columns =
+      const changedColumns =
         sessions && (!opening || sessionColumnsKey(sessions) !== sessionColumnsKey(opening))
           ? sessions.columns
           : undefined;
@@ -254,14 +254,14 @@ export function BoardModal(props: {
       if (!isCurrent()) {
         return;
       }
-      if (columns || hasScopeChanges) {
+      if (changedColumns || hasScopeChanges) {
         if (!props.canWrite) {
           throw new Error(t("workboard.sessionsBoard.writeUnavailable"));
         }
         await client.request("workboard.sessionsBoard.update", {
           boardId: initialDraft.id,
           patch: {
-            ...(columns ? { columns } : {}),
+            ...(changedColumns ? { columns: changedColumns } : {}),
             ...(hasScopeChanges ? { scopeChanges } : {}),
           },
         });
@@ -494,7 +494,9 @@ export function BoardModal(props: {
                     disabled={saving() || !props.canWrite}
                     ref={fallbackValue}
                     onChange={(e) => {
-                      for (const c of columns()) c.fallback = c.id === e.currentTarget.value;
+                      for (const c of columns()) {
+                        c.fallback = c.id === e.currentTarget.value;
+                      }
                       props.onChange();
                     }}
                   >

@@ -554,8 +554,15 @@ export class SidebarSessionProjection {
       this.#observeSubtitle(session, input.subtitle);
       pending.push(...session.children);
     }
+    const pinnedKeys = input.pinnedKeys ?? new Set<string>();
+    // A filtered pin can briefly have no children while its Gateway membership arrives.
+    const pinsSettled =
+      input.listLoaded &&
+      !input.referencedRows?.some((row) => row.loadingChildren && pinnedKeys.has(row.key));
     for (const key of staleKeys) {
-      this.children.delete(key);
+      if (input.ownerFilter !== "involvingMe" || !pinnedKeys.size || pinsSettled) {
+        this.children.delete(key);
+      }
       this.#heldSubtitles.delete(key);
     }
 
@@ -565,7 +572,6 @@ export class SidebarSessionProjection {
       (input.emptyGroupsMode === "always" ||
         (input.emptyGroupsMode === "filtering" &&
           (input.ownerFilter !== null || input.statusFilter !== "all")));
-    const pinnedKeys = input.pinnedKeys ?? new Set<string>();
     const sections =
       input.sections ??
       groupSidebarSessionRows(
