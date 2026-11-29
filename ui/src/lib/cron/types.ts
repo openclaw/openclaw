@@ -60,7 +60,6 @@ export type CronFormState = {
   triggerScript: string;
   triggerOnce: boolean;
   sessionTarget: "main" | "isolated" | "current" | `session:${string}`;
-  wakeMode: CronJob["wakeMode"];
   // Commands and scripts are read-only. Script copies submit the saved source, not editor text.
   payloadKind: CronPayload["kind"];
   payloadLocked: boolean;

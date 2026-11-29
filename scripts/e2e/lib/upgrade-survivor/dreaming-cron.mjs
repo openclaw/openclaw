@@ -203,7 +203,6 @@ function seed(stateDir, artifacts, baselineRoot, candidateTarball) {
       createdAtMs,
       schedule: { kind: "cron", expr: "17 3 * * *", tz: "UTC", staggerMs: 0 },
       sessionTarget: "main",
-      wakeMode: "next-heartbeat",
       payload: { kind: "systemEvent", text: dreamingMessage },
       delivery: { mode: "none" },
       state: {},
@@ -314,7 +313,7 @@ function seed(stateDir, artifacts, baselineRoot, candidateTarball) {
   });
 }
 
-function assertMigratedHeartbeat(fixture, row, receipt) {
+function assertMigratedHeartbeat(fixture, row, receipt, { beforeWakeRemoval = false } = {}) {
   const before = fixture.baselineRows[0];
   assert(row, "Doctor lost the published heartbeat job");
   const original = JSON.parse(before.job_json);
@@ -329,11 +328,13 @@ function assertMigratedHeartbeat(fixture, row, receipt) {
     },
     sessionTarget: "session:agent:main:main",
     sessionKey: "agent:main:main",
-    wakeMode: "now",
     idleOnly: true,
     delivery: { mode: "announce", target: "owner" },
   };
   delete expected.declarationKey;
+  if (!beforeWakeRemoval) {
+    delete expected.wakeMode;
+  }
   assert.deepEqual(JSON.parse(row.job_json), expected);
   const { enabled: _enabled, state: _state, ...grantDefinition } = expected;
   const revision = `sha256:${createHash("sha256").update(stableJson(grantDefinition)).digest("base64url")}`;
@@ -410,7 +411,7 @@ function assertRepaired(fixture, current) {
     assert.equal(definition.payload.text, undefined);
     assert.equal(definition.delivery.mode, "none");
     const original = JSON.parse(before.job_json);
-    for (const field of ["createdAtMs", "schedule", "enabled", "owner", "agentId", "wakeMode"]) {
+    for (const field of ["createdAtMs", "schedule", "enabled", "owner", "agentId"]) {
       assert.deepEqual(
         definition[field],
         original[field],
@@ -544,7 +545,6 @@ function assertUpdated(artifacts, observations, packageRoot, candidateTarball) {
     (entry) => !doctor.before.backups.some((before) => before.name === entry.name),
   );
   const heartbeatId = fixture.baselineRows[0].job_id;
-  const migratedHeartbeat = current.rows.find((row) => row.job_id === heartbeatId);
   const backups = added.map((entry) => {
     const file = path.join(path.dirname(fixture.databasePath), entry.name);
     readDatabase(file, (db) => {
@@ -558,20 +558,30 @@ function assertUpdated(artifacts, observations, packageRoot, candidateTarball) {
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     });
     const { contentVersion } = inspectSharedSchema(file);
-    const beforeCronRepair = contentVersion === sharedSchemaAfter.contentVersion;
-    assert.deepEqual(
-      inspectRows(file),
-      fixture.before.rows.map((row) =>
-        beforeCronRepair && row.job_id === heartbeatId ? migratedHeartbeat : row,
-      ),
-      `Backup ${entry.name} did not preserve the pre-repair jobs`,
-    );
-    return { name: entry.name, sha256: entry.sha256, contentVersion };
+    const rows = inspectRows(file);
+    let stage = "pre-upgrade";
+    let expectedRows = fixture.before.rows;
+    if (contentVersion === sharedSchemaAfter.contentVersion) {
+      // Dreaming retires duplicates before the separate wake-field repair runs.
+      const beforeDreaming = rows.some((row) => row.job_id === "dreaming-inactive-duplicate");
+      stage = beforeDreaming ? "pre-dreaming-repair" : "pre-wake-removal";
+      const heartbeat = rows.find((row) => row.job_id === heartbeatId);
+      assertMigratedHeartbeat(fixture, heartbeat, current.automationReceipt, {
+        beforeWakeRemoval: true,
+      });
+      expectedRows = (beforeDreaming ? fixture.before.rows : current.rows).map((row) =>
+        row.job_id === heartbeatId ? heartbeat : row,
+      );
+    } else {
+      assert.equal(contentVersion, fixture.sharedSchemaBefore.contentVersion);
+    }
+    assert.deepEqual(rows, expectedRows, `Backup ${entry.name} did not preserve the ${stage} jobs`);
+    return { name: entry.name, sha256: entry.sha256, contentVersion, stage };
   });
   assert.deepEqual(
-    backups.map((entry) => entry.contentVersion).toSorted((a, b) => a - b),
-    [fixture.sharedSchemaBefore.contentVersion, sharedSchemaAfter.contentVersion],
-    "Expected the pre-upgrade and pre-cron-repair snapshots",
+    backups.map((entry) => entry.stage).toSorted(),
+    ["pre-dreaming-repair", "pre-upgrade", "pre-wake-removal"],
+    "Expected one backup before each migration",
   );
   writeJson(path.join(artifacts, "dreaming-cron-updated.json"), current);
   writeJson(path.join(artifacts, "dreaming-cron-proof.json"), {
@@ -759,7 +769,7 @@ function assertRuntimeCanonical(row, runtime) {
   assert.equal(definition.schedule.expr, runtime.frequency);
   assert.equal(definition.schedule.tz, "UTC");
   assert.equal(definition.sessionTarget, "isolated");
-  assert.equal(definition.wakeMode, "now");
+  assert.equal(Object.hasOwn(definition, "wakeMode"), false);
   assert.equal(definition.payload.kind, "agentTurn");
   assert.equal(definition.payload.message, dreamingMessage);
   assert.equal(definition.payload.lightContext, true);
@@ -850,7 +860,6 @@ export function assertRuntimePersistence(runtime, rows) {
       ...JSON.parse(before.job_json),
       description: row.description,
       schedule: { kind: "cron", expr: runtime.frequency, tz: "UTC" },
-      wakeMode: "now",
     });
     assert.deepEqual(state, {
       ...JSON.parse(before.state_json),

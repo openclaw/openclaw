@@ -224,7 +224,6 @@ async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
     updatedAtMs: createdAtMs,
     schedule: { kind: "every", everyMs: 3_600_000, anchorMs: createdAtMs },
     sessionTarget: "isolated",
-    wakeMode: "now",
     delivery: { mode: "none" },
     state: { nextRunAtMs: createdAtMs + 3_600_000 },
   };
@@ -278,7 +277,12 @@ async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
     }
   }
   const saved = await seedPublishedCronJobs(stateDir, packageRoot, jobs);
-  assertStrict.deepEqual(saved, jobs, "published cron authority fixture round-trip changed");
+  // Older published writers materialize the default even when the input omits it.
+  const roundTripped = saved.map(({ wakeMode = "now", ...job }) => {
+    assertStrict.equal(wakeMode, "now", "unexpected legacy cron wake default");
+    return job;
+  });
+  assertStrict.deepEqual(roundTripped, jobs, "published cron authority fixture round-trip changed");
 }
 
 function getScenario() {

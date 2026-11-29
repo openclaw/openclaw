@@ -42,8 +42,7 @@ Run links from automation messages and notifications open the exact recorded run
       --name "Calendar check" \
       --at "20m" \
       --session main \
-      --system-event "Check the calendar for upcoming events." \
-      --wake now
+      --system-event "Check the calendar for upcoming events."
     ```
   </Tab>
   <Tab title="Recurring isolated job">
@@ -93,6 +92,12 @@ Run links from automation messages and notifications open the exact recorded run
 </Tabs>
 
 ## Managing jobs
+
+The schedule controls when an automation runs. For released protocol-v4 clients,
+the Gateway accepts and discards `wakeMode` on create and update. It accepts
+both legacy values, `"now"` and `"next-heartbeat"`. Full job responses include
+`wakeMode: "now"` so clients such as Android v2026.11.10 can open job details.
+This compatibility lasts until protocol v4 retires.
 
 In the Automations editor, **Prompt preview** shows how the draft looks with Markdown formatting. New automations start active. Under **Advanced**, you can turn off **Turn on after creating** to save a paused draft, or turn off **Delete after it runs** to keep a one-time automation after it succeeds.
 
