@@ -8,6 +8,7 @@ import {
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
 import type {
+  CronCompletionStatus,
   CronJob,
   CronDeliveryTrace,
   CronFailureNotificationDetail,
@@ -55,6 +56,7 @@ export function applyTriggerRunResult(
   job: CronJob,
   result: {
     status: CronRunStatus;
+    completionStatus: CronCompletionStatus;
     endedAt: number;
     triggerEval?: CronTriggerEvalOutcome;
     errorClassification?: CronRunErrorClassification;
@@ -74,17 +76,14 @@ export function applyTriggerRunResult(
     result.errorClassification?.kind !== "aborted" &&
     !result.interruptedByRestart &&
     sessionPrAutoFixTarget(job) !== undefined;
+  const once = job.trigger?.once === true;
+  const succeeded = once ? result.completionStatus === "succeeded" : result.status === "ok";
   const persistedEval =
-    result.status === "ok" || failedAutoFixAttempt
+    succeeded || failedAutoFixAttempt
       ? result.triggerEval
       : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (
-    opts?.scheduleOwnership !== "stale" &&
-    result.triggerEval.fired &&
-    job.trigger?.once === true &&
-    result.status === "ok"
-  ) {
+  if (opts?.scheduleOwnership !== "stale" && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }

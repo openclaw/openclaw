@@ -360,7 +360,7 @@ Use `auth.order.openai` for the user-facing order:
 }
 ```
 
-Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles. When the subscription hits a Codex usage limit, OpenClaw records the exact reset time when Codex provides one. It tries the next ordered auth profile, and keeps the run inside the Codex harness. Once the reset time passes, the subscription profile is eligible again and the next automatic selection can return to it.
+Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles. When the subscription hits a Codex usage limit, OpenClaw records the exact reset time when Codex provides one. It tries the next ordered auth profile, and keeps the run inside the Codex harness. Once the reset time passes, the subscription profile is eligible again and the next automatic selection can return to it. Purchased credits on the same ChatGPT account and user cover exhausted included usage. Separate quota limits and spending caps still apply.
 
 Use a user-pinned profile to make one account/key the durable first preference for that session. If it becomes unavailable, OpenClaw temporarily rotates through the remaining eligible `auth.order.openai` profiles and returns to the pinned profile after recovery.
 
@@ -485,7 +485,9 @@ Overloaded and rate-limit errors allow one same-provider auth-profile rotation b
 
 Confirmed pre-execution tool rejections do not by themselves make an attempt
 replay-unsafe. Non-replay-safe operations that started, or may have started,
-still block replay.
+still block replay. A completed Code Mode `exec` can qualify after file or skill
+reads when every host call has a completed read receipt. A suspended cell, a
+store write, or an action without that evidence still blocks fallback.
 
 ## Model fallback
 
@@ -669,6 +671,10 @@ That cooldown summary is model-aware:
 
 - unrelated model-scoped rate limits are ignored for the attempted provider/model chain
 - if the remaining block is a matching model-scoped rate limit, OpenClaw reports the last matching expiry that still blocks that model
+
+When chat skips its only model, it shows a provider reset date if the stored
+provider deadline matches the cooldown for that account and model. Older
+cooldowns without a recorded provider deadline still enforce their saved wait.
 
 ## Related config
 

@@ -525,7 +525,8 @@ from user/model-provided spawn arguments.
 
 Later turns also include `Recently Completed Subagents`, capped at the eight
 newest children that ended in the last 30 minutes. This lists execution metadata,
-not an acknowledgment of result delivery.
+not an acknowledgment of result delivery. If a crash left a worker's execution
+unknown, the heading is `Recent Subagents` rather than `Recently Completed Subagents`.
 
 `Child results awaiting delivery` carries retained completion obligations for
 the requester or controller session, even when the child ended more than 30
@@ -570,6 +571,12 @@ Use `action: "cancel"` with a returned `runId` to stop that native run and its
 descendants. Cancellation requires current controller authority; read access to
 history or completion results does not grant control. ACP session controls,
 not this tool, own ACP cancellation.
+
+If the Gateway no longer has a live controller for the selected worker,
+cancellation can return `killed: true` with `reason: "no_controller_record"`.
+Local cancellation succeeded. The worker may still finish remotely.
+Check the original worker and its effects before retrying. If you requested
+`cleanup: "delete"`, cancellation can remove the local child session.
 
 Messages and control have distinct effects. `sessions_send` with
 `mode: "steer"` injects guidance into an active supported run and rejects an
