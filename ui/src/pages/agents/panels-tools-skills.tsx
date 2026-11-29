@@ -31,6 +31,7 @@ import {
 import { agentToolSettingsPolicy } from "../../lib/agents/tool-settings-policy.ts";
 import { resolveAgentConfigEntryTarget } from "../../lib/config/config-state-model.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { AgentPanelAction, renderAgentPanelFacts, type AgentConfigState } from "./panel-ui.tsx";
@@ -57,41 +58,31 @@ export function AgentTools(
     },
 ) {
   const [toolGroups, setToolGroups] = createSignal<
-    { element: HTMLDetailsElement; readonly tools: AgentToolEntry[]; open: () => void }[]
+    { readonly tools: AgentToolEntry[]; reveal: (anchorId: string) => void }[]
   >([]);
-  const toolTargets = new Map<
-    HTMLElement,
+  const groupForAnchor = (anchorId: string) =>
+    toolGroups().find((entry) => entry.tools.some((tool) => toToolAnchorId(tool.id) === anchorId));
+  createPendingFocus(
+    () => {
+      const id = params.targetAnchorId;
+      return { id, group: id ? groupForAnchor(id) : undefined };
+    },
     {
-      anchorId: () => string;
-      details: HTMLDetailsElement;
-      summary: HTMLElement;
-      group: HTMLDetailsElement;
-    }
-  >();
+      requested: (next, prev) => next.id !== prev?.id || next.group !== prev?.group,
+      focus: ({ id, group }) => group?.reveal(id),
+    },
+  );
   const resolveJump = (anchorId: string) => {
-    // Only offer a jump when the catalog has a row for this preview tool.
-    const group = toolGroups().find((entry) =>
-      entry.tools.some((tool) => toToolAnchorId(tool.id) === anchorId),
-    );
+    const group = groupForAnchor(anchorId);
     if (!group) {
       return undefined;
     }
     return (event: Event) => {
       event.preventDefault();
-      group.open();
+      group.reveal(anchorId);
       const nextUrl = new URL(window.location.href);
       nextUrl.hash = anchorId;
       window.history.replaceState(null, "", nextUrl);
-      onSettled(() => {
-        const target = Array.from(toolTargets.values()).find(
-          (entry) => entry.anchorId() === anchorId && entry.group === group.element,
-        );
-        if (target?.details.isConnected) {
-          target.details.open = true;
-          target.details.scrollIntoView?.({ block: "center", behavior: resolveScrollBehavior() });
-          target.summary.focus();
-        }
-      });
     };
   };
   const config = createMemo(() => resolveAgentConfig(params.configForm, params.agentId));
@@ -340,24 +331,37 @@ export function AgentTools(
             {(section) => {
               let group!: HTMLDetailsElement;
               const [expanded, setExpanded] = createSignal(false);
-              const toolDetails = new Set<HTMLDetailsElement>();
+              const toolDetails = new Map<HTMLDetailsElement, HTMLElement>();
               const groupToggled = () => {
                 setExpanded(group.open);
                 if (!group.open) {
-                  for (const details of toolDetails) {
+                  for (const details of toolDetails.keys()) {
                     details.open = false;
                   }
                 }
               };
               onSettled(() => {
                 const entry = {
-                  element: group,
                   get tools() {
                     return section().tools;
                   },
-                  open() {
+                  reveal(anchorId: string) {
                     group.open = true;
                     setExpanded(true);
+                    // Rows mount lazily when their group opens.
+                    onSettled(() => {
+                      for (const [details, summary] of toolDetails) {
+                        if (details.id === anchorId && details.isConnected) {
+                          details.open = true;
+                          details.scrollIntoView?.({
+                            block: "center",
+                            behavior: resolveScrollBehavior(),
+                          });
+                          summary.focus({ preventScroll: true });
+                          break;
+                        }
+                      }
+                    });
                   },
                 };
                 setToolGroups((current) => [...current, entry]);
@@ -427,18 +431,9 @@ export function AgentTools(
                       <For each={sortedTools()} keyed={(tool) => tool.id}>
                         {(tool) => {
                           let details!: HTMLDetailsElement;
-                          let summary!: HTMLElement;
-                          onSettled(() => {
-                            toolDetails.add(details);
-                            return () => {
-                              toolDetails.delete(details);
-                              toolTargets.delete(summary);
-                            };
+                          onSettled(() => () => {
+                            toolDetails.delete(details);
                           });
-                          const captureSummary = (element: HTMLElement) => {
-                            summary = element;
-                            toolTargets.set(summary, { anchorId, details, summary, group });
-                          };
                           const anchorId = () => toToolAnchorId(tool().id);
                           const resolved = createMemo(() => policy().resolve(tool().id));
                           const defaultProfiles = () => tool().defaultProfiles ?? [];
@@ -482,7 +477,12 @@ export function AgentTools(
                               class="agent-tool-card"
                               id={anchorId()}
                             >
-                              <summary ref={captureSummary} class="agent-tool-summary">
+                              <summary
+                                ref={(summary) => {
+                                  toolDetails.set(details, summary);
+                                }}
+                                class="agent-tool-summary"
+                              >
                                 <Icon name="chevronRight" class="agent-tools-chevron" />
                                 <div class="agent-tool-summary__main">
                                   <span class="agent-tool-title mono" translate="no">

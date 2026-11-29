@@ -571,6 +571,7 @@ export function createAgentsPageState(
         onClear: (agentId: string) => skillReset.clear(agentId),
       },
       tools: {
+        targetAnchorId: routeData?.location.hash.slice(1) ?? "",
         rawDraftPending: configState.configFormDirty && configState.configFormMode === "raw",
         readCatalog: toolsCatalog.read,
         catalogRequest: toolsCatalog.request(),
