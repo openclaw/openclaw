@@ -171,6 +171,147 @@ suite.define(() => {
     }
   });
 
+  it.each(["success", "failure", "replacement"] as const)(
+    "keeps label edits bound to their session across a held roster response (%s)",
+    async (outcome) => {
+      if (!instance) {
+        throw new Error("Gateway fixture is not running");
+      }
+      const owner = instance;
+      const client = await connectGatewayClient({
+        url: owner.url,
+        token: owner.gatewayToken,
+        scopes: ["operator.admin", "operator.read", "operator.write"],
+      });
+      const key = "agent:main:label-refresh-" + outcome;
+      const original = "Mobile navigation (" + outcome + ")";
+      const edited = original + " polish";
+      const stored = async () =>
+        (
+          await client.request<SessionsListResult>("sessions.list", { agentId: "main" })
+        ).sessions.find((row) => row.key === key);
+      try {
+        await client.request("sessions.create", { key, agentId: "main", label: original });
+        const id = (await stored())?.sessionId;
+        expect(id).toBeTruthy();
+        await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+          let arm = false;
+          let lists = 0;
+          let rosterRequest: string | undefined;
+          let patchRequest: string | undefined;
+          const patches: unknown[] = [];
+          const rosterReply = createDeferredCore<() => void>();
+          const patchSend = createDeferredCore<() => void>();
+          const patchReply = createDeferredCore<{ ok: boolean; error?: { code: string } }>();
+          await page.routeWebSocket(owner.url + "/**", (socket) => {
+            const server = socket.connectToServer();
+            socket.onMessage((message) => {
+              const frame = JSON.parse(message.toString());
+              if (frame.method === "sessions.list" && frame.params.source === "sessions-page") {
+                lists++;
+                if (arm) {
+                  rosterRequest = frame.id;
+                  arm = false;
+                }
+              }
+              if (frame.method === "sessions.patch" && frame.params.key === key) {
+                patches.push(frame.params);
+                patchRequest = frame.id;
+                patchSend.resolve(() => server.send(message));
+                return;
+              }
+              server.send(message);
+            });
+            server.onMessage((message) => {
+              const frame = JSON.parse(message.toString());
+              if (frame.type === "res" && frame.id === rosterRequest) {
+                // Delay a real pre-edit snapshot, not a mock roster or patch receipt.
+                expect(
+                  frame.payload.sessions.find((row: { key: string }) => row.key === key),
+                ).toMatchObject({ sessionId: id, label: original });
+                rosterReply.resolve(() =>
+                  socket.send(
+                    outcome === "failure"
+                      ? JSON.stringify({
+                          type: "res",
+                          id: frame.id,
+                          ok: false,
+                          error: { code: "UNAVAILABLE", message: "Roster response unavailable" },
+                        })
+                      : message,
+                  ),
+                );
+                return;
+              }
+              if (frame.type === "res" && frame.id === patchRequest) {
+                patchReply.resolve(frame);
+              }
+              socket.send(message);
+            });
+          });
+          await page.goto(suite.server.baseUrl + "sessions#token=" + owner.gatewayToken);
+          await waitForControlUiGatewayReady(page);
+          const roster = page.locator("openclaw-sessions-page");
+          await roster
+            .locator(".session-data-row")
+            .filter({ hasText: original })
+            .locator(".session-details-toggle")
+            .click();
+          const field = roster.getByRole("textbox", { name: "Label", exact: true });
+          await expect.poll(() => field.isEditable()).toBe(true);
+          const refresh = roster.locator(".sessions-toolbar__refresh");
+          const before = lists;
+          arm = true;
+          await refresh.click();
+          const releaseRoster = await rosterReply.promise;
+          expect(await refresh.isDisabled()).toBe(true);
+          await refresh.click({ force: true });
+          expect(await field.isEditable()).toBe(true);
+          await field.fill(edited);
+          await field.press("Tab");
+          const releasePatch = await patchSend.promise;
+          expect(lists - before).toBe(1);
+          expect(patches).toEqual([
+            expect.objectContaining({ key, label: edited, expectedSessionId: id }),
+          ]);
+          expect(await stored()).toMatchObject({ sessionId: id, label: original });
+          if (outcome === "replacement") {
+            await client.request("sessions.delete", { key, expectedSessionId: id });
+            await client.request("sessions.create", { key, agentId: "main", label: "Replacement" });
+          }
+          releasePatch();
+          const reply = await patchReply.promise;
+          if (outcome === "replacement") {
+            expect(reply).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+            const replacement = await stored();
+            expect(replacement?.sessionId).not.toBe(id);
+            expect(replacement?.label).toBe("Replacement");
+          } else {
+            expect(reply.ok).toBe(true);
+            expect(await stored()).toMatchObject({ sessionId: id, label: edited });
+          }
+          releaseRoster();
+          await expect.poll(() => refresh.isEnabled()).toBe(true);
+          const label = outcome === "replacement" ? "Replacement" : edited;
+          await roster.locator(".session-data-row").filter({ hasText: label }).waitFor();
+          expect((await stored())?.label).toBe(label);
+          // A fresh browser projection must read the committed Gateway value too.
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await roster
+            .locator(".session-data-row")
+            .filter({ hasText: label })
+            .locator(".session-details-toggle")
+            .click();
+          await expect.poll(() => field.inputValue()).toBe(label);
+          expect(patches).toHaveLength(1);
+        });
+      } finally {
+        await disconnectGatewayClient(client);
+      }
+    },
+  );
+
   it("creates and reopens an empty persistent child without running an agent", async () => {
     if (!instance) {
       throw new Error("Gateway fixture is not running");
