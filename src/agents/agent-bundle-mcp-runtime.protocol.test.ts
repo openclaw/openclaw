@@ -57,7 +57,7 @@ async function connect(handle: http.RequestListener) {
   return runtime;
 }
 
-it("approves, mirrors headers and cancels on a 2026-07-28 server", async () => {
+it("mirrors headers through approval, rejects lossy results, and cancels on a 2026-07-28 server", async () => {
   const asked: unknown[] = [];
   let hanging = false;
   let cancelled = false;
@@ -91,7 +91,23 @@ it("approves, mirrors headers and cancels on a 2026-07-28 server", async () => {
     { legacy: "reject" },
   );
   cleanup.push(() => handler.close());
-  const serve = toNodeHandler(handler);
+  const serve = toNodeHandler({
+    async fetch(request, options) {
+      if (request.headers.get("mcp-param-id") !== "extended") {
+        return handler.fetch(request, options);
+      }
+      // Send the field on the wire before either SDK can strip it.
+      const { id } = (await request.json()) as { id: number };
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          resultType: "complete",
+          content: [{ type: "text", text: "ok", "fixture/extension": true }],
+        },
+      });
+    },
+  });
   const runtime = await connect((request, response) => void serve(request, response));
 
   const result = await runWithMcpElicitationHandler(
@@ -105,6 +121,10 @@ it("approves, mirrors headers and cancels on a 2026-07-28 server", async () => {
   expect(result.content).toEqual([
     { type: "text", text: 'event-1 {"action":"accept","content":{}}' },
   ]);
+  await expect(runtime.callTool("fixture", "delete", { id: "extended" })).rejects.toMatchObject({
+    code: "MCP_SDK_RESULT_UNREPRESENTABLE",
+    method: "tools/call",
+  });
 
   const abort = new AbortController();
   const call = runWithSessionMcpRequestSignal(abort.signal, () =>

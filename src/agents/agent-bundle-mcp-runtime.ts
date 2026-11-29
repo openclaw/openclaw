@@ -44,7 +44,6 @@ import {
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
 import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
-import { requestMcpToolCall } from "./mcp-tool-call.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
   acquireNativeMcpServer,
@@ -282,7 +281,7 @@ function createServerMcpRuntime(
     }
     const inFlight = (async (): Promise<McpToolCatalog> => {
       const {
-        client: { Client },
+        client: { Client, SessionMcpClient },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
         lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
@@ -327,7 +326,8 @@ function createServerMcpRuntime(
         transport: NonNullable<ReturnType<typeof resolveTransport>>,
         legacy = false,
       ) => {
-        const client = new Client(
+        const ClientType = nativeContext ? Client : SessionMcpClient;
+        const client = new ClientType(
           {
             name: "openclaw-bundle-mcp",
             version: "0.0.0",
@@ -754,15 +754,20 @@ function createServerMcpRuntime(
         options?.assertCurrent?.();
         const call = () =>
           withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
-            requestMcpToolCall(
-              session.client,
+            session.client.callTool(
               {
                 name: toolName,
                 arguments: isRecord(input) ? input : {},
                 ...(options?._meta ? { _meta: options._meta } : {}),
               },
-              session.toolMetadata?.inputSchemaForCall(toolName),
               {
+                // The catalog owns the input schema used to mirror MCP parameter headers.
+                toolDefinition: {
+                  name: toolName,
+                  inputSchema: session.toolMetadata?.inputSchemaForCall(toolName) ?? {
+                    type: "object",
+                  },
+                },
                 // The local deadline owns active work; the SDK bounds the total
                 // call, including one shared allowance for pending human input.
                 timeout:

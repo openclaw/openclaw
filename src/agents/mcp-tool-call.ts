@@ -1,28 +1,47 @@
-import type {
-  CallToolRequestParams,
+import {
   Client,
-  RequestOptions,
-  Tool,
+  type Request,
+  type RequestMethod,
+  type RequestOptions,
+  type ResultTypeMap,
+  type StandardSchemaV1,
 } from "@modelcontextprotocol/client";
 import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
 
-export function requestMcpToolCall(
-  client: Client,
-  params: CallToolRequestParams,
-  inputSchema: Tool["inputSchema"] | undefined,
-  options: RequestOptions,
-) {
-  // A 2026-07-28 HTTP server rejects a call whose `x-mcp-header` arguments are not repeated as
-  // request headers, and the SDK only does that in `callTool`.
-  if (
-    inputSchema &&
-    client.getProtocolEra() === "modern" &&
-    JSON.stringify(inputSchema).includes('"x-mcp-header"')
-  ) {
-    return client.callTool(params, {
-      ...options,
-      toolDefinition: { name: params.name, inputSchema },
-    });
+export { Client };
+
+type MethodArgs<M extends RequestMethod> = [
+  request: { method: M; params?: Record<string, unknown> },
+  options?: RequestOptions,
+];
+type SchemaArgs<S extends StandardSchemaV1> = [
+  request: Request,
+  schema: S,
+  options?: RequestOptions,
+];
+
+function hasExplicitSchema(
+  args: MethodArgs<RequestMethod> | SchemaArgs<StandardSchemaV1>,
+): args is SchemaArgs<StandardSchemaV1> {
+  return args[1] !== undefined && "~standard" in args[1];
+}
+
+/** Keep the published session result contract when SDK callTool adds transport headers. */
+export class SessionMcpClient extends Client {
+  override request<M extends RequestMethod>(...args: MethodArgs<M>): Promise<ResultTypeMap[M]>;
+  override request<S extends StandardSchemaV1>(
+    ...args: SchemaArgs<S>
+  ): Promise<StandardSchemaV1.InferOutput<S>>;
+  override request(
+    ...args: MethodArgs<RequestMethod> | SchemaArgs<StandardSchemaV1>
+  ): Promise<unknown> {
+    if (hasExplicitSchema(args)) {
+      return super.request(...args);
+    }
+    const [request, options] = args;
+    if (request.method === "tools/call") {
+      return super.request(request, mcpCallToolResultSchema, options);
+    }
+    return super.request(request, options);
   }
-  return client.request({ method: "tools/call", params }, mcpCallToolResultSchema, options);
 }
