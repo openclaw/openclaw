@@ -284,6 +284,10 @@ it("keeps a started cron turn running when its job is edited", () =>
           operatorSource: { ...job.operatorSource!, executionRevision: "edited-revision" },
         });
         expect(() => restored.assertCurrent()).not.toThrow();
+        getJob.mockReturnValue(undefined);
+        expect(() => restored.assertCurrent()).toThrow(
+          "The automation for this notice no longer exists.",
+        );
       } finally {
         restored.release();
         getJob.mockRestore();
