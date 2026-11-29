@@ -335,7 +335,7 @@ const answer = (data) => {
     process.stdout.write(JSON.stringify({ successful: true, data }));
     return;
   }
-  const folder = path.resolve("saved", input.page_token ?? "first");
+  const folder = path.join(process.env.COMPOSIO_RUN_OUTPUT_DIR, input.page_token ?? "first");
   mkdirSync(folder, { recursive: true });
   const outputFilePath = path.join(folder, "answer.json");
   writeFileSync(outputFilePath, JSON.stringify({ successful: true, data }));
@@ -455,7 +455,8 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
     threadId: "18c0ffee0001",
     messages: [{ messageId: "m1" }, { messageId: "m2" }],
   });
-  expect(await readdir(path.join(dir, "saved"))).toStrictEqual([]);
+  // The CLI was told to save answers under .composio in the working folder.
+  expect(await readdir(path.join(dir, ".composio"))).toStrictEqual([]);
   // Every tool the script ran reads Gmail; nothing else reached the CLI.
   const slugs = new Set(
     [...listCalls, ...(await calls())].flatMap((call) =>

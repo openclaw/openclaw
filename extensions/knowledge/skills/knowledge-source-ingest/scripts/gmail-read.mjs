@@ -42,13 +42,27 @@ class ReadError extends Error {
   }
 }
 
+// The CLI saves large answers under its output and session folders, which default to the
+// system temporary folder. Both go in .composio under the working folder, so removing the
+// run's working folder also removes any answer an interrupted read left behind.
+const CLI_OUTPUT_DIR = path.resolve(".composio");
+
 // One CLI call without a shell. Resolves with exit code, stdout and stderr.
 const cli = (args) =>
   new Promise((resolve, reject) => {
     execFile(
       "composio",
       args,
-      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 },
+      {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: 15 * 60 * 1000,
+        env: {
+          ...process.env,
+          COMPOSIO_RUN_OUTPUT_DIR: CLI_OUTPUT_DIR,
+          COMPOSIO_SESSION_DIR: CLI_OUTPUT_DIR,
+        },
+      },
       (error, stdout, stderr) => {
         if (error && error.code === "ENOENT") {
           reject(new ReadError("cli-missing", "The Composio CLI (composio) is not on PATH."));

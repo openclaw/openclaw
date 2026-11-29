@@ -138,7 +138,8 @@ owner's time zone) and whether threads with mail the owner sent are listed too.
 
 The working files below hold the owner's mail. Before step 1, make a private
 folder with `mktemp -d` and run every command of the run from inside it, so
-the relative paths below and the Composio CLI's own saved answers land there.
+the relative paths below land there. `gmail-read.mjs` also tells the Composio
+CLI to save its large answers under `.composio` in that folder.
 Call this skill's `scripts/` by their full path from the skill's directory.
 When the run ends, whether it finished, stopped early or failed, remove that
 folder with `rm -rf`. Never leave copies of mail anywhere else.
