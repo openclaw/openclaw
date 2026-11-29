@@ -27,12 +27,20 @@ export function createSessionRowProjectionArchive(params: {
   context: () => Parameters<typeof records.readSessionRowLineage>[3];
   referenced: NonNullable<Parameters<typeof records.readSessionRowLineage>[4]>;
 }) {
-  const materialized = new Set<string>();
-  const readPins = new Set<ReadonlySet<string>>();
+  const materialized = new Map<string, number>();
+  const readPins = new Map<symbol, ReadonlySet<string>>();
+  const pinCounts = new Map<string, number>();
+  let evictable = new Set<string>();
+  let orderChanged = false;
+  let recency = 0;
   let limit = DEFAULT_ARCHIVED_MATERIALIZED_ROWS;
+  function forget(id: string) {
+    materialized.delete(id);
+    evictable.delete(id);
+  }
   function demote(row: records.Row): records.Row {
     const id = records.identity(row);
-    materialized.delete(id);
+    forget(id);
     params.release(id);
     const cold = records.dematerialize(row);
     params.put(cold);
@@ -43,14 +51,55 @@ export function createSessionRowProjectionArchive(params: {
     return cold;
   }
   function trim() {
-    for (const id of materialized) {
+    if (materialized.size <= limit || evictable.size === 0) {
+      return;
+    }
+    if (orderChanged) {
+      // Rows released by readers keep the recency of their last display touch.
+      evictable = new Set(
+        [...evictable].toSorted((a, b) => materialized.get(a)! - materialized.get(b)!),
+      );
+      orderChanged = false;
+    }
+    for (const id of evictable) {
+      demote(params.rows.get(id)!);
       if (materialized.size <= limit) {
         break;
       }
-      if (![...readPins].some((pins) => pins.has(id))) {
-        demote(params.rows.get(id)!);
+    }
+  }
+  function setPins(reader: symbol, next?: ReadonlySet<string>) {
+    const previous = readPins.get(reader);
+    for (const id of previous ?? []) {
+      if (next?.has(id)) {
+        continue;
+      }
+      const count = pinCounts.get(id)! - 1;
+      if (count > 0) {
+        pinCounts.set(id, count);
+      } else {
+        pinCounts.delete(id);
+        const order = materialized.get(id);
+        if (order !== undefined) {
+          evictable.add(id);
+          orderChanged ||= order !== recency;
+        }
       }
     }
+    if (!next) {
+      readPins.delete(reader);
+      return;
+    }
+    for (const id of next) {
+      if (!previous?.has(id)) {
+        const count = pinCounts.get(id) ?? 0;
+        pinCounts.set(id, count + 1);
+        if (count === 0) {
+          evictable.delete(id);
+        }
+      }
+    }
+    readPins.set(reader, next);
   }
   function markRelated(row: records.Row, relations: records.RelatedRows = "all") {
     const { byKey, byParent } = params.indexes;
@@ -186,30 +235,31 @@ export function createSessionRowProjectionArchive(params: {
     },
     // Disjoint prepared pages retain their own rows across worker and placement yields.
     retainRows(this: void) {
-      let pins: ReadonlySet<string> = new Set();
-      readPins.add(pins);
+      const reader = Symbol("archive read");
       return {
         update(ids: readonly string[]) {
-          readPins.delete(pins);
-          pins = new Set(ids);
-          readPins.add(pins);
+          const pins = new Set(ids);
+          setPins(reader, pins);
           limit = Math.max(limit, pins.size);
           trim();
         },
         release() {
-          readPins.delete(pins);
-          limit = Math.max(
-            DEFAULT_ARCHIVED_MATERIALIZED_ROWS,
-            ...Array.from(readPins, (heldPins) => heldPins.size),
-          );
+          setPins(reader);
+          limit = DEFAULT_ARCHIVED_MATERIALIZED_ROWS;
+          for (const pins of readPins.values()) {
+            limit = Math.max(limit, pins.size);
+          }
           trim();
         },
       };
     },
-    forget: (id: string) => materialized.delete(id),
+    forget,
     clear() {
       materialized.clear();
       readPins.clear();
+      pinCounts.clear();
+      evictable.clear();
+      orderChanged = false;
     },
     describe(row: records.Row | undefined) {
       if (row?.entry?.archivedAt === undefined) {
@@ -217,8 +267,11 @@ export function createSessionRowProjectionArchive(params: {
       }
       if (records.ready(row)) {
         const id = records.identity(row);
-        materialized.delete(id);
-        materialized.add(id);
+        materialized.set(id, ++recency);
+        if (!pinCounts.has(id)) {
+          evictable.delete(id);
+          evictable.add(id);
+        }
         trim();
       }
       return row;
