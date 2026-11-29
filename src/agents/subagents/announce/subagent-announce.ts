@@ -352,6 +352,7 @@ async function runSubagentAnnounceFlowBound(
           timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
           error: `failed: ${outcome.error || "unknown error"}`,
           unknown: outcome.error || "worker outcome unknown",
+          interrupted: outcome.error || "worker outcome unknown",
         }[workerStatus];
 
     const announceSessionId =
@@ -475,9 +476,13 @@ async function runSubagentAnnounceFlowBound(
             childSessionKey: params.childSessionKey,
             childSessionId: announceSessionId,
             taskLabel,
-            // The internal event contract has no killed status: keep the recorded producer
-            // status, and let statusLabel name the stop.
-            status: killed ? outcome.status : workerStatus,
+            // The internal event contract has no killed or interrupted status: keep the
+            // recorded producer status for a stop, unknown for a restart, as before.
+            status: killed
+              ? outcome.status
+              : workerStatus === "interrupted"
+                ? "unknown"
+                : workerStatus,
             statusLabel,
             result: findings,
             ...(childResultText ? {} : { noVisibleResult: true }),

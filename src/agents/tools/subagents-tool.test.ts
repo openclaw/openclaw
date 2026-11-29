@@ -186,11 +186,10 @@ describe("subagents native run contract", () => {
       outcome: { status: "error", error: "subagent run terminated" },
     };
     publish();
-    expect((await pending).details).toMatchObject({
-      reason: "completed",
-      completed: [entry.runId],
-      runs: [{ runId: entry.runId, outcome: { status: "killed" } }],
-    });
+    const details = (await pending).details as { runs: Array<{ outcome?: unknown }> };
+    expect(details).toMatchObject({ reason: "completed", completed: [entry.runId] });
+    // A stop is not an error: no termination text rides along with killed.
+    expect(details.runs[0]?.outcome).toEqual({ status: "killed" });
     expect(settledCompletions([entry])).toEqual([
       expect.objectContaining({ runId: entry.runId, outcome: "killed" }),
     ]);
