@@ -263,7 +263,12 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  const payloadKind = payloadRecord.kind === "accessAgentTurn" ? "agentTurn" : payloadRecord.kind;
+  const payloadKind =
+    payloadRecord.kind === "accessAgentTurn"
+      ? "agentTurn"
+      : payloadRecord.kind === "operatorScript"
+        ? "script"
+        : payloadRecord.kind;
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     // Stored form `pluginCommand`; the decoded runtime form is the reserved agentTurn sentinel.
     const stored =

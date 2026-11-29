@@ -4,6 +4,7 @@ import {
   patchWorkboardSessionsBoardSpec,
   type WorkboardSessionFacts,
   type WorkboardSessionsBoard,
+  type WorkboardSessionsBoardMoveResult,
   type WorkboardSessionsBoardRead,
   type WorkboardSessionsBoardView,
   type WorkboardSessionsColumn,
@@ -76,7 +77,7 @@ type Operations = {
     sessionKey: string,
     columnId: string,
     caller?: CallerAuthority,
-  ) => Promise<WorkboardSessionsBoardRead>;
+  ) => Promise<WorkboardSessionsBoardMoveResult>;
 };
 export type WorkboardSessionsBoardService = OpenClawPluginService &
   Operations & { stop: () => Promise<void> };
@@ -589,7 +590,16 @@ function createOwner(
       ) {
         throw new Error("Sessions board changed. Refresh and retry the move.");
       }
-      return await read(id, undefined, caller);
+      const moved = await read(id, undefined, caller);
+      // The key can be reused before this read; only confirm the admitted session instance.
+      const row = moved.sessions.find(
+        (entry) => entry.key === sessionKey && entry.sessionId === facts.sessionId,
+      );
+      if (!row) {
+        return moved;
+      }
+      const { key, sessionId, columnId: placedColumnId, source, reason } = row;
+      return { ...moved, placement: { key, sessionId, columnId: placedColumnId, source, reason } };
     },
   };
 }
@@ -608,7 +618,10 @@ export function createWorkboardSessionsBoardService(
     }
     return owner;
   };
-  const present = async (result: WorkboardSessionsBoardRead, caller?: CallerAuthority) => {
+  const present = async <Result extends WorkboardSessionsBoardRead>(
+    result: Result,
+    caller?: CallerAuthority,
+  ) => {
     const board = await presentWorkboardBoard(params.gateway, result.board);
     caller?.assertCurrent();
     const revision = result.revision;

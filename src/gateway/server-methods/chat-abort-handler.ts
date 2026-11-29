@@ -497,6 +497,7 @@ export async function handleChatAbortRequestWithLifecycle(
                 ? selectedEntry.lifecycleRevision
                 : undefined,
             assertCurrent: assertReserved,
+            stopSource: "client-run",
           });
           return {
             stopped: descendants?.killed ?? 0,
@@ -552,6 +553,7 @@ export async function handleChatAbortRequestWithLifecycle(
           await stopWithoutCapturedRun("rpc", cancelWorker);
           return true;
         },
+        stopSource: "client-run",
       });
       const error = descendantAbortError(descendants, "Parent run");
       if (error) {
@@ -606,6 +608,7 @@ export async function handleChatAbortRequestWithLifecycle(
     // Control UI and native chat clients Stop ordinary local runs with an exact runId; that
     // accepted Stop is announced exactly like a session Stop.
     stoppedSession: { agentId: agentId ?? abortAgentId, sessionKey },
+    notifyStoppedSubagents: true,
     onAborted: () => lifecycle.onExactRunAborted?.(runId),
     onAbortPrepared: () => {
       const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
