@@ -61,7 +61,7 @@ export async function gatewayAuthTokenCommand(
   });
   if (resolvedAuth.mode !== "token" || !resolvedAuth.token) {
     throw new Error(
-      "No configured Gateway token is available. Run `openclaw doctor --generate-gateway-token`, restart the Gateway, then try again.",
+      "No configured Gateway token is available. A Gateway started with `--auth token --token <value>` keeps that token out of the config file, so this command cannot read it back. Run `openclaw doctor --generate-gateway-token` to persist a token, restart the Gateway, then try again.",
     );
   }
 
