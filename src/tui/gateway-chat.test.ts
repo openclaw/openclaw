@@ -493,7 +493,10 @@ describe("GatewayChatClient", () => {
       aborted: true,
       runIds: ["run-main"],
     });
-    expectRequests(request, ["sessions.abort", { key: "main", agentId: "work" }]);
+    expectRequests(request, [
+      "sessions.abort",
+      { key: "main", agentId: "work", clearQueued: true },
+    ]);
   });
 
   it("falls back to the turn Stop when the caller may not stop the whole session", async () => {
@@ -514,7 +517,7 @@ describe("GatewayChatClient", () => {
     });
     expectRequests(
       request,
-      ["sessions.abort", { key: "main" }],
+      ["sessions.abort", { key: "main", clearQueued: true }],
       ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
     );
   });
@@ -525,7 +528,7 @@ describe("GatewayChatClient", () => {
       new GatewayClientRequestError({ code: "UNAVAILABLE", message: "busy" }),
     );
     await expect(client.abortSession({ sessionKey: "main" })).rejects.toThrow("busy");
-    expectRequests(request, ["sessions.abort", { key: "main" }]);
+    expectRequests(request, ["sessions.abort", { key: "main", clearQueued: true }]);
   });
 
   it.each([true, false])(

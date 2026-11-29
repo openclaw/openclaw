@@ -24,7 +24,7 @@ export async function sendTuiStop(
   }
   const result = await client.abortSession(target);
   // sessions.abort reports one run id, but it also stopped the queued submit's run.
-  return result.turnOnly || !pendingRunId
+  return !result.aborted || result.turnOnly || !pendingRunId
     ? result
     : { ...result, runIds: [...(result.runIds ?? []), pendingRunId] };
 }

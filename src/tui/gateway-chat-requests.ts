@@ -135,7 +135,12 @@ export class GatewayChatRequests {
     try {
       const result = await this.client.request<{ abortedRunId?: string | null; status?: string }>(
         "sessions.abort",
-        { key: opts.sessionKey, ...(opts.agentId ? { agentId: opts.agentId } : {}) },
+        // As in the Control UI: Stop all also retires the session's MCP runtime.
+        {
+          key: opts.sessionKey,
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          clearQueued: true,
+        },
       );
       return {
         ok: true,
