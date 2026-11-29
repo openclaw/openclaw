@@ -39,6 +39,12 @@ const SENTENCES = {
     "I did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
   "automation-account-unrecorded":
     "I did not start this request. It has no recorded inference account, so OpenClaw refused the selected credentials. Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+  "automation-owner-unrecorded":
+    "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-owner-catalog-unavailable":
+    "I did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
+  "automation-owner-removed":
+    "I did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":
     "I did not start this request. Only the person who started this conversation or an administrator can restore its workspace. Ask an administrator to restore this workspace, or start a new conversation.",
 } satisfies Record<OperatorRefusalCause, string>;

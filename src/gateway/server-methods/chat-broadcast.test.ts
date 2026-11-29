@@ -5,7 +5,7 @@ import { broadcastChatDelta, broadcastChatError, broadcastChatFinal } from "./ch
 import { fixedStoreOwnershipConfig } from "./sessions-fixed-store.test-support.js";
 import type { GatewayRequestContext } from "./types.js";
 
-function createContext(seq = 0, cfg: OpenClawConfig = { agents: { entries: { main: {} } } }) {
+function createContext(seq: number, cfg: OpenClawConfig = { agents: { entries: { main: {} } } }) {
   return {
     agentRunSeq: new Map<string, number>([["run-1", seq]]),
     broadcast: vi.fn<GatewayRequestContext["broadcast"]>(),

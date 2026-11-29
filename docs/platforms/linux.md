@@ -458,7 +458,9 @@ shortcut behavior.
 
 Open Quick Chat with `Ctrl+Shift+Space` or the **Quick Chat** tray item. The agent
 chip shows the configured avatar, emoji, or monogram; select it to switch agents.
-Messages use the selected agent's main session and honor global session scope.
+If the Gateway requires an explicit choice, pressing Return opens the picker and
+keeps your draft. Choose an agent, then press Return to send. Messages use the
+selected agent's main session and honor global session scope.
 The native Rust client owns a persistent Ed25519 device identity. It uses the
 CLI handoff's shared token or password only to bootstrap pairing, then stores and
 prefers the Gateway-issued device token on later connections. The identity and
