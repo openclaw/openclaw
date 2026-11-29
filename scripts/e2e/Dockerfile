@@ -19,16 +19,21 @@ RUN apt-get update \
 RUN corepack enable
 RUN npm install -g tsx@4.23.15 --no-fund --no-audit
 
-# Mounted survivor helpers resolve compiler tooling independently of installed packages.
+# Mounted helpers resolve their tooling independently of installed packages.
 COPY package.json /tmp/openclaw-e2e-package.json
-RUN <<'INSTALL_TYPESCRIPT'
+ENV OPENCLAW_E2E_CLAWHUB_FIXTURE_ROOT="/opt/openclaw-e2e/clawhub-fixture"
+RUN <<'INSTALL_TEST_TOOLS'
 set -eu
 typescript_version="$(node -p 'require("/tmp/openclaw-e2e-package.json").devDependencies.typescript')"
 npm install --prefix /opt/openclaw-e2e "typescript@$typescript_version" \
   --no-save --package-lock=false --no-fund --no-audit
 ln -s /opt/openclaw-e2e/node_modules /node_modules
+# Keep fixture-only tar out of /node_modules so it cannot satisfy product imports.
+tar_version="$(node -p 'require("/tmp/openclaw-e2e-package.json").devDependencies.tar')"
+npm install --prefix "$OPENCLAW_E2E_CLAWHUB_FIXTURE_ROOT" "tar@$tar_version" \
+  --ignore-scripts --no-save --package-lock=false --no-fund --no-audit
 rm /tmp/openclaw-e2e-package.json
-INSTALL_TYPESCRIPT
+INSTALL_TEST_TOOLS
 
 COPY --chmod=0644 scripts/prepublish-plugin-registry-artifact.mjs /opt/openclaw-e2e/scripts/
 COPY --chmod=0755 scripts/e2e/lib/prepublish-plugin-registry.sh /opt/openclaw-e2e/scripts/e2e/lib/
