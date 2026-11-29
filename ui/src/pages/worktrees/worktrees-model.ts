@@ -165,8 +165,10 @@ export class WorktreesModel {
       }
     } finally {
       if (this.gateway.isCurrent(scope)) {
+        // An inventory read started before this write cannot reconcile its receipt.
+        this.listRequest.cancel();
         this.update({ operation: null });
-        await this.load({ preserveError: true });
+        await this.load({ preserveError: !this.listFailed });
       }
     }
   }
@@ -329,7 +331,7 @@ export class WorktreesModel {
   async createWorktree() {
     const scope = this.gateway.capture();
     const repoRoot = this.createRepoRoot.trim();
-    if (!scope || !this.operatorAccess.canAdmin || !repoRoot || this.operationPending) {
+    if (!scope || !this.operatorAccess.canAdmin || !repoRoot || this.operation !== null) {
       return;
     }
     this.update({ operation: "create" });

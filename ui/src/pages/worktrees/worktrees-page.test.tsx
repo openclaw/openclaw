@@ -228,6 +228,69 @@ describe("WorktreesPage lifecycle", () => {
     expect(cleanup.disabled).toBe(false);
   });
 
+  it.each(["success", "failure"])(
+    "creates during inventory loading and ignores its late %s",
+    async (outcome) => {
+      const inventory = deferred<{ worktrees: WorktreeRecord[] }>();
+      const created = deferred<WorktreeRecord>();
+      const record = worktree("new-checkout");
+      const list = vi
+        .fn()
+        .mockReturnValueOnce(inventory.promise)
+        .mockResolvedValue({ worktrees: [record] });
+      const request = vi.fn((method: string) =>
+        method === "worktrees.create" ? created.promise : list(),
+      );
+      const page = createWorktreesPage(request, {
+        createOpen: true,
+        createRepoRoot: "/tmp/repo",
+        createName: "new-checkout",
+      }).mount();
+      await waitForRead(request);
+      const initialRead = page.model.listRead.result;
+      const submit = page.button("Create");
+      expect(submit.disabled).toBe(false);
+      submit.click();
+      // Admission is synchronous, before the pending presentation reaches the DOM.
+      await page.model.createWorktree();
+      await page.model.gc();
+      await waitForSolid(() => expect(submit.disabled).toBe(true));
+      submit.click();
+      page.button("Clean up now").click();
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "worktrees.list",
+        "worktrees.create",
+      ]);
+      expect(page.query('button[aria-label="Delete: new-checkout"]')).toBeNull();
+
+      created.resolve(record);
+      await waitForSolid(() =>
+        expect(page.query('button[aria-label="Delete: new-checkout"]')).not.toBeNull(),
+      );
+      const details = page.query<HTMLDetailsElement>("details")!;
+      details.querySelector("summary")!.click();
+      page.button("New worktree").click();
+      await waitForSolid(() => expect(page.query('input[aria-label="Name"]')).not.toBeNull());
+      const name = page.query<HTMLInputElement>('input[aria-label="Name"]')!;
+      name.value = "next-checkout";
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+
+      if (outcome === "success") {
+        inventory.resolve({ worktrees: [] });
+      } else {
+        inventory.reject(new Error("stale inventory failure"));
+      }
+      await initialRead;
+      await settle();
+      expect(page.model.records).toEqual([record]);
+      expect(page.query("details")).toBe(details);
+      expect(details.open).toBe(true);
+      expect(name.value).toBe("next-checkout");
+      expect(page.query('[role="alert"]')).toBeNull();
+      expect(list).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("retains a rejected creation draft and releases its pending presentation", async () => {
     const created = deferred<unknown>();
     const request = pendingRequest("worktrees.create", created.promise);

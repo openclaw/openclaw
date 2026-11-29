@@ -299,7 +299,11 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                 control={
                   <button
                     class="btn btn--sm"
-                    disabled={!model.gateway.connected || busy() || !view().createRepoRoot.trim()}
+                    disabled={
+                      !model.gateway.connected ||
+                      operation() !== null ||
+                      !view().createRepoRoot.trim()
+                    }
                     onClick={() => void mutate("create", () => model.createWorktree())}
                   >
                     {operation() === "create" ? t("common.loading") : t("common.create")}
