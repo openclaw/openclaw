@@ -1,5 +1,6 @@
 // Observes whether a WAL family is still receiving commits, with plain reads only.
 import fs from "node:fs";
+import { hasErrnoCode } from "./errno.js";
 import { MAX_SNAPSHOT_ATTEMPTS, waitForSnapshotRetrySync } from "./sqlite-snapshot-policy.js";
 
 const WAL_INDEX_HEADER_COPY_BYTES = 48;
@@ -10,7 +11,7 @@ function readPrefix(pathname: string, length: number) {
   try {
     descriptor = fs.openSync(pathname, "r");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
     }
     throw error;
@@ -51,10 +52,7 @@ function readCommitSignature(pathname: string): string | undefined {
  * A writer that committed once and then died or went idle never answers, so its
  * caller keeps the byte-neutral copy. No mapping, lock or write touches the family.
  */
-export function observeSqliteWalCommit(
-  pathname: string,
-  wait: (step: number) => void = waitForSnapshotRetrySync,
-): boolean {
+function observeSqliteWalCommit(pathname: string, wait: (step: number) => void): boolean {
   let before = readCommitSignature(pathname);
   for (let step = 0; step + 1 < MAX_SNAPSHOT_ATTEMPTS; step += 1) {
     wait(step);
@@ -71,7 +69,11 @@ export function observeSqliteWalCommit(
  * A copy-retry predicate: the first failure on a qualifying family waits for one more
  * commit. Later failures, and families that cannot be read, keep every byte retry.
  */
-export function stopWhileWalCommits<E>(pathname: string, qualifies: (error: E) => boolean) {
+export function stopWhileWalCommits<E>(
+  pathname: string,
+  qualifies: (error: E) => boolean,
+  wait: (step: number) => void = waitForSnapshotRetrySync,
+) {
   let observed = false;
   return (error: E) => {
     try {
@@ -79,7 +81,7 @@ export function stopWhileWalCommits<E>(pathname: string, qualifies: (error: E) =
         return false;
       }
       observed = true;
-      return observeSqliteWalCommit(pathname);
+      return observeSqliteWalCommit(pathname, wait);
     } catch {
       return false;
     }
