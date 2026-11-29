@@ -250,15 +250,15 @@ describe("unstarted scheduled admission", () => {
     "retains only one-shot occurrences outside active hours (%s)",
     async (scheduleKind) => {
       const { cron, storePath, run, events, tick, scheduler } = await service(
-        {},
-        Date.parse("2026-10-20T08:59:00Z"),
+        { resolveUserTimezone: () => "America/New_York" },
+        Date.parse("2026-10-20T09:54:00Z"),
       );
       const job = await cron.add(
         jobInput({
           name: `Active hours ${scheduleKind}`,
           deleteAfterRun: false,
-          schedule: schedule(scheduleKind, Date.parse("2026-10-20T09:00:00Z")),
-          activeHours: { start: "10:00", end: "17:00", timezone: "UTC" },
+          schedule: schedule(scheduleKind, Date.parse("2026-10-20T09:55:00Z")),
+          activeHours: { start: "06:00", end: "06:01", timezone: "user" },
           payload: { kind: "agentTurn", message: "Run inside active hours" },
         }),
       );
@@ -281,7 +281,17 @@ describe("unstarted scheduled admission", () => {
       expect(waiting.state.runningReceiptId).toBeUndefined();
       expect(inspectActiveCronRunReceipt({ storePath, jobId: job.id })).toBeUndefined();
 
-      await tick(Date.parse("2026-10-20T10:00:00Z"));
+      const opensAt = Date.parse("2026-10-20T10:00:00Z");
+      if (scheduleKind === "at") {
+        while (scheduler.now() < opensAt) {
+          const nextWake = (await cron.status()).nextWakeAtMs!;
+          expect(nextWake).toBeGreaterThan(scheduler.now());
+          expect(nextWake).toBeLessThanOrEqual(opensAt);
+          await tick(nextWake);
+        }
+      } else {
+        await tick(opensAt);
+      }
       expect(run).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)!.state.lastRunStatus).toBe("ok");
       expect(readCronRunRecordsForTests(job.id)).toHaveLength(scheduleKind === "at" ? 1 : 2);

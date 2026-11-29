@@ -1,6 +1,7 @@
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
@@ -124,6 +125,18 @@ export function finalizeCronRunsInWorker(
                 ) {
                   const previous = currentJob.state.admissionDeferred;
                   const attempts = (previous?.attempts ?? 0) + 1;
+                  const backoffDeadline =
+                    completed.endedAt + Math.min(300_000, 30_000 * 2 ** Math.min(attempts - 1, 4));
+                  const windowOpening =
+                    currentJob.schedule.kind === "at" &&
+                    completed.admissionDeferredReason === "active-hours"
+                      ? firstCronActiveTimeInRange(
+                          currentJob.activeHours,
+                          completed.endedAt,
+                          backoffDeadline,
+                          policy.userTimezone,
+                        )
+                      : undefined;
                   currentJob.state.admissionDeferred = {
                     reason:
                       completed.summary ??
@@ -131,9 +144,7 @@ export function finalizeCronRunsInWorker(
                       "Admission unavailable",
                     sinceMs: previous?.sinceMs ?? completed.endedAt,
                     attempts,
-                    retryAtMs:
-                      completed.endedAt +
-                      Math.min(300_000, 30_000 * 2 ** Math.min(attempts - 1, 4)),
+                    retryAtMs: windowOpening ?? backoffDeadline,
                   };
                   if (attempts === 5) {
                     state.deps.log.warn(
