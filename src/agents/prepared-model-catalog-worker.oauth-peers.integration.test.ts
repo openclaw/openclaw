@@ -8,6 +8,31 @@ import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-
 const { makeTempDir } = usePreparedCatalogWorkerFixtures();
 const profileId = `${PROVIDER_ID}:oauth`;
 
+it("renews the selected OAuth account through a lightweight descriptor catalog", async ({
+  signal,
+}) => {
+  await withHeldCatalogOAuthRefresh(
+    { makeTempDir, signal, descriptorOnly: true },
+    async (fixture) => {
+      await withinTest(fixture.waitForRefresh(), signal);
+      expect(fixture.discoveryStarted()).toBe(false);
+      fixture.releaseResponse();
+      const result = await withinTest(fixture.pending, signal);
+      expect(result).toMatchObject({
+        status: "ok",
+        kind: "catalog",
+        snapshot: {
+          entries: expect.arrayContaining([
+            expect.objectContaining({ provider: PROVIDER_ID, id: "oauth-model" }),
+          ]),
+        },
+      });
+      expect(fixture.readCredential()).toEqual(fixture.rotated);
+      expect(fixture.refreshCalls()).toBe(1);
+    },
+  );
+}, 45_000);
+
 it.for(["empty", "matching"] as const)(
   "refreshes shared OAuth from a real catalog worker with %s historical peers and empty agent databases",
   async (peers, { signal }) => {

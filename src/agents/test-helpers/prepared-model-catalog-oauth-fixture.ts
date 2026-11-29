@@ -63,6 +63,7 @@ export async function withHeldCatalogOAuthRefresh(
     makeTempDir: (prefix: string) => string;
     signal: AbortSignal;
     sharedStatePeers?: "empty" | "matching" | "conflicting";
+    descriptorOnly?: boolean;
   },
   run: (fixture: HeldCatalogOAuthRefresh) => Promise<void>,
 ): Promise<void> {
@@ -146,6 +147,38 @@ api.registerProvider({
 });
 } };`,
     );
+    if (params.descriptorOnly) {
+      const pluginDir = path.join(fixture.root, "plugin");
+      const manifestPath = path.join(pluginDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      manifest.modelCatalog = { discovery: { [PROVIDER_ID]: "refreshable" } };
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      fs.writeFileSync(
+        path.join(pluginDir, "provider-discovery.cjs"),
+        `module.exports = {
+        id: ${JSON.stringify(PROVIDER_ID)}, label: "OAuth descriptor fixture",
+        auth: [{ id: "oauth", kind: "oauth", label: "OAuth", run: async () => ({ profiles: [] }) }],
+        catalog: { order: "simple", async run(ctx) {
+          require("node:fs").writeFileSync(${JSON.stringify(discoveryMarker)}, "");
+          const auth = ctx.resolveProviderAuth(${JSON.stringify(PROVIDER_ID)});
+          if (auth.discoveryApiKey !== ${JSON.stringify(rotated.access)}) throw new Error("Catalog did not receive the rotated OAuth credential");
+          return { provider: { api: "openai-completions", baseUrl: "https://oauth.invalid/v1",
+            models: [{ id: "oauth-model", name: "OAuth model" }] } };
+        } }
+      };`,
+      );
+      fs.writeFileSync(
+        path.join(pluginDir, "index.cjs"),
+        `module.exports = {
+        id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
+          api.registerProvider({ ...require("./provider-discovery.cjs"), async refreshOAuth() {
+            const response = await fetch(${JSON.stringify(`http://127.0.0.1:${portClaim.port}/refresh`)});
+            return await response.json();
+          } });
+        }
+      };`,
+      );
+    }
     await withEnvAsync(
       {
         OPENCLAW_STATE_DIR: fixture.env.OPENCLAW_STATE_DIR,
@@ -225,6 +258,7 @@ api.registerProvider({
             value: input,
             request: {
               kind: "catalog",
+              ...(params.descriptorOnly ? { providerIds: [PROVIDER_ID] } : {}),
               syntheticAuth: [],
               clawInstallSchemaVersions: captureClawInstallSchemaVersionFacts({
                 env: fixture.env,
