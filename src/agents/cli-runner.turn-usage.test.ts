@@ -76,3 +76,56 @@ it("persists the terminal Claude turn usage for a multi-call turn", async () => 
   });
   expect(result.meta.agentMeta?.costUsd).toBeCloseTo(0.0062451, 12);
 });
+
+it("keeps the turn usage when a message-tool send delivered the reply", async () => {
+  const root = sessionDirs.make();
+  const sessionTarget = {
+    agentId: "main",
+    sessionId: "cli-delivered-usage-session",
+    sessionKey: "agent:main:cli-delivered-usage",
+    storePath: path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
+  };
+  await upsertSessionEntry({
+    ...sessionTarget,
+    entry: { sessionId: sessionTarget.sessionId, updatedAt: Date.now() },
+  });
+  // The reply went out through the message tool, so the run itself has no answer text.
+  executePreparedCliRunMock.mockResolvedValue({
+    text: "",
+    rawText: "",
+    sessionId: "native-session",
+    didSendViaMessagingTool: true,
+    didDeliverSourceReplyViaMessageTool: true,
+    messagingToolSourceReplyPayloads: [
+      { text: "Sent with the message tool", sourceReplyFinal: true },
+    ],
+    usage: { input: 2, output: 1, cacheRead: 27_376 },
+    diagnosticUsage: { input: 6, output: 77, cacheRead: 54_631 },
+  });
+  const context = buildPreparedCliRunContext({
+    sessionTarget,
+    workspaceDir: root,
+    runId: "run-claude-delivered-usage",
+  });
+  Object.assign(context.params, {
+    config: {},
+    storePath: sessionTarget.storePath,
+    persistAssistantTranscript: true,
+  });
+
+  const result = await runPreparedCliAgent(context);
+
+  expect(result.meta.error).toBeUndefined();
+  const messages = (await loadTranscriptEvents(sessionTarget)).flatMap((event) =>
+    typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+  );
+  // One hidden, contentless row carries the whole turn; the delivered send stays the answer.
+  expect(messages).toMatchObject([{ role: "assistant", content: [], display: false }]);
+  expect(requireRecord(messages[0], "usage row").usage).toMatchObject({
+    input: 6,
+    output: 77,
+    cacheRead: 54_631,
+    totalTokens: 54_714,
+  });
+  expect(result.meta.agentMeta?.costUsd).toBeCloseTo(0.0062451, 12);
+});
