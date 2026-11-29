@@ -10,7 +10,12 @@ type PanelPasskeyWindow = Window & {
 function observePasskeys(): void {
   const scope: PanelPasskeyWindow = window;
   const prototype = globalThis.CredentialsContainer?.prototype;
-  if (!prototype || scope["__openclawDismissPasskey"]) {
+  if (scope["__openclawDismissPasskey"]) {
+    return;
+  }
+  // A new document replaces any pending request in this frame. History updates do not.
+  void scope["__openclawPasskeyPending"]?.(false).catch(() => {});
+  if (!prototype) {
     return;
   }
   const pending = new Set<AbortController>();
@@ -92,7 +97,6 @@ export async function watchPanelPasskeys(
         change(frame, pending === true),
       );
       page.on("framedetached", forget);
-      page.on("framenavigated", forget);
       await page.addInitScript(observePasskeys);
       await Promise.all(
         page.frames().map((frame) => frame.evaluate(observePasskeys).catch(() => {})),
