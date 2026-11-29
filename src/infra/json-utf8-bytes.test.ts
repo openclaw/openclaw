@@ -27,10 +27,14 @@ describe("jsonUtf8Bytes", () => {
     },
   ])("returns utf8 byte length for $name", ({ value, expected }) => {
     expect(jsonUtf8Bytes(value)).toBe(expected);
+    expect(jsonUtf8Bytes(value, true)).toEqual({ bytes: expected, json: JSON.stringify(value) });
   });
 
   it("uses string conversion when JSON serialization throws", () => {
-    expect(jsonUtf8Bytes(createCircularValue())).toBe(Buffer.byteLength("[object Object]", "utf8"));
+    const value = createCircularValue();
+    const bytes = Buffer.byteLength("[object Object]", "utf8");
+    expect(jsonUtf8Bytes(value)).toBe(bytes);
+    expect(jsonUtf8Bytes(value, true)).toEqual({ bytes, json: undefined });
   });
 });
 

@@ -252,14 +252,7 @@ export function boundInFlightRunSnapshotForChatHistory(
     candidate: InFlightRunSnapshot,
     source?: TranscriptPreambleSource,
   ): boolean => {
-    let json: string | undefined;
-    try {
-      json = JSON.stringify(candidate);
-    } catch {
-      // Keep the sizing fallback; the transport still owns serialization errors.
-    }
-    // oxlint-disable-next-line typescript/no-base-to-string -- Match jsonUtf8Bytes on an unencodable snapshot.
-    const bytes = Buffer.byteLength(json ?? String(candidate));
+    const { bytes, json } = jsonUtf8Bytes(candidate, true);
     if (!(messagesBytes + bytes <= params.maxBytes)) {
       if (source) {
         params.onPreambleBudgetMiss?.(bytes, source);
