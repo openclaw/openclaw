@@ -47,6 +47,8 @@ let storePath: string;
 
 beforeEach(async () => {
   tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-doctor-cron-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
   storePath = path.join(tempRoot, "cron", "jobs.json");
 });
 
