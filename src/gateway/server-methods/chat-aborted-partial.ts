@@ -173,8 +173,7 @@ export function captureAbortedPartial(params: {
       throw new Error("Aborted partial transcript session changed before persistence");
     }
     const producer = params.resolveTerminalProducer?.();
-    const settlement = {
-      deferred: false,
+    const settlement: { producer: typeof producer; deferred?: Promise<void> } = {
       producer:
         producer?.sessionId === params.sessionId && producer.sessionKey === params.sessionKey
           ? producer
@@ -224,8 +223,8 @@ export function deferAbortedPartialPersistence(
   }
   let revoked = false;
   try {
-    snapshot.settlement.deferred = snapshot.settlement.producer.handoff((producerCompleted) =>
-      context.trackExecution(async () => {
+    const accepted = snapshot.settlement.producer.handoff((producerCompleted) => {
+      const save = context.trackExecution(async () => {
         const producerError = await producerCompleted;
         if (revoked || isCliPartialOutputRejected(producerError)) {
           return;
@@ -258,9 +257,11 @@ export function deferAbortedPartialPersistence(
             );
           }
         }
-      }),
-    );
-    if (snapshot.settlement.deferred) {
+      });
+      snapshot.settlement.deferred = save;
+      return save;
+    });
+    if (accepted) {
       return () => {
         revoked = true;
       };

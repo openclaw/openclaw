@@ -58,7 +58,6 @@ const enSkillLibrary = {
     search: "Search names, descriptions, and owners",
     empty: "No skills yet. Create or import one.",
     noMatches: "No skills match your search.",
-    you: "You",
     shared: "Shared with team",
     private: "Private",
     share: "Share with team",
@@ -96,7 +95,8 @@ const enSkillLibrary = {
       transfer: "Transfer {slug} to team ownership?",
     },
     confirmBody: {
-      remove: "New sessions can’t attach it.",
+      remove:
+        "This skill can no longer be added to sessions. Sessions already using it keep their saved version.",
       transfer: "Team admins will manage it.",
     },
     receipt: {

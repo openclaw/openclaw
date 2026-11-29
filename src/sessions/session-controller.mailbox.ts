@@ -99,9 +99,7 @@ export function getSessionControllerMailbox(
     cap: 20,
     dropPolicy: "summarize",
     droppedCount: 0,
-    summaryEntries: [],
-    activeSummarySources: new Set(),
-    summaryElisions: [],
+    summarySources: [],
     recentSources: new Map(),
   };
   owner.mailbox = mailbox;
@@ -372,7 +370,7 @@ export function adoptSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertAdoptable();
-  params.adapter.authority?.assertCurrent();
+  params.adapter.authority?.assertCurrent?.();
   assertAdoptable();
   input.target = params.target;
   input.protocolRunId = params.protocolRunId;
@@ -469,7 +467,7 @@ export function retargetSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertUnbound();
-  input.sourceAdapter?.authority?.assertCurrent();
+  input.sourceAdapter?.authority?.assertCurrent?.();
   assertUnbound();
   const previous = input.mailbox;
   if (

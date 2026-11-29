@@ -46,6 +46,8 @@ export type SessionsSpawnToolOptions = {
    * Defaults to the Gateway's prepared catalog snapshot.
    */
   loadModelCatalog?: VisibleChildModelCatalogLoader;
+  /** Retained host invocation, checked before preparation and creation. */
+  assertActive?: () => void;
 } & SpawnedToolContext;
 
 type VisibleSessionsSpawnOptions = SessionsSpawnToolOptions & {

@@ -49,7 +49,6 @@ describe("gateway/node-command-policy", () => {
       },
     });
     setActivePluginRegistry(registry);
-    return registry;
   }
 
   it("allows paired desktop streaming without a persistent allow and keeps deny-wins", () => {

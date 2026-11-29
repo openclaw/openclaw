@@ -8,6 +8,7 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import { captureExecRequestSubagentSelection } from "../../agents/subagents/registry/subagent-control-scope.js";
 import { killAllControlledSubagentRuns } from "../../agents/subagents/registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
+import { enqueueStoppedSubagentsNotice } from "../../agents/subagents/registry/subagent-stop-notice.js";
 import {
   resolveInternalSessionKey,
   resolveMainSessionAlias,
@@ -50,7 +51,8 @@ import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { resolveAbortCutoffFromContext, shouldPersistAbortCutoff } from "./abort-cutoff.js";
 import { setAbortMemory } from "./abort-primitives.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
-import type { FastAbortRequestParams, FastAbortResult, PreparedFastAbortRequest } from "./abort.js";
+import type { PreparedFastAbortRequest } from "./abort.js";
+import type { FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
 import { resolveEffectiveResetTargetSessionKey } from "./acp-reset-target.js";
 import { resolveSessionConversationBindingContext } from "./session-conversation-binding.js";
 
@@ -325,6 +327,7 @@ export async function stopSubagentsForRequester(params: {
   requesterAgentId?: string;
   requesterSession?: RequesterSession;
   prepareRequesterSession?: () => Promise<RequesterSession | undefined>;
+  notifyStoppedSubagents?: boolean;
   assertCurrent?: () => void;
   acceptsRequest?: (identity: ExecRequestIdentity) => boolean;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
@@ -407,6 +410,15 @@ export async function stopSubagentsForRequester(params: {
   });
   if (result.status === "error") {
     logVerbose(`abort: failed to stop subagents for ${requesterKey}: ${result.error}`);
+  }
+  if (params.notifyStoppedSubagents) {
+    enqueueStoppedSubagentsNotice({
+      source: "channel-user",
+      requesterSessionKey: requesterKey,
+      requesterAgentId: controllerAgentId,
+      killed: result.killed,
+      labels: result.labels,
+    });
   }
   return {
     stopped: result.killed,
@@ -494,6 +506,7 @@ export async function executeFastAbortRequest(
           cfg,
           requesterSessionKey: targetKey,
           requesterAgentId: agentId,
+          notifyStoppedSubagents: true,
           prepareRequesterSession: async () => {
             selection.target = await targetRead;
             if (
@@ -679,6 +692,7 @@ export async function executeFastAbortRequest(
   const { stopped, failed, execAborted } = await stopSubagentsForRequester({
     cfg,
     requesterSessionKey,
+    notifyStoppedSubagents: true,
     assertCurrent,
   });
   return {
