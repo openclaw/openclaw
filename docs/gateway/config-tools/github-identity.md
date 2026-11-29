@@ -507,7 +507,9 @@ cannot replace an unknown disk owner.
 An explicit retry with the same idempotency key and unchanged content can reopen
 an unavailable shared request before any publication commit or external write.
 The original requester, selected publisher, and current session authority are
-checked again. A branch rejection can also reconcile a later managed publication
+checked again. If recovery is already processing that request, the retry returns
+its original request ID. Use `readiness` to follow it; no second publication starts.
+A branch rejection can also reconcile a later managed publication
 of the exact saved input by the same requester and account: the recorded commit,
 remote head, and original open PR must match. Recovery extends that commit without
 force-pushing or changing the existing PR metadata. Other branch changes remain
