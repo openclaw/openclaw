@@ -351,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let prepare = {
                         try await ClientCredentialStartup.prepare(
                             executionRoot: executionRoot,
+                            identityRoot: root,
                             configURL: OpenClawPaths.configURL)
                     }
                     if let replacement = await StaleGatewayServiceReplacement.detect() {

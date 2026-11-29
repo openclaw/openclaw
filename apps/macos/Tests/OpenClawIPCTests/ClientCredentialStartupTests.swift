@@ -112,11 +112,213 @@ struct ClientCredentialStartupTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
     }
 
+    @Test(arguments: [false, true])
+    func `shared roots prepare only once`(aliased: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try? FileManager.default.removeItem(at: fixture.capture)
+        // After execution-root preparation the shared root holds a positive-schema
+        // state file; a symlink alias must still count as the same root.
+        let executionStateDir = fixture.executionRoot.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: executionStateDir, withIntermediateDirectories: true)
+        try Self.writePositiveSchemaStateFile(
+            at: executionStateDir.appendingPathComponent("openclaw.sqlite"), schemaVersion: 15)
+        var identityRoot = fixture.executionRoot
+        if aliased {
+            let alias = fixture.root.appendingPathComponent("identity alias")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.executionRoot)
+            identityRoot = alias
+        }
+        let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "default"])
+        try await ClientCredentialStartup.prepare(
+            executionRoot: fixture.executionRoot,
+            identityRoot: identityRoot,
+            configURL: fixture.configURL,
+            bundle: fixture.bundle,
+            profile: profile,
+            environment: fixture.environment)
+        let observed = try String(contentsOf: fixture.capture, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(observed == Self.expectedDefaultInvocation(root: fixture.executionRoot, fixture: fixture))
+    }
+
+    @Test func `version-zero independent identity root does not trigger a second preparation`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try? FileManager.default.removeItem(at: fixture.capture)
+        let identityStateDir = fixture.identityRoot.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: identityStateDir, withIntermediateDirectories: true)
+        try Self.writeVersionZeroNativeSource(at: identityStateDir.appendingPathComponent("openclaw.sqlite"))
+        let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "default"])
+        try await ClientCredentialStartup.prepare(
+            executionRoot: fixture.executionRoot,
+            identityRoot: fixture.identityRoot,
+            configURL: fixture.configURL,
+            bundle: fixture.bundle,
+            profile: profile,
+            environment: fixture.environment)
+        let observed = try String(contentsOf: fixture.capture, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(observed == Self.expectedDefaultInvocation(root: fixture.executionRoot, fixture: fixture))
+    }
+
+    @Test func `positive-schema independent identity root triggers a second preparation`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try? FileManager.default.removeItem(at: fixture.capture)
+        let identityStateDir = fixture.identityRoot.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: identityStateDir, withIntermediateDirectories: true)
+        try Self.writePositiveSchemaStateFile(at: identityStateDir.appendingPathComponent("openclaw.sqlite"), schemaVersion: 15)
+        let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "default"])
+        try await ClientCredentialStartup.prepare(
+            executionRoot: fixture.executionRoot,
+            identityRoot: fixture.identityRoot,
+            configURL: fixture.configURL,
+            bundle: fixture.bundle,
+            profile: profile,
+            environment: fixture.environment)
+        let observed = try String(contentsOf: fixture.capture, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(observed == Self.expectedDefaultInvocation(root: fixture.executionRoot, fixture: fixture)
+            + Self.expectedDefaultInvocation(root: fixture.identityRoot, fixture: fixture))
+    }
+
+    @Test func `execution root failure does not attempt identity root preparation`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try? FileManager.default.removeItem(at: fixture.capture)
+        let identityStateDir = fixture.identityRoot.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: identityStateDir, withIntermediateDirectories: true)
+        try Self.writePositiveSchemaStateFile(at: identityStateDir.appendingPathComponent("openclaw.sqlite"), schemaVersion: 15)
+        var environment = fixture.environment
+        environment["TEST_EXIT_CODE"] = "7"
+        do {
+            try await ClientCredentialStartup.prepare(
+                executionRoot: fixture.executionRoot,
+                identityRoot: fixture.identityRoot,
+                configURL: fixture.configURL,
+                bundle: fixture.bundle,
+                profile: AppProfile(environment: [:]),
+                environment: environment)
+            Issue.record("Failed execution-root preparation was reported as ready")
+        } catch let error as OpenClawNativeStateError {
+            #expect(error.message.contains("synthetic preparation failure"))
+        }
+        let observed = try String(contentsOf: fixture.capture, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(observed == Self.expectedDefaultInvocation(root: fixture.executionRoot, fixture: fixture))
+    }
+
+    @Test func `identity root failure does not report startup ready`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try? FileManager.default.removeItem(at: fixture.capture)
+        let identityStateDir = fixture.identityRoot.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: identityStateDir, withIntermediateDirectories: true)
+        try Self.writePositiveSchemaStateFile(at: identityStateDir.appendingPathComponent("openclaw.sqlite"), schemaVersion: 15)
+        let counter = CounterBox()
+        let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "default"])
+        do {
+            try await ClientCredentialStartup.prepare(
+                executionRoot: fixture.executionRoot,
+                identityRoot: fixture.identityRoot,
+                configURL: fixture.configURL,
+                bundle: fixture.bundle,
+                profile: profile,
+                environment: fixture.environment,
+                runCommand: { command, cwd, environment in
+                    let n = counter.increment()
+                    if n == 0 {
+                        return ShellExecutor.ShellResult(
+                            stdout: "", stderr: "", exitCode: 0, timedOut: false, success: true)
+                    }
+                    return ShellExecutor.ShellResult(
+                        stdout: "", stderr: "identity-root preparation failure", exitCode: 7,
+                        timedOut: false, success: false)
+                })
+            Issue.record("Failed identity-root preparation was reported as ready")
+        } catch let error as OpenClawNativeStateError {
+            #expect(error.message.contains("identity-root preparation failure"))
+        }
+        #expect(counter.value == 2)
+    }
+
+    @Test func `missing identity shared file does not trigger a second preparation`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try? FileManager.default.removeItem(at: fixture.capture)
+        let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "default"])
+        try await ClientCredentialStartup.prepare(
+            executionRoot: fixture.executionRoot,
+            identityRoot: fixture.identityRoot,
+            configURL: fixture.configURL,
+            bundle: fixture.bundle,
+            profile: profile,
+            environment: fixture.environment)
+        let observed = try String(contentsOf: fixture.capture, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(observed == Self.expectedDefaultInvocation(root: fixture.executionRoot, fixture: fixture))
+    }
+
+    // MARK: - Helpers
+
+    /// One default-profile invocation captures four environment values followed by
+    /// the four Doctor arguments: eight lines per prepared root.
+    private static func expectedDefaultInvocation(root: URL, fixture: Fixture) -> [String] {
+        [
+            root.path,
+            fixture.configURL.path,
+            "default",
+            fixture.app.appendingPathComponent("Contents/Resources/runtime/lib/libsqlite3.dylib").path,
+            "doctor", "--client-credentials", "--fix", "--non-interactive",
+        ]
+    }
+
+    private final class CounterBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value = 0
+        func increment() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            let old = _value
+            _value += 1
+            return old
+        }
+        var value: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return _value
+        }
+    }
+
+    private static func writeVersionZeroNativeSource(at databaseURL: URL) throws {
+        var header = Data(count: 100)
+        header.replaceSubrange(0..<16, with: Data("SQLite format 3\0".utf8))
+        header[18] = 1  // read-write
+        header[19] = 1  // DELETE journal mode
+        // header[60..<64] are already zero (version-zero)
+        try header.write(to: databaseURL)
+    }
+
+    private static func writePositiveSchemaStateFile(at databaseURL: URL, schemaVersion: Int32) throws {
+        var header = Data(count: 100)
+        header.replaceSubrange(0..<16, with: Data("SQLite format 3\0".utf8))
+        header[18] = 2  // WAL read format (issue scenario)
+        header[19] = 2  // WAL write format
+        let v = UInt32(bitPattern: schemaVersion)
+        header[60] = UInt8((v >> 24) & 0xFF)
+        header[61] = UInt8((v >> 16) & 0xFF)
+        header[62] = UInt8((v >> 8) & 0xFF)
+        header[63] = UInt8(v & 0xFF)
+        try header.write(to: databaseURL)
+    }
+
     private struct Fixture {
         let root: URL
         let app: URL
         let bundle: Bundle
         let executionRoot: URL
+        let identityRoot: URL
         let configURL: URL
         let capture: URL
         let externalMarker: URL
@@ -130,6 +332,7 @@ struct ClientCredentialStartupTests {
                 let runtime = app.appendingPathComponent("Contents/Resources/runtime")
                 let package = runtime.appendingPathComponent("lib/node_modules/openclaw")
                 let executionRoot = root.appendingPathComponent("execution root")
+                let identityRoot = root.appendingPathComponent("identity root")
                 let configURL = root.appendingPathComponent("selected config.json")
                 let capture = root.appendingPathComponent("preparation.txt")
                 let external = root.appendingPathComponent("external/openclaw")
@@ -140,6 +343,7 @@ struct ClientCredentialStartupTests {
                     package.appendingPathComponent("dist"),
                     external.deletingLastPathComponent(),
                     executionRoot,
+                    identityRoot,
                 ] {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 }
@@ -171,7 +375,7 @@ struct ClientCredentialStartupTests {
                 try Data().write(to: runtime.appendingPathComponent("lib/libsqlite3.dylib"))
                 try """
                 printf '%s\\n' "$OPENCLAW_STATE_DIR" "$OPENCLAW_CONFIG_PATH" "$OPENCLAW_PROFILE" \\
-                  "$OPENCLAW_SQLITE_LIBRARY" "$@" > "$TEST_CAPTURE"
+                  "$OPENCLAW_SQLITE_LIBRARY" "$@" >> "$TEST_CAPTURE"
                 if [ "${TEST_EXIT_CODE:-0}" != 0 ]; then
                   printf '%s\\n' "${TEST_STDERR:-synthetic preparation failure}" >&2
                   exit "$TEST_EXIT_CODE"
@@ -181,6 +385,7 @@ struct ClientCredentialStartupTests {
                 self.app = app
                 self.bundle = try #require(Bundle(url: app))
                 self.executionRoot = executionRoot
+                self.identityRoot = identityRoot
                 self.configURL = configURL
                 self.capture = capture
                 self.externalMarker = externalMarker
