@@ -57,7 +57,7 @@ export function createSubscribedCodeModeHarness(params: {
   guardSessionManager(sessionManager, { config: {}, runId, sessionKey });
   const activeSession = Object.assign(session, {
     sessionManager,
-    agent: params.agent ?? { hasQueuedMessages: () => false },
+    agent: params.agent ?? session.agent,
     isStreaming: false,
     messages: [],
     pendingMessageCount: 0,
@@ -86,7 +86,7 @@ export function createSubscribedCodeModeHarness(params: {
       sourceReplyCapableToolNames: new Set(),
       coreBuiltinToolNames: new Set(),
       replaySafeToolNames: new Set(),
-      codeModeExecToolNames: new Set(),
+      codeModeExecToolNames: new Set(["exec"]),
       sideEffectToolOwners: new Map(),
       trustedLocalMediaToolNames: new Set(),
     },

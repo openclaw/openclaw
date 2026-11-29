@@ -47,6 +47,11 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   let dayLifetime = Promise.withResolvers<void>();
   const frameLoads = new Map<number, Promise<string | undefined>>();
   let notify = () => {};
+  let errorOwner: "load" | "actionPending" | "standupLoading" | "askLoading" = "load";
+  function setError(error: string | null, owner: typeof errorOwner = "load") {
+    state.error = error;
+    errorOwner = owner;
+  }
   const projection = projectMutableSource(state, (source) => source);
   notify = projection.publish;
   function resetDay(day: string) {
@@ -57,6 +62,9 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     state.standup = null;
     state.askAnswer = null;
   }
+
+  let loadGeneration = 0;
+  let timelineCompletion: Promise<void> = Promise.resolve();
 
   async function load(opts?: { day?: string; today?: boolean; silent?: boolean }) {
     const current = client;
@@ -72,19 +80,45 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       dayPinned = false;
     }
     const requestedDay = state.day;
+    const generation = ++loadGeneration;
+    const ready = Promise.withResolvers<void>();
+    timelineCompletion = ready.promise;
+    const pinnedTimeline = dayPinned && state.status !== null;
     if (!opts?.silent) {
       state.loading = true;
-      state.error = null;
+      setError(null);
       notify();
     }
     try {
-      const [status, timeline] = await Promise.all([
+      const [statusResult, timelineResult] = await Promise.allSettled([
         current.request<LogbookStatusPayload>("logbook.status", {}),
-        current.request<LogbookTimelinePayload>("logbook.timeline", { day: requestedDay }),
+        current
+          .request<LogbookTimelinePayload>("logbook.timeline", { day: requestedDay })
+          .then((result) => {
+            if (
+              pinnedTimeline &&
+              client === current &&
+              generation === loadGeneration &&
+              state.day === requestedDay
+            ) {
+              state.timeline = result;
+              ready.resolve();
+              notify();
+            }
+            return result;
+          }),
       ]);
-      if (client !== current || state.day !== requestedDay) {
+      if (client !== current || generation !== loadGeneration || state.day !== requestedDay) {
         return;
       }
+      if (statusResult.status === "rejected") {
+        throw statusResult.reason;
+      }
+      if (timelineResult.status === "rejected") {
+        throw timelineResult.reason;
+      }
+      const status = statusResult.value;
+      const timeline = timelineResult.value;
       state.status = status;
       // Follow the capture host's day until the user explicitly selects one.
       if (!dayPinned && status.today !== state.day) {
@@ -92,20 +126,21 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
         const todayTimeline = await current.request<LogbookTimelinePayload>("logbook.timeline", {
           day: status.today,
         });
-        if (client !== current || state.day !== status.today) {
+        if (client !== current || generation !== loadGeneration || state.day !== status.today) {
           return;
         }
         state.timeline = todayTimeline;
       } else {
         state.timeline = timeline;
       }
-      state.error = null;
+      setError(null);
     } catch (error) {
-      if (client === current) {
-        state.error = formatUiError(error);
+      if (client === current && generation === loadGeneration) {
+        setError(formatUiError(error));
       }
     } finally {
-      if (client === current) {
+      ready.resolve();
+      if (client === current && generation === loadGeneration) {
         state.loading = false;
         notify();
         drainRefresh();
@@ -149,13 +184,17 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     }
     const isCurrent = () => client === current;
     state[pending] = true;
+    // Retrying this operation retires its failure, not an independent read or action error.
+    if (errorOwner === pending) {
+      setError(null, pending);
+    }
     notify();
     return (async () => {
       try {
         await run(current, isCurrent);
       } catch (error) {
         if (isCurrent()) {
-          state.error = formatUiError(error);
+          setError(formatUiError(error), pending);
         }
       } finally {
         if (isCurrent()) {
@@ -185,13 +224,16 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       return dayLifetime.promise;
     },
     reportError(error: unknown) {
-      state.error = formatUiError(error);
+      setError(formatUiError(error));
       notify();
     },
     get state() {
       return projection.read();
     },
     load,
+    get timelineRead() {
+      return timelineCompletion;
+    },
     loadFrame(frameId: number): Promise<string | undefined> {
       const current = client;
       if (!current || state.framePreviewFailed.has(frameId)) {
@@ -260,7 +302,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
             {},
           );
           if (isCurrent() && !result.started && result.reason) {
-            state.error = formatUiExternalText(result.reason);
+            setError(formatUiExternalText(result.reason), "actionPending");
           }
         },
         () => void refreshSilently(true),

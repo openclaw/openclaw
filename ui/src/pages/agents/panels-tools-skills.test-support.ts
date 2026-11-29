@@ -27,6 +27,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     },
     agentId: "main",
     canUpdateConfig: true,
+    canReadConfig: true,
     configForm: {
       agents: {
         entries: { main: { tools: { profile: "full" } } },
@@ -35,6 +36,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     configLoading: false,
     configSaving: false,
     configDirty: false,
+    rawDraftPending: false,
     catalog: null,
     readCatalog() {
       return this.catalog;

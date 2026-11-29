@@ -12,7 +12,7 @@ import {
   type UiSessionDefaultsHost,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import type { clearChatHistory } from "./chat-history-actions.ts";
+import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -190,7 +190,12 @@ export async function dispatchChatSlashCommand(
       : undefined;
   let runtimeOwnsRequest = false;
   try {
-    const { dispatchCapturedChatSlashCommand } = await import("./chat-command-dispatch.runtime.ts");
+    const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
+      await Promise.all([
+        import("./chat-command-dispatch.runtime.ts"),
+        import("../../i18n/locales/en-chat-command-results.ts"),
+      ]);
+    registerChatCommandResultsEnglish();
     if (!isCurrent() || request?.signal.aborted) {
       return "cancelled";
     }

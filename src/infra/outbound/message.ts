@@ -57,6 +57,7 @@ type MessageSendParams = Pick<
   | "to"
   | "runId"
   | "executionIdentityToken"
+  | "gatewayClientScopes"
   | "gifPlayback"
   | "forceDocument"
   | "accountId"
@@ -69,7 +70,6 @@ type MessageSendParams = Pick<
   | "preparedMessageId"
   | "deliveryIntentId"
   | "transcriptRoute"
-  | "skipDestinationHistory"
   | "transcriptExpectedGeneration"
   | "transcriptProvenance"
   | "onTranscriptDiagnostic"
@@ -367,6 +367,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         session: outboundSession,
         runId: params.runId,
         executionIdentityToken: params.executionIdentityToken,
+        gatewayClientScopes: params.gatewayClientScopes,
         accountId: params.accountId,
         conversationReadOrigin: params.conversationReadOrigin,
         payloads: normalizedPayloads,
@@ -387,7 +388,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         deliveryIntentId: params.deliveryIntentId ?? params.idempotencyKey,
         deliveryCompletion: params.deliveryCompletion,
         transcriptRoute: params.transcriptRoute,
-        skipDestinationHistory: params.skipDestinationHistory,
         transcriptExpectedGeneration: params.transcriptExpectedGeneration,
         transcriptProvenance: params.transcriptProvenance,
         onTranscriptDiagnostic: params.onTranscriptDiagnostic,

@@ -6,6 +6,7 @@ import { pathForRoute } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { hasNativeBrowserBridge } from "../../app/native-browser-host.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
+import { localizedHintForPath } from "../../components/config-form.shared.ts";
 import {
   SettingsPageHeader,
   LearnMoreLink,
@@ -18,6 +19,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createConfigPage } from "./config-page-state.ts";
 import { defaultConfigSelection, type ConfigPageId } from "./config-sections.ts";
+import { mcpSettingsSchema, readMcpAppsEnabled } from "./mcp-schema.ts";
 import { memorySettingsSchema } from "./memory-schema.ts";
 import type { ConfigRouteData } from "./route-data.ts";
 import { preloadConfigSection } from "./view-lazy.ts";
@@ -29,6 +31,10 @@ registerRouteSubtitlesEnglish();
 export type { ConfigPageId } from "./config-sections.ts";
 
 const Mcp = lazy(() => import("./mcp.tsx"), { export: "Mcp" });
+// Stays lazy: it pulls in the schema form, which pages without an editor never load.
+const McpServerEditor = lazy(() => import("./mcp-server-editor.tsx"), {
+  export: "McpServerEditor",
+});
 const MeetingCaptureSettings = lazy(() => import("./meeting-capture.tsx"), {
   export: "MeetingCaptureSettings",
 });
@@ -41,6 +47,7 @@ const SessionStorageSettings = lazy(() => import("./session-storage.tsx"), {
 });
 const TalkSettingsPage = lazy(() => import("./talk-page.tsx"), { export: "TalkSettingsPage" });
 const UpdatesPage = lazy(() => import("./updates-page.tsx"), { export: "UpdatesPage" });
+const ToolWorkflows = lazy(() => import("./tool-workflows.tsx"), { export: "ToolWorkflows" });
 
 export function preloadConfigPage(
   pageId: ConfigPageId,
@@ -139,21 +146,30 @@ function ConfigBody(props: {
     </>
   );
   const prelude = (
-    <Show
-      when={
-        props.config.activeSection === "browser" &&
-        isBrowserPanelAvailable(context().gateway.snapshot) &&
-        !hasNativeBrowserBridge()
-      }
-    >
-      <SettingsToggleRow
-        title={t("browserLinkPreferences.openInControlUi")}
-        checked={props.config.openLinksInControlUiBrowser === true}
-        onChange={(enabled) =>
-          props.config.onAppearanceChange({ openLinksInControlUiBrowser: enabled })
+    <>
+      <Show when={props.pageId === "ai-agents" && props.config.activeSection === "tools"}>
+        <ToolWorkflows
+          config={props.config.formValue}
+          disabled={props.state.mutationDisabled() || !props.config.formValue}
+          onPatch={(path, value) => props.config.onFormPatch(path, value)}
+        />
+      </Show>
+      <Show
+        when={
+          props.config.activeSection === "browser" &&
+          isBrowserPanelAvailable(context().gateway.snapshot) &&
+          !hasNativeBrowserBridge()
         }
-      />
-    </Show>
+      >
+        <SettingsToggleRow
+          title={t("browserLinkPreferences.openInControlUi")}
+          checked={props.config.openLinksInControlUiBrowser === true}
+          onChange={(enabled) =>
+            props.config.onAppearanceChange({ openLinksInControlUiBrowser: enabled })
+          }
+        />
+      </Show>
+    </>
   );
   const config = createMemo(() => ({ ...props.config, renderSection, sectionPrelude: prelude }));
   const editor = (section: string, label: string, schema = config().schema) => (
@@ -204,9 +220,42 @@ function ConfigBody(props: {
       </Show>
       <Show when={props.pageId === "mcp"}>
         <Mcp
-          configObject={props.configObject}
-          pluginsHref={pathForRoute("plugins", context().basePath)}
-          editor={editor("mcp", "MCP")}
+          editor={
+            <Config
+              {...config()}
+              schema={mcpSettingsSchema(config().schema)}
+              activeSection="mcp"
+              activeSubsection={null}
+              showModeToggle={false}
+              showSectionDocs={false}
+              embeddedEditor
+              navRootLabel="MCP"
+              sectionTitle={t("mcpPage.settings")}
+              sectionPrelude={
+                <SettingsToggleRow
+                  title={t("mcpPage.apps")}
+                  description={
+                    localizedHintForPath(["mcp", "apps", "enabled"], config().uiHints)?.help
+                  }
+                  checked={readMcpAppsEnabled(config().formValue)}
+                  disabled={
+                    config().loading ||
+                    config().saving ||
+                    config().applying ||
+                    config().updating ||
+                    !config().formValue ||
+                    config().mutationAllowed === false
+                  }
+                  onChange={(enabled) => config().onFormPatch(["mcp", "apps", "enabled"], enabled)}
+                />
+              }
+            />
+          }
+          renderServerEditor={(server, onRenamed) => (
+            <Loading>
+              <McpServerEditor config={config()} server={server} onRenamed={onRenamed} />
+            </Loading>
+          )}
         />
       </Show>
       <Show when={props.pageId === "security"}>
@@ -229,8 +278,14 @@ function ConfigBody(props: {
         />
       </Show>
       <Show when={!["updates", "memory", "talk", "mcp", "security"].includes(props.pageId)}>
-        <Show when={props.pageId === "advanced"} fallback={<Config {...config()} />}>
-          <Config {...config()} progressive />
+        <Show
+          when={
+            props.pageId === "advanced" ||
+            (props.pageId === "ai-agents" && props.config.activeSection === "agents")
+          }
+          fallback={<Config {...config()} />}
+        >
+          <Config {...config()} progressive={!props.routeData?.targetBlockId} />
         </Show>
       </Show>
     </>

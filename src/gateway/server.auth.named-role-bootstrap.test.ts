@@ -82,26 +82,46 @@ test("stages operator setup until the same device signs in under its named role"
   });
 });
 
-test("keeps the ordinary operator setup handoff when named roles are disabled", async () => {
-  await configureBrowserAuth({ mode: "token", token: "synthetic-test-owner" });
-  await withGatewayServer(async ({ port }) => {
-    const device = loadDeviceIdentity("ordinary-setup");
-    const issued = await issueDeviceBootstrapToken({ profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE });
-    const ws = await openTrackedWs(port, { origin: BROWSER_ORIGIN });
-    const result = await connectReq(ws, {
-      prePairDevice: false,
-      skipDefaultAuth: true,
-      client: CONTROL_UI_CLIENT,
-      browserOrigin: BROWSER_ORIGIN,
-      deviceIdentityPath: device.identityPath,
-      bootstrapToken: issued.token,
-      scopes: [...CONTROL_UI_OWNER_BOOTSTRAP_PROFILE.scopes],
-    });
-    ws.close();
-    expect(result.ok).toBe(true);
-    expect(result.payload?.auth).toHaveProperty("deviceToken", expect.any(String));
-    expect((await getPairedDevice(device.identity.deviceId))?.approvedScopes?.toSorted()).toEqual(
-      [...CONTROL_UI_OWNER_BOOTSTRAP_PROFILE.scopes].toSorted(),
+test.each(["no role configuration", "role catalog without a default"])(
+  "keeps the ordinary operator setup handoff with %s",
+  async (configuration) => {
+    await configureBrowserAuth(
+      { mode: "token", token: "synthetic-test-owner" },
+      configuration === "role catalog without a default"
+        ? {
+            roles: {
+              definitions: {
+                reader: {
+                  agents: ["main"],
+                  scopes: ["operator.read"],
+                  sessions: { others: "none" },
+                },
+              },
+            },
+          }
+        : {},
     );
-  });
-});
+    await withGatewayServer(async ({ port }) => {
+      const device = loadDeviceIdentity("ordinary-setup");
+      const issued = await issueDeviceBootstrapToken({
+        profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+      });
+      const ws = await openTrackedWs(port, { origin: BROWSER_ORIGIN });
+      const result = await connectReq(ws, {
+        prePairDevice: false,
+        skipDefaultAuth: true,
+        client: CONTROL_UI_CLIENT,
+        browserOrigin: BROWSER_ORIGIN,
+        deviceIdentityPath: device.identityPath,
+        bootstrapToken: issued.token,
+        scopes: [...CONTROL_UI_OWNER_BOOTSTRAP_PROFILE.scopes],
+      });
+      ws.close();
+      expect(result.ok).toBe(true);
+      expect(result.payload?.auth).toHaveProperty("deviceToken", expect.any(String));
+      expect((await getPairedDevice(device.identity.deviceId))?.approvedScopes?.toSorted()).toEqual(
+        [...CONTROL_UI_OWNER_BOOTSTRAP_PROFILE.scopes].toSorted(),
+      );
+    });
+  },
+);

@@ -85,10 +85,10 @@ function ensureChatInputHistorySnapshot(state: ChatInputHistoryState): string[] 
   // Snapshot once per navigation round so incoming chat events don't shift arrow-key traversal order.
   const messages = state.chatMessages;
   const localEntries = state.chatLocalInputHistoryBySession[state.sessionKey] ?? [];
-  // Bound input recall independently from the transcript's loaded rendering depth.
-  const start = Math.max(0, messages.length - CHAT_INPUT_HISTORY_LIMIT);
+  // Assistant/tool activity must not evict the user inputs it answered.
   const candidates: Array<{ text: string; ts: number }> = [...localEntries];
-  for (let i = messages.length - 1; i >= start; i--) {
+  let transcriptInputs = 0;
+  for (let i = messages.length - 1; i >= 0 && transcriptInputs < CHAT_INPUT_HISTORY_LIMIT; i--) {
     const message = messages[i];
     if (!message || typeof message !== "object") {
       continue;
@@ -103,10 +103,12 @@ function ensureChatInputHistorySnapshot(state: ChatInputHistoryState): string[] 
       continue;
     }
     candidates.push({ text, ts: typeof entry.timestamp === "number" ? entry.timestamp : 0 });
+    transcriptInputs += 1;
   }
 
   candidates.sort((a, b) => b.ts - a.ts);
-  const items = [...new Set(candidates.map(({ text }) => text))];
+  // Recalled drafts use textarea line endings, so reading the field back is not an edit.
+  const items = [...new Set(candidates.map(({ text }) => text.replace(/\r\n?/g, "\n")))];
   state.chatInputHistoryItems = items;
   state.chatInputHistorySessionKey = state.sessionKey;
   state.chatInputHistoryIndex = -1;
@@ -156,8 +158,9 @@ export function handleChatInputHistoryKey(
     input.isComposing ||
     input.keyCode === 229 ||
     input.selectionStart !== input.selectionEnd ||
-    (state.chatInputHistoryIndex === -1 &&
-      (input.key === "ArrowDown" || input.selectionStart !== 0))
+    (input.selectionStart !== 0 &&
+      (input.key === "ArrowUp" || input.selectionEnd !== state.chatMessage.length)) ||
+    (state.chatInputHistoryIndex === -1 && input.key === "ArrowDown")
   ) {
     return { handled: false, preventDefault: false, restoreCaret: null };
   }

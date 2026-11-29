@@ -53,7 +53,7 @@ sidebarTitle: "Setup"
         a real completion before OpenClaw saves it; discovery never pulls or
         loads an idle model.
 
-        To use an installed but idle model in desktop Model Setup, choose
+        To use an installed but idle model in desktop Models, choose
         **Choose connection** on the Ollama card, then **Local only**. This
         explicit setup path can prepare an eligible installed model for the live
         check without requiring it to be loaded already.
@@ -82,6 +82,10 @@ sidebarTitle: "Setup"
     model with tool support and at least 16K of context, favoring non-reasoning
     models and then smaller models. If none qualifies, it tries the `gemma4`
     suggested model.
+
+    You can select a Cloud tag such as `kimi-k3:cloud` even when the daemon doesn't
+    list it. Setup doesn't pull the tag. If the daemon provides no capabilities,
+    OpenClaw uses its bundled Cloud catalog to determine whether the model accepts images.
 
     A local model advertised as embedding-only cannot be selected as the chat
     default. Setup reports an error and leaves the existing configuration intact;

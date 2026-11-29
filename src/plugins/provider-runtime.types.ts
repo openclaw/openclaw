@@ -152,6 +152,8 @@ export type ProviderResolveUsageAuthContext = {
   workspaceDir?: string;
   env: NodeJS.ProcessEnv;
   provider: string;
+  /** This plugin's CLI backend ids that config routes agent turns through. */
+  configuredCliBackends?: readonly string[];
   /** @deprecated Await resolveApiKeyCandidatesFromConfigAndStore instead. Removal follows an announced ordinary stable release window. */
   resolveApiKeyFromConfigAndStore: (params?: {
     providerIds?: string[];
@@ -170,6 +172,8 @@ export type ProviderResolveUsageAuthContext = {
 
 export type ProviderUsageAuthToken = {
   token: string;
+  /** Auth-store profile that supplied this credential, when known. */
+  authProfileId?: string;
   /** Provider-owned grant family used to authorize the usage endpoint. */
   authFlow?: string;
   accountId?: string;

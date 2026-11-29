@@ -1,10 +1,13 @@
 /** Projects MCP catalog metadata without owning transport or catalog lifetime. */
 import type { Client, Tool } from "@modelcontextprotocol/client";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import { logWarn } from "../logger.js";
-import type { McpCatalogTool, McpServerCatalog, McpToolCatalog } from "./agent-bundle-mcp-types.js";
+import type {
+  McpCatalogTool,
+  McpServerCatalog,
+  McpToolCatalog,
+} from "./agent-bundle-mcp-catalog.types.js";
 import {
   readMcpAppIcons,
   readMcpAppSettingsCapability,
@@ -15,11 +18,11 @@ import {
   resolveProjectedMcpCodexToolApprovalMode,
 } from "./mcp-codex-tool-approval.js";
 import {
-  normalizeToolUiVisibility,
+  readMcpToolUiMetadata,
   sanitizeMcpMetadataText,
   summarizeServerCapabilities,
 } from "./mcp-metadata.js";
-import { createMcpToolFilter, normalizeMcpToolFilter } from "./mcp-tool-filter.js";
+import { createListedMcpToolFilter, normalizeMcpToolFilter } from "./mcp-tool-filter.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
 
 export function projectBundleMcpServerCatalog({
@@ -28,6 +31,7 @@ export function projectBundleMcpServerCatalog({
   launchDescription,
   rawServer,
   listedTools,
+  previousCatalog,
   schemaValidator,
   denialMap,
   capabilities,
@@ -42,6 +46,7 @@ export function projectBundleMcpServerCatalog({
   launchDescription: string;
   rawServer: McpServerConfig;
   listedTools: Tool[];
+  previousCatalog?: McpToolCatalog;
   schemaValidator: Parameters<typeof normalizeMcpToolCatalog>[1];
   denialMap: SessionToolOverrides["mcpToolsDeny"];
   capabilities: ReturnType<typeof summarizeServerCapabilities>;
@@ -55,17 +60,27 @@ export function projectBundleMcpServerCatalog({
   const deniedToolNames = new Set(
     denialMap && Object.hasOwn(denialMap, serverName) ? denialMap[serverName] : [],
   );
-  const isToolAllowed = createMcpToolFilter(toolFilter, {
-    ...capabilities,
+  const isToolAllowed = createListedMcpToolFilter(
+    toolFilter,
     safeServerName,
-    toolNames: listedTools.map((tool) => tool.name.trim()),
-  });
-  const normalizedTools = normalizeMcpToolCatalog(listedTools, schemaValidator, (toolName) => {
-    if (!isToolAllowed(toolName)) {
-      return "exclude";
-    }
-    return deniedToolNames.has(toolName) ? "denied" : "include";
-  });
+    listedTools,
+    capabilities,
+  );
+  const previousInputSchemas =
+    previousCatalog &&
+    new Map(
+      (previousCatalog.policyTools ?? previousCatalog.tools).map(({ toolName, inputSchema }) => [
+        toolName,
+        inputSchema,
+      ]),
+    );
+  const normalizedTools = normalizeMcpToolCatalog(
+    listedTools,
+    schemaValidator,
+    (toolName) =>
+      !isToolAllowed(toolName) ? "exclude" : deniedToolNames.has(toolName) ? "denied" : "include",
+    previousInputSchemas,
+  );
   const exposedTools = normalizedTools.tools;
   // Empty includes often mean a mistyped name. Session denials and selected
   // resource/prompt utilities are intentional selections, not filter mistakes.
@@ -88,7 +103,7 @@ export function projectBundleMcpServerCatalog({
     safeServerName,
     launchSummary: launchDescription,
     pluginId,
-    title: serverVersion?.title,
+    title: serverVersion?.title ?? serverVersion?.name,
     icons: readMcpAppIcons(serverVersion?.icons),
     ...(instructions ? { instructions } : {}),
     settings: readMcpAppSettingsCapability(serverCapabilities),
@@ -120,14 +135,6 @@ export function projectBundleMcpServerCatalog({
       (entry) => [entry, true, deniedToolNames.has(entry.name)] as const,
     ),
   ]) {
-    const { _meta: metadata } = tool;
-    const uiMeta = asOptionalRecord(metadata?.ui);
-    const rawResourceUri = uiMeta?.resourceUri ?? metadata?.["ui/resourceUri"];
-    const uiResourceUri =
-      typeof rawResourceUri === "string" && rawResourceUri.startsWith("ui://")
-        ? rawResourceUri
-        : undefined;
-    const uiVisibility = normalizeToolUiVisibility(uiMeta?.visibility);
     const entry: McpCatalogTool = {
       serverName,
       safeServerName,
@@ -137,8 +144,7 @@ export function projectBundleMcpServerCatalog({
       description: sanitizeMcpMetadataText(tool.description),
       inputSchema: tool.inputSchema,
       fallbackDescription: `Provided by bundle MCP server "${serverName}" (${launchDescription}).`,
-      ...(uiResourceUri ? { uiResourceUri } : {}),
-      ...(uiVisibility ? { uiVisibility } : {}),
+      ...readMcpToolUiMetadata(tool),
       ...(excludedFromOpenClawCatalog ? { excludedFromOpenClawCatalog: true as const } : {}),
       ...(deniedBySession ? { deniedBySession: true } : {}),
       codexAnnotations: normalizeMcpCodexToolAnnotations(tool.annotations),
