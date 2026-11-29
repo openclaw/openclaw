@@ -44,7 +44,6 @@ import {
   isProcessGroupGoneByCensusAsync,
   readLinuxProcessGroupMembersAsync,
   readProcessGroupMembers,
-  retireAnchor,
 } from "./service-child-group-ownership.js";
 
 const owner = process.pid;
@@ -359,17 +358,4 @@ it("does not request Node Darwin arguments for kernel tasks or zombie states wit
     { pid: owner, pgid: owner, state: "Z+", command: { ppid: 1, argv: [], owner: "same" } },
   ]);
   expect(darwinCommand).not.toHaveBeenCalled();
-});
-
-it("retires an unanswering anchor group but never a retained custodian", () => {
-  const groupKill = vi.spyOn(process, "kill").mockImplementation(() => true);
-  const child = { pid: 4242, exitCode: null, signalCode: null, kill: vi.fn() };
-  const loseIdentity = vi.fn();
-  // Before its inner anchor reports, a custody run's anchorPid still names the custodian.
-  retireAnchor(child as never, 4242, "starting", loseIdentity, {});
-  expect(groupKill).not.toHaveBeenCalled();
-  expect(loseIdentity).not.toHaveBeenCalled();
-  retireAnchor(child as never, 4242, "starting", loseIdentity, undefined);
-  expect(groupKill).toHaveBeenCalledWith(-4242, "SIGKILL");
-  expect(loseIdentity).toHaveBeenCalledOnce();
 });

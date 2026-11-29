@@ -112,10 +112,11 @@ it.runIf(process.platform === "linux")(
   async () => {
     // Claude CLI live sessions use this owner directly, without retained custody.
     const { child, output, line } = await spawnScript(
-      "process.stdin.resume(); console.log(process.ppid);",
+      // Outlive the anchor's pipes, so only the group kill can end the command.
+      "setInterval(() => {}, 1_000); console.log(process.ppid, process.pid);",
     );
     await line;
-    const anchor = Number(output.stdout.trim());
+    const [anchor, command] = output.stdout.trim().split(" ").map(Number);
     expect(existsSync(`/proc/${anchor}/cmdline`)).toBe(true);
     try {
       // A stopped anchor can read neither cancellation nor its escalation.
@@ -127,9 +128,13 @@ it.runIf(process.platform === "linux")(
       // Not "hard deadline": the host retired the anchor before the budget ran out.
       await expect(cleanup).rejects.toThrow("did not answer forced cancellation");
       await expect.poll(() => existsSync(`/proc/${anchor}`)).toBe(false);
+      await expect.poll(() => existsSync(`/proc/${command}`)).toBe(false);
     } finally {
       if (existsSync(`/proc/${anchor}`)) {
         process.kill(anchor, "SIGCONT");
+      }
+      if (existsSync(`/proc/${command}`)) {
+        process.kill(command, "SIGKILL");
       }
     }
   },

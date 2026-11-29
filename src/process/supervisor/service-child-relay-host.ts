@@ -17,7 +17,7 @@ import {
   createServiceChildCleanupDeadline,
 } from "./service-child-cleanup-deadline.js";
 import { readServiceChildControl } from "./service-child-control-reader.js";
-import { isOwnedProcessGroupGone, retireAnchor } from "./service-child-group-ownership.js";
+import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
 import { createOutputRelay } from "./service-child-output-relay.js";
 import {
   readServiceChildMessage,
@@ -36,6 +36,7 @@ import {
 import {
   createServiceChildRelayRetirement,
   retainServiceChildNativeCustody,
+  retireAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
