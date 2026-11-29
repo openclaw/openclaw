@@ -103,11 +103,12 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       // A linked card may be beyond the held window. Read that one exact card and
       // keep it available to its open drawer on refresh; never scan later pages.
       const includeId = params.includeCardId ?? state.editingCardId ?? state.detailCardId;
+      let outsideWindowCardId = runtime.outsideWindowCardId;
       if (
         !unchanged &&
         (!params.more || normalized.cards.some((card) => card.id === runtime.outsideWindowCardId))
       ) {
-        delete runtime.outsideWindowCardId;
+        outsideWindowCardId = undefined;
       }
       let cards = normalized.cards;
       if (
@@ -116,16 +117,15 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
         includeId &&
         !cards.some((card) => card.id === includeId)
       ) {
-        const extra = await client
-          .request("workboard.cards.runs", { id: includeId })
-          .then(normalizeCardPayload)
-          .catch(() => null);
+        const extra = normalizeCardPayload(
+          await client.request("workboard.cards.runs", { id: includeId }),
+        );
         if (runtime.loadPromise !== loadPromise) {
           return false;
         }
         if (extra?.id === includeId) {
           cards = [...cards, extra];
-          runtime.outsideWindowCardId = extra.id;
+          outsideWindowCardId = extra.id;
         }
       }
       if (!params.more) {
@@ -133,6 +133,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
           isRecord(payload) ? payload.revision : null,
         );
       }
+      runtime.outsideWindowCardId = outsideWindowCardId;
       setWorkboardCards(
         state,
         params.more
@@ -183,6 +184,7 @@ export async function refreshWorkboard(
   params: WorkboardClientContext & {
     source: WorkboardRefreshSource;
     refreshDiagnostics?: boolean;
+    includeCardId?: string;
   },
 ): Promise<boolean> {
   const state = getWorkboardState(params.host);
@@ -202,6 +204,7 @@ export async function refreshWorkboard(
     client: params.client,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
+    includeCardId: params.includeCardId,
     preserveError: passive,
     publishRefreshStatus(refreshed) {
       if (!passive && state.error) {
