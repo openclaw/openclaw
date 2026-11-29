@@ -94,7 +94,7 @@ describe("agent command bootstrap seeding", () => {
     }
   }
 
-  it.for([
+  it.for<{ name: string; files: Record<string, string>; bootstrap: boolean }>([
     { name: "project files", files: { "README.md": "# task\n" }, bootstrap: true },
     {
       name: "a project AGENTS.md",
