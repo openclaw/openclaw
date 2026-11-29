@@ -309,22 +309,27 @@ export function boundInFlightRunSnapshotForChatHistory(
     retainIfWithinBudget({ ...bounded, plan: params.snapshot.plan });
   }
 
+  let completeTail = !params.snapshot.text;
   if (params.snapshot.text) {
     const preamble =
       retried ?? evictedPreamble(params.snapshot, bounded.events?.length ?? 0, params.messages);
     if (!preamble) {
-      retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
-    } else if (!retainIfWithinBudget({ ...bounded, ...preamble.wire })) {
+      completeTail = retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
+    } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {
+      completeTail = true;
+    } else {
       // The next raw delta needs this receipt even when the answer itself cannot fit.
       const { text, textFromMessage } = preamble.wire;
       const receipt = { ...minimum, textFromMessage };
-      if (
-        !retainIfWithinBudget({ ...receipt, text }) &&
-        !retainIfWithinBudget({ ...bounded, textFromMessage })
-      ) {
+      completeTail = retainIfWithinBudget({ ...receipt, text });
+      if (!completeTail && !retainIfWithinBudget({ ...bounded, textFromMessage })) {
         retainIfWithinBudget(receipt, preamble.source);
       }
     }
+  }
+  // An omitted suffix is not an authoritative text baseline for a live client.
+  if (completeTail && params.snapshot.textThroughEventSeq !== undefined) {
+    retainIfWithinBudget({ ...bounded, textThroughEventSeq: params.snapshot.textThroughEventSeq });
   }
   return reply();
 }
