@@ -1546,6 +1546,8 @@ const startupEnglish = {
       automatic: "Automatic",
       automaticTrigger: "Account: Auto",
       manage: "Manage saved accounts…",
+      sharedSubscription: "Shared subscription",
+      sharedApiKey: "Shared API key",
     },
     mentions: {},
     cloudWorkerFailed: "Couldn’t continue this session. Check its device and try again. {error}",
