@@ -90,6 +90,7 @@ export const GitHubPublicationActionSchema = closedObject({
     Type.Literal("merge"),
     Type.Literal("close"),
   ]),
+  pullRequestUrl: Type.Optional(GitHubPullRequestInspectSchema.properties.pullRequestUrl),
   publishingSessionKey: Type.Optional(NonEmptyString),
   requestId: Type.Optional(PersonalGitHubGenerationSchema),
   expectedHeadCommit: Type.Optional(Type.String({ pattern: "^[a-f0-9]{40}$" })),
@@ -105,6 +106,7 @@ export const GitHubBaseRefreshSchema = closedObject({
 });
 export const GitHubPublicationEditSchema = closedObject({
   action: Type.Literal("edit"),
+  pullRequestUrl: Type.Optional(GitHubPullRequestInspectSchema.properties.pullRequestUrl),
   requestId: Type.Optional(PersonalGitHubGenerationSchema),
   expectedHeadCommit: Type.Optional(Type.String({ pattern: "^[a-f0-9]{40}$" })),
   title: Type.Optional(GitHubPublicationTitleSchema),
@@ -114,8 +116,17 @@ export const GitHubPublicationEditSchema = closedObject({
 });
 export const GitHubPublicationReviewRequestSchema = closedObject({
   action: Type.Literal("request_review"),
+  pullRequestUrl: Type.Optional(GitHubPullRequestInspectSchema.properties.pullRequestUrl),
   requestId: Type.Optional(PersonalGitHubGenerationSchema),
   expectedHeadCommit: Type.String({ pattern: "^[a-f0-9]{40}$" }),
+});
+export const GitHubPublicationAddAssigneeSchema = closedObject({
+  action: Type.Literal("add_assignee"),
+  pullRequestUrl: GitHubPublicationActionSchema.properties.pullRequestUrl,
+  publishingSessionKey: GitHubPublicationActionSchema.properties.publishingSessionKey,
+  requestId: GitHubPublicationActionSchema.properties.requestId,
+  expectedHeadCommit: GitHubPublicationReviewRequestSchema.properties.expectedHeadCommit,
+  assignee: SessionGitHubPullRequestInspectResultSchema.properties.author.properties.login,
 });
 export const GITHUB_PUBLICATION_EVIDENCE_MAX_BYTES = 10_000_000;
 export const GitHubPublicationEvidenceSchema = closedObject({
@@ -146,6 +157,11 @@ export const SessionGitHubActionParamsSchema = Type.Union([
     agentId: Type.Optional(NonEmptyString),
   }),
   closedObject({
+    ...GitHubPublicationAddAssigneeSchema.properties,
+    sessionKey: NonEmptyString,
+    agentId: Type.Optional(NonEmptyString),
+  }),
+  closedObject({
     ...GitHubPublicationEvidenceUploadSchema.properties,
     sessionKey: NonEmptyString,
     agentId: Type.Optional(NonEmptyString),
@@ -164,6 +180,13 @@ export const SessionGitHubActionParamsSchema = Type.Union([
     ...GitHubBaseRefreshSchema.properties,
     sessionKey: NonEmptyString,
     agentId: Type.Optional(NonEmptyString),
+  }),
+  closedObject({
+    action: Type.Literal("create_issue"),
+    sessionKey: NonEmptyString,
+    agentId: Type.Optional(NonEmptyString),
+    title: GitHubPublicationTitleSchema,
+    body: Type.Optional(GitHubPublicationBodySchema),
   }),
 ]);
 export const SessionGitHubBaseRefreshResultSchema = closedObject({
@@ -238,6 +261,12 @@ const SessionGitHubActionState = {
   ),
   title: Type.Optional(Type.String()),
   body: Type.Optional(Type.String()),
+  assignment: Type.Optional(
+    closedObject({
+      status: stringLiteralUnion(["assigned", "already_assigned"]),
+      login: NonEmptyString,
+    }),
+  ),
   evidence: Type.Optional(
     Type.Union([
       closedObject({
@@ -412,6 +441,13 @@ export const SessionGitHubOptionsResultSchema = closedObject({
   stale: Type.Optional(Type.Boolean()),
   personal: Type.Union([PersonalGitHubStatusSchema, Type.Null()]),
   shared: Type.Union([SharedGitHubPublicationPublisherSchema, Type.Null()]),
+  /** Display-only images for the offered accounts; selections never carry them. */
+  avatarUrls: Type.Optional(
+    closedObject({
+      shared: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+      personal: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+    }),
+  ),
   sharedUnavailableReason: Type.Optional(
     stringLiteralUnion([
       "unavailable",

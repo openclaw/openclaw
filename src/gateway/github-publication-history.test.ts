@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   publicationPullRequestResponse,
@@ -32,6 +34,7 @@ async function historyFixture() {
   const remote = path.join(root, "remote.git");
   const remoteGit = git.bind(undefined, "-C", remote);
   await git("init", "--bare", remote);
+  await remoteGit("config", "uploadpack.allowFilter", "true");
   const fallback = mocks.runCommand.getMockImplementation()!;
   const calls: string[][] = [];
   let published = false;
@@ -53,11 +56,12 @@ async function historyFixture() {
         return gitResult("ls-remote", "--refs", remote, `refs/heads/${BRANCH}`);
       }
       if (argv.includes("fetch")) {
-        const sha = argv.at(-1)!;
-        if (sha === (await remoteHead())) {
-          return gitResult("fetch", "--no-tags", "--no-write-fetch-head", remote, sha);
-        }
-        return commandResult();
+        const remoteIndex = argv.indexOf("--") + 1;
+        return gitResult(
+          ...argv
+            .slice(1)
+            .map((arg, index) => (index + 1 === remoteIndex ? pathToFileURL(remote).href : arg)),
+        );
       }
       if (argv.includes("push")) {
         try {
@@ -185,6 +189,62 @@ describe("GitHub publication branch history", () => {
     f = await historyFixture();
   });
 
+  it.each(["rev-list", "show"] as const)(
+    "stops before publishing when first-commit %s cleanup is uncertain",
+    async (stage) => {
+      const oid = await f.head();
+      let injected = false;
+      interceptCommand((args) => {
+        if (args.includes("rev-list") && args.includes("--first-parent")) {
+          if (stage === "show") {
+            return commandResult(oid);
+          }
+        } else if (
+          stage !== "show" ||
+          !args.some((arg) => arg.startsWith("--format=%s%x00%b%x00%(trailers)"))
+        ) {
+          return undefined;
+        }
+        injected = true;
+        return {
+          ...commandResult(stage === "rev-list" ? oid : "Subject\0Body\0"),
+          error: new CommandProcessCleanupError(),
+        };
+      });
+      const result = await f.publish(`cleanup-uncertain-${stage}`);
+      expect(injected).toBe(true);
+      expect(
+        f.calls.filter((args) =>
+          args.some((arg) => ["push", "POST", "PATCH", "graphql"].includes(arg)),
+        ),
+      ).toEqual([]);
+      expect(result).toMatchObject({ status: "failed" });
+    },
+  );
+
+  it.each([0, 128])(
+    "uses the branch fallback when the first-commit list is empty (exit %i)",
+    async (code) => {
+      let created: { title: string; body: string } | undefined;
+      interceptCommand((args, input) => {
+        if (args.includes("rev-list") && args.includes("--first-parent")) {
+          return commandResult("", code);
+        }
+        if (args.includes("POST") && args.some((arg) => arg.endsWith("/pulls"))) {
+          created = JSON.parse(input!);
+        }
+        return undefined;
+      });
+      await f.published(`missing-first-commit-${code}`);
+      expect(created).toMatchObject({
+        title: `Publish ${BRANCH}`,
+        body: expect.stringContaining(
+          "Published by the Gateway after authoritative workspace reconciliation.",
+        ),
+      });
+    },
+  );
+
   it("publishes initial work and fast-forward edits, then reuses an attributed published head across requests", async () => {
     // Signature display must not prepend diagnostics to machine-readable commit facts.
     const signedCommit = path.join(root, "signed-commit.txt");
@@ -206,7 +266,44 @@ describe("GitHub publication branch history", () => {
     const signedHead = await f.git("hash-object", "-t", "commit", "-w", signedCommit);
     await f.git("update-ref", "HEAD", signedHead);
     await f.git("config", "log.showSignature", "true");
+    // A newer target base needs ancestry and tree metadata, not its file contents.
+    await f.git("push", f.remote, "HEAD:refs/heads/main");
+    const remoteFile = path.join(root, "base-only.txt");
+    await fs.writeFile(remoteFile, "remote base contents\n");
+    const remoteBlob = await f.git("-C", f.remote, "hash-object", "-w", remoteFile);
+    await f.git("-C", f.remote, "read-tree", signedHead);
+    await f.git(
+      "-C",
+      f.remote,
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "100644",
+      remoteBlob,
+      "base-only.txt",
+    );
+    const remoteTree = await f.git("-C", f.remote, "write-tree");
+    const remoteBase = await f.git(
+      "-C",
+      f.remote,
+      "commit-tree",
+      remoteTree,
+      "-p",
+      signedHead,
+      "-m",
+      "Advance base",
+    );
+    await f.git("-C", f.remote, "update-ref", "refs/heads/main", remoteBase);
+    interceptCommand((args) =>
+      args.some((arg) => arg.startsWith("repos/openclaw/openclaw/git/ref/heads/"))
+        ? commandResult(JSON.stringify({ ref: "refs/heads/main", sha: remoteBase }))
+        : undefined,
+    );
+    vi.stubEnv("GIT_NO_LAZY_FETCH", "1");
+    await expect(f.git("cat-file", "-e", remoteBase)).rejects.toThrow();
     const first = await f.published("initial");
+    expect(await f.git("rev-parse", `${remoteBase}^{tree}`)).toBe(remoteTree);
+    await expect(f.git("cat-file", "-e", remoteBlob)).rejects.toThrow();
     const firstHead = await f.remoteHead();
     expect(await f.publish("initial")).toEqual(first);
     await f.write("next accepted edit\n");
@@ -361,28 +458,6 @@ describe("GitHub publication branch history", () => {
     await f.published("case-alias-update");
   });
 
-  it.each(["branch", "published-pr"])(
-    "retains identity-change semantics during %s observation",
-    async (observation) => {
-      if (observation === "published-pr") {
-        await f.published("initial");
-      }
-      const fallback = mocks.runCommand.getMockImplementation()!;
-      mocks.runCommand.mockImplementation(async (args: string[], options) => {
-        const result = await fallback(args, options);
-        if (
-          observation === "branch"
-            ? args.includes("ls-remote")
-            : args.includes("repos/openclaw/openclaw/pulls/125200")
-        ) {
-          mocks.matchesIdentity.mockReturnValue(false);
-        }
-        return result;
-      });
-      await f.rejected("revoked-identity", "identity_changed", "Reconnect");
-    },
-  );
-
   it("rejects a receipt PR naming another head repository without changing saved work", async () => {
     await f.published("initial");
     const fallback = mocks.runCommand.getMockImplementation()!;
@@ -419,7 +494,7 @@ describe("GitHub publication branch history", () => {
           fault === "failed" || fault === "wrong-ref"
             ? argv.includes("ls-remote")
             : fault === "fetch"
-              ? argv.includes("fetch") && argv.at(-1) === remoteCommit
+              ? argv.includes("fetch") && argv.at(-1)?.split(":")[0] === remoteCommit
               : argv.includes("--is-ancestor") && argv.at(-2) === remoteCommit;
         if (targeted) {
           faultInjected = true;

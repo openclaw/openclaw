@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import * as execDefaults from "../agents/exec-defaults.js";
 import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -18,14 +17,13 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
-import type { CronJob } from "../cron/types.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.js";
-import { registerSessionAutomationSource } from "./session-automation-index.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { projectSessionActor } from "./session-identity-projection.js";
@@ -48,12 +46,15 @@ import {
   listAgentsForGateway,
   loadGatewaySessionEntryReadOnlyAsync,
 } from "./session-utils-store.js";
-import { withAgentPermissionState } from "./session-utils.permissions.test-support.js";
 import {
+  agentStore,
   closeSessionSqliteDatabasesForTest,
   createModelDefaultsConfig,
   createSingleAgentAvatarConfig,
+  makeSession,
+  seedDeletedMainStores,
   seedSessionEntries,
+  storeConfig,
   useSessionStoreFixture,
   withStateDirEnv,
 } from "./session-utils.test-support.js";
@@ -62,35 +63,6 @@ import { applySessionContextWindowPatch } from "./sessions-patch-context-window.
 const { getSessionProviderArtifactMocks, resetSessionProviderArtifacts } =
   await import("./session-utils-provider.test-support.js");
 const providerArtifactMocks = getSessionProviderArtifactMocks();
-
-function makeSession(sessionId: string, fields: Partial<InternalSessionEntry> = {}) {
-  return { sessionId, updatedAt: 1, ...fields };
-}
-
-function storeConfig(
-  store: string,
-  entries: NonNullable<OpenClawConfig["agents"]>["entries"] = { main: {} },
-): OpenClawConfig {
-  return { session: { mainKey: "main", store }, agents: { entries } };
-}
-
-const agentStore = (root: string, agentId = "{agentId}") =>
-  path.join(root, "agents", agentId, "sessions", "sessions.json");
-
-function seedDeletedMainStores(stateDir: string, mainKey = "main") {
-  const deletedStorePath = agentStore(stateDir, "main");
-  const liveStorePath = agentStore(stateDir, "ops");
-  for (const storePath of [liveStorePath, deletedStorePath]) {
-    fs.mkdirSync(path.dirname(storePath), { recursive: true });
-  }
-  seedSessionEntries(liveStorePath, {
-    [`agent:ops:${mainKey}`]: makeSession("sess-live-default", { updatedAt: 10 }),
-  });
-  seedSessionEntries(deletedStorePath, {
-    "agent:main:main": makeSession("sess-deleted-main", { updatedAt: 20 }),
-  });
-  return { deletedStorePath, storeTemplate: agentStore(stateDir) };
-}
 
 function catalogModel(
   provider: string,
@@ -588,25 +560,6 @@ describe("gateway session utils", () => {
     },
   );
 
-  test("session rows project automation bindings and event fields forward them", () => {
-    const cfg = createModelDefaultsConfig({ primary: "openai/gpt-5.4" });
-    registerSessionAutomationSource({
-      getJobs: () => [{ id: "job1", enabled: true, sessionTarget: "isolated" } as CronJob],
-      getDefaultAgentId: () => "main",
-    });
-    try {
-      const bound = buildGatewaySessionRow({ cfg, key: "agent:main:cron:job1" });
-      expect(bound.hasAutomation).toBe(true);
-      expect(buildGatewaySessionSnapshot({ sessionRow: bound }).hasAutomation).toBe(true);
-
-      const plain = buildGatewaySessionRow({ cfg, key: "agent:main:other" });
-      expect(plain.hasAutomation).toBeUndefined();
-      expect(buildGatewaySessionSnapshot({ sessionRow: plain }).hasAutomation).toBe(false);
-    } finally {
-      registerSessionAutomationSource(null);
-    }
-  });
-
   test("session list thinking cache preserves case-distinct model catalog entries", async () => {
     const cfg = createModelDefaultsConfig({ primary: "custom/CaseModel" });
     installConfig(cfg);
@@ -783,7 +736,7 @@ describe("gateway session utils", () => {
       entry: makeSession("fresh-zero-token-session", {
         totalTokens: 0,
         totalTokensFresh: true,
-        totalTokensVersion: 1,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       }),
     });
     expect(row).toMatchObject({ totalTokens: 0, totalTokensFresh: true });
@@ -1282,32 +1235,6 @@ describe("gateway session utils", () => {
         { id: "openclaw", kind: "system" },
         { id: "research", kind: "agent" },
       ]);
-    });
-  });
-
-  test("listAgentsForGateway resolves only representable permission labels across sandbox callers", async () => {
-    await withAgentPermissionState(async () => {
-      for (const mode of ["all", "off", "non-main", "all"] as const) {
-        using resolve = vi.spyOn(execDefaults, "resolveExecDefaults");
-        const cfg: OpenClawConfig = {
-          tools: { exec: { mode: "ask" } },
-          agents: {
-            defaults: { sandbox: { mode } },
-            entries: {
-              guarded: {},
-              restricted: { tools: { exec: { mode: "allowlist" } } },
-              workspace: { sandbox: { mode: "off" }, tools: { exec: { mode: "auto" } } },
-            },
-          },
-        };
-        const { agents } = await listAgentsForGateway(cfg);
-        expect(agents.map(({ id, defaultPermissionMode }) => [id, defaultPermissionMode])).toEqual([
-          ["guarded", mode === "off" ? "guarded" : undefined],
-          ["restricted", undefined],
-          ["workspace", "workspace"],
-        ]);
-        expect(resolve).toHaveBeenCalledTimes(mode === "off" ? 3 : 1);
-      }
     });
   });
 

@@ -20,7 +20,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -32,7 +32,7 @@ const { values } = parseArgs({
 assert(values.owner && values.output, "--owner and --output required");
 assert(values.mode === "timing" || values.mode === "allocation");
 assert(global.gc, "--expose-gc required");
-const { resolveCronJobBoundSessionKeys }: typeof import("../../src/cron/job-session-bindings.js") =
+const { resolveCronJobSessionBindings }: typeof import("../../src/cron/job-session-bindings.js") =
   await import(pathToFileURL(values.owner).href);
 const contexts: { cfg: OpenClawConfig; defaultAgentId: string }[] = [
   { cfg: { session: { mainKey: "home" } }, defaultAgentId: "ops" },
@@ -57,8 +57,8 @@ const read = (index: number) => {
   const opts = contexts[index % contexts.length]!;
   let matches = 0;
   for (const job of jobs) {
-    if (resolveCronJobBoundSessionKeys(job, opts).has("agent:ops:shared")) {
-      assert(resolveCronJobBoundSessionKeys(job, opts).has("agent:ops:shared"));
+    if (resolveCronJobSessionBindings(job, opts).has("agent:ops:shared")) {
+      assert(resolveCronJobSessionBindings(job, opts).has("agent:ops:shared"));
       matches++;
     }
   }
@@ -78,12 +78,7 @@ for (let i = 0; i < 20; i++) {
 }
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 let gcMs = 0;
 let gcCount = 0;

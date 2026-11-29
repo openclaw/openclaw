@@ -88,10 +88,9 @@ models configured only in Codex; they do not require a host catalog entry or hos
 credentials. Side questions use reasoning capabilities from their selected model.
 
 `sessions_yield`, `sessions_spawn`, and message-tool-only source replies stay
-direct because they are turn-control or delegation contracts. Guidance uses
-Codex's native `spawn_agent` for work using only Codex-native tools. New work
-requiring OpenClaw tools goes through the available managed `sessions_spawn`
-route from the start; existing native children stay with native collaboration.
+direct because they are turn-control or delegation contracts. `sessions_spawn`
+is the only delegation route: OpenClaw turns off Codex native multi-agent on
+the threads it starts or resumes.
 See [dynamic tools](/plugins/codex-harness-reference/dynamic-tools) for runtime
 selection. In Codex Code Mode, generic OpenClaw
 dynamic-tool results are JSON text rather than JavaScript objects, so parse
@@ -244,6 +243,11 @@ The Control UI shows a notice above the composer when Codex reports cyber
 safety buffering, a cyber-policy refusal, or a provider model reroute for
 high-risk cyber activity. These notices use structured app-server events;
 OpenClaw does not infer classifier activity from the assistant's wording.
+
+Terminal failure notices retain the provider refusal category when available and
+ask you to revise the request. Precaution stops ask you to review the findings in
+chat before continuing. Raw provider diagnostics and warnings stay out of these
+notices.
 
 Buffering means the provider is still processing the request. Its notice clears
 when assistant output starts or the turn ends. A blocked notice remains until
@@ -398,7 +402,9 @@ The Codex harness changes the low-level embedded agent executor only.
   those tools, so OpenClaw remains in the execution path.
 - Codex-native shell, patch, MCP, and native app tools are owned by Codex.
   OpenClaw can observe or block selected native events through the
-  supported relay, but it does not rewrite native tool arguments.
+  supported relay. A `before_tool_call` rewrite reaches Codex only for the
+  `command` of native shell and `apply_patch` calls and for MCP arguments;
+  any other rewrite blocks the call.
 - `gateway_exec` and `gateway_process` are OpenClaw-owned dynamic tools. They
   deliberately re-enter Gateway exec preparation for agent-readable Secret
   Store environment and protected egress; those values never flow into Codex

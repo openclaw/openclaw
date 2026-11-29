@@ -11,6 +11,7 @@ import { resolveAgentEntry } from "./agent-scope-config.js";
 import { createBundledStaticCatalogModelResolver } from "./embedded-agent-runner/model.static-catalog.js";
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { withoutOverriddenThinkingProfile } from "./model-compat-catalog.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 
@@ -21,6 +22,8 @@ type ThinkingDefaultParams = {
   catalog?: ModelCatalogEntry[];
   agentRuntime?: string | null;
   agentId?: string;
+  /** Resolve what the agent inherits: skip only its own thinkingDefault. */
+  withoutAgentThinkingDefault?: boolean;
   providerPolicySource?: ProviderThinkingPolicySource;
   catalogResolver?: ThinkingCatalogResolver;
 };
@@ -55,7 +58,7 @@ export function buildThinkingCatalog(params: {
     return configured.with(index, {
       ...listed,
       thinkingLevelMap: mergeConfiguredThinkingLevelMap(row, listed),
-      compat: { ...row.compat, ...listed.compat },
+      compat: { ...withoutOverriddenThinkingProfile(row.compat, listed.compat), ...listed.compat },
     });
   }
   const entry: ModelCatalogEntry = {
@@ -76,10 +79,12 @@ export function resolveConfiguredThinkingDefaultCore(params: {
   provider: string;
   model: string;
   agentId?: string;
+  withoutAgentThinkingDefault?: boolean;
 }): ThinkLevel | undefined {
-  const agentThinking = params.agentId
-    ? resolveAgentEntry(params.cfg, params.agentId)?.thinkingDefault
-    : undefined;
+  const agentThinking =
+    params.agentId && !params.withoutAgentThinkingDefault
+      ? resolveAgentEntry(params.cfg, params.agentId)?.thinkingDefault
+      : undefined;
   if (agentThinking) {
     return agentThinking;
   }

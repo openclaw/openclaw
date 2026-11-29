@@ -85,7 +85,14 @@ export function mountBoardPanel(
     ...view,
     draw: () => {
       const source = pane.boardPanelSource(pane.resolveBoardView(), layout);
-      setContent(source ? buildChatBoardPanel(source) : null);
+      setContent(
+        source
+          ? buildChatBoardPanel(
+              source,
+              source.board.provider.widgetFrameUrl.bind(source.board.provider),
+            )
+          : null,
+      );
       flush();
     },
   };
@@ -108,17 +115,13 @@ export type TestChatPane = HTMLElement &
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;
+    retireHeaderSessionMutations: () => void;
     createSession: () => Promise<boolean>;
     restoreArchivedSession: (sessionKey: string, expectedSessionId: string) => Promise<void>;
-    resolveTaskSuggestion: ChatPaneRuntime["resolveTaskSuggestion"];
-    copyTaskSuggestionPrompt: ChatPaneRuntime["copyTaskSuggestionPrompt"];
     handleDocumentKeydown: (event: KeyboardEvent) => void;
-    handleTaskSuggestionEvent: ChatPaneRuntime["handleTaskSuggestionEvent"];
-    refreshTaskSuggestions: () => Promise<void>;
     refreshSessionPullRequests: (options?: { refresh?: boolean; automatic?: boolean }) => boolean;
     sessionPullRequests: ControlUiSessionPullRequest[];
     sessionPullRequestsBranch: ControlUiSessionBranch | undefined;
-    suggestionChatProps: ChatPaneRuntime["suggestionChatProps"];
     addCurrentSessionSuggestion: () => Promise<void>;
     resetSessionSuggestions: () => void;
     sessionSuggestionsRefreshPromise: Promise<void> | undefined;
@@ -133,14 +136,15 @@ export type TestChatPane = HTMLElement &
     sendTypingState: (typing: boolean, preview?: string, cursor?: number) => void;
     refreshSessionSuggestions: () => Promise<void>;
     resolveCurrentSessionSuggestion: ChatPaneRuntime["resolveCurrentSessionSuggestion"];
+    sessionSuggestionChatProps: ChatPaneRuntime["sessionSuggestionChatProps"];
     deferSessionHydrationUntilTranscript: ChatPaneRuntime["deferSessionHydrationUntilTranscript"];
     catalogItemMessage: ChatPaneRuntime["catalogItemMessage"];
     handleTranscriptScroll: (event: Event) => void;
     handleTranscriptHistoryIntent: (event: Event) => void;
     historyAutoLoadBlocked: boolean;
-    historyObserverArmed: boolean;
+    historyReaderIntent: boolean;
     transcriptScrollTop: number | null;
-    syncHistoryObserver: () => void;
+    evaluateHistoryEdge: () => void;
     loadCatalogSession: ChatPaneRuntime["loadCatalogSession"];
     prependUniqueCatalogMessages: (messages: unknown[]) => unknown[];
     loadOlderMessages: (readerIntent?: boolean) => Promise<boolean>;
