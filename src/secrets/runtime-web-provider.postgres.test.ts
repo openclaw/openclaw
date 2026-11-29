@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getEnvironmentData } from "node:worker_threads";
-import { expect, it } from "vitest";
+import * as fsSafe from "@openclaw/fs-safe/advanced";
+import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   assertEngineStoreExecutionAllowed,
@@ -21,6 +22,10 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
+
+vi.mock("@openclaw/fs-safe/advanced", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/fs-safe/advanced")>()),
+}));
 
 async function checkWebProvider(database: OpenClawConfig["database"], publishReceipt: boolean) {
   await withOpenClawTestState(
@@ -83,6 +88,8 @@ async function checkWebProvider(database: OpenClawConfig["database"], publishRec
           Boolean(readDeferredPluginMigrationReceipt(resolveOpenClawStateSqlitePath(env))),
         ).toBe(publishReceipt);
 
+        // Source capture may copy files in a worker, never on the Gateway's event loop.
+        using copies = vi.spyOn(fsSafe, "copyFileDescriptorSync");
         const snapshot = await prepareSecretsRuntimeSnapshot({
           config,
           env,
@@ -94,6 +101,7 @@ async function checkWebProvider(database: OpenClawConfig["database"], publishRec
         });
         expect(snapshot.config.tools?.web?.search?.apiKey).toBe("fixture-key");
         expect(snapshot.degradedOwners).toEqual([]);
+        expect(copies).not.toHaveBeenCalled();
       } finally {
         await closeStateDatabaseForTest();
       }
