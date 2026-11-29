@@ -59,6 +59,51 @@ function appendToolPair(manager: SessionManager, index: number) {
 }
 
 describe("Codex bounded assistant continuity", () => {
+  it("keeps only the latest settled silent exec success in fresh-thread history", async () => {
+    const { params, manager } = await createHistory();
+    const cases = [
+      ["Exec completed (a, code 0, 1s):\nold success", "NO_REPLY", "exec"],
+      ["Exec completed (b, code 7, 1s):\nexpected failure", "NO_REPLY", "exec"],
+      ["Exec completed (c, code 0, 1s):\nreported success", "Archive is ready", "exec"],
+      ["Exec completed (d, code 0, 1s):\nquoted user text", "NO_REPLY", "human"],
+      ["Exec completed (e, code 0, 1s):\nExec failed (f, signal SIGTERM, 2s)", "NO_REPLY", "exec"],
+      ["Exec completed (g, code 0, 1s):\nlatest success", "NO_REPLY", "exec"],
+    ] as const;
+    for (const [i, [notice, reply, source]] of cases.entries()) {
+      const prompt = {
+        ...userMessage(notice, 2 * i),
+        content: notice,
+        ...(source === "exec"
+          ? { provenance: { kind: "internal_system", sourceTool: "exec" } }
+          : {}),
+        __openclaw: { mirrorIdentity: `turn-${i}:prompt` },
+      };
+      const answer = {
+        ...assistantMessage(reply, 2 * i + 1),
+        __openclaw: { mirrorIdentity: `turn-${i}:assistant` },
+      };
+      manager.appendMessage(prompt);
+      manager.appendMessage(answer);
+    }
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    const input = JSON.stringify(requestParams(harness, "turn/start").input);
+    expect(input).not.toContain("old success");
+    for (const kept of [
+      "latest success",
+      "expected failure",
+      "reported success",
+      "Archive is ready",
+      "quoted user text",
+      "signal SIGTERM",
+    ]) {
+      expect(input).toContain(kept);
+    }
+  });
+
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {
     const { params, manager } = await createHistory();
     // This user turn alone passes the shared 16 MiB history guard; tool-body omission cannot
