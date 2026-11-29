@@ -25,7 +25,7 @@ const visibility = (entry: Entry) => [
   entry.updatedAt,
 ];
 
-function fixture(entry: Entry = {}, storeKey = key) {
+function fixture(entry: Entry, storeKey = key) {
   const original = { sessionId: "work", updatedAt: 1, ...entry };
   const store = { [storeKey]: original };
   const patch = (changes: Patch) =>
