@@ -48,8 +48,10 @@ runner already owns a short, process-scoped temp directory for native socket tes
 
 Docker and Podman have private `/tmp`, `/var/tmp`, and `/run` tmpfs mounts by
 default; they do not bind the host's `/tmp`. Their agent commands instead default
-to `.openclaw/tmp/` in the writable workspace mount. Read-only workspaces retain
-the container's writable `/tmp`; that scratch stays in private tmpfs until the
+to `.openclaw/tmp/` in the writable workspace mount. If the sandbox user cannot
+create or write that directory, or the workspace is read-only, commands use
+the container's `/tmp` without changing workspace permissions. By default,
+that scratch stays in private tmpfs until the
 container lifecycle releases it. Maintenance expires workspace scratch
 in registered local sandbox workspaces, with the same live/queued-session guard.
 Container retirement also releases the private tmpfs mounts. Remote execution
