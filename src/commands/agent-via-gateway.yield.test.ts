@@ -129,14 +129,23 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
   expect(process.exitCode).toBe(0);
 });
 
-it("waits without a deadline when --timeout 0 disables the turn's timeout", async () => {
+it.each([
+  { label: "--timeout 0 disables the turn's timeout", timeout: "0" },
+  // The fixture's host timeoutSeconds (600) must not bound the wait either.
+  { label: "--timeout is omitted", timeout: undefined },
+])("waits without a deadline when $label", async ({ timeout }) => {
   const main = "agent:main:main";
   mockYieldedGatewayTurn(
     [lifecycle("child-1", "agent:main:subagent:c1", "end")],
     [lifecycle("settle-1", main, "start"), chatFinal("settle-1", main, "Done: 323.")],
   );
-
-  await agentCliCommand({ message: "hi", sessionKey: main, timeout: "0" }, runtime);
+  const deadline = vi.spyOn(AbortSignal, "timeout");
+  try {
+    await agentCliCommand({ message: "hi", sessionKey: main, timeout }, runtime);
+    expect(deadline).not.toHaveBeenCalled();
+  } finally {
+    deadline.mockRestore();
+  }
 
   expect(runtime.log).toHaveBeenLastCalledWith("Done: 323.");
   expect(runtime.error).not.toHaveBeenCalled();

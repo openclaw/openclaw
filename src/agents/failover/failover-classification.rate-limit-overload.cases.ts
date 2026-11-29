@@ -3,6 +3,7 @@ import {
   billingSource,
   messageRows,
   failoverSignalRows,
+  patternsSource,
   reason,
   retrySource,
 } from "./failover-classification.corpus.test-support.js";
@@ -43,15 +44,27 @@ export const rateLimitOverloadCases = [
       id: "claude-code-session-limit-reset",
       message: "You've hit your session limit · resets 12:10am (Asia/Dhaka)",
     },
-    { id: "claude-code-bare-limit-reset", message: "You've hit your limit · resets 5pm" },
-    {
-      id: "claude-code-five-hour-limit-reset",
-      message: "You've hit your 5-hour limit · resets 3pm (America/New_York)",
-    },
     {
       id: "claude-code-model-limit-dated-reset",
       message:
         "You've hit your Fable limit · resets Dec 6 at 4am (Europe/Amsterdam). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+    },
+  ]),
+  ...messageRows(patternsSource, reason("rate_limit"), [
+    {
+      id: "patterns-claude-cli-session-limit",
+      provider: "claude-cli",
+      message: "You've hit your session limit · resets 2:50pm (America/New_York)",
+    },
+    {
+      id: "patterns-claude-cli-plain-limit",
+      provider: "claude-cli",
+      message: "You've hit your limit · resets 5pm (Europe/Berlin)",
+    },
+    {
+      id: "patterns-claude-cli-five-hour-limit",
+      provider: "claude-cli",
+      message: "You've hit your 5-hour limit · resets 3pm (UTC)",
     },
   ]),
   {
