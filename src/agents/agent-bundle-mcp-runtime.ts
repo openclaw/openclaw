@@ -38,6 +38,7 @@ import {
   mcpGetPromptResultSchema,
   mcpListResourceTemplatesResultSchema,
   mcpListToolsResultSchema,
+  McpSdkCompatibilityError,
   toLegacyMcpCallToolResult,
   toLegacyMcpGetPromptResult,
   toLegacyMcpListResourceTemplatesResult,
@@ -212,13 +213,21 @@ function createServerMcpRuntime(
     if (backoff && backoff.session !== session) {
       serverBackoff = undefined;
     }
-    try {
-      const result = await request();
+    const clearServerFailures = () => {
       if (tracksFailureBackoff && serverBackoff?.session === session) {
         serverBackoff = undefined;
       }
+    };
+    try {
+      const result = await request();
+      clearServerFailures();
       return result;
     } catch (error) {
+      if (error instanceof McpSdkCompatibilityError) {
+        // The server completed this request. Only the local result conversion failed.
+        clearServerFailures();
+        throw error;
+      }
       const {
         lifecycle: { isMcpHttpSessionExpired },
         errors: { redactMcpDiagnosticError },

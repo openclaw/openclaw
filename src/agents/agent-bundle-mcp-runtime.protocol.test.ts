@@ -121,10 +121,13 @@ it("mirrors headers through approval, rejects lossy results, and cancels on a 20
   expect(result.content).toEqual([
     { type: "text", text: 'event-1 {"action":"accept","content":{}}' },
   ]);
-  await expect(runtime.callTool("fixture", "delete", { id: "extended" })).rejects.toMatchObject({
-    code: "MCP_SDK_RESULT_UNREPRESENTABLE",
-    method: "tools/call",
-  });
+  // Three local conversion failures must still let the sibling tool reach the server.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(runtime.callTool("fixture", "delete", { id: "extended" })).rejects.toMatchObject({
+      code: "MCP_SDK_RESULT_UNREPRESENTABLE",
+      method: "tools/call",
+    });
+  }
 
   const abort = new AbortController();
   const call = runWithSessionMcpRequestSignal(abort.signal, () =>
