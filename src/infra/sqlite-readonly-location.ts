@@ -667,12 +667,9 @@ export async function prepareSqliteReadOnlyCopyInProcess(
   const canonicalPath = fs.realpathSync.native(pathname);
   // A committed write during a byte copy of a complete WAL family proves a live writer.
   const liveWriter = (error: SqliteSourceChangedError) => {
-    const sidecars = readSourceSidecars(canonicalPath);
-    return (
-      LIVE_WRITER_CHANGES.has(error.reason) &&
-      readSourceJournalMode(canonicalPath, expectedSourceIdentity) === "wal" &&
-      Boolean(sidecars.wal && sidecars.shm && !sidecars.journal)
-    );
+    const { wal, shm, journal } = readSourceSidecars(canonicalPath);
+    const live = LIVE_WRITER_CHANGES.has(error.reason) && wal && shm && !journal;
+    return live && readSourceJournalMode(canonicalPath, expectedSourceIdentity) === "wal";
   };
   try {
     // One observed commit proves the writer as well as ten; idle families keep retrying.
