@@ -25,17 +25,27 @@ suite.define(() => {
     });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-    const module = await holdModuleResponse(
+    const composition = await holdModuleResponse(
       page,
       controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
     );
-    onTestFinished(module.release);
+    const discovery = await holdModuleResponse(
+      page,
+      controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-observers.tsx"),
+    );
+    onTestFinished(() => {
+      discovery.release();
+      composition.release();
+    });
     const key = "agent:main:details-first-load";
     const request = "Review the session layout";
     const gateway = await installMockGateway(page, {
       historyMessages: [],
       heldMethods: ["sessions.create"],
-      methodResponses: { "sessions.create": { key, runStarted: true, runId: "first-load" } },
+      methodResponses: {
+        "sessions.create": { key, runStarted: true, runId: "first-load" },
+        "cron.list": { jobs: [], total: 0, hasMore: false, nextOffset: null },
+      },
     });
     await page.goto(suite.server.baseUrl + "new");
     const composer = page.locator(".new-session-page__message");
@@ -107,20 +117,22 @@ suite.define(() => {
     followup.release();
     await page.locator("openclaw-pending-session-create").waitFor();
     await gateway.resolveDeferred("sessions.create");
-    await module.request;
     const pane = page.locator(".chat-pane-cache__pane--active");
     const details = pane.locator(".chat-details[data-desktop]");
     const trigger = pane.locator(".chat-details-toggle");
     await details.waitFor({ state: "attached" });
+    await discovery.request;
     await nextPaint(page);
     expect(await trigger.isVisible()).toBe(false);
     expect(await details.isVisible()).toBe(false);
 
-    module.release();
-    await details.locator("section.chat-details-session").waitFor({ state: "attached" });
+    // Empty Details runs discovery without requesting its desktop composition.
+    discovery.release();
+    await gateway.waitForRequest("cron.list", { match: { sessionKey: key } });
     await nextPaint(page);
     expect(await trigger.isVisible()).toBe(false);
     expect(await details.isVisible()).toBe(false);
+    expect(composition.requests()).toBe(0);
 
     const sessionId = await page.evaluate(
       () =>
@@ -145,6 +157,9 @@ suite.define(() => {
       reason: "patch",
       sessionKey: key,
     });
+    await composition.request;
+    composition.release();
+    await details.locator("section.chat-details-session").waitFor({ state: "attached" });
     await details.getByText("demo/review-layout", { exact: true }).waitFor();
     await expect
       .poll(() => details.evaluate((panel) => panel.getAnimations({ subtree: true }).length))
