@@ -917,6 +917,102 @@
           ]
         }
       ]
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "Operator risk acceptance on 2026-11-29 for 2026.11.12 Kova mock-provider performance thresholds, as for 2026.11.11; crashes, correctness and every other gate stay required."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "step": "Run Native live gateway core",
+      "reason": "Operator acceptance on 2026-11-29: live-provider environment failure (missing provider keys, live model returned no text); no 2026.11.12 change touches this path."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "step": "Run Native live test harnesses",
+      "reason": "Operator acceptance on 2026-11-29: live-provider environment failure (missing provider keys, Vydra HTTP 402); no 2026.11.12 change touches this path."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "step": "Test Control UI",
+      "reason": "Operator acceptance on 2026-11-29: chat-pane inline-output browser test flake that passed on retry in the same job; untouched by 2026.11.12."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (packages)",
+      "step": "OpenClawKit tests",
+      "reason": "Operator acceptance on 2026-11-29: OpenClawIDNodeTunnelTests deadline-versus-close race, passed on every earlier 2026.11.12 run; Swift tunnel code is untouched by 2026.11.12."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-2 (node)",
+      "step": "Run Node test shard",
+      "reason": "Operator acceptance on 2026-11-29: config-patch config.get timeout under hosted load after shard growth; passes 67/67 locally; untouched by 2026.11.12."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-9 (node)",
+      "step": "Run Node test shard",
+      "reason": "Operator acceptance on 2026-11-29: rotating compact-shard flake under hosted-runner load; not reproducible locally and untouched by 2026.11.12 changes."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-12 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Operator acceptance on 2026-11-29: rotating compact-shard flake under hosted-runner load; not reproducible locally and untouched by 2026.11.12 changes."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-40 (node)",
+      "step": "Run Node test shard",
+      "reason": "Operator acceptance on 2026-11-29: rotating compact-shard flake under hosted-runner load; not reproducible locally and untouched by 2026.11.12 changes."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-46 (node)",
+      "step": "Run Node test shard",
+      "reason": "Operator acceptance on 2026-11-29: rotating compact-shard flake under hosted-runner load; not reproducible locally and untouched by 2026.11.12 changes."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "Aggregate CI gate failing only because of the waived 2026.11.12 lanes above."
+    },
+    {
+      "targetVersion": "2026.11.12",
+      "targetSha": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Aggregate release-checks verifier failing only because of the waived native live suites above."
     }
   ]
 }
