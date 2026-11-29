@@ -53,9 +53,9 @@ import * as themeImport from "./custom-theme-import-owner.ts";
 import { importCustomThemeFromUrl } from "./custom-theme-import.ts";
 import { createMediaDevicePreferences } from "./media-device-discovery.ts";
 import { canonicalMemoryRouteLocation } from "./memory-schema.ts";
+import { revealConfigRouteTarget } from "./reveal-route-target.ts";
 import {
   configTargetIdFromHash,
-  revealConfigRouteTarget,
   type ConfigRouteData,
   type ConfigRouteSource,
 } from "./route-data.ts";
