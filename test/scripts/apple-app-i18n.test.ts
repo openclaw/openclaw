@@ -5,7 +5,6 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, onTestFailed, vi } from "vitest";
 import * as apple from "../../scripts/apple-app-i18n.ts";
 import { NATIVE_I18N_LOCALES } from "../../scripts/native-i18n-locales.ts";
-import { decodeXml } from "../../src/shared/xml.ts";
 
 type Entry = Parameters<typeof apple.buildIosCatalog>[1][number];
 const emptyCatalog = { sourceLanguage: "en", strings: {}, version: "1.0" };
@@ -66,12 +65,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const appleLocaleDirectories: Readonly<Record<string, string>> = {
-  "ja-JP": "ja",
-  "zh-CN": "zh-Hans",
-  "zh-TW": "zh-Hant",
-};
-
 async function installNativeTranslationFixture(missingLocale?: string) {
   probe.catalogs.clear();
   probe.nativeTranslationFixture = "";
@@ -96,41 +89,6 @@ async function installNativeTranslationFixture(missingLocale?: string) {
   return root;
 }
 
-async function installInfoPlistOutputFixtures() {
-  const sourcePaths = [
-    "apps/ios/Sources/Info.plist",
-    "apps/ios/WatchApp/Info.plist",
-    "apps/ios/ShareExtension/Info.plist",
-    "apps/ios/ActivityWidget/Info.plist",
-  ];
-  for (const sourcePath of sourcePaths) {
-    const source = await readFile(sourcePath, "utf8");
-    const entries = [...source.matchAll(/<key>([^<]+)<\/key>\s*<string>([\s\S]*?)<\/string>/gu)]
-      .map((match) => ({
-        key: decodeXml(match[1] ?? ""),
-        source: decodeXml(match[2] ?? ""),
-      }))
-      .filter(
-        ({ key }) => key.endsWith("UsageDescription") || key === "NSScreenCaptureDescription",
-      );
-    const contents = `${entries
-      .map(({ key, source: sourceValue }) =>
-        [
-          `/* OpenClaw source: ${JSON.stringify(sourceValue)} */`,
-          `${JSON.stringify(key)} = ${JSON.stringify(sourceValue)};`,
-        ].join("\n"),
-      )
-      .join("\n")}\n`;
-    for (const locale of NATIVE_I18N_LOCALES) {
-      const localeDirectory = appleLocaleDirectories[locale] ?? locale;
-      probe.catalogs.set(
-        path.resolve(path.dirname(sourcePath), `${localeDirectory}.lproj`, "InfoPlist.strings"),
-        contents,
-      );
-    }
-  }
-}
-
 async function removeNativeTranslationFixture(root: string) {
   probe.source = "";
   probe.nativeTranslationFixture = "";
@@ -141,7 +99,6 @@ async function removeNativeTranslationFixture(root: string) {
 it("verification and compile-macos reject raw macOS interpolation and retain shared/iOS coverage", async () => {
   const root = await installNativeTranslationFixture();
   const output = path.join(root, "output");
-  await installInfoPlistOutputFixtures();
   const gates = [() => apple.verifyAppleAppI18n(), () => apple.compileMacosLocalizations(output)];
   try {
     probe.source = 'Label("Expires in \\(minutes) minutes", systemImage: "clock")';
@@ -186,6 +143,32 @@ it("verifies source without a missing locale artifact while strict Apple paths r
     await expect(apple.checkAppleAppI18n()).rejects.toThrow("Apple/native locale parity drift");
     await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
       "Apple/native locale parity drift",
+    );
+    await expect(readdir(output)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await removeNativeTranslationFixture(root);
+  }
+});
+
+it("rejects missing placeholders in artifact-derived macOS strings before writing output", async () => {
+  const root = await installNativeTranslationFixture();
+  const output = path.join(root, "output");
+  const source = "Remaining %@";
+  const id = "native.apple.remaining";
+  try {
+    probe.catalogs.set(
+      path.resolve("apps/.i18n/native-source.json"),
+      JSON.stringify({
+        version: 3,
+        sites: [{ ...site("ui-call", "macos"), surface: "apple", id, source }],
+      }),
+    );
+    probe.catalogs.set(
+      path.resolve("apps/.i18n/native/fr.json"),
+      JSON.stringify(artifact({ [id]: "Restant" })),
+    );
+    await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
+      'placeholder drift in fr for "Remaining %@"',
     );
     await expect(readdir(output)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {

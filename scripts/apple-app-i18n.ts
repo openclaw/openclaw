@@ -939,6 +939,7 @@ export async function compileMacosLocalizations(outputDir: string) {
   // cannot ship stale localization coverage before that refresh lands.
   await verifyAppleAppI18n();
   const catalog = (await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog)).catalog;
+  validateAppleCatalog(MACOS_CATALOG_PATH, catalog);
   if (!catalog.strings) {
     throw new Error(`invalid Apple string catalog: ${MACOS_CATALOG_PATH}`);
   }
