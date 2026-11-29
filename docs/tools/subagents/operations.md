@@ -171,7 +171,9 @@ the run. The task is never repeated. Older launches without a recovery record
 follow the ordinary interruption path.
 
 Once remote recovery claims a launch, an unverifiable result leaves the worker
-pending indefinitely, even when deletion was requested. After three checks,
+pending indefinitely, even when deletion was requested. While recovery is pending,
+`/subagents info <runId>` shows `Result recovery pending after restart` and asks
+you to check the original worker and connection before retrying. After three checks,
 further remote checks wait at least five minutes between attempts until the
 next restart. Restore access to the original connection. Settle pending
 workers before rolling back. Older Gateways can lose the recovery record
