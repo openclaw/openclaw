@@ -52,7 +52,7 @@ export function createInventoryPresentation(options: {
     }
   });
   return {
-    saving(deviceId?: string) {
+    saving(this: void, deviceId?: string) {
       const pending = presentation().saving();
       return typeof pending === "boolean"
         ? pending

@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { validateDevicePairRenameParams } from "@openclaw/gateway-protocol";
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { listDevicePairing } from "../../../src/infra/device-pairing.js";
@@ -64,7 +65,7 @@ async function waitForAlias(page: Page, reload = false) {
 }
 
 suite.define(() => {
-  it("persists a Devices-page alias rename through the real Gateway across reload and restart", async () => {
+  it("saves an independent alias during removal and retains it across reload and restart", async () => {
     const gateway = await createDeviceGateway(
       "control-ui-device-alias-rename",
       suite.server.baseUrl,
@@ -76,20 +77,22 @@ suite.define(() => {
 
       const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } =
         await import("../../../src/infra/device-identity.js");
-      const identity = loadOrCreateDeviceIdentity({
-        env: state.env,
-        identityKey: "device-alias-proof",
-      });
-      await approvePairing({
-        deviceId: identity.deviceId,
-        publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-        role: "operator",
-        scopes: ["operator.read"],
-        clientId: "control-ui-device-alias-proof",
-        clientMode: "cli",
-        displayName: DISPLAY_NAME,
-        platform: "linux",
-      });
+      async function pairFixture(identityKey: string, displayName: string) {
+        const identity = loadOrCreateDeviceIdentity({ env: state.env, identityKey });
+        await approvePairing({
+          deviceId: identity.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+          role: "operator",
+          scopes: ["operator.read"],
+          clientId: "control-ui-device-alias-proof",
+          clientMode: "cli",
+          displayName,
+          platform: "linux",
+        });
+        return identity.deviceId;
+      }
+      const desktopId = await pairFixture("device-alias-proof", DISPLAY_NAME);
+      const tabletId = await pairFixture("device-removal-proof", "Workshop tablet");
       await gateway.start();
 
       await suite.withPage(
@@ -99,18 +102,58 @@ suite.define(() => {
           viewport: { height: 900, width: 1280 },
         },
         async ({ page }) => {
+          const held = Promise.withResolvers<() => void>();
+          let removalId: string | undefined;
+          let removals = 0;
+          let renames = 0;
+          await page.routeWebSocket(`ws://127.0.0.1:${port}/**`, (socket) => {
+            const server = socket.connectToServer();
+            socket.onMessage((message) => {
+              const frame = asRecord(JSON.parse(message.toString()));
+              if (frame.method === "device.pair.remove" && typeof frame.id === "string") {
+                removals++;
+                removalId = frame.id;
+              } else if (frame.method === "device.pair.rename") {
+                renames++;
+              }
+              server.send(message);
+            });
+            server.onMessage((message) => {
+              const frame = asRecord(JSON.parse(message.toString()));
+              if (frame.type === "res" && frame.id === removalId && frame.ok === true) {
+                // The Gateway has committed the removal. Delay only its reply to this browser.
+                held.resolve(() => socket.send(message));
+              } else {
+                socket.send(message);
+              }
+            });
+          });
           await page.goto(devicesPageUrl(port));
           await confirmGatewayUrl(page, { required: true });
           const row = page.locator(".device-entry", { hasText: DISPLAY_NAME });
           await row.waitFor();
 
+          const tablet = page.locator(`details[data-device-id="${tabletId}"]`);
+          await tablet.locator(":scope > summary").click();
           await row.locator(":scope > summary").click();
+          const remove = tablet.getByRole("button", { name: "Remove…", exact: true });
+          await remove.click();
+          await page
+            .getByRole("dialog")
+            .getByRole("button", { name: "Remove", exact: true })
+            .click();
+          const release = await held.promise;
+          expect(await readPairing(tabletId)).toBeUndefined();
+          expect(await remove.isDisabled()).toBe(true);
+          expect(
+            await tablet.getByRole("button", { name: "Edit alias", exact: true }).isDisabled(),
+          ).toBe(true);
           await row.getByRole("button", { name: "Edit alias", exact: true }).click();
           const dialog = page.locator("openclaw-modal-dialog").last();
           await dialog.locator('input[name="value"]').waitFor();
 
           const protocolAccepted = validateDevicePairRenameParams({
-            deviceId: identity.deviceId,
+            deviceId: desktopId,
             label: NEW_ALIAS,
           });
           expect(protocolAccepted).toBe(true);
@@ -123,15 +166,18 @@ suite.define(() => {
           await waitForAlias(page);
 
           // Independent readback proves a durable write, not a client-side label swap.
-          const paired = await readPairing(identity.deviceId);
+          const paired = await readPairing(desktopId);
           expect(paired).toMatchObject({ operatorLabel: NEW_ALIAS, displayName: DISPLAY_NAME });
+          expect([removals, renames]).toEqual([1, 1]);
+          release();
+          await tablet.waitFor({ state: "detached" });
 
           await waitForAlias(page, true);
 
           await gateway.close();
           await gateway.start();
           await waitForAlias(page, true);
-          const afterRestart = await readPairing(identity.deviceId);
+          const afterRestart = await readPairing(desktopId);
           expect(afterRestart?.operatorLabel).toBe(NEW_ALIAS);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             await page.screenshot({
@@ -142,7 +188,7 @@ suite.define(() => {
               path.join(suite.artifactDir, "06-real-gateway-alias-after-restart.json"),
               JSON.stringify({
                 bundle: await readUiBundle(page),
-                deviceId: identity.deviceId,
+                deviceId: desktopId,
                 alias: afterRestart?.operatorLabel,
               }),
             );
