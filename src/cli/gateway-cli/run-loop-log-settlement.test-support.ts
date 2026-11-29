@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { GatewayServer } from "../../gateway/server-public.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { runLoopFixture } from "./run-loop-mocks.test-support.js";
+import { gatewayWorkAdmissionActual, type runLoopFixture } from "./run-loop-mocks.test-support.js";
 import {
   createRuntimeWithExitSignal,
   createSignaledStart,
@@ -20,10 +20,42 @@ export function registerGatewayLogSettlementTests({
   gatewayLog,
   flushLogger,
   runLoopWithStart,
+  restartGatewayProcessWithFreshPid,
+  withRunningGateway,
 }: Pick<
   typeof runLoopFixture,
-  "closeLogTempDirs" | "gatewayLog" | "flushLogger" | "runLoopWithStart"
+  | "closeLogTempDirs"
+  | "gatewayLog"
+  | "flushLogger"
+  | "runLoopWithStart"
+  | "restartGatewayProcessWithFreshPid"
+  | "withRunningGateway"
 >) {
+  it("includes retained blocker kinds and counts in the received restart log", async () => {
+    restartGatewayProcessWithFreshPid.mockReturnValueOnce({ mode: "supervised" });
+    await withRunningGateway(async ({ captureSignal, exited }) => {
+      const retained =
+        gatewayWorkAdmissionActual.tryBeginGatewayIndependentRootWorkAdmission("retained-work");
+      expect(retained).not.toBeNull();
+      try {
+        captureSignal("SIGUSR2")();
+        await waitForLoopCondition(
+          () =>
+            gatewayLog.info.mock.calls.some(
+              ([message]) => message === "received SIGUSR2; restarting",
+            ),
+          "the received restart log was not emitted",
+        );
+        expect(gatewayLog.info).toHaveBeenCalledWith("received SIGUSR2; restarting", {
+          blockers: expect.objectContaining({ rootRequests: 1 }),
+        });
+      } finally {
+        retained?.release();
+      }
+      await expect(exited).resolves.toBe(0);
+    });
+  });
+
   it("persists an issued close-error log append before forced exit", async () => {
     const logger =
       await vi.importActual<typeof import("../../logging/logger.js")>("../../logging/logger.js");
