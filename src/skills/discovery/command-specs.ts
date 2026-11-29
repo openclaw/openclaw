@@ -325,10 +325,11 @@ function assembleWorkspaceSkillCommandSpecs(
           files = [commandRoot];
         }
         for (const filePath of files) {
-          if (seenFiles.has(filePath)) {
+          const canonicalFile = canonicalizePath(filePath);
+          if (seenFiles.has(canonicalFile)) {
             continue;
           }
-          seenFiles.add(filePath);
+          seenFiles.add(canonicalFile);
           let raw: string;
           try {
             raw = readRegularFileSync({

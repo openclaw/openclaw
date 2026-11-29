@@ -13,6 +13,7 @@ it.each([
   ["array", ["./extra/review.md"], "extra"],
   ["default overlap", "./commands/review.md", "commands"],
   ["default directory symlink", undefined, "extra"],
+  ["symlink and explicit file overlap", "./extra/nested/review.md", "extra/nested"],
 ] as const)(
   "discovers selected Claude bundle commands from a %s declaration",
   async (mode, declared, folder) => {
@@ -26,8 +27,8 @@ it.each([
       JSON.stringify({ name: "fixture", commands: declared }),
     );
     await fs.writeFile(selectedFile, "---\ndescription: Review the change\n---\nReview it.\n");
-    if (mode === "default directory symlink") {
-      await fs.symlink(path.join(pluginRoot, folder), path.join(pluginRoot, "commands"), "dir");
+    if (mode === "default directory symlink" || mode === "symlink and explicit file overlap") {
+      await fs.symlink(path.join(pluginRoot, "extra"), path.join(pluginRoot, "commands"), "dir");
     }
     if (mode === "file" || mode === "array") {
       await fs.writeFile(path.join(pluginRoot, folder, "unselected.md"), "Unselected.\n");
@@ -44,14 +45,19 @@ it.each([
     });
     expect(commands.filter((command) => command.sourceFilePath?.startsWith(pluginRoot))).toEqual([
       {
-        name: "review",
-        skillName: "review",
+        name: mode === "symlink and explicit file overlap" ? "nested_review" : "review",
+        skillName: mode === "symlink and explicit file overlap" ? "nested:review" : "review",
         description: "Review the change",
         modelVisible: false,
         promptTemplate: "Review it.",
         sourceFilePath:
-          mode === "default directory symlink"
-            ? path.join(pluginRoot, "commands", "review.md")
+          mode === "default directory symlink" || mode === "symlink and explicit file overlap"
+            ? path.join(
+                pluginRoot,
+                "commands",
+                ...(mode === "symlink and explicit file overlap" ? ["nested"] : []),
+                "review.md",
+              )
             : selectedFile,
       },
     ]);
