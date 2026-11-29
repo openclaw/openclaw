@@ -8,6 +8,7 @@ import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-re
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
+import { projectAssistantDisplayContent } from "./assistant-display-content.js";
 
 /** Returns inline string content or the first array text block without scanning later blocks. */
 export function extractFirstTextBlock(message: unknown): string | undefined {
@@ -188,10 +189,15 @@ export function extractAssistantPhaseText(message: unknown): string | undefined 
   );
 }
 
-/** Captures authored display sources without making commentary a final reply. */
+/**
+ * Captures authored display sources without making commentary a final reply. Reads the displayed
+ * content, so model-only blocks (a stopped partial's interruption tag) never reach shares or hooks.
+ */
 export function extractAssistantTranscriptSourceText(message: unknown): string | undefined {
-  const commentary = extractAssistantTextForPhase(message, { phase: "commentary" });
-  const reply = extractAssistantPhaseText(message);
+  const record = asOptionalObjectRecord(message);
+  const displayed = record ? projectAssistantDisplayContent(record) : message;
+  const commentary = extractAssistantTextForPhase(displayed, { phase: "commentary" });
+  const reply = extractAssistantPhaseText(displayed);
   return commentary && reply ? `${commentary}\n${reply}` : (commentary ?? reply);
 }
 

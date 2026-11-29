@@ -175,11 +175,7 @@ beforeEach(async () => {
   });
 });
 
-function addJob(
-  tools: CreatorTransportTools,
-  name: string,
-  overrides: Record<string, unknown> = {},
-) {
+function addJob(tools: CreatorTransportTools, name: string, overrides: Record<string, unknown>) {
   return tools.invoke(AUTOMATIONS_TOOL_NAME, {
     action: "add",
     job: {
