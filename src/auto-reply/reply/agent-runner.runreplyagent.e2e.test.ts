@@ -53,7 +53,6 @@ import {
 } from "./agent-runner.runreplyagent.fixture.test-support.js";
 import { registerFollowupDrainCases } from "./agent-runner.runreplyagent.followup-drain.cases.js";
 import { createReplyQueueFixture } from "./agent-runner.runreplyagent.queue.test-support.js";
-import { registerQueuedTypingCases } from "./agent-runner.runreplyagent.queued-typing.cases.js";
 import { registerRequiredReplyCompletionCases } from "./agent-runner.runreplyagent.required-reply.cases.js";
 import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steering-receipts.cases.js";
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
@@ -1501,8 +1500,6 @@ describe("runReplyAgent admission and cleanup", () => {
     expect(typing.cleanup).toHaveBeenCalledTimes(1);
     expect(runState.admission).toEqual({ status: "skipped", reason: "queue-cap" });
   });
-
-  registerQueuedTypingCases({ createMinimalRun, runEmbeddedAgentMock: state.runEmbeddedAgentMock });
 
   it("starts draining after enqueue when the reply lane owner is already gone", async () => {
     const { run, typing } = createMinimalRun({

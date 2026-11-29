@@ -26,6 +26,7 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
+import { runAfterReplyOperationClear } from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -50,7 +51,7 @@ import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { touchQueuedReplySessionActivity } from "./agent-runner-session-activity.js";
 import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
 import type { CompactionNoticePhase } from "./compaction-notice.js";
-import { createFollowupRunner } from "./followup-runner.js";
+import { createFollowupRunner, createFollowupTyping } from "./followup-runner.js";
 import { REPLY_RUN_STILL_SHUTTING_DOWN_TEXT } from "./get-reply-run-queue.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import {
@@ -64,7 +65,7 @@ import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 import * as replyRunState from "./reply-operation-run-state.js";
-import { bindQueuedFollowupTyping, bindReplyOperationTyping } from "./reply-run-typing.js";
+import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { enqueueReplySourceAdmission } from "./reply-source-admission.js";
 import { bindReplySourceToFollowup, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
@@ -301,7 +302,6 @@ export async function runReplyAgent(
     });
     if (activeRunQueueAction === "enqueue-followup") {
       bindReplyOperationQueueDisposition(followupRun, replyOperationRunState);
-      const holdQueuedTyping = bindQueuedFollowupTyping(followupRun, typing, typingSignals);
       const enqueued = await enqueueReplySourceAdmission({
         options: explicitFollowup ? opts : undefined,
         input: controllerInput,
@@ -373,7 +373,14 @@ export async function runReplyAgent(
       }
       const queuedBehindActiveRun = (await isRunActive?.()) === true;
       await touchActiveSessionEntry();
-      await holdQueuedTyping(queuedBehindActiveRun, opts?.onTypingHandoff);
+      typing.cleanup();
+      if (queuedBehindActiveRun && queuedOperationOwner) {
+        // The dispatch seals its typing on return; the queued input types until its turn starts.
+        const queuedTyping = createFollowupTyping(opts, followupRun);
+        runAfterReplyOperationClear(queuedOperationOwner, queuedTyping.cleanup);
+        void controllerInput.settlement.promise.then(queuedTyping.cleanup, queuedTyping.cleanup);
+        await createTypingSignaler({ typing: queuedTyping, mode: typingMode }).signalToolStart();
+      }
       return undefined;
     }
 
