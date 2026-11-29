@@ -541,9 +541,6 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobId: params.job.id,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
-          onTranscriptDiagnostic: (message) => {
-            params.logger.warn({ jobId: params.job.id }, message);
-          },
           payload,
           inspectionUrl: resolveControlUiAutomationRunUrl(runtimeConfig, {
             jobId: params.job.id,
