@@ -99,17 +99,21 @@ export function normalizeMcpToolCatalog(
       continue;
     }
     const previous = getPublishedRuntimeToolInputSchema(previousInputSchemas?.get(toolName));
-    let input = previous?.projection;
+    let input;
     if (previous) {
       // The fresh wire schema must match declaration order and values. JSON can
       // parse an overflowing number that stringify would silently encode as null.
-      let finite = true;
-      const json = JSON.stringify(tool.inputSchema, (_key, value: unknown) => {
-        finite &&= typeof value !== "number" || Number.isFinite(value);
-        return value;
-      });
-      if (!finite || json !== previous.json) {
-        input = undefined;
+      try {
+        let finite = true;
+        const json = JSON.stringify(tool.inputSchema, (_key, value: unknown) => {
+          finite &&= typeof value !== "number" || Number.isFinite(value);
+          return value;
+        });
+        if (finite && json === previous.json) {
+          input = previous.projection;
+        }
+      } catch {
+        // The publisher handles serialization failures and schema depth limits.
       }
     }
     input ??= publishRuntimeToolInputSchema(tool.inputSchema, "inputSchema");
