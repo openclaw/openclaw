@@ -1556,13 +1556,6 @@ const startupEnglish = {
     waitingForApproval: "Waiting for approval",
     waitingOnSubagents: "Waiting on subagents",
     waitingForMessage: "Waiting for a message",
-    waitingOnSubagent: "Waiting on {name}",
-    waitingOnSessions: "Waiting on {count} sessions",
-    sessionsNeedInputOne: "1 needs your input",
-    sessionsNeedInput: "{count} need your input",
-    sessionsPaused: "{count} paused",
-    sessionPausedNote: "{name} is paused",
-    sessionsPausedNote: "{count} sessions are paused",
     handoffResumed: "Resumed · {duration} later",
     continuationSource: {
       exec: "A background command finished",
