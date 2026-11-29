@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { resolveSourceCheckoutBundledPluginIds } from "./bundled-sources.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
 import type { ExternalizedBundledPluginBridge } from "./externalized-bundled-plugins.js";
@@ -179,6 +180,7 @@ async function convergePluginReleaseCohortWithLease(
         updateChannel: params.channel,
         coreVersion: params.coreVersion,
         versionBoundPluginIds: params.versionBoundPluginIds,
+        signal: resolveCommandProcessSignal(),
         skipDisabledPlugins: true,
         syncOfficialPluginInstalls: true,
         retainOnUnavailable: true,

@@ -109,6 +109,7 @@ export async function updatePluginsAfterCoreUpdate(params: {
   cohort?: { runId: string; env: NodeJS.ProcessEnv; fence: UpdateRecoveryFence };
   beforeRecordPublication?: () => Promise<void>;
 }): Promise<PostCorePluginUpdateResult> {
+  params.signal?.throwIfAborted();
   if (!params.configSnapshot.valid) {
     params.assertCurrent?.();
     const invalid = buildInvalidConfigPostCoreUpdateResult(params.configSnapshot);
@@ -123,17 +124,16 @@ export async function updatePluginsAfterCoreUpdate(params: {
   }
   // Same-run migration receipts are facts from this lease. Keep their owner
   // continuously held from cohort planning through final index/config publication.
-  const options = { assertCurrent: params.assertCurrent, signal: params.signal };
-  return await withPluginLifecycleLease(options, async (lease) => {
+  return await withPluginLifecycleLease({ assertCurrent: params.assertCurrent }, async (lease) => {
     const assertCurrent = () => {
-      params.assertCurrent?.();
+      params.signal?.throwIfAborted();
       lease.assertOwned();
     };
     const publication =
       params.cohort &&
       createPluginCohortPublication({
         ...params.cohort,
-        fence: { assertCurrent },
+        fence: { assertCurrent: lease.assertOwned },
         deferRecordPublication: true,
       });
     if (params.cohort && !publication) {
@@ -146,7 +146,7 @@ export async function updatePluginsAfterCoreUpdate(params: {
       ? requestDeferredPluginInstall(
           { ...params, assertCurrent },
           transactions,
-          assertCurrent,
+          lease.assertOwned,
           undefined,
           publication.observer,
         )
@@ -156,7 +156,7 @@ export async function updatePluginsAfterCoreUpdate(params: {
     try {
       result = await updatePluginsAfterCoreUpdateWithLease(owned, lease, publication, stage);
     } catch (error) {
-      await settlePluginInstallTransactions(transactions, "rollback", { error }, assertCurrent);
+      await settlePluginInstallTransactions(transactions, "rollback", { error }, lease.assertOwned);
       const configConflict =
         error instanceof ConfigMutationConflictError &&
         (error.retryable || error instanceof PluginFinalizationConfigConflictError);
@@ -191,7 +191,7 @@ export async function updatePluginsAfterCoreUpdate(params: {
     }
     // The matching records are published. Cleanup failure must not remove
     // packages underneath those records, including siblings not yet committed.
-    await settlePluginInstallTransactions(transactions, "commit", undefined, assertCurrent);
+    await settlePluginInstallTransactions(transactions, "commit", undefined, lease.assertOwned);
     return result;
   });
 }
@@ -320,7 +320,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
       workTimeoutMs: params.workTimeoutMs,
       workspaceDir: params.root,
       externalizedBundledPluginBridges,
-      beforePersistentEffect: params.assertCurrent,
+      beforePersistentEffect: lease.assertOwned,
       logger: pluginLogger,
       onIntegrityDrift: async (drift) => {
         integrityDrifts.push({
@@ -380,7 +380,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
       env: convergenceEnv,
       compatibilityHostVersion: coreVersion ?? undefined,
       baselineInstallRecords: convergenceBaselineRecords,
-      beforePersistentEffect: params.assertCurrent,
+      beforePersistentEffect: lease.assertOwned,
       ...capabilityConsent,
     }),
   );

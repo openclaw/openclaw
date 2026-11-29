@@ -1,5 +1,6 @@
 // `openclaw update plugins`: maintenance with this release's code. Prepared updates
 // run it after the candidate is serving, before reloading the changed plugins.
+import { addAbortListener } from "node:events";
 import { preparePostCorePluginConfig } from "../cli/update-cli/update-command-config.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { updatePluginsAfterCoreUpdate } from "../cli/update-cli/update-command-plugins.js";
@@ -7,6 +8,7 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createProcessSignalBridge } from "../infra/process-signal-bridge.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
+import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createNonExitingRuntime } from "../runtime.js";
 
@@ -33,18 +35,25 @@ export async function maintainPlugins(opts: {
     parentStdin.once("end", stop.abort).resume();
   }
   try {
+    const waiting = new AbortController();
+    using stopWaiting = addAbortListener(stop.signal, () => waiting.abort());
     return await withCommandProcessScope(
-      async () =>
-        updatePluginsAfterCoreUpdate({
-          root,
-          channel: opts.channel,
-          ...(await preparePostCorePluginConfig({ requestedChannel: null })),
-          json: true,
-          acceptCapabilities: opts.acceptCapabilities,
-          timeoutMs: opts.timeoutMs,
-          pluginInstallRecords: await loadInstalledPluginIndexInstallRecords(),
-          signal: stop.signal,
-          runtime: createNonExitingRuntime(),
+      () =>
+        withPluginLifecycleLease({ signal: waiting.signal }, async () => {
+          // Stop waiting for a lease, but keep the acquired owner live through rollback.
+          stopWaiting[Symbol.dispose]();
+          stop.signal.throwIfAborted();
+          return updatePluginsAfterCoreUpdate({
+            root,
+            channel: opts.channel,
+            ...(await preparePostCorePluginConfig({ requestedChannel: null })),
+            json: true,
+            acceptCapabilities: opts.acceptCapabilities,
+            timeoutMs: opts.timeoutMs,
+            pluginInstallRecords: await loadInstalledPluginIndexInstallRecords(),
+            signal: stop.signal,
+            runtime: createNonExitingRuntime(),
+          });
         }),
       stop.signal,
     );
