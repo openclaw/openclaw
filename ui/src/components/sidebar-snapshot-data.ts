@@ -103,6 +103,7 @@ export const sidebarSnapshotSchema = json.object({
   grouping: json.optional(json.enumeration(["none", "category", "person", "project"])),
   navigationView: json.enumeration(SIDEBAR_NAVIGATION_VIEWS),
   pinnedSessions: json.array(session),
+  ownerScopedPinKeys: json.optional(json.array(sessionKey)),
   entries: json.array(
     json.refine(
       text,
@@ -205,7 +206,17 @@ export const sidebarSnapshotSchema = json.object({
 export type SidebarSnapshotModel = json.SnapshotValue<typeof sidebarSnapshotSchema>;
 
 export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | null {
-  return json.parseSnapshot(sidebarSnapshotSchema, value);
+  const model = json.parseSnapshot(sidebarSnapshotSchema, value);
+  // Older owner-scoped snapshots cannot identify which sidebar pins match.
+  // Leave other cached views usable and let the live roster recapture this one.
+  if (
+    model?.ownerId &&
+    !model.ownerScopedPinKeys &&
+    model.entries.some((entry) => entry.startsWith("session:"))
+  ) {
+    return null;
+  }
+  return model;
 }
 
 export function removeSidebarSnapshotSession(
@@ -241,6 +252,9 @@ export function removeSidebarSnapshotSession(
     ...model,
     windowKeys: model.windowKeys.filter((value) => retain({ key: value })),
     pinnedSessions: prune(model.pinnedSessions),
+    ...(model.ownerScopedPinKeys && {
+      ownerScopedPinKeys: model.ownerScopedPinKeys.filter((value) => retain({ key: value })),
+    }),
     entries: model.entries.filter(
       (entry) => !entry.startsWith("session:") || retain({ key: entry.slice(8) }),
     ),
