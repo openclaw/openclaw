@@ -165,7 +165,8 @@ beforeEach(() => {
   // Invalid on purpose: admission must refuse on the service account before reading this state.
   fs.writeFileSync(path.join(stateDir, "openclaw.json"), "{ not json");
   for (const key of Object.keys(process.env)) {
-    if (isUpdateAdmissionAuthorityEnvKey(key)) {
+    // pnpm and npm scripts export npm_config_*; the line is printed only without them.
+    if (isUpdateAdmissionAuthorityEnvKey(key) || /^npm_config_/iu.test(key)) {
       vi.stubEnv(key, undefined);
     }
   }
@@ -194,9 +195,10 @@ beforeEach(() => {
       return stat;
     }
     const marked = unprotected.get(file);
+    const mode = Number(stat.mode);
     return Object.assign(stat, {
       uid: typeof marked === "object" ? marked.uid : 0,
-      mode: marked === "group-writable" ? stat.mode | 0o020 : stat.mode & ~0o022,
+      mode: marked === "group-writable" ? mode | 0o020 : mode & ~0o022,
     });
   });
 });
@@ -319,6 +321,25 @@ describe("candidate admission for a system unit run by another account", () => {
           path.join(home, "tools", "npm"),
         );
         fs.symlinkSync(path.join(home, "tools", "npm"), npm);
+      },
+    },
+    {
+      // The kernel resolves `current` before `..`: the file really sits in the user's directory.
+      name: "npm beside Node links through `..` after a link into a user-owned directory",
+      setup: () => {
+        const npm = path.join(path.dirname(serviceNode), "npm");
+        fs.rmSync(npm);
+        fs.mkdirSync(path.join(home, "tools"));
+        fs.mkdirSync(path.join(home, "user-slot", "inner"), { recursive: true });
+        unprotected.set(path.join(home, "user-slot"), { uid: 1000 });
+        fs.writeFileSync(path.join(home, "user-slot", "npm-cli.js"), "");
+        fs.writeFileSync(path.join(home, "tools", "npm-cli.js"), "");
+        fs.symlinkSync(path.join(home, "user-slot", "inner"), path.join(home, "tools", "current"));
+        // A raw target: path.join would fold `..` and hide the kernel's reading.
+        fs.symlinkSync(
+          `${path.join(home, "tools", "current")}${path.sep}..${path.sep}npm-cli.js`,
+          npm,
+        );
       },
     },
     {

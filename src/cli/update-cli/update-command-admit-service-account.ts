@@ -76,13 +76,22 @@ export async function inspectSystemServiceAccountForAdmission(params: {
  */
 async function isRootProtected(file: string): Promise<boolean> {
   const rootDir = await fs.lstat(path.sep).catch(() => undefined);
-  if (!rootDir || rootDir.uid !== 0 || (rootDir.mode & 0o022) !== 0) {
+  if (!path.isAbsolute(file) || !rootDir || rootDir.uid !== 0 || (rootDir.mode & 0o022) !== 0) {
     return false;
   }
-  let pending = path.resolve(file).split(path.sep).filter(Boolean);
-  let current = path.sep;
+  // Resolve like the kernel: one component at a time, `..` only against the link-free prefix.
+  const pending = file.split(path.sep);
+  let current: string = path.sep;
   for (let links = 0; pending.length > 0;) {
-    const next = path.join(current, pending.shift() ?? "");
+    const part = pending.shift() ?? "";
+    if (part === "" || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, part);
     const stat = await fs.lstat(next).catch(() => undefined);
     if (!stat || stat.uid !== 0) {
       return false;
@@ -92,9 +101,10 @@ async function isRootProtected(file: string): Promise<boolean> {
       if (target === undefined || ++links > 40) {
         return false;
       }
-      // `current` holds no links, so the target resolves lexically against it.
-      pending = [...path.resolve(current, target).split(path.sep).filter(Boolean), ...pending];
-      current = path.sep;
+      pending.unshift(...target.split(path.sep));
+      if (path.isAbsolute(target)) {
+        current = path.sep;
+      }
     } else if ((stat.mode & 0o022) !== 0) {
       return false;
     } else {
