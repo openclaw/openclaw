@@ -431,7 +431,7 @@ type CliBackendManualCompaction = Readonly<{
    * the prompt through another transport, so the control request keeps the turns' prefix.
    */
   systemPromptFileArg?: string;
-  /** Confirm compaction. An omitted checkpoint preserves the stored one; null invalidates it. */
+  /** Confirm compaction. Omitting the checkpoint preserves it. Returning null invalidates it. */
   validateOutput: (rawOutput: string) => CliCompactionValidation;
   /** Observe complete JSONL records when the raw stdout capture can truncate the summary. */
   createJsonlValidator?: () => {
