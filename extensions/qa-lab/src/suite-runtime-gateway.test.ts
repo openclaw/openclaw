@@ -283,6 +283,36 @@ describe("qa suite gateway helpers", () => {
     expect(gatewayCall).toHaveBeenCalledTimes(kind === "unchanged snapshot" ? 2 : 1);
   });
 
+  it("observes a saved-but-deferred patch until its exact revision is active without rewriting it", async () => {
+    mockHealthyResponse();
+    const cause = Object.assign(new Error("plugin busy"), {
+      name: "GatewayClientRequestError",
+      gatewayCode: "UNAVAILABLE",
+      retryable: false,
+      details: { application: { status: "deferred" }, persistedConfig: { hash: "saved" } },
+    });
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ hash: "old", config: {} })
+      .mockRejectedValueOnce(new Error("QA gateway RPC failed", { cause }))
+      .mockResolvedValueOnce({ hash: "saved", configRevisionHash: "new", appliedConfigHash: "old" })
+      .mockResolvedValueOnce({
+        hash: "saved",
+        configRevisionHash: "new",
+        appliedConfigHash: "new",
+      });
+    env.gateway.call = call;
+    await expect(
+      patchConfig({ env, patch: { memory: {} }, restartDelayMs: 0, restartSettleBufferMs: 0 }),
+    ).resolves.toMatchObject({ ok: true, hash: "saved" });
+    expect(call.mock.calls.map(([method]) => method)).toEqual([
+      "config.get",
+      "config.patch",
+      "config.get",
+      "config.get",
+    ]);
+  });
+
   it("does not wait for a deferred restart beyond the mutation timeout", async () => {
     mockHealthyResponse();
     gatewayCall.mockImplementation(mockGateway({ tools: {} }));
