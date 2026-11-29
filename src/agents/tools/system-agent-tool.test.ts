@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSnapshot } from "../../config/mutate.test-support.js";
+import { describeSystemAgentPersistentOperation } from "../../system-agent/operations.js";
 import { hashSystemAgentOperation } from "../../system-agent/operator-approval.js";
 import { withSystemAgentOverviewSources } from "../../system-agent/overview.test-support.js";
 import {
@@ -199,6 +200,15 @@ describe("openclaw tool", () => {
       secret,
     });
     expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+  });
+
+  it("tells the model the host description of the operation it staged", async () => {
+    const { proposalRef, call } = gatewayFixture();
+    const text = await call({ action: "setup", workspace: "/tmp/release-notes" });
+    expect(proposalRef.operation).toEqual({ kind: "setup", workspace: "/tmp/release-notes" });
+    expect(text).toContain(
+      describeSystemAgentPersistentOperation({ kind: "setup", workspace: "/tmp/release-notes" }),
+    );
   });
 
   it("rejects mixed credential sources before staging", async () => {
