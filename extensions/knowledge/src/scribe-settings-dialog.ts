@@ -1,6 +1,7 @@
 /** A started scribe's Settings in its detail, and Change settings, which changes which sources it reads. */
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
+import { calendarFields } from "./scribe-calendar-fields.js";
 import {
   conversationFields,
   dialogFrame,
@@ -42,6 +43,9 @@ function settingsFields(input: SettingsDialogInput, changed: () => void) {
   }
   if (scribe.id === "granola" && "meetings" in options) {
     return { valid: () => true, ...granolaFields(changed, options) };
+  }
+  if (scribe.id === "calendar" && "upcoming" in options) {
+    return { valid: () => true, ...calendarFields(changed, options) };
   }
   if (scribe.id === "mail" && "sent" in options) {
     return { valid: () => true, ...mailFields(changed, options) };

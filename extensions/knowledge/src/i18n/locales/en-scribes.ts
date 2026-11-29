@@ -156,6 +156,14 @@ export default {
         dialogTitle: "Learn from Granola",
         submit: "Start",
       },
+      calendar: {
+        blurb:
+          "Reads your Google Calendar through Composio and keeps a meeting page for each meeting worth remembering, with who came, when and where, so Knowledge knows who you meet and how often. It adds the calendar details to a meeting Granola already recorded, and prepares upcoming meetings with what Knowledge knows about the people in them. It never creates, changes or answers events. Run it once, or keep it learning as meetings happen.",
+        cadence: "Once or ongoing",
+        start: "Set up…",
+        dialogTitle: "Learn from Calendar",
+        submit: "Start",
+      },
       mail: {
         blurb:
           "Reads your Gmail through Composio, picks out the threads worth remembering, and saves their decisions, commitments in both directions and news, keeping the people and projects in them up to date. It never sends, labels or deletes mail. Run it once, or keep it learning as mail arrives.",

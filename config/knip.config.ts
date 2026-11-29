@@ -1689,6 +1689,8 @@ const config = {
         // knowledge-source-ingest/SKILL.md has agents run these bundled scripts by path.
         "skills/knowledge-source-ingest/scripts/chat-transcript.mjs!",
         "skills/knowledge-source-ingest/scripts/discrawl-normalize.mjs!",
+        "skills/knowledge-source-ingest/scripts/gcal-normalize.mjs!",
+        "skills/knowledge-source-ingest/scripts/gcal-read.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-read.mjs!",
         "skills/knowledge-source-ingest/scripts/slack-read-normalize.mjs!",
@@ -1697,7 +1699,7 @@ const config = {
         "scripts/sync-skill-references.mjs",
       ]),
       // discrawl-normalize.mjs reads the user's own Discord archive through the discrawl CLI, and
-      // gmail-read.mjs reads Gmail through the Composio CLI.
+      // gmail-read.mjs and gcal-read.mjs read Gmail and Google Calendar through the Composio CLI.
       ignoreBinaries: ["composio", "discrawl"],
     },
     [`${BUNDLED_PLUGIN_ROOT_DIR}/matrix`]: bundledPluginWorkspace([
