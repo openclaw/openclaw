@@ -137,7 +137,7 @@ it.each([
   },
 );
 
-it("rejects repair receipts after non-manifest bytes change in either package tree", () => {
+it("preserves recovery trees through a verified resident follow-up update", () => {
   const artifacts = fs.realpathSync(dirs.make("package-recovery-tree-"));
   const root = path.join(artifacts, "installed");
   const anchor = path.join(artifacts, "activation");
@@ -182,12 +182,13 @@ it("rejects repair receipts after non-manifest bytes change in either package tr
     journal,
   });
   writeJson(path.join(artifacts, "package-activation-recovery.json"), {
-    baseline: { version: "2026.9.8" },
-    candidate,
+    baseline: { version: "2026.9.8", build: { buildId: "published" } },
+    candidate: { ...candidate, tarballSha256: "a".repeat(64) },
     root,
     anchor,
     configPath,
     authoredSettings: { gateway, pluginsEnabled: false },
+    targetSelector: "installed-candidate",
   });
   const run = (command: string, exit: string, error?: string) => {
     const result = runNode([recoveryScript, command, artifacts, exit]);
@@ -203,6 +204,57 @@ it("rejects repair receipts after non-manifest bytes change in either package tr
   fs.renameSync(anchor, retained);
   fs.renameSync(`${anchor}.control`, path.join(retained, "control"));
   run("repaired", "0");
+  run("repeat", "0");
+
+  // The prepared updater exits before the resident launcher starts its trial.
+  const releasePrefix = path.join(artifacts, "git-install");
+  const nextRoot = path.join(releasePrefix, "releases", "next");
+  const nextVersion = "2026.9.11-first-hop.0";
+  writePackage(nextRoot, nextVersion, candidate.build);
+  writePackage(path.join(artifacts, "package"), nextVersion, candidate.build);
+  const nextTarball = path.join(artifacts, "next.tgz");
+  expect(runProcess("tar", ["-czf", nextTarball, "-C", artifacts, "package"]).status).toBe(0);
+  fs.writeFileSync(
+    path.join(root, ".openclaw-launcher"),
+    path.join(releasePrefix, "openclaw-launcher.mjs"),
+  );
+  const slot = path.join(releasePrefix, "openclaw");
+  fs.symlinkSync(root, slot);
+  writeJson(path.join(artifacts, "next-update.json"), {
+    runId: "next-run",
+    phase: "activating",
+    status: "running",
+    after: { version: nextVersion, buildId: candidate.build.buildId },
+  });
+  const route = runNode([recoveryScript, "next-route", artifacts, "0"]);
+  expect(route.status, route.stderr).toBe(0);
+  expect(route.stdout.trim()).toBe("resident");
+  const state = path.join(artifacts, "state");
+  fs.mkdirSync(path.join(state, "state"), { recursive: true });
+  const nextDb = new DatabaseSync(path.join(state, "state", "openclaw.sqlite"));
+  nextDb.exec(
+    "CREATE TABLE update_runs(run_id TEXT, status TEXT, reason TEXT, verification_json TEXT)",
+  );
+  nextDb.prepare("INSERT INTO update_runs VALUES(?, 'succeeded', null, ?)").run(
+    "next-run",
+    JSON.stringify({
+      booted: true,
+      runningVersion: nextVersion,
+      runningBuildId: candidate.build.buildId,
+    }),
+  );
+  nextDb.close();
+  const assertNext = () =>
+    runNode([recoveryScript, "next", artifacts, "0", nextTarball], {
+      OPENCLAW_STATE_DIR: state,
+    });
+  expect(assertNext().status).not.toBe(0);
+  fs.unlinkSync(slot);
+  fs.symlinkSync(nextRoot, slot);
+  const next = assertNext();
+  expect(next.status, next.stderr).toBe(0);
+  fs.rmSync(path.join(root, ".openclaw-launcher"));
+
   writeSettings(true);
   run("repaired", "0", "authored settings changed");
   writeSettings(false);

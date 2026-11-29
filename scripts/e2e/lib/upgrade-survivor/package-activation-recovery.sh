@@ -60,8 +60,14 @@ run_package_activation_recovery_survivor() {
   result=0
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update --tag "file:$future" --yes --no-restart --json \
     >"$ARTIFACT_ROOT/next-update.json" 2>"$ARTIFACT_ROOT/next-update.err" || result=$?
+  local route
+  route="$(phase classify-distinct-next-update node "$fixture" next-route "$ARTIFACT_ROOT" "$result")"
+  if [ "$route" = "resident" ]; then
+    # The prepared updater honors --no-restart by leaving activation to this start.
+    phase start-distinct-next-gateway start_gateway
+  fi
   phase assert-distinct-next-update node "$fixture" next "$ARTIFACT_ROOT" "$result" "$future"
-  installed_version="$(read_installed_version)"
+  installed_version="$(read_installed_version "$route")"
   update_outcome="success"
   run_completed="1"
 }

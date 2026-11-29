@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readDatabase } from "./observations.mjs";
 
@@ -91,9 +92,23 @@ export function assertPackageRecoveryEvidence(value) {
   }
 }
 
-function main([command, artifacts, ...args]) {
+async function main([command, artifacts, ...args]) {
   const file = path.join(artifacts, "package-activation-recovery.json");
   const faultFile = path.join(artifacts, "package-activation-fault.json");
+  const nextResult = () => {
+    assert.equal(Number(args[0]), 0, "a distinct subsequent update must actually install");
+    const output = fs.readFileSync(path.join(artifacts, "next-update.json"), "utf8");
+    const result = JSON.parse(output.slice(output.indexOf("{")));
+    if (result.status === "running") {
+      assert.equal(result.phase, "activating", "next update did not finish preparation");
+      assert(result.runId, "prepared next update has no run ID");
+    }
+    return result;
+  };
+  if (command === "next-route") {
+    process.stdout.write(nextResult().status === "running" ? "resident" : "in-place");
+    return;
+  }
   if (command === "setup") {
     const [installRoot, candidateTarball, cut, configPath] = args;
     const root = fs.realpathSync(installRoot);
@@ -280,7 +295,7 @@ function main([command, artifacts, ...args]) {
     assertCandidate();
     value.repeatRepair = { exitCode: 0, settingsPreserved: assertSettings() };
   } else if (command === "next") {
-    assert.equal(Number(args[0]), 0, "a distinct subsequent update must actually install");
+    const result = nextResult();
     const future = args[1];
     const expected = {
       version: JSON.parse(
@@ -293,12 +308,44 @@ function main([command, artifacts, ...args]) {
         .update(execFileSync("tar", ["-xOf", future, "package/package.json"]))
         .digest("hex"),
     };
+    let activeRoot = value.root;
+    let activation;
+    if (result.status === "running") {
+      assert.equal(result.after?.version, expected.version, "wrong release prepared");
+      const launcher = fs.readFileSync(path.join(value.root, ".openclaw-launcher"), "utf8").trim();
+      const database = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
+      const deadline = performance.now() + 180_000;
+      let row;
+      do {
+        row = readDatabase(database, (db) =>
+          db
+            .prepare("SELECT status, reason, verification_json FROM update_runs WHERE run_id = ?")
+            .get(result.runId),
+        );
+        if (row && row.status !== "running") {
+          break;
+        }
+        await sleep(500);
+      } while (performance.now() < deadline);
+      assert.equal(
+        row?.status,
+        "succeeded",
+        row?.reason ?? "next Gateway activation did not settle",
+      );
+      const verification = JSON.parse(row.verification_json);
+      assert.equal(verification.runningVersion, expected.version);
+      assert.equal(verification.runningBuildId, expected.build.buildId);
+      assert.equal(verification.booted, true);
+      activeRoot = fs.realpathSync(path.join(path.dirname(launcher), "openclaw"));
+      activation = { runId: result.runId, verification };
+    }
     value.nextUpdate = {
       exitCode: 0,
       expected,
-      installed: packageIdentity(value.root),
+      installed: packageIdentity(activeRoot),
       retainedBytesPreserved: preserved(),
       settingsPreserved: assertSettings(),
+      ...(activation ? { activation } : {}),
     };
     value.status = "passed";
     assertPackageRecoveryEvidence(value);
@@ -309,5 +356,5 @@ function main([command, artifacts, ...args]) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }
