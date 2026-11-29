@@ -28,6 +28,11 @@ vi.mock("../../infra/device-pairing-store-readonly.js", async (importOriginal) =
   ...(await importOriginal<typeof import("../../infra/device-pairing-store-readonly.js")>()),
   readDevicePairingNodeSnapshot: vi.fn(),
 }));
+
+vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
+  resolveSuggestedWorkerProfile: vi.fn(async () => undefined),
+}));
 vi.mock("../../infra/device-pairing-node-facts.js", () => ({
   updatePairedNodeSessionHost: vi.fn(async () => true),
 }));
