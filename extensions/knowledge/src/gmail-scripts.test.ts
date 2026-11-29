@@ -317,9 +317,10 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   });
 });
 
-// A stand-in Composio CLI that records each call and answers from a scripted mailbox.
-const FAKE_CLI = String.raw`#!/usr/bin/env node
-const { appendFileSync, mkdirSync, writeFileSync } = require("node:fs");
+// A stand-in Composio CLI that records each call and answers from a scripted mailbox. It is
+// CommonJS in a .cjs file, so a module-typed package.json above the temp folder can't change it,
+// and its wrapper runs it with the test's own runtime, which may be Bun rather than node.
+const FAKE_CLI = String.raw`const { appendFileSync, mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + "\n");
@@ -377,7 +378,11 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
   const dir = tempDirs.make("gmail-read-");
   const bin = path.join(dir, "bin");
   await mkdir(bin);
-  await writeFile(path.join(bin, "composio"), FAKE_CLI);
+  await writeFile(path.join(bin, "composio.cjs"), FAKE_CLI);
+  await writeFile(
+    path.join(bin, "composio"),
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "\${0%/*}/composio.cjs" "$@"\n`,
+  );
   await chmod(path.join(bin, "composio"), 0o755);
   const log = path.join(dir, "calls.jsonl");
   const read = (args: string[], mode = "ok") =>
