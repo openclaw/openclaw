@@ -16,7 +16,13 @@ afterEach(() => {
 it("retains native label selection and undo without value writes during row metadata refreshes", async () => {
   await page.viewport(1440, 900);
   const result = buildMultiResult([
-    { key: "agent:main:editing", label: "Original", kind: "direct", updatedAt: 2 },
+    {
+      key: "agent:main:editing",
+      sessionId: "editing-id",
+      label: "Original",
+      kind: "direct",
+      updatedAt: 2,
+    },
     { key: "agent:main:sibling", label: "Sibling", kind: "direct", updatedAt: 1 },
   ]);
   const initial = {
@@ -55,11 +61,14 @@ it("retains native label selection and undo without value writes during row meta
   expect(initial.onPatch).not.toHaveBeenCalled();
   setCurrent((previous) => ({ ...previous, loading: true }));
   flush();
-  expect(input.disabled).toBe(true);
+  expect(input.disabled).toBe(false);
+  expect(document.activeElement).toBe(input);
+  await userEvent.keyboard("{End} draft");
   expect(setter).not.toHaveBeenCalled();
   setCurrent((previous) => ({ ...previous, loading: false }));
   flush();
   expect(input.disabled).toBe(false);
+  expect(input.value).toBe("Original draft");
   expect(setter).not.toHaveBeenCalled();
   setCurrent((previous) => ({
     ...previous,
@@ -71,6 +80,37 @@ it("retains native label selection and undo without value writes during row meta
   flush();
   expect(input.value).toBe("Authoritative");
   expect(setter).toHaveBeenCalledTimes(1);
+});
+
+it("targets the session where a label edit began, even if its key is reused", async () => {
+  const row = { key: "agent:main:editing", kind: "direct" as const, label: "Original" };
+  const [result, setResult] = createSignal(buildMultiResult([{ ...row, sessionId: "first" }]));
+  const onPatch = vi.fn();
+  const view = mountSolid(() => (
+    <SessionsView
+      {...buildProps(result())}
+      loading
+      expandedSessionKey={row.key}
+      onPatch={onPatch}
+    />
+  ));
+  const input = view.container.querySelector<HTMLInputElement>(".session-overrides-grid input")!;
+  await userEvent.click(input);
+  await userEvent.keyboard("{End} draft");
+  setResult(buildMultiResult([{ ...row, sessionId: "second" }]));
+  flush();
+  await userEvent.keyboard("{Tab}");
+  expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+    row.key,
+    { label: "Original draft" },
+    {
+      sessionScope: true,
+      expectedSessionId: "first",
+    },
+  );
+  setResult(buildMultiResult([row]));
+  flush();
+  expect(input.disabled).toBe(true);
 });
 
 it.each([1280, 390])(

@@ -500,6 +500,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
     function DetailFields(fields: { pending: boolean }) {
       // Each pending/ready slot retains its own native draft binding.
       const labelRef = createLiveValue(labelValue);
+      let editingSessionId: string | undefined;
       return (
         <>
           <div class="session-details-section">
@@ -510,12 +511,23 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
                 <input
                   class="settings-input"
                   ref={labelRef}
-                  disabled={props.loading || fields.pending || Boolean(labelDisabledReason())}
+                  disabled={
+                    fields.pending ||
+                    Boolean(labelDisabledReason()) ||
+                    (props.loading && !row().sessionId)
+                  }
                   title={labelDisabledReason() ?? undefined}
                   placeholder={t("sessionsView.optionalPlaceholder")}
+                  onFocus={() => {
+                    editingSessionId = row().sessionId;
+                  }}
                   onChange={(e) => {
                     const value = normalizeOptionalString(e.currentTarget.value) ?? null;
-                    void props.onPatch(row().key, { label: value }, { sessionScope: true });
+                    void props.onPatch(
+                      row().key,
+                      { label: value },
+                      { sessionScope: true, expectedSessionId: editingSessionId },
+                    );
                   }}
                 />
               </label>

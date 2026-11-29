@@ -647,8 +647,11 @@ export function createSessionsPage(
       onStatusFilterChange: (statusFilter: SessionArchivedFilter) =>
         updateStatusFilter(statusFilter),
       onDeleteAllArchived: () => actions.deleteAllArchived(),
-      onPatch: (key: string, patch: SessionPatch, options?: { sessionScope?: boolean }) =>
-        actions.patchSession(key, patch, undefined, undefined, options),
+      onPatch: (
+        key: string,
+        patch: SessionPatch,
+        options?: { sessionScope?: boolean; expectedSessionId?: string },
+      ) => actions.patchSession(key, patch, undefined, options?.expectedSessionId, options),
       onToggleSelect: (key: string) => updateSelection([key], "toggle"),
       onSelectPage: (keys: string[]) => updateSelection(keys, "select"),
       onDeselectPage: (keys: string[]) => updateSelection(keys, "deselect"),
