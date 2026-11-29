@@ -228,9 +228,10 @@ not repeat the same update command. Replace the package manually:
    - If the install is interrupted, run the same install and restart commands
      again.
    - If `sudo` reports `npm: command not found`, Node is installed outside sudo's
-     `secure_path`. Add the Node directory to `PATH` for that command, for example
-     `sudo env PATH=/opt/node/bin:/usr/bin:/bin npm install -g ...`. Calling npm by
-     its full path alone is not enough, because npm finds `node` through `PATH`.
+     `secure_path`. Start the same install with the Node directory added to `PATH`,
+     for example `sudo env PATH=/opt/node/bin:/usr/bin:/bin npm install -g --allow-scripts=openclaw openclaw@2026.12.1`.
+     Calling npm by its full path alone is not enough, because npm finds `node`
+     through `PATH`.
      Do this only with a Node installation that root owns, including its
      directories: otherwise root runs a program another account can replace.
 
