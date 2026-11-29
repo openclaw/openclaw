@@ -9,9 +9,47 @@ import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/g
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
 import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
 import { createChatRunState } from "../server-chat-state.js";
-import { selectEmbeddedAgentRecoveryRun } from "./chat-history-recovery.js";
+import { broadcastChatDelta } from "./chat-broadcast.js";
+import { captureHistoryRunCut, selectEmbeddedAgentRecoveryRun } from "./chat-history-recovery.js";
 import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayContextResolver } from "./types.js";
+
+it("retries history when a buffered command reply retires", async () => {
+  const sessionKey = "agent:main:empty-handoff";
+  const storePath = "/synthetic/empty-handoff.sqlite";
+  const chatRunState = createChatRunState();
+  const scope = {
+    chatRunState,
+    storePath,
+    requestedSessionKey: sessionKey,
+    canonicalSessionKey: sessionKey,
+    agentId: "main",
+  };
+  await registerActiveRpcSourceForTest(
+    "starting",
+    { controlUiVisible: true },
+    {
+      sessionKey,
+      agentId: "main",
+      storeScope: storePath,
+    },
+  );
+  broadcastChatDelta({
+    context: {
+      chatRunState,
+      agentRunSeq: new Map(),
+      broadcast: vi.fn(),
+      nodeSendToSession: vi.fn(),
+    },
+    runId: "starting",
+    sessionKey,
+    text: "Command reply",
+    isCurrent: () => true,
+  });
+  const pending = captureHistoryRunCut(scope);
+  chatRunState.clearRun("starting");
+  expect(pending(undefined)).toBe("run-changed");
+});
 
 it.each(["native", "quiet-native", "rpc"] as const)(
   "%s history adopts its logical store through prepared physical scope and keeps Gateway isolation",

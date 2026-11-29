@@ -488,20 +488,26 @@ export async function handleChatHistoryRequest({
               respond(true, delta);
               return undefined;
             }
+            const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
+            if (inFlightRun === "run-changed") {
+              return "run-changed" as const;
+            }
             if (
-              !sessionInfo.hasActiveRun &&
-              sessionInfo.lastRunId &&
-              isTerminalSessionStatus(sessionInfo.status)
+              inFlightRun ||
+              sessionInfo.hasActiveRun ||
+              (sessionInfo.lastRunId && isTerminalSessionStatus(sessionInfo.status))
             ) {
               const current = readActiveRun(publicationRead);
               if (current.active) {
-                // The previous exact IDs no longer describe this live run.
+                // The cursor read may have crossed a start or a queued successor.
                 sessionInfo.activeRunIds = current.runIds;
                 applyActiveRun(sessionInfo, current);
+              } else if (sessionInfo.hasActiveRun) {
+                // Read the settled row and its queue receipts together.
+                return "run-changed" as const;
               }
             }
-            const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
-            if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+            if (!hasCompatibleQueue(sessionInfo)) {
               return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;

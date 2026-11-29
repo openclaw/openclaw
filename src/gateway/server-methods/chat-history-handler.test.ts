@@ -45,7 +45,10 @@ import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import * as metadataCases from "./chat-metadata-ownership.test-support.js";
 import { connectChatMetadataAccount } from "./chat-metadata-runtime.test-support.js";
-import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
+import {
+  captureRpcTargetForTest,
+  registerActiveRpcSourceForTest,
+} from "./rpc-source-fixtures.test-support.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -469,6 +472,43 @@ it.each(["chat.history", "chat.startup"] as const)(
     expect(asOptionalRecord(fresh.sessionInfo)?.childSessions).toBeUndefined();
     expect(first.thinkingLevel).toBe("high");
   }),
+);
+
+it.each(["", "First words."])(
+  "publishes a run that starts during a cursor read (text %j)",
+  (text) =>
+    withHistoryState(async () => {
+      const scope = await seedSession("history-start");
+      await appendText(scope, "Question", 1);
+      const context = await createHistoryReadContext();
+      const request = async (cursor?: string) =>
+        expectSuccess(
+          await requestHistory("chat.history", { sessionKey: scope.sessionKey, cursor }, context),
+        );
+      const { deltaCursor } = await request();
+      assert(typeof deltaCursor === "string");
+      const runId = "starting";
+      const readDelta = historyDelta.readChatHistoryDelta;
+      using read = vi
+        .spyOn(historyDelta, "readChatHistoryDelta")
+        .mockImplementationOnce(async (...args) => {
+          await registerActiveRpcSourceForTest(
+            runId,
+            { controlUiVisible: true },
+            { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope },
+          );
+          if (text) {
+            context.chatRunState.updateBuffer(runId, { itemId: "first", text });
+          }
+          return readDelta(...args);
+        });
+      expect(await request(deltaCursor)).toMatchObject({
+        kind: "delta",
+        sessionInfo: { hasActiveRun: true, activeRunIds: [runId] },
+        inFlightRun: { runId, text },
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+    }),
 );
 
 it.each(["delta", "tail"] as const)(
