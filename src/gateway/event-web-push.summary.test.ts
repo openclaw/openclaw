@@ -109,9 +109,9 @@ it("uses one summary for detailed browsers and the identified copy for others", 
   expect(summarize).toHaveBeenCalledTimes(1);
   expect(sent).toEqual(
     expect.arrayContaining([
-      { body: "research: An agent completed its response.", devices: ["laptop"] },
+      { body: "Finished its response.", devices: ["laptop"] },
       {
-        body: "research: Fixed the login redirect. Nothing is needed from you.",
+        body: "Fixed the login redirect. Nothing is needed from you.",
         devices: ["phone", "tablet"],
       },
     ]),
@@ -121,14 +121,12 @@ it("uses one summary for detailed browsers and the identified copy for others", 
 it("does not summarize without a detailed browser, and falls back when none arrives", async () => {
   setBrowsers(browser("laptop", "identified"));
   const unused = vi.fn(async () => "unused");
-  expect(await finish(unused)).toEqual([
-    { body: "research: An agent completed its response.", devices: ["laptop"] },
-  ]);
+  expect(await finish(unused)).toEqual([{ body: "Finished its response.", devices: ["laptop"] }]);
   expect(unused).not.toHaveBeenCalled();
 
   mocks.send.mockClear();
   setBrowsers(browser("phone", "detailed"));
   expect(await finish(async () => undefined)).toEqual([
-    { body: "research: An agent completed its response.", devices: ["phone"] },
+    { body: "Finished its response.", devices: ["phone"] },
   ]);
 });

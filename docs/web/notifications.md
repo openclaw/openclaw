@@ -57,10 +57,12 @@ By default, approval request and resolution notifications and [OpenClaw ID accou
 
 Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
 
+Automation runs never send **Agent finished**, in browsers or chat apps. That covers runs in an automation's own session and runs an automation starts in an existing conversation. When you send a message into that run, its reply counts as an ordinary reply and notifies normally. A failed automation still alerts through **Scheduled task failures**.
+
 The detail levels are:
 
-- **Private** — generic attention text only.
-- **Names only** — may include a sanitized person, session, device, agent, task, or automation label.
+- **Private** — a generic title, such as "Agent finished" or "Approval requested", and generic text only.
+- **Names only** — the title is the session's label. Without one, the title is the agent's name, "OpenClaw ID", or the automation's name. The text may include a sanitized person, device, task, or automation label.
 - **Detailed** — adds a short description of what happened, drawn from the conversation:
   - **Agent finished**: one or two sentences from the [utility model](/gateway/config-agents/models) on what the agent did and whether anything is needed from you.
   - **Agent has a question**: the question itself when it is short, otherwise a one-line gist from the utility model.
@@ -69,15 +71,17 @@ The detail levels are:
 
 Detailed text is flattened to plain text, bounded, and passed through the same sanitizer as approval commands, which redacts secrets. The summary prompt tells the model never to include tool output, file contents, or secrets. Raw prompts, tool output, environment values, and errors never enter a notification at any level.
 
-The Gateway generates at most one summary per notification, only after a recipient with **Detailed** passes the access recheck, and reuses it for every browser and chat app. It waits at most 4 seconds. On a timeout, a refusal by the session owner's model policy, a disabled utility model, or any error, the notification is sent with the **Names only** wording instead; nothing retries.
+The Gateway generates at most one summary per notification, only after a recipient with **Detailed** passes the access recheck, and reuses it for every browser and chat app. It waits at most 4 seconds. On a timeout, a refusal by the session owner's model policy, a disabled utility model, or any error, the notification is sent with the **Names only** wording instead; nothing retries. Summaries use the configured utility model chain, including its fallbacks, inside that same bound.
 
-For browser **Agent finished** alerts, **Names only** and **Detailed** include the
-current explicit session label when the event has exactly one authoritative
-session target and the browser can read it. The label is sanitized and bounded
-by the existing notification-label policy. Unnamed sessions, multiple targets,
-and unavailable label metadata retain the agent-only fallback. Raw session keys,
-generated titles, and message text are never used as label fallbacks. **Private**
-remains generic. This does not change native macOS or mobile notifications.
+For **Agent finished**, question, and approval alerts, **Names only** and **Detailed**
+use the current explicit session label as the title when the event has exactly one
+authoritative session target and the recipient can read it. Mentions use the
+mentioned conversation's title. The label is sanitized and bounded by the existing
+notification-label policy. Unnamed sessions, multiple targets, and unavailable
+label metadata fall back to the agent's display name, then its id. Raw session keys,
+generated titles, and message text are never used as label fallbacks. Browser
+approval alerts are titled with the agent's name. **Private** remains generic. This
+does not change native macOS or mobile notifications.
 
 On iPhone and iPad, Web Push is available only after two steps. First, install the Control UI with **Share → Add to Home Screen**. Then open that installed app. A normal Safari tab remains usable for the Control UI. In that tab, the Notifications page reports the install requirement. It does not attempt to dereference an unavailable `PushManager`.
 
@@ -118,18 +122,18 @@ Open **Settings → Notifications → Chat apps**. Each linked account is listed
 
 ### Message layout
 
-Chat app messages use OpenClaw's channel-neutral [message presentation](/plugins/message-presentation): a bold title, a context line naming the agent and session (above **Private**, and only when the body does not already name them), the body, and a link button. The button reads **Answer** for questions, **Review approval** for approvals, and **Open in OpenClaw** otherwise. It only opens the Control UI; approving, denying, or answering never happens in the chat app.
+Chat app messages use OpenClaw's channel-neutral [message presentation](/plugins/message-presentation): a bold title, the body, and a link button. The title follows the detail level as described above. The chat bot already shows which agent is writing, so the message doesn't repeat it. The button reads **Answer** for questions, **Review approval** for approvals, and **Open in OpenClaw** otherwise. It only opens the Control UI; approving, denying, or answering never happens in the chat app.
 
 Each channel renders the presentation natively where it can. For example, an **Agent finished** message at **Detailed** arrives in Slack as these blocks:
 
 ```json
 [
-  { "type": "header", "text": { "type": "plain_text", "text": "OpenClaw agent finished" } },
+  { "type": "header", "text": { "type": "plain_text", "text": "Login fix" } },
   {
     "type": "section",
     "text": {
       "type": "mrkdwn",
-      "text": "Login fix: Fixed the redirect loop and pushed the branch. Nothing is needed from you."
+      "text": "Fixed the redirect loop and pushed the branch. Nothing is needed from you."
     }
   },
   {
@@ -148,8 +152,8 @@ Each channel renders the presentation natively where it can. For example, an **A
 Telegram sends the text with an inline URL button, and Discord uses message components. A channel without rich message support receives the same content as plain text:
 
 ```text
-OpenClaw agent finished
-Login fix: Fixed the redirect loop and pushed the branch. Nothing is needed from you.
+Login fix
+Fixed the redirect loop and pushed the branch. Nothing is needed from you.
 Open in OpenClaw: https://claw.example/chat/research/login-fix
 ```
 

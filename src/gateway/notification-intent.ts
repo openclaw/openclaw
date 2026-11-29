@@ -11,9 +11,11 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/push.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
@@ -57,12 +59,18 @@ type NotificationRecipient = {
  */
 export type NotificationIntent = {
   category: NotificationCategory;
+  /** Generic title for the `private` level. Names no agent, session, person or job. */
   title: string;
+  /**
+   * Title above `private` when no session label titles the notification, such as OpenClaw ID
+   * alerts or an automation without an agent. Otherwise the agent's display name is used.
+   */
+  identifiedTitle?: string;
   /** Copy for the `private` detail level. Names no agent, session, person or job. */
   body: string;
-  /** Copy for the `identified` and `detailed` detail levels. */
+  /** Copy for the `identified` and `detailed` detail levels; the session is the title. */
   identifiedBody: string;
-  /** Identified copy prefixes `body` with the session's explicit label when one is authorized. */
+  /** Above `private`, the session's explicit label is the title when one is authorized. */
   labelsSession?: boolean;
   /** Stable dedupe key; a later intent with the same tag replaces the earlier one. */
   tag: string;
@@ -142,9 +150,13 @@ function readChatMessageText(message: unknown): string | undefined {
     : text || undefined;
 }
 
-function identifiedWithAgent(body: string, agentId: string | undefined): string {
-  const agentLabel = normalizeWebPushDisplayLabel(agentId);
-  return agentLabel ? `${agentLabel}: ${body}` : body;
+/**
+ * True when an automation started this run, in its own session or an existing one, and no
+ * person's message has since taken it over. Read while the run is still registered.
+ */
+function isAutomationTurn(runId: string): boolean {
+  const run = getAgentRunContext(runId);
+  return Boolean(run?.cronRunsByJobId?.size) && !run?.acceptedUserReply;
 }
 
 function sessionEventVisibility(params: {
@@ -203,9 +215,10 @@ export function resolveEventNotificationIntent(
     const detail = sanitizeNotificationDetail(questions[0], QUESTION_DETAIL_MAX_LENGTH);
     return {
       category: "agent-question",
-      title: "OpenClaw needs an answer",
+      title: "Agent question",
       body,
-      identifiedBody: identifiedWithAgent(body, agentId),
+      identifiedBody: "Has a question for you.",
+      labelsSession: true,
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
@@ -233,15 +246,24 @@ export function resolveEventNotificationIntent(
     value.yielded !== true &&
     !isTranscriptOnlyOpenClawAssistantMessage(value.message)
   ) {
+    const sessionKey = normalizeOptionalString(value.sessionKey);
+    const rawRunId = normalizeOptionalString(value.runId);
+    // Automation runs report through their own result and scheduled-task-failed alerts.
+    if (
+      isCronSessionKey(sessionKey) ||
+      sessionKeys.some((key) => isCronSessionKey(key)) ||
+      (rawRunId !== undefined && isAutomationTurn(rawRunId))
+    ) {
+      return null;
+    }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
     const body = "An agent completed its response.";
-    const sessionKey = normalizeOptionalString(value.sessionKey);
     const reply = readChatMessageText(value.message);
     return {
       category: "agent-finished",
-      title: "OpenClaw agent finished",
+      title: "Agent finished",
       body,
-      identifiedBody: identifiedWithAgent(body, agentId),
+      identifiedBody: "Finished its response.",
       labelsSession: true,
       tag: `openclaw-agent-finished-${runId}`,
       requiredScopes: [READ_SCOPE],
@@ -281,9 +303,16 @@ export function resolveEventNotificationIntent(
     const body = "A scheduled task needs attention.";
     return {
       category: "scheduled-task-failed",
-      title: "OpenClaw scheduled task failed",
+      title: "Scheduled task failed",
+      // Without an agent, the automation names itself.
+      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
       body,
-      identifiedBody: jobName ? `${jobName} needs attention.` : identifiedWithAgent(body, agentId),
+      identifiedBody:
+        agentId && jobName
+          ? `${jobName} failed and needs attention.`
+          : jobName
+            ? "Failed and needs attention."
+            : body,
       tag: `openclaw-cron-failed-${jobTag}`,
       path: `automations${query.size ? `?${query}` : ""}`,
       requiredScopes: [READ_SCOPE],
@@ -319,9 +348,10 @@ export function humanMentionNotificationIntent(
   const snippet = sanitizeNotificationDetail(mention.excerpt, 200);
   return {
     category: "human-mentioned",
-    title: "OpenClaw mention",
+    title: "Mention",
     body: "Someone mentioned you in a conversation.",
-    identifiedBody: `${senderLabel} mentioned you${sessionTitle ? ` in ${sessionTitle}` : ""}.`,
+    ...(sessionTitle ? { identifiedTitle: sessionTitle } : {}),
+    identifiedBody: `${senderLabel} mentioned you.`,
     tag: `openclaw-mention-${id}`,
     ...(agentId ? { agentId } : {}),
     sessionKeys,
@@ -348,18 +378,18 @@ export function approvalNotificationIntent(params: {
   /** The request's own text from `approvalRequestDetail`; terminal copy carries none. */
   detail?: string;
 }): NotificationIntent & { path: string } {
-  // Terminal copy replaces the request in place and names no agent.
-  const agentLabel = params.terminal ? undefined : normalizeWebPushDisplayLabel(params.agentId);
-  const agent = agentLabel ? ` for ${agentLabel}` : "";
+  const title = `Approval ${params.terminal ? "updated" : "requested"}`;
   return {
     category: "approval-requested",
-    title: `OpenClaw approval ${params.terminal ? "updated" : "requested"}`,
+    title,
+    // Terminal copy replaces the request in place and names no agent or session.
+    ...(params.terminal ? { identifiedTitle: title } : { labelsSession: true }),
     body: params.terminal
       ? "This approval is no longer pending."
       : "Open OpenClaw to review this request.",
     identifiedBody: params.terminal
-      ? `Approval${agent} is no longer pending.`
-      : `Open OpenClaw to review an approval${agent}.`,
+      ? "This approval is no longer pending."
+      : "Needs your approval.",
     tag: `openclaw-approval-${params.approvalId}`,
     path: `approve/${encodeURIComponent(params.approvalId)}`,
     ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -459,6 +489,7 @@ export function openclawIdAttentionIntent(params: {
   return {
     category: copy.category,
     title: copy.title,
+    identifiedTitle: "OpenClaw ID",
     body:
       copy.category === "approval-requested"
         ? "OpenClaw ID needs your approval."
@@ -486,43 +517,34 @@ export function openclawIdAttentionIntent(params: {
   };
 }
 
+/** Recipient-visible labels a destination reads from its authority snapshot. */
+export type NotificationLabels = {
+  /** The authorized session's explicit label, for `labelsSession` intents. */
+  sessionLabel?: string;
+  /** The intent agent's sanitized display name, or its id when it has none. */
+  agentName?: string;
+};
+
 /**
- * Renders intent copy at one detail level; `sessionLabel` applies only to `labelsSession`
- * intents. At `detailed`, a generated `summary` replaces the generic sentence after the same
- * label, and otherwise the intent's `detail` follows the identified body on its own line.
+ * Renders intent copy at one detail level. `private` keeps the generic title and body. Above
+ * it, the title is the session label, else the intent's `identifiedTitle`, else the agent's
+ * display name. At `detailed`, a generated `summary` replaces the identified body; otherwise
+ * the intent's `detail` follows it on its own line.
  */
 export function renderNotificationCopy(
   intent: NotificationIntent,
   detailLevel: NotificationDetailLevel,
-  sessionLabel?: string,
+  labels: NotificationLabels = {},
   summary?: string,
 ): { title: string; body: string } {
   if (detailLevel === "private") {
     return { title: intent.title, body: intent.body };
   }
-  const label = intent.labelsSession && sessionLabel ? sessionLabel : undefined;
-  if (detailLevel === "detailed" && summary) {
-    const lead = label ?? normalizeWebPushDisplayLabel(intent.agentId);
-    return { title: intent.title, body: lead ? `${lead}: ${summary}` : summary };
-  }
-  const body = label ? `${label}: ${intent.body}` : intent.identifiedBody;
+  const sessionLabel = intent.labelsSession ? labels.sessionLabel : undefined;
+  const body = detailLevel === "detailed" && summary ? summary : intent.identifiedBody;
   return {
-    title: intent.title,
-    body: detailLevel === "detailed" && intent.detail ? `${body}\n${intent.detail}` : body,
+    title: sessionLabel ?? intent.identifiedTitle ?? labels.agentName ?? intent.title,
+    body:
+      detailLevel === "detailed" && !summary && intent.detail ? `${body}\n${intent.detail}` : body,
   };
-}
-
-/** Agent and session labels the recipient may see, for layouts with a separate context line. */
-export function notificationContextLabels(
-  intent: NotificationIntent,
-  detailLevel: NotificationDetailLevel,
-  sessionLabel?: string,
-): string[] {
-  if (detailLevel === "private") {
-    return [];
-  }
-  const agentLabel = intent.accountWide ? undefined : normalizeWebPushDisplayLabel(intent.agentId);
-  return [agentLabel, intent.labelsSession ? sessionLabel : undefined].filter(
-    (label): label is string => Boolean(label),
-  );
 }

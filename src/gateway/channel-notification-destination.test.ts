@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   sessions: new Map<string, unknown>(),
   approvalVisible: vi.fn(() => true),
   nativeRoute: vi.fn(() => false),
+  sessionLabel: undefined as string | undefined,
 }));
 
 // mock-isolation: records sends instead of reaching a live channel.
@@ -127,9 +128,9 @@ function enable(profileId: string, entries: Array<[typeof SLACK, Record<string, 
 function finishedIntent(overrides: Partial<NotificationIntent> = {}): NotificationIntent {
   return {
     category: "agent-finished",
-    title: "OpenClaw agent finished",
+    title: "Agent finished",
     body: "An agent completed its response.",
-    identifiedBody: "research: An agent completed its response.",
+    identifiedBody: "Finished its response.",
     tag: "openclaw-agent-finished-run-1",
     agentId: "research",
     sessionKeys: ["agent:research:thread.1"],
@@ -142,6 +143,20 @@ function finishedIntent(overrides: Partial<NotificationIntent> = {}): Notificati
 
 const agentFinishedOn = { agentFinished: true };
 
+/** Authorizes the intent's session and gives it an explicit label. */
+function labelSession(label: string) {
+  mocks.sessionLabel = label;
+  mocks.sessions.set("agent:research:thread.1", {
+    target: {
+      agentId: "research",
+      storePath: "/sessions",
+      canonicalKey: "agent:research:thread.1",
+      entry: { sessionId: "s1" },
+    },
+    membership: new Set(),
+  });
+}
+
 async function deliver(
   intent: NotificationIntent,
   options: { getRuntimeConfig?: () => OpenClawConfig; viewed?: boolean } = {},
@@ -149,6 +164,13 @@ async function deliver(
   const destination = createChannelNotificationDestination({
     getRuntimeConfig: options.getRuntimeConfig ?? (() => cfg),
     isViewedByProfile: () => options.viewed === true,
+    getSessionRowProjection: () =>
+      ({
+        readCapabilityEntry: () =>
+          mocks.sessionLabel
+            ? { entry: { sessionId: "s1", label: mocks.sessionLabel } }
+            : undefined,
+      }) as never,
   });
   destination.deliver(intent);
   // Delivery runs detached; every dependency is a resolved mock, so a few turns settle it.
@@ -166,6 +188,7 @@ describe("channel notification destination", () => {
     mocks.linkOwners.clear();
     mocks.preferences.clear();
     mocks.sessions.clear();
+    mocks.sessionLabel = undefined;
     mocks.nativeRoute.mockReturnValue(false);
     mocks.approvalVisible.mockReturnValue(true);
     mocks.send.mockResolvedValue({ status: "sent", results: [], receipt: {} });
@@ -193,9 +216,9 @@ describe("channel notification destination", () => {
       skipQueue: true,
       payloads: [
         {
-          text: "OpenClaw agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+          text: "Agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
           presentation: {
-            title: "OpenClaw agent finished",
+            title: "Agent finished",
             blocks: [
               { type: "text", text: "An agent completed its response." },
               {
@@ -356,27 +379,44 @@ describe("channel notification destination", () => {
       readSummary.mockResolvedValue("Fixed the login redirect. Nothing is needed from you.");
     });
 
-    it("names the agent on a context line unless the body already does", async () => {
+    it("titles with the session label, else the agent's name, never at private", async () => {
       link("alice", SLACK);
       enable("alice", [
         [SLACK, { enabled: true, categories: agentFinishedOn, detailLevel: "identified" }],
       ]);
+      const named = {
+        ...cfg,
+        agents: { entries: { research: { identity: { name: "Caius" } } } },
+      } as OpenClawConfig;
 
-      await deliver(finishedIntent({ identifiedBody: "A run completed." }));
-      await deliver(finishedIntent());
+      await deliver(finishedIntent({ labelsSession: true }), { getRuntimeConfig: () => named });
+      labelSession("Fix login");
+      await deliver(finishedIntent({ labelsSession: true }), { getRuntimeConfig: () => named });
+      enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+      await deliver(finishedIntent({ labelsSession: true }), { getRuntimeConfig: () => named });
 
-      const [first, second] = mocks.send.mock.calls.map(([call]) => call.payloads[0]);
-      expect(first.presentation.blocks.slice(0, 2)).toEqual([
-        { type: "context", text: "research" },
-        { type: "text", text: "A run completed." },
-      ]);
-      expect(first.text).toBe(
-        "OpenClaw agent finished\nresearch\nA run completed.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+      const [byAgent, bySession, generic] = mocks.send.mock.calls.map(([call]) => call.payloads[0]);
+      expect(byAgent.text).toBe(
+        "Caius\nFinished its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
       );
-      expect(second.presentation.blocks[0]).toEqual({
-        type: "text",
-        text: "research: An agent completed its response.",
+      expect(bySession.presentation).toEqual({
+        title: "Fix login",
+        blocks: [
+          { type: "text", text: "Finished its response." },
+          {
+            type: "buttons",
+            buttons: [
+              {
+                label: "Open in OpenClaw",
+                action: { type: "url", url: "https://claw.example/chat/research/thread%2E1" },
+              },
+            ],
+          },
+        ],
       });
+      expect(generic.text).toBe(
+        "Agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+      );
     });
 
     it("summarizes once for every detailed recipient and never for private ones", async () => {
@@ -396,9 +436,9 @@ describe("channel notification destination", () => {
       );
       expect(byChannel).toEqual({
         slack:
-          "OpenClaw agent finished\nresearch: Fixed the login redirect. Nothing is needed from you.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+          "research\nFixed the login redirect. Nothing is needed from you.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
         telegram:
-          "OpenClaw agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+          "Agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
       });
     });
 
@@ -425,7 +465,7 @@ describe("channel notification destination", () => {
 
       expect(readSummary).toHaveBeenCalledTimes(1);
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw agent finished\nresearch: An agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+        "research\nFinished its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
       );
     });
 
@@ -465,7 +505,7 @@ describe("channel notification destination", () => {
 
       expect(await destination.handleApprovalRequested(record(), "exec")).toBe(true);
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw approval requested\nOpen OpenClaw to review this request.\nReview approval: https://claw.example/approve/approval-1",
+        "Approval requested\nOpen OpenClaw to review this request.\nReview approval: https://claw.example/approve/approval-1",
       );
     });
 
@@ -644,7 +684,7 @@ describe("channel notification destination", () => {
       await deliver(ownerIntent());
 
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "Browser sign-in waiting for approval\nJosh (josh@example.test) is asking to sign in from Safari on iOS.\nReview approval: https://claw.example/?openclawId=approve-browser",
+        "OpenClaw ID\nJosh (josh@example.test) is asking to sign in from Safari on iOS.\nReview approval: https://claw.example/?openclawId=approve-browser",
       );
     });
 
@@ -676,7 +716,7 @@ describe("channel notification destination", () => {
 
       await deliver(ownerIntent(recoveryUse));
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "Recovery kit used\nJosh used a recovery kit to add Firefox on Linux.\nOpen in OpenClaw: https://claw.example/plugin?plugin=openclaw-id-access&id=access&p.member=member&p.device=iroh%3Apeer",
+        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nOpen in OpenClaw: https://claw.example/plugin?plugin=openclaw-id-access&id=access&p.member=member&p.device=iroh%3Apeer",
       );
 
       mocks.send.mockClear();

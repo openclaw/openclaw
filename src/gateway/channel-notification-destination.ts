@@ -39,6 +39,7 @@ import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import {
   canNotificationRecipientReceive,
   currentNotificationRecipientProfileId,
+  readNotificationAgentName,
   resolveNotificationPath,
   withNotificationSessionFacts,
   type NotificationAuthoritySnapshot,
@@ -47,7 +48,6 @@ import type { NotificationDestination } from "./notification-delivery.js";
 import {
   approvalNotificationIntent,
   approvalRequestDetail,
-  notificationContextLabels,
   renderNotificationCopy,
   type NotificationIntent,
 } from "./notification-intent.js";
@@ -342,6 +342,7 @@ export function createChannelNotificationDestination(params: {
       return 0;
     }
     const { cfg, url, messages } = prepared;
+    const agentName = readNotificationAgentName(intent, cfg);
     // Facts are released: the one bounded summary never holds session leases.
     const summary = messages.some((message) => message.detailLevel === "detailed")
       ? await intent.readSummary?.()
@@ -367,13 +368,8 @@ export function createChannelNotificationDestination(params: {
             copy: renderNotificationCopy(
               intent,
               message.detailLevel,
-              message.sessionLabel,
+              { sessionLabel: message.sessionLabel, agentName },
               summary,
-            ),
-            contextLabels: notificationContextLabels(
-              intent,
-              message.detailLevel,
-              message.sessionLabel,
             ),
             ...(url ? { url } : {}),
           }),

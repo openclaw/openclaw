@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
+import {
   canNotificationRecipientReceive,
   resolveNotificationPath,
   withNotificationSessionFacts,
@@ -76,12 +81,25 @@ describe("notification intents", () => {
       urgency: "high",
       requiredScopes: ["operator.read"],
     });
-    expect(renderNotificationCopy(first.intents[0]!, "private").body).toBe(
-      "A scheduled task needs attention.",
-    );
-    expect(renderNotificationCopy(first.intents[0]!, "detailed").body).toBe(
-      "Nightly needs attention.",
-    );
+    expect(renderNotificationCopy(first.intents[0]!, "private")).toEqual({
+      title: "Scheduled task failed",
+      body: "A scheduled task needs attention.",
+    });
+    expect(renderNotificationCopy(first.intents[0]!, "detailed", { agentName: "Ops" })).toEqual({
+      title: "Ops",
+      body: "Nightly failed and needs attention.",
+    });
+    // Without an agent, the automation titles itself.
+    delivery.handleEvent("cron", {
+      action: "finished",
+      status: "error",
+      jobId: "nightly",
+      job: { name: "Nightly" },
+    });
+    expect(renderNotificationCopy(first.intents[1]!, "identified")).toEqual({
+      title: "Nightly",
+      body: "Failed and needs attention.",
+    });
   });
 
   it("targets mentions at their recipient with admin visibility", () => {
@@ -93,6 +111,7 @@ describe("notification intents", () => {
       sessionKey: "agent:research:thread.1",
       agentId: "research",
       senderLabel: "Alice",
+      sessionTitle: "Launch",
       prepare: async () => {},
       isCurrent,
     });
@@ -104,38 +123,94 @@ describe("notification intents", () => {
       visibilityScopes: ["operator.admin"],
       recipient: { profileId: "bob", isCurrent },
     });
-    expect(renderNotificationCopy(intents[0]!, "identified").body).toBe("Alice mentioned you.");
-    expect(renderNotificationCopy(intents[0]!, "private").body).toBe(
-      "Someone mentioned you in a conversation.",
-    );
+    expect(renderNotificationCopy(intents[0]!, "identified", { agentName: "Caius" })).toEqual({
+      title: "Launch",
+      body: "Alice mentioned you.",
+    });
+    expect(renderNotificationCopy(intents[0]!, "private")).toEqual({
+      title: "Mention",
+      body: "Someone mentioned you in a conversation.",
+    });
   });
 
-  it("names the authorized session label only for session-labelled intents", () => {
+  it("titles by session label, then agent name, and stays generic at private", () => {
     const finished = resolveEventNotificationIntent(
       "chat",
       { state: "final", runId: "run-1" },
       { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
-    );
+    )!;
     const approval = approvalNotificationIntent({
       approvalId: "a/1",
       terminal: false,
       agentId: "research",
       canReceive: () => true,
     });
+    const labels = { sessionLabel: "Launch", agentName: "Caius" };
 
-    expect(renderNotificationCopy(finished!, "identified").body).toBe(
-      "research: An agent completed its response.",
-    );
-    expect(renderNotificationCopy(finished!, "identified", "Launch").body).toBe(
-      "Launch: An agent completed its response.",
-    );
-    expect(renderNotificationCopy(finished!, "private", "Launch").body).toBe(
-      "An agent completed its response.",
-    );
-    expect(renderNotificationCopy(approval, "identified", "Launch").body).toBe(
-      "Open OpenClaw to review an approval for research.",
-    );
+    expect(renderNotificationCopy(finished, "identified", labels)).toEqual({
+      title: "Launch",
+      body: "Finished its response.",
+    });
+    expect(renderNotificationCopy(finished, "identified", { agentName: "Caius" })).toEqual({
+      title: "Caius",
+      body: "Finished its response.",
+    });
+    expect(renderNotificationCopy(finished, "private", labels)).toEqual({
+      title: "Agent finished",
+      body: "An agent completed its response.",
+    });
+    expect(renderNotificationCopy(approval, "identified", labels)).toEqual({
+      title: "Launch",
+      body: "Needs your approval.",
+    });
+    expect(renderNotificationCopy(approval, "private", labels).title).toBe("Approval requested");
+    expect(
+      renderNotificationCopy(
+        approvalNotificationIntent({ approvalId: "a/1", terminal: true, canReceive: () => true }),
+        "identified",
+        labels,
+      ),
+    ).toEqual({ title: "Approval updated", body: "This approval is no longer pending." });
     expect(approval).toMatchObject({ path: "approve/a%2F1", tag: "openclaw-approval-a/1" });
+  });
+
+  it("never announces an automation run as agent finished", () => {
+    const { intents, destination } = recordingDestination();
+    const delivery = createNotificationDelivery([destination]);
+
+    delivery.handleEvent(
+      "chat",
+      { state: "final", runId: "run-cron", sessionKey: "agent:main:cron:cleanup:run:r1" },
+      { agentId: "main", sessionKeys: ["agent:main:cron:cleanup:run:r1"] },
+    );
+    registerAgentRunContext("run-bound", {
+      sessionKey: "agent:main:main",
+      cronRunsByJobId: new Map([["cleanup", { nextCheckEnabled: false }]]),
+    });
+    delivery.handleEvent(
+      "chat",
+      { state: "final", runId: "run-bound", sessionKey: "agent:main:main" },
+      { agentId: "main", sessionKeys: ["agent:main:main"] },
+    );
+    expect(intents).toHaveLength(0);
+
+    // A person's message taking over the run makes its reply an ordinary one.
+    registerAgentRunContext("run-taken-over", {
+      sessionKey: "agent:main:main",
+      cronRunsByJobId: new Map([["cleanup", { nextCheckEnabled: false }]]),
+    });
+    // The runner records accepted human input on the live run context.
+    getAgentRunContext("run-taken-over")!.acceptedUserReply = {
+      expectation: "required",
+    } as NonNullable<ReturnType<typeof getAgentRunContext>>["acceptedUserReply"];
+    delivery.handleEvent(
+      "chat",
+      { state: "final", runId: "run-taken-over", sessionKey: "agent:main:main" },
+      { agentId: "main", sessionKeys: ["agent:main:main"] },
+    );
+    expect(intents.map((intent) => intent.category)).toEqual(["agent-finished"]);
+    clearAgentRunContext("run-bound");
+    clearAgentRunContext("run-taken-over");
   });
 });
 
@@ -289,22 +364,21 @@ describe("detailed notification content", () => {
     const intent = resolveEventNotificationIntent("chat", finished, { agentId: "research" })!;
     const summary = "Fixed the login redirect. Nothing needed.";
 
-    expect(renderNotificationCopy(intent, "private", "Login fix", summary).body).toBe(
-      "An agent completed its response.",
-    );
-    expect(renderNotificationCopy(intent, "identified", "Login fix", summary).body).toBe(
-      "Login fix: An agent completed its response.",
-    );
-    expect(renderNotificationCopy(intent, "detailed", "Login fix", summary).body).toBe(
-      `Login fix: ${summary}`,
-    );
-    expect(renderNotificationCopy(intent, "detailed", undefined, summary).body).toBe(
-      `research: ${summary}`,
-    );
+    const labels = { sessionLabel: "Login fix", agentName: "research" };
+    expect(renderNotificationCopy(intent, "private", labels, summary)).toEqual({
+      title: "Agent finished",
+      body: "An agent completed its response.",
+    });
+    expect(renderNotificationCopy(intent, "identified", labels, summary)).toEqual({
+      title: "Login fix",
+      body: "Finished its response.",
+    });
+    expect(renderNotificationCopy(intent, "detailed", labels, summary)).toEqual({
+      title: "Login fix",
+      body: summary,
+    });
     // Without a summary, detailed falls back to the identified copy.
-    expect(renderNotificationCopy(intent, "detailed", "Login fix").body).toBe(
-      "Login fix: An agent completed its response.",
-    );
+    expect(renderNotificationCopy(intent, "detailed", labels).body).toBe("Finished its response.");
 
     const { intents, destination } = recordingDestination();
     createNotificationDelivery([destination]).deliverMention({
@@ -318,11 +392,9 @@ describe("detailed notification content", () => {
       prepare: async () => {},
       isCurrent: () => true,
     });
-    expect(renderNotificationCopy(intents[0]!, "identified").body).toBe(
-      "Alice mentioned you in Launch.",
-    );
+    expect(renderNotificationCopy(intents[0]!, "identified").body).toBe("Alice mentioned you.");
     expect(renderNotificationCopy(intents[0]!, "detailed").body).toBe(
-      "Alice mentioned you in Launch.\n“@bob can you check the release notes?”",
+      "Alice mentioned you.\n“@bob can you check the release notes?”",
     );
   });
 
@@ -351,11 +423,9 @@ describe("detailed notification content", () => {
       canReceive: () => true,
       ...(detail ? { detail } : {}),
     });
-    expect(renderNotificationCopy(intent, "identified").body).toBe(
-      "Open OpenClaw to review an approval for research.",
-    );
+    expect(renderNotificationCopy(intent, "identified").body).toBe("Needs your approval.");
     expect(renderNotificationCopy(intent, "detailed").body).toBe(
-      "Open OpenClaw to review an approval for research.\nCommand: pnpm test --filter gateway",
+      "Needs your approval.\nCommand: pnpm test --filter gateway",
     );
     // Commands keep their shell syntax; they are not read as Markdown.
     expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(

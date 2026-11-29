@@ -10,10 +10,9 @@ import { buildNotificationChatPayload } from "../../src/gateway/notification-pre
 const payload = buildNotificationChatPayload({
   category: "agent-finished",
   copy: {
-    title: "OpenClaw agent finished",
-    body: "Fix login redirect: Fixed the redirect loop and pushed the branch. Nothing is needed from you.",
+    title: "Fix login redirect",
+    body: "Fixed the redirect loop and pushed the branch. Nothing is needed from you.",
   },
-  contextLabels: ["research", "Fix login redirect"],
   url: "https://claw.example/chat/research/thread%2E1",
 });
 
@@ -43,15 +42,14 @@ describe("notification chat payload across channels", () => {
   it("authors fallback text with the same content as the presentation", () => {
     expect(payload.text).toBe(
       [
-        "OpenClaw agent finished",
-        "research",
-        "Fix login redirect: Fixed the redirect loop and pushed the branch. Nothing is needed from you.",
+        "Fix login redirect",
+        "Fixed the redirect loop and pushed the branch. Nothing is needed from you.",
         "Open in OpenClaw: https://claw.example/chat/research/thread%2E1",
       ].join("\n"),
     );
   });
 
-  it("renders Slack blocks: header, context, section and a link button", async () => {
+  it("renders Slack blocks: header, section and a link button", async () => {
     const rendered = await deliverThrough(slackPlugin.outbound);
     const slack = rendered.channelData?.slack as {
       renderedPresentationSegments?: Array<{
@@ -61,12 +59,17 @@ describe("notification chat payload across channels", () => {
     };
     expect(slack.renderedPresentationSegments).toHaveLength(1);
     const blocks = slack.renderedPresentationSegments?.[0]?.blocks;
-    expect(blocks?.map((block) => block.type)).toEqual(["header", "context", "section", "actions"]);
+    expect(blocks?.map((block) => block.type)).toEqual(["header", "section", "actions"]);
     expect(blocks?.[0]).toMatchObject({
-      text: { type: "plain_text", text: "OpenClaw agent finished" },
+      text: { type: "plain_text", text: "Fix login redirect" },
     });
-    expect(blocks?.[1]).toMatchObject({ elements: [{ type: "mrkdwn", text: "research" }] });
-    expect(blocks?.[3]).toMatchObject({
+    expect(blocks?.[1]).toMatchObject({
+      text: {
+        type: "mrkdwn",
+        text: "Fixed the redirect loop and pushed the branch. Nothing is needed from you.",
+      },
+    });
+    expect(blocks?.[2]).toMatchObject({
       elements: [
         {
           type: "button",
@@ -80,7 +83,7 @@ describe("notification chat payload across channels", () => {
 
   it("renders Telegram text with an inline URL button", async () => {
     const rendered = await deliverThrough(telegramPlugin.outbound);
-    expect(rendered.text).toContain("OpenClaw agent finished");
+    expect(rendered.text).toContain("Fix login redirect");
     expect(rendered.text).toContain("Fixed the redirect loop");
     expect(JSON.stringify(rendered.channelData?.telegram)).toContain(
       "https://claw.example/chat/research/thread%2E1",
@@ -91,7 +94,7 @@ describe("notification chat payload across channels", () => {
   it("renders Discord components with a link button", async () => {
     const rendered = await deliverThrough(discordPlugin.outbound);
     const serialized = JSON.stringify(rendered.channelData?.discord);
-    expect(serialized).toContain("OpenClaw agent finished");
+    expect(serialized).toContain("Fix login redirect");
     expect(serialized).toContain("Open in OpenClaw");
     expect(serialized).toContain("https://claw.example/chat/research/thread%2E1");
     expect(rendered.presentation).toBeUndefined();

@@ -10,28 +10,20 @@ function openLabel(category: NotificationIntent["category"]): string {
   return category === "approval-requested" ? "Review approval" : "Open in OpenClaw";
 }
 
-/**
- * Bold title, a context line of agent and session labels the body does not already name,
- * the body, and a link button into the Control UI. Nothing in it acts on the claw.
- */
+/** Bold title, the body, and a link button into the Control UI. Nothing in it acts on the claw. */
 export function buildNotificationChatPayload(params: {
   category: NotificationIntent["category"];
   copy: { title: string; body: string };
-  contextLabels: readonly string[];
   url?: string;
 }): { text: string; presentation: MessagePresentation; presentationTextMode: "fallback" } {
   const { copy, url } = params;
-  const context = params.contextLabels.filter((label) => !copy.body.includes(label)).join(" · ");
   const label = openLabel(params.category);
   return {
-    text: [copy.title, context, copy.body, url ? `${label}: ${url}` : undefined]
-      .filter(Boolean)
-      .join("\n"),
+    text: [copy.title, copy.body, url ? `${label}: ${url}` : undefined].filter(Boolean).join("\n"),
     presentation: {
       title: copy.title,
       blocks: [
-        ...(context ? [{ type: "context" as const, text: context }] : []),
-        { type: "text" as const, text: copy.body },
+        { type: "text", text: copy.body },
         ...(url
           ? [
               {
