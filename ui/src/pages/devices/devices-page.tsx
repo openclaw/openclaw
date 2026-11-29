@@ -45,7 +45,7 @@ import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";
-import { createDevicePolicyReads } from "./devices-policy-reads.ts";
+import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
 import {
   createDeviceInventoryRead,
   type InventoryReadReceipt,
@@ -343,6 +343,14 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       }
       void presenceTask.run();
       refreshNodeInventory(true);
+      if (
+        change.becameConnected &&
+        canAdmin &&
+        execApprovalsTarget === "gateway" &&
+        dataState.execApprovalsSnapshot
+      ) {
+        refreshExecApprovals();
+      }
       if (canManagePairing) {
         void refreshDeviceInventory(true);
       }
@@ -368,6 +376,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     dataState.devicesQueuedRefresh = "none";
     dataState.execApprovalsLoading = false;
     dataState.execApprovalsSaving = false;
+    dataState.gatewayHostDefaults = null;
     presenceTask.cancel();
     systemInfoTask.cancel();
     environmentsTask.cancel();
@@ -582,6 +591,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     execApprovalsTarget = kind;
     execApprovalsTargetNodeId = nodeId;
     devices.execApprovalsSnapshot = null;
+    devices.gatewayHostDefaults = null;
     devices.execApprovalsForm = null;
     devices.execApprovalsDirty = false;
     devices.execApprovalsError = null;
@@ -651,16 +661,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       canAdmin,
       roleAllowsAdmin,
       configForm: bindingConfig(config),
-      configLoading: config.configLoading,
-      configSaving: config.configSaving,
-      configFormMode: config.configFormMode,
-      execApprovalsLoading: devices.execApprovalsLoading,
-      execApprovalsSaving: devices.execApprovalsSaving,
-      execApprovalsDirty: devices.execApprovalsDirty,
+      ...devicePolicyViewProps(devices, config, canRead && gatewayBinding.connected),
       execApprovalsSnapshot: approvalsSnapshot(),
-      execApprovalsForm: devices.execApprovalsForm,
-      execApprovalsError: devices.execApprovalsError,
-      execApprovalsSavedNotice: devices.execApprovalsSavedNotice,
       execApprovalsTarget,
       execApprovalsTargetNodeId,
       onDevicePairSetupOpen: () => {

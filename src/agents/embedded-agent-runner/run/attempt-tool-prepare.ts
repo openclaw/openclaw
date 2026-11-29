@@ -349,6 +349,22 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   };
   let webSearchUnconfigured = false;
   let messageToolAvailable = true;
+  const toolHookContext = {
+    getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
+    awaitSessionDiffBaseline,
+    watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
+    agentId: params.setup.sessionAgentId,
+    config: attempt.config,
+    cwd: params.setup.effectiveCwd,
+    sessionKey: params.setup.sandboxSessionKey,
+    sessionId: attempt.sessionId,
+    runId: attempt.runId,
+    approvalReviewerDeviceId: participationCeiling ? undefined : attempt.approvalReviewerDeviceId,
+    channelId: attempt.currentChannelId,
+    trace: toolRunContext.trace,
+    onToolOutcome: attempt.onToolOutcome,
+    allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
+  };
   const constructTools = async (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
     abortSignal: AbortSignal,
@@ -365,7 +381,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
         awaitSessionDiffBaseline,
-        getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
+        getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
+        watchdogAttempt: toolHookContext.watchdogAttempt,
         pluginExecutionSkillsSnapshot,
         assertInvocationCurrent: assertActive,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
@@ -514,24 +531,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       bindRunAbortDeadline: (source: () => number | undefined) => {
         getRunAbortDeadlineAtMs = source;
       },
-      toolHookContext: {
-        getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
-        awaitSessionDiffBaseline,
-        watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
-        agentId: params.setup.sessionAgentId,
-        config: attempt.config,
-        cwd: params.setup.effectiveCwd,
-        sessionKey: params.setup.sandboxSessionKey,
-        sessionId: attempt.sessionId,
-        runId: attempt.runId,
-        approvalReviewerDeviceId: participationCeiling
-          ? undefined
-          : attempt.approvalReviewerDeviceId,
-        channelId: attempt.currentChannelId,
-        trace: params.runTrace,
-        onToolOutcome: attempt.onToolOutcome,
-        allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
-      },
+      toolHookContext,
       get toolAbortSignal() {
         return toolAbortSignal;
       },
