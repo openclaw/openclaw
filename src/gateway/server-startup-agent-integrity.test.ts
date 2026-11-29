@@ -73,8 +73,9 @@ beforeAll(async () => {
   process.env.NODE_OPTIONS = `${previousNodeOptions ?? ""} --import ${counterImport}`.trim();
   await import(counterImport);
   // The Gateway listens in this process; mark the moment its port starts accepting.
-  for (const prototype of listenPrototypes) {
-    const listen = prototype.listen;
+  for (const [prototype, descriptor] of originalListens) {
+    // The filter above keeps only prototypes that own listen, so the descriptor holds it.
+    const listen: Server["listen"] = descriptor?.value;
     prototype.listen = function (this: Server, ...args: unknown[]) {
       const marker = listenMarker;
       if (marker) {
