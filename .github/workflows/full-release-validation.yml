@@ -2083,6 +2083,9 @@ jobs:
           DESCRIPTOR_JSON: ${{ needs.evidence_reuse.outputs.plugin_npm_descriptor_json }}
         run: |
           printf '%s\n' "descriptor_json=$DESCRIPTOR_JSON" "run_id=$(jq -er .runId <<< "$DESCRIPTOR_JSON")" "run_attempt=$(jq -er .runAttempt <<< "$DESCRIPTOR_JSON")" >> "$GITHUB_OUTPUT"
+      - *child_reuse_checkout
+      - *qualification_evidence_verifier_checkout
+      - *child_reuse_runtime
       - name: Dispatch exact plugin npm artifact preflight
         id: dispatch
         if: github.run_attempt == 1 && env.PUBLICATION_ARTIFACTS_REUSED != 'true'

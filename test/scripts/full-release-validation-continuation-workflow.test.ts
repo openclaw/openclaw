@@ -119,6 +119,17 @@ it("runs release tooling only from the trusted revision without persisted creden
   }
 });
 
+it("checks out both trusted reuse helpers before dispatching plugin npm preflight", () => {
+  const job = workflowJob("prepare_plugin_npm");
+  const dispatch = step("prepare_plugin_npm", "Dispatch exact plugin npm artifact preflight");
+  expect(job.steps.slice(0, job.steps.indexOf(dispatch)).map((entry) => entry.name)).toEqual([
+    "Retain original plugin npm artifact descriptor",
+    "Checkout child reuse tooling",
+    "Checkout admitted qualification verifier",
+    "Setup child reuse runtime",
+  ]);
+});
+
 it("scans with publisher tooling while the plugin npm preflight child runs", () => {
   const job = workflow.jobs.prepare_plugin_npm;
   const names = job?.steps.map((entry) => entry.name) ?? [];
