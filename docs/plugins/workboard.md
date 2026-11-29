@@ -195,8 +195,10 @@ required to match. Values within a field are alternatives. Column names
 and descriptions help people understand the board; `match` rules decide placement.
 
 Drag a session into another column, or ask the Board agent to move it, to pin
-its placement. Pins remain in effect when session facts change. If a pinned
-column is removed, the board applies its rules again. Tile tooltips distinguish
+its placement. The tile moves as soon as the Gateway confirms the placement,
+even if the next loaded page does not include it. Pins remain in effect when
+session facts change. If a pinned column is removed, the board applies its rules
+again. Tile tooltips distinguish
 **by rule** and **pinned**.
 
 Facts update live from session changes, with automatic board rereads at most once

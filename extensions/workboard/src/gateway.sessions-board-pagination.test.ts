@@ -61,6 +61,8 @@ it("bounds Sessions board read and move responses and rejects a retired cursor v
     })
   ).mock.calls[0]?.[1];
   expect(moved.sessions).toHaveLength(100);
+  expect(moved.sessions[0]).toMatchObject({ key: "agent:main:session-204", columnId: "done" });
+  expect(moved.nextCursor).toBe("agent:main:session-98");
   const retired = await invoke("workboard.sessionsBoard.read", {
     boardId: "sessions",
     after: "deleted",

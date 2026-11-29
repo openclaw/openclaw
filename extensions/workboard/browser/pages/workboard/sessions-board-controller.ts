@@ -96,7 +96,10 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
   const writable = () =>
     active && host.connection.connected && host.connection.canWrite && !host.signal.aborted;
 
-  const read = async (more = false): Promise<boolean> => {
+  const read = async (
+    more = false,
+    moved?: WorkboardSessionsBoardRead["sessions"][number],
+  ): Promise<boolean> => {
     if (!active || !boardId) {
       return false;
     }
@@ -160,6 +163,16 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
               }
             }
           }
+          // A bounded refresh may not reach the row just acknowledged by Move. A
+          // complete or matching filtered read always takes precedence over that receipt.
+          if (
+            moved &&
+            page.nextCursor &&
+            !sessions.has(moved.key) &&
+            result.columns.some((column) => column.id === moved.columnId)
+          ) {
+            sessions.set(moved.key, moved);
+          }
           snapshot = { ...result, sessions: [...sessions.values()], nextCursor: page.nextCursor };
         }
         if (!more) {
@@ -187,7 +200,12 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     }
   };
 
-  const write = async (operation: (id: string, receipt: number) => Promise<void>) => {
+  const write = async (
+    operation: (
+      id: string,
+      receipt: number,
+    ) => Promise<void | WorkboardSessionsBoardRead["sessions"][number]>,
+  ) => {
     if (!boardId || !writable() || busy) {
       return;
     }
@@ -198,12 +216,12 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     error = undefined;
     notify();
     try {
-      await operation(id, receipt);
+      const moved = (await operation(id, receipt)) || undefined;
       if (pending) {
         await pending;
       }
       if (current(id, receipt)) {
-        await read();
+        await read(false, moved);
       }
     } catch (cause) {
       if (current(id, receipt)) {
@@ -322,8 +340,27 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     read: () => read(),
     loadMore: () => read(true),
     move: (sessionKey: string, columnId: string) =>
-      write(async (id) => {
-        await host.request("workboard.sessionsBoard.move", { boardId: id, sessionKey, columnId });
+      write(async (id, receipt) => {
+        const before = snapshot?.sessions.find((row) => row.key === sessionKey);
+        const result = await host.request<WorkboardSessionsBoardRead>(
+          "workboard.sessionsBoard.move",
+          {
+            boardId: id,
+            sessionKey,
+            columnId,
+          },
+        );
+        const moved = result?.sessions?.find(
+          (row) => row.key === sessionKey && row.sessionId === before?.sessionId,
+        );
+        if (moved && snapshot && current(id, receipt)) {
+          snapshot = {
+            ...snapshot,
+            sessions: snapshot.sessions.map((row) => (row.key === sessionKey ? moved : row)),
+          };
+          notify();
+          return moved;
+        }
       }),
     drag(sessionKey?: string, columnId?: string) {
       draggedKey = sessionKey;

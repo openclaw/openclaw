@@ -569,16 +569,27 @@ export function registerWorkboardGatewayMethods(params: {
       board: await sessionsBoard().update(boardId, input.patch, sessionsBoardCaller(request)),
     };
   });
-  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) =>
-    sessionsBoardPage(
-      await sessionsBoard().move(
-        readStringParam(request.params, "boardId", { required: true }),
-        readStringParam(request.params, "sessionKey", { required: true }),
-        readStringParam(request.params, "columnId", { required: true }),
-        sessionsBoardCaller(request),
-      ),
-    ),
-  );
+  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) => {
+    const sessionKey = readStringParam(request.params, "sessionKey", { required: true });
+    const result = await sessionsBoard().move(
+      readStringParam(request.params, "boardId", { required: true }),
+      sessionKey,
+      readStringParam(request.params, "columnId", { required: true }),
+      sessionsBoardCaller(request),
+    );
+    const page = sessionsBoardPage(result);
+    if (!page.nextCursor || page.sessions.some((row) => row.key === sessionKey)) {
+      return page;
+    }
+    // Include the authoritative moved row, even if its canonical index is outside
+    // the first page. Preserve the window and the order of all other rows.
+    const preferred = result.sessions.find((row) => row.key === sessionKey);
+    if (!preferred) {
+      return page;
+    }
+    const sessions = [preferred, ...page.sessions.slice(0, -1)];
+    return { ...page, sessions, nextCursor: sessions.at(-1)?.key };
+  });
   register("workboard.boards.archive", WRITE_SCOPE, async ({ params: input }) => ({
     board: await store.archiveBoard(input.id, input.archived),
   }));
