@@ -9,7 +9,8 @@ struct AutomationGateway {
     let canManage: Bool
 
     @MainActor static func connected(_ app: NodeAppModel, gatewayID: String?) async -> Self? {
-        if app.isLocalChatFixtureEnabled, gatewayID == ScreenshotFixtureMode.gatewayID {
+        // The sidebar has no Gateway ID in screenshot mode; Chat Info passes the fixture's.
+        if app.isLocalChatFixtureEnabled, gatewayID == nil || gatewayID == ScreenshotFixtureMode.gatewayID {
             return Self(request: { try ScreenshotFixtureMode.automationResponse($0, $1) }, canManage: true)
         }
         guard let gatewayID, app.isOperatorGatewayConnected,
@@ -45,6 +46,19 @@ struct AutomationGateway {
         var payloadSource: Params?
         let schedule: Params
         let configRevision: String?
+        var agentId: String?
+        var state: State?
+
+        struct State: Decodable, Sendable {
+            var nextRunAtMs: Int64?
+            var runningAtMs: Int64?
+            var lastRunStatus: String?
+        }
+
+        /// The model pinned on the automation; nil means the agent's default.
+        var model: String? {
+            self.payload["model"]?.stringValue?.trimmedNonEmpty
+        }
 
         var title: String {
             self.displayName ?? self.name
@@ -68,9 +82,17 @@ struct AutomationGateway {
     struct Runs: Decodable, Sendable {
         struct Entry: Decodable, Sendable {
             let ts: Int64
+            var runAtMs: Int64?
+            var durationMs: Int64?
             var status: String?
             var summary: String?
             var error: String?
+            var model: String?
+            var provider: String?
+
+            var date: Date {
+                Date(timeIntervalSince1970: Double(self.runAtMs ?? self.ts) / 1000)
+            }
         }
 
         let entries: [Entry]
