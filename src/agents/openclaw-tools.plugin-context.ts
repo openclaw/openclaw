@@ -6,6 +6,7 @@ import {
 } from "../plugins/memory-audience.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
+import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
@@ -155,6 +156,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       deliveryContext,
       nativeChannelId: options?.nativeChannelId,
       requesterSenderId: options?.requesterSenderId ?? undefined,
+      requesterProfile: readWebchatMcpRequester({ sessionKey })?.initiatingProfile,
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
       memoryFlush: options?.memoryFlush,
