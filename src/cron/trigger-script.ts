@@ -12,10 +12,6 @@ import {
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import type { HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
-import type {
-  CodeModeNamespaceDescriptor,
-  SerializedCodeModeNamespaceValue,
-} from "../agents/code-mode-namespaces.js";
 import {
   CodeModeHeadlessAbortError,
   CodeModeHeadlessTimeoutError,
@@ -45,6 +41,7 @@ import {
   type ToolSearchToolContext,
 } from "../agents/tool-search.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { createAdmittedGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -81,7 +78,7 @@ import type { CronServiceDeps } from "./service/state.js";
 import { observePrAutoFix, prAutoFixFailureCode } from "./session-pr-auto-fix.js";
 import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
 import { cronScriptReferencesMcp } from "./tools-allow.js";
-import { prepareCronScriptCaller } from "./trigger-script-caller.js";
+import { createCronScriptToolExecutor, triggerStateNamespace } from "./trigger-script-headless.js";
 import { acquireCronScriptMcpTools, type CronScriptMcpTools } from "./trigger-script-mcp.js";
 import {
   parseScriptPayloadResult,
@@ -375,23 +372,6 @@ async function prepareTriggerRuntime(
   return await withPluginRuntimeRegistryScope(pluginRegistry, prepare);
 }
 
-function triggerStateNamespace(state: unknown, streamBatch?: string): CodeModeNamespaceDescriptor {
-  const entries: Array<[string, SerializedCodeModeNamespaceValue]> = [
-    ["state", { kind: "value", value: state }],
-  ];
-  if (streamBatch !== undefined) {
-    entries.push(["streamBatch", { kind: "value", value: streamBatch }]);
-  }
-  return {
-    id: "cron:trigger",
-    globalName: "trigger",
-    scope: {
-      kind: "object",
-      entries,
-    },
-  };
-}
-
 function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
   const runHeadless = deps.runHeadless ?? runCodeModeScriptHeadless;
   const prepareRuntime =
@@ -578,11 +558,25 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         resolveGatewayContext: deps.resolveGatewayContext,
       });
       const admitted = await admission.preparedRunAdmission.admit("gateway");
-      const { caller, assertActive, executeTool } = prepareCronScriptCaller(
-        admitted,
-        runtime.context,
-        evaluationScope.signal,
-      );
+      const assertAdmitted = resolveAdmittedRunActiveAssertion(admitted, evaluationScope.signal);
+      function assertActive() {
+        if (
+          !assertAdmitted ||
+          !caller ||
+          (caller.gatewayContextResolver && !caller.gatewayContextResolver())
+        ) {
+          throw new Error("cron script invocation is no longer active");
+        }
+        assertAdmitted();
+      }
+      const caller = createAdmittedGatewayToolCallerIdentity({
+        admittedRunContext: admitted,
+        agentId: runtime.context.agentId,
+        sessionKey: runtime.context.sessionKey,
+        receiptAuthority: assertActive,
+        approvalSignals: [evaluationScope.signal],
+      });
+      assertActive();
       const triggerState = await observePrAutoFix(params, caller, evaluationScope, assertActive);
       // Reload during setup is best effort; the next invocation refreshes its cache.
       const toolAuthority = activation && {
@@ -618,7 +612,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runId,
         catalogRef,
         abortSignal: evaluationScope.signal,
-        executeTool,
+        executeTool: createCronScriptToolExecutor(caller, assertActive, evaluationScope.signal),
       };
 
       return await withPluginRuntimeRegistryScope(runtime.pluginRegistry, async () => {
