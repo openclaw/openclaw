@@ -6,11 +6,13 @@ const { loadConfig, callGateway } = vi.hoisted(() => ({
   callGateway: vi.fn(),
 }));
 
-vi.mock("../config/gateway-dispatch-config.js", () => ({
+vi.mock("../config/gateway-dispatch-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/gateway-dispatch-config.js")>()),
   readGatewayDispatchConfig: loadConfig,
   readGatewayDispatchConfigWithShellEnvFallback: loadConfig,
 }));
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway,
   isGatewayCredentialsRequiredError: vi.fn(),
   isGatewayExplicitAuthRequiredError: vi.fn(),
