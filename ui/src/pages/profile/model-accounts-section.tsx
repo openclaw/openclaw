@@ -390,7 +390,7 @@ export function ModelAccountInventory(props: StateProps & { pending: boolean }) 
         when={providers().length}
         fallback={
           <Show
-            when={!props.pending && !state().inventoryLoading}
+            when={state().inventoryLoaded || state().inventoryError}
             fallback={<SettingsLoadingSkeleton label={t("common.loading")} rows={2} />}
           >
             {/* A failed read says so below; it must not also claim there is nothing selected. */}
