@@ -54,8 +54,12 @@ it("retries a missing password file and becomes ready after it arrives", async (
         await fs.writeFile(file, "fixture-password", { mode: 0o600 });
       })(),
     ]);
-    if (delivered.status === "rejected") throw delivered.reason;
-    if (started.status === "rejected") throw started.reason;
+    if (delivered.status === "rejected") {
+      throw delivered.reason;
+    }
+    if (started.status === "rejected") {
+      throw started.reason;
+    }
     expect((await fetch(`http://127.0.0.1:${instance.port}/readyz`)).status).toBe(200);
   } finally {
     await instance.cleanup();

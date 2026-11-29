@@ -1,14 +1,12 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command as CommanderCommand, Option as CommanderOption } from "commander";
 import { FLAG_TERMINATOR, isValueToken } from "../infra/cli-root-options.js";
 import { normalizeRootNoColorArgv } from "./argv.js";
 
 export function isCommanderParseExit(error: unknown): error is { exitCode: number } {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const candidate = error as { code?: unknown; exitCode?: unknown };
+  const candidate = asOptionalObjectRecord(error);
   return (
-    typeof candidate.exitCode === "number" &&
+    typeof candidate?.exitCode === "number" &&
     Number.isInteger(candidate.exitCode) &&
     typeof candidate.code === "string" &&
     candidate.code.startsWith("commander.")
