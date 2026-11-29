@@ -279,7 +279,7 @@ export function readShellView(host: ShellViewHost) {
       isTemplatesAvailable(context.runtimeConfig.state) === true
         ? APP_ROUTE_IDS
         : APP_ROUTE_IDS.filter((routeId) => routeId !== "templates"),
-    sessionKey: host.routeState.sessionRouteNotice ? "" : host.activeSessionKey,
+    sessionKey: sessionRoute ? (host.routeState.renderedSessionKey ?? "") : host.activeSessionKey,
     connected: gatewayConnected,
     communityInviteAllowed: host.shellNavigation.communityInviteAllowed,
     connectionStatus,

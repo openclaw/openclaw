@@ -940,6 +940,6 @@ it("does not discover a fallback Home while the route shows a session recovery n
   owner.activeSessionKey = "agent:main:main";
   owner.routeState = { routeId: "chat", sessionRouteNotice: true };
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("");
-  owner.routeState = { routeId: "chat", committedSessionKey: "agent:main:main" };
-  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:main");
+  owner.routeState = { routeId: "chat", renderedSessionKey: "agent:main:peer" };
+  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:peer");
 });

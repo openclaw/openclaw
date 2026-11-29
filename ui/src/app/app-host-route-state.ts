@@ -7,6 +7,7 @@ export type ShellRouteState = {
   routeId?: RouteId;
   routeFailed?: boolean;
   sessionRouteNotice?: boolean;
+  renderedSessionKey?: string;
   location?: RouteLocation;
   committedRouteId?: RouteId;
   committedLocation?: RouteLocation;
@@ -45,6 +46,7 @@ export function selectShellRouteState(routerState: RouterState<RouteId>): ShellR
       : routerState.status === "notFound" || undefined,
     sessionRouteNotice:
       isSessionRouteId(match?.routeId) && match?.data !== undefined && !renderedSessionKey,
+    renderedSessionKey,
     committedRouteId: committedMatch?.routeId,
     committedLocation: committedMatch?.location,
     committedSessionKey,
@@ -61,6 +63,7 @@ export function equalShellRouteState(previous: ShellRouteState, next: ShellRoute
     previous.routeId === next.routeId &&
     previous.routeFailed === next.routeFailed &&
     previous.sessionRouteNotice === next.sessionRouteNotice &&
+    previous.renderedSessionKey === next.renderedSessionKey &&
     sameRouteLocation(previous.location, next.location) &&
     previous.committedRouteId === next.committedRouteId &&
     sameRouteLocation(previous.committedLocation, next.committedLocation) &&
