@@ -7,6 +7,7 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 
@@ -29,8 +30,52 @@ export function cliBackendAcceptsAuthProfileForwarding(params: {
   return backend?.id === GOOGLE_GEMINI_CLI_PROVIDER_ID || backend?.id === CLAUDE_CLI_PROVIDER_ID;
 }
 
+function findEligibleAutoProfile(
+  params: Parameters<typeof selectCliExecutionAuthProfile>[0],
+  excludeProfileId: string,
+): string | undefined {
+  const { store } = params;
+  const canonicalProvider = resolveCliRuntimeCanonicalProvider({
+    runtime: params.cliExecutionProvider,
+    config: params.config,
+    includeSetupRegistry: true,
+    metadataSnapshot: params.metadataSnapshot,
+  });
+  const providers = [params.cliExecutionProvider];
+  if (canonicalProvider && canonicalProvider !== params.cliExecutionProvider) {
+    providers.push(canonicalProvider);
+  }
+  const nativeIds = resolveBundledCliBackendAuthPolicy(
+    params.cliExecutionProvider,
+  )?.nativeAuthProfileIds;
+  for (const provider of providers) {
+    const order = resolveAuthProfileOrderWithMetadata({
+      cfg: params.config,
+      store,
+      provider,
+      readinessMode: params.readinessMode,
+      authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
+    });
+    for (const profileId of order.profileIds) {
+      const credential = store.profiles[profileId];
+      if (
+        profileId !== excludeProfileId &&
+        credential &&
+        !nativeIds?.includes(profileId) &&
+        !isProfileInCooldown(store, profileId) &&
+        (credential.provider === params.cliExecutionProvider ||
+          (credential.provider === canonicalProvider && credential.type !== "api_key"))
+      ) {
+        return profileId;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
- * Preserve the session account unless the user selects another or it was removed.
+ * Preserve the session account unless the user selects another, it was removed, or an
+ * automatically chosen account is in cooldown and another ordered account is eligible.
  * A user-locked profile must fail closed rather than run as another user.
  */
 export function selectCliExecutionAuthProfile(params: {
@@ -60,13 +105,24 @@ export function selectCliExecutionAuthProfile(params: {
   if (!hasExplicitSelection && params.sessionBinding && !sessionAuthProfileId) {
     return undefined;
   }
-  const retainedProfileId = hasExplicitSelection
+  let retainedProfileId = hasExplicitSelection
     ? selectedAuthProfileId
     : sessionAuthProfileId &&
         (store.profiles[sessionAuthProfileId] ||
           nativeAuthProfileIds?.includes(sessionAuthProfileId))
       ? sessionAuthProfileId
       : undefined;
+  if (
+    !hasExplicitSelection &&
+    retainedProfileId &&
+    !nativeAuthProfileIds?.includes(retainedProfileId) &&
+    isProfileInCooldown(store, retainedProfileId) &&
+    findEligibleAutoProfile(params, retainedProfileId)
+  ) {
+    // An automatically chosen account must not trap an existing session while
+    // it is rate-limited/disabled and another ordered account is available.
+    retainedProfileId = undefined;
+  }
   const nativeProfileId = retainedProfileId ?? selectedAuthProfileId;
   if (nativeProfileId && nativeAuthProfileIds?.includes(nativeProfileId)) {
     // Preserve an explicit native choice separately from missing credentials so callers
