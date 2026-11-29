@@ -145,6 +145,14 @@ switch, or reset, a linked detached job keeps that conversation's workspace,
 memory, and sandbox requirement. A new occurrence checks the creator's device and grant.
 A removed or archived conversation pauses the job.
 
+An older detached job that names its creating conversation only by session key
+reads that conversation's current memory: the owner's private memory when an
+owner created it in their direct chat, otherwise only that conversation's
+memory. A recorded requester is checked at each occurrence first. Its board,
+workspace, and sandbox stay its own, and a removed or archived conversation
+leaves it running without that memory instead of pausing it. Binding it is not
+needed for memory.
+
 An agent-created job cannot use another conversation’s saved workspace or
 worktree, even when the same person owns both conversations. OpenClaw rejects
 that target when you create, retarget, edit the execution, or enable the job.

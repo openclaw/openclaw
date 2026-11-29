@@ -20,11 +20,17 @@ export function collectPluginReloadTargets(
   previous: Record<string, PluginInstallRecord>,
   current: Record<string, PluginInstallRecord>,
 ): PluginInstallBatchTarget[] {
+  const identity = (record: PluginInstallRecord) =>
+    hashStableJson({
+      ...record,
+      resolvedAt: undefined,
+      installedAt: undefined,
+      acceptedSurfaceAt: undefined,
+    });
   const targets: PluginInstallBatchTarget[] = [];
   for (const [pluginId, record] of Object.entries(current)) {
-    const installHash = hashStableJson(record);
-    if (!previous[pluginId] || hashStableJson(previous[pluginId]) !== installHash) {
-      targets.push({ pluginId, installHash });
+    if (!previous[pluginId] || identity(previous[pluginId]) !== identity(record)) {
+      targets.push({ pluginId, installHash: hashStableJson(record) });
     }
   }
   return targets;
