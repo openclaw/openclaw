@@ -93,6 +93,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   /** Queue-owned cancellation fence used when lifecycle cleanup invalidates pending work. */
   queueAbortSignal?: AbortSignal;
   deliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
+  prepareQueuedOriginReply?: GetReplyOptions["prepareQueuedOriginReply"];
   /** Canonical ownership lifecycle for durable ingress / reply-lane transfer. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   /** Records terminal queue-cap outcomes at the queue owner before lifecycle cleanup. */

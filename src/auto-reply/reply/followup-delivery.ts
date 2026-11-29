@@ -624,8 +624,17 @@ export async function deliverFollowupDecision(params: {
       await dispatchPayload(payload);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
+      const currentMessageId =
+        sameChannelOrigin &&
+        (turn.queued.run.inputProvenance?.kind === undefined ||
+          turn.queued.run.inputProvenance.kind === "external_user")
+          ? turn.queued.messageId
+          : undefined;
       const result = await routeReply({
-        payload,
+        payload:
+          kind === "final" && currentMessageId !== undefined
+            ? (turn.queued.prepareQueuedOriginReply?.(payload) ?? payload)
+            : payload,
         channel: originatingChannel,
         to: originatingTo,
         agentId: turn.queued.run.agentId,
@@ -637,12 +646,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderUsername: turn.queued.run.senderUsername,
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
-        currentMessageId:
-          sameChannelOrigin &&
-          (turn.queued.run.inputProvenance?.kind === undefined ||
-            turn.queued.run.inputProvenance.kind === "external_user")
-            ? turn.queued.messageId
-            : undefined,
+        currentMessageId,
         cfg: turn.config,
         mirror:
           metadata?.assistantMessageIndex !== undefined ||

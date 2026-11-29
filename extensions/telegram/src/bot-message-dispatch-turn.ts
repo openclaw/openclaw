@@ -25,7 +25,10 @@ import {
   resetLaneState,
   rotateLaneForNewMessage,
 } from "./bot-message-dispatch-draft.js";
-import { formatTelegramGroupThreadReply } from "./bot-message-dispatch-payload.js";
+import {
+  createQueuedQuoteReplyPreparer,
+  formatTelegramGroupThreadReply,
+} from "./bot-message-dispatch-payload.js";
 import {
   canPushToolProgress,
   handleCompactionEnd,
@@ -246,6 +249,7 @@ function createTelegramDispatchReplyOptions(
         }
       : undefined,
     sourceReplyDeliveryMode: isRoomEvent ? "message_tool_only" : undefined,
+    prepareQueuedOriginReply: createQueuedQuoteReplyPreparer(turn),
     queuedDeliveryCorrelations: isRoomEvent ? [{ begin: beginDeliveryCorrelation }] : undefined,
     suppressTyping: isRoomEvent,
     onObservedReplyDelivery: async () => {

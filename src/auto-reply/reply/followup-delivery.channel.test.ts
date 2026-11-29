@@ -149,6 +149,26 @@ beforeEach(() => {
 afterEach(() => setActivePluginRegistry(createTestRegistry()));
 
 describe("follow-up delivery channel boundary", () => {
+  it("prepares a queued final only for the original channel message", async () => {
+    const prepare = vi.fn((payload: ReplyPayload) => ({ ...payload, replyToId: "50" }));
+    const payload = { text: "queued final" };
+    channelState.outcomes = ["delivered", "delivered"];
+    for (const provider of ["discord", "imessage"]) {
+      const turn = createTurn(provider, "discord");
+      turn.queued.messageId = "51";
+      turn.queued.prepareQueuedOriginReply = prepare;
+      await sendToOrigin(turn, [payload], { kind: "final" });
+    }
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(payload));
+    expect(channelState.deliver).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ replyToId: "50" }),
+      undefined,
+      undefined,
+    );
+    expect(channelState.deliver.mock.calls[1]?.[0].replyToId).not.toBe("50");
+  });
+
   it.each(["suppressed", "delivered", "failed", "held", "ambiguous"] as const)(
     "records only confirmed origin delivery (%s)",
     async (outcome) => {
