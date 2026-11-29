@@ -7,7 +7,7 @@ import { elementRef } from "./element-ref.ts";
 import { listen } from "./listener.ts";
 
 /** One foreign-DOM owner shared by Chat and New Session. Load CM only when a
- * person or skill reference needs inline layout; retain it until this draft unmounts. */
+ * person/skill reference or Markdown needs inline layout; retain it until this draft unmounts. */
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -21,6 +21,7 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
+    let nativeEdit: { before: NonNullable<typeof entryHistory>; event: InputEvent } | undefined;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
@@ -92,13 +93,18 @@ export function createReferenceComposerBinding(
       node,
       "input",
       (event) => {
+        const edit = nativeEdit;
+        nativeEdit = undefined;
         if (!composing) {
           skillProbe?.input(event);
           // Capture the applied edit before controlled-input listeners reconcile it.
           editingSkillValue = event.inputType === "insertText" ? node.value : undefined;
           // Keep both sides until the lazy feature can distinguish a skill
           // insertion from a literal dollar followed by a person query.
-          previousInput = entryHistory;
+          previousInput =
+            edit && !edit.event.defaultPrevented
+              ? { ...edit.before, nativeEditValue: node.value }
+              : entryHistory;
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
           }
@@ -112,9 +118,18 @@ export function createReferenceComposerBinding(
       if (editor) {
         editor.sync();
       } else if (!composing) {
-        if (mentions().length || skillProbe?.hasReferences(editingSkillValue)) {
+        if (
+          mentions().length ||
+          skillProbe?.hasReferences(editingSkillValue) ||
+          // Only a load probe: the lazy feature validates syntax with its parser.
+          /[*_`]|~~|\[[^\n]*\]|(?:^|\n) {0,3}(?:#{1,6}[ \t]|>|[-+][ \t]|\d+[.)][ \t])/u.test(
+            node.value,
+          )
+        ) {
           void activate();
-        } else if (!skillProbe && node.value.includes("$")) {
+        }
+        // An invalid Markdown candidate must not suppress skill-catalog admission.
+        if (!skillProbe && node.value.includes("$")) {
           void skillsLoader.load().catch(() => undefined);
         }
       }
@@ -169,6 +184,9 @@ export function createReferenceComposerBinding(
       "beforeinput",
       (event) => {
         skillProbe?.beforeInput(event);
+        // Witness the actual replacement, including its selected range. A focus
+        // snapshot may precede an owner clear and cannot prove this edit's history.
+        nativeEdit = !composing ? { before: snapshot(), event } : undefined;
         const copied = dropped;
         dropped = undefined;
         if (event.inputType === "insertFromDrop") {

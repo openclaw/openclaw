@@ -3211,6 +3211,9 @@ importers:
       '@lezer/highlight':
         specifier: 1.2.5
         version: 1.2.5
+      '@lezer/markdown':
+        specifier: 1.8.0
+        version: 1.8.0
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0

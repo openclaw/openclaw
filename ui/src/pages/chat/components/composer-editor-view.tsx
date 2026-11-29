@@ -587,6 +587,10 @@ export function mountComposerEditor(
         userEvent: "input.paste",
         effects: options.sync?.(view, view.state.doc.toString()),
       });
+      // CM history otherwise derives redo's selection by mapping the pre-edit
+      // range through this whole-document handoff (which can collapse it to 0).
+      // A selection checkpoint records the actual native post-edit caret instead.
+      view.dispatch({ selection: view.state.selection });
     } finally {
       syncing = false;
     }
