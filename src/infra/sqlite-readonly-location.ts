@@ -63,7 +63,6 @@ type SourceSidecars = {
 
 type SourceJournalMode = "empty" | "rollback" | "unknown" | "wal";
 export class SqliteSourceChangedError extends Error {
-  readonly attempts?: number;
   constructor(
     readonly reason: SqliteSnapshotChangeReason,
     options?: ErrorOptions & { attempts?: number },
@@ -74,7 +73,6 @@ export class SqliteSourceChangedError extends Error {
         : `SQLite source changed during read-only inspection (reason=${reason})`,
       options,
     );
-    this.attempts = options?.attempts;
   }
 }
 
@@ -692,15 +690,9 @@ export async function prepareSqliteReadOnlyCopyInProcess(
     }
     const source = openPinnedFile(canonicalPath, expectedSourceIdentity);
     try {
-      // Recheck the family now: the writer may have closed since the failed copy. After
-      // an early stop, a closed family keeps the byte retries main would still make.
+      // Recheck the family now: the writer may have closed since the failed copy.
       if (!liveWriter(error)) {
-        if ((error.attempts ?? MAX_SNAPSHOT_ATTEMPTS) >= MAX_SNAPSHOT_ATTEMPTS) {
-          throw error;
-        }
-        return await copyPreparedLocation(
-          prepareArtifactPreservingCopy(pathname, stagingRoot, expectedSourceIdentity),
-        );
+        throw error;
       }
       // A commit just observed, or one during every byte copy, shows a live writer holding
       // the WAL index open: one read transaction cannot recover it or change its 96-byte

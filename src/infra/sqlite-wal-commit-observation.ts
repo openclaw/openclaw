@@ -57,14 +57,14 @@ function observeSqliteWalCommit(
   let before = readIndexHeader(pathname);
   for (let step = 0; ; step += 1) {
     wait(Math.min(step, MAX_SNAPSHOT_ATTEMPTS - 2));
+    if (!pending()) {
+      return false;
+    }
     const current = readIndexHeader(pathname);
     if (before && current && isCommit(before, current)) {
       return true;
     }
     before ??= current;
-    if (!pending()) {
-      return false;
-    }
   }
 }
 
@@ -81,19 +81,22 @@ export function stopWhileWalCommits<E>(
   wait: (step: number) => void = waitForSnapshotRetrySync,
   now: () => number = performance.now.bind(performance),
 ) {
-  const started = now();
+  // Each call ends one failed attempt, so the previous call (or creation) starts the next.
+  let attemptStarted = now();
   let observed = false;
   return (error: E) => {
+    const failed = now();
+    const copyTook = failed - attemptStarted;
     try {
       if (observed || !qualifies(error)) {
         return false;
       }
       observed = true;
-      const failed = now();
-      const deadline = failed + (failed - started);
-      return observeSqliteWalCommit(pathname, wait, () => now() < deadline);
+      return observeSqliteWalCommit(pathname, wait, () => now() < failed + copyTook);
     } catch {
       return false;
+    } finally {
+      attemptStarted = now();
     }
   };
 }

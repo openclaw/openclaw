@@ -76,6 +76,38 @@ it.each([1000, 3000])("watches an untouched family as long as a %i ms copy took"
   );
 });
 
+it("ignores a commit that lands after the bound", () => {
+  const source = abandonedFamily();
+  const wait = vi.fn((step: number) => {
+    if (step === 1) {
+      commitAndVanish(source); // at 350 ms on the virtual clock; the bound ends at 300 ms
+    }
+  });
+  expect(observe(source, wait, 150)).toBe(false);
+});
+
+it("bounds the watch by the qualifying copy, not by earlier failed attempts", () => {
+  const source = abandonedFamily();
+  let clock = 0;
+  const wait = vi.fn((step: number) => {
+    clock += 100;
+    if (step === 3) {
+      commitAndVanish(source);
+    }
+  });
+  const stop = stopWhileWalCommits(
+    source,
+    (error: string) => error === "live",
+    wait,
+    () => clock,
+  );
+  clock = 1000; // a long first attempt fails without qualifying
+  expect(stop("idle")).toBe(false);
+  clock = 1100; // the qualifying copy took 100 ms
+  expect(stop("live")).toBe(false);
+  expect(wait).toHaveBeenCalledTimes(1);
+});
+
 it("does not mistake another opener's index rebuild for a commit", () => {
   const source = abandonedFamily();
   const index = fs.readFileSync(`${source}-shm`).subarray(0, 96);
@@ -146,6 +178,7 @@ it("observes only the first qualifying failure and keeps retrying on unreadable 
   clock = 1000;
   expect(stop("idle")).toBe(false); // does not qualify: no observation spent
   expect(wait).not.toHaveBeenCalled();
+  clock = 2000; // the next copy took 1000 ms
   expect(stop("live")).toBe(true);
   expect(stop("live")).toBe(false); // later failures keep main's retries
   expect(wait).toHaveBeenCalledTimes(1);

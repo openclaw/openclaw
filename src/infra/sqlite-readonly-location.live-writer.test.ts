@@ -5,11 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { defaultPayload } from "./gateway-state-owner-record.js";
+import { acquireGatewayStateOwner } from "./gateway-state-owner.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { startSqliteCheckpointWriter } from "./sqlite-checkpoint-writer.test-support.js";
 import * as copies from "./sqlite-file-copy.js";
 import { prepareSqliteReadOnlyCopyInProcess } from "./sqlite-readonly-location.js";
 import * as policy from "./sqlite-snapshot-policy.js";
+import { prepareSqliteReadOnlyLocationAwaited } from "./sqlite-snapshot-source.js";
+import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 
 const sqlite = requireNodeSqlite();
 const writers: Array<Awaited<ReturnType<typeof startSqliteCheckpointWriter>>> = [];
@@ -30,6 +34,89 @@ async function startWriter(source: string, options?: { idle?: boolean }) {
   writers.push(writer);
   return writer;
 }
+
+// A second connection commits once and closes; a live writer keeps the family open.
+function commitFromAnotherConnection(source: string) {
+  const child = spawnSync(process.execPath, [
+    "-e",
+    `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]); db.exec("UPDATE snapshot_pair SET generation = generation + 1"); db.close();`,
+    source,
+  ]);
+  expect(child.status).toBe(0);
+}
+
+it("takes one read transaction when the writer commits again after invalidating a raw copy", async () => {
+  const root = tempDirs.make("sqlite-live-metadata-");
+  const source = path.join(root, "state", "openclaw.sqlite");
+  const staging = path.join(root, "staging");
+  fs.mkdirSync(path.dirname(source));
+  fs.mkdirSync(staging);
+  const writer = await startWriter(source, { idle: true });
+  const owner = acquireGatewayStateOwner({
+    databasePath: source,
+    payload: { ...defaultPayload(source), role: "gateway" },
+  });
+  try {
+    // Virtual time: the first copy "takes" one second, each retry wait 10 ms.
+    vi.useFakeTimers({ toFake: ["performance"] });
+    let commits = 0;
+    vi.spyOn(policy, "waitForSnapshotRetrySync").mockImplementation(() => {
+      vi.advanceTimersByTime(10);
+      if (commits === 1) {
+        commitFromAnotherConnection(source);
+        commits += 1;
+      }
+    });
+    const copy = copies.copySqliteFile;
+    const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
+      const result = await copy(...args);
+      if (args[1].endsWith("database.sqlite.partial")) {
+        // The writer checkpoints a commit into the main file during the copy.
+        await writer.commit();
+        commits += 1;
+        vi.advanceTimersByTime(1000);
+      }
+      return result;
+    });
+    const fallback = await prepareSqliteReadOnlyCopyInProcess(source, staging);
+    vi.useRealTimers();
+    // The follow-up commit lands during the watch, so no second raw copy is made.
+    expect(raw).toHaveBeenCalledTimes(1);
+    expect(commits).toBe(2);
+    raw.mockRestore();
+    try {
+      using db = new sqlite.DatabaseSync(fallback.location, { readOnly: true });
+      const rows = db.prepare("SELECT generation FROM snapshot_pair ORDER BY id").all();
+      expect(rows).toEqual([{ generation: 3 }, { generation: 3 }]);
+    } finally {
+      expect(fallback.cleanup()).toBe(true);
+    }
+    // A verified live owner skips the raw attempts and takes that transaction directly.
+    const prepared = await prepareSqliteReadOnlyLocationAwaited(source, {
+      signal: new AbortController().signal,
+      expectedSourceIdentity: readDatabasePathIdentitySync(source),
+      allowLiveOwner: true,
+    });
+    try {
+      using db = new sqlite.DatabaseSync(prepared.location, { readOnly: true });
+      expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(db.prepare("SELECT length(data) AS bytes FROM snapshot_payload").get()).toEqual({
+        bytes: 33554432,
+      });
+      const directory = path.dirname(prepared.location);
+      const retainedBytes = fs
+        .readdirSync(directory)
+        .reduce((bytes, name) => bytes + fs.statSync(path.join(directory, name)).size, 0);
+      expect(retainedBytes).toBeLessThan(34 * 1024 * 1024);
+    } finally {
+      expect(await prepared.cleanupAsync()).toBe(true);
+    }
+    expect(fs.readdirSync(staging)).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    owner.release();
+  }
+});
 
 const familyBytes = (source: string) =>
   ["", "-wal", "-shm"].map((suffix) =>
@@ -122,63 +209,6 @@ it("keeps copying bytes while a live writer idles after invalidating the first c
   const result = await copyAfterOneInvalidatingCommit("sqlite-idle-writer-", async () => {});
   expect(result.copiesMade).toBe(2);
   expect(result.family).toEqual(result.settled);
-});
-
-it("resumes byte copies when the family closes between an observed commit and the native open", async () => {
-  const source = path.join(tempDirs.make("sqlite-closed-after-commit-"), "openclaw.sqlite");
-  const writer = await startWriter(source, { idle: true });
-  const canonical = fs.realpathSync.native(source);
-  let phase: "copying" | "committed" | "closed" = "copying";
-  vi.spyOn(policy, "waitForSnapshotRetrySync").mockImplementation(() => {
-    if (phase === "copying") {
-      // Another process commits during the observation, then vanishes.
-      const child = spawnSync(process.execPath, [
-        "-e",
-        `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]); db.exec("UPDATE snapshot_pair SET generation = generation + 1"); process.kill(process.pid, "SIGKILL");`,
-        source,
-      ]);
-      expect(child.signal).toBe("SIGKILL");
-      phase = "committed";
-    }
-  });
-  const openSync = fs.openSync.bind(fs);
-  vi.spyOn(fs, "openSync").mockImplementation((pathname, flags, mode) => {
-    if (phase === "committed" && pathname === canonical) {
-      // The last holder closes cleanly just before the native open: checkpoint, sidecars gone.
-      phase = "closed";
-      const closer = spawnSync(process.execPath, [
-        "-e",
-        `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]); db.prepare("SELECT 1 FROM snapshot_pair").get(); db.close();`,
-        source,
-      ]);
-      expect(closer.status).toBe(0);
-    }
-    return openSync(pathname, flags, mode);
-  });
-  const backup = vi.spyOn(sqlite, "backup");
-  const copy = copies.copySqliteFile;
-  let copiesMade = 0;
-  vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
-    const result = await copy(...args);
-    if (args[1].endsWith("database.sqlite.partial") && ++copiesMade === 1) {
-      await writer.commit();
-      await writer.crash();
-    }
-    return result;
-  });
-  const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
-  expect(phase).toBe("closed");
-  expect(backup).not.toHaveBeenCalled();
-  expect(copiesMade).toBe(2);
-  expect(fs.existsSync(`${source}-wal`) || fs.existsSync(`${source}-shm`)).toBe(false);
-  try {
-    using db = new sqlite.DatabaseSync(prepared.location, { readOnly: true });
-    expect(db.prepare("SELECT generation FROM snapshot_pair WHERE id = 1").get()).toEqual({
-      generation: 3,
-    });
-  } finally {
-    expect(prepared.cleanup()).toBe(true);
-  }
 });
 
 it("keeps a WAL family without its index byte-neutral when every raw copy changes", async () => {
