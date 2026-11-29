@@ -72,3 +72,25 @@ it("falls back to the snapshot after a failed live maintenance read, but not aft
     ),
   ).rejects.toThrow("startup cancelled");
 });
+
+it("keeps the failure of a store whose WAL family is open instead of copying it", async () => {
+  const input = closedWalStore();
+  // A live writer holds the family open, so the base already read this store in place.
+  using writer = openNodeSqliteDatabase(input.pathname);
+  writer.exec("CREATE TABLE IF NOT EXISTS held (id INTEGER)");
+  expect(fs.existsSync(`${input.pathname}-wal`) && fs.existsSync(`${input.pathname}-shm`)).toBe(
+    true,
+  );
+  const failure = new Error("database is locked");
+  await expect(
+    withLiveStateReads(() =>
+      inspectAgentSchemaInPlace(
+        input,
+        async () => {
+          throw failure;
+        },
+        { purpose: "maintenance" },
+      ),
+    ),
+  ).rejects.toBe(failure);
+});

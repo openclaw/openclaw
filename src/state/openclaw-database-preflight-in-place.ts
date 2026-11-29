@@ -1,4 +1,5 @@
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { readSourceSidecars } from "../infra/sqlite-readonly-location.js";
 import type { AgentDeletionJournalPurpose } from "./agent-deletion-journal.types.js";
 import { isLiveStateRead } from "./artifact-preserving-state-reads.js";
 import type { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
@@ -16,8 +17,9 @@ import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-l
  * place: one native read transaction adds only the empty sidecars that the Gateway's own
  * startup admission adds moments later. Doctor custody keeps the copy because the child reader
  * cannot borrow offline custody. Explicit artifact preservation reads only a live WAL family
- * through a read-only index and leaves every other family to the snapshot. A maintenance read
- * that fails in place falls back to the snapshot instead of refusing.
+ * through a read-only index and leaves every other family to the snapshot. Only that newly
+ * enabled closed-family read falls back to the snapshot when it fails; every read the base
+ * already made in place keeps its own failure.
  */
 export async function inspectAgentSchemaInPlace(
   input: AgentSchemaInspectionInput,
@@ -28,20 +30,26 @@ export async function inspectAgentSchemaInPlace(
     signal?: AbortSignal;
   },
 ): Promise<AgentSchemaInspection | null> {
-  const liveMaintenance =
+  const sqlite = !getDatabaseEngineInput("agent");
+  const sidecars = readSourceSidecars(input.pathname);
+  const closedFamilyInPlace =
+    sqlite &&
     options.purpose === "maintenance" &&
+    options.preserveSourceArtifacts !== true &&
     isLiveStateRead() &&
-    !getOpenClawDatabaseMaintenanceScope();
+    !getOpenClawDatabaseMaintenanceScope() &&
+    !sidecars.wal &&
+    !sidecars.shm &&
+    !sidecars.journal;
   const read = inspect(
     {
       ...input,
-      allowClosedWal: (options.purpose === "runtime" && isLiveStateRead()) || liveMaintenance,
-      preserveSourceArtifacts:
-        options.preserveSourceArtifacts === true && !getDatabaseEngineInput("agent"),
+      allowClosedWal: (options.purpose === "runtime" && isLiveStateRead()) || closedFamilyInPlace,
+      preserveSourceArtifacts: options.preserveSourceArtifacts === true && sqlite,
     },
     options.signal,
   );
-  if (!liveMaintenance) {
+  if (!closedFamilyInPlace) {
     return await read;
   }
   try {
