@@ -542,6 +542,20 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       assert.equal(retained.ownerId, holder.ownerId, "Crash lost its legacy lock");
       writeJson("crashed-gateway-lock", { lockPath, holder: retained });
     }
+    const retainedWikiConfig = {
+      ingest: { autoCompile: false },
+      render: { createBacklinks: false },
+      obsidian: { useOfficialCli: false },
+    };
+    const legacyWikiConfig = {
+      ingest: { ...retainedWikiConfig.ingest, maxConcurrentJobs: 4, allowUrlIngest: false },
+      render: { ...retainedWikiConfig.render, preserveHumanBlocks: false },
+      obsidian: { ...retainedWikiConfig.obsidian, openAfterWrites: true },
+    };
+    const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+    beforeUpdate.plugins.entries ??= {};
+    beforeUpdate.plugins.entries["memory-wiki"] = { config: legacyWikiConfig };
+    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, `${JSON.stringify(beforeUpdate)}\n`);
     let update;
     let updateFailure;
     const sqliteBefore = legacySqlite ? inspectPublishedDriverSqlite(state, 0) : undefined;
@@ -599,6 +613,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(recorded.phase, "finished");
     assert.equal(recorded.status, "succeeded");
     assert.equal(result.after?.version, build.version);
+    assert.deepEqual(
+      readJson(env.OPENCLAW_CONFIG_PATH + ".pre-update").plugins.entries["memory-wiki"].config,
+      legacyWikiConfig,
+      "Update backup lost the original Memory Wiki settings",
+    );
+    assert.deepEqual(
+      readJson(env.OPENCLAW_CONFIG_PATH).plugins.entries["memory-wiki"].config,
+      retainedWikiConfig,
+      "Update must remove only the retired Memory Wiki settings",
+    );
     assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
     // it installed against the release budget those updaters still need. The budget refuses a
