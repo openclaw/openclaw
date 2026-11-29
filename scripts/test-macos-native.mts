@@ -7,6 +7,7 @@ import { root as openCaptureRoot } from "@openclaw/fs-safe/root";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { runMlxSettingsProducer } from "./lib/macos-mlx-settings-producer.mts";
+import { watchSwiftTestStall } from "./lib/macos-swift-stall.mts";
 import {
   hasUnjoinedWork,
   runManagedCommand,
@@ -386,6 +387,9 @@ await runWithFailedTrailer("macos-native", async () => {
         fs.closeSync(fd);
       }
     };
+    const eventStreamPath = path.join(root, "swift-testing-events.jsonl");
+    const finishSnapshot =
+      settings || appHost ? undefined : watchSwiftTestStall(eventStreamPath, env.RUNNER_TEMP);
     // Empty test-only password prevents prompts; no automatic locking while the suite runs.
     // Only the user domain changes. Common/dynamic Keychains still require a disposable host.
     try {
@@ -402,7 +406,6 @@ await runWithFailedTrailer("macos-native", async () => {
           return;
         }
       }
-      const eventStreamPath = path.join(root, "swift-testing-events.jsonl");
       if (settings) {
         const configPath = childEnv.OPENCLAW_CONFIG_PATH!;
         const writtenPath = path.join(state, "stable-written-config.json");
@@ -660,6 +663,7 @@ await runWithFailedTrailer("macos-native", async () => {
         }
       }
     } finally {
+      await finishSnapshot?.();
       // A joined cleanup child retires only its process. Physical removal also
       // requires BOTH resource facts, including exceptions between these stages.
       if (settings && canRemove) {
