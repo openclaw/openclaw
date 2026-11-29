@@ -32,7 +32,7 @@ import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-sou
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
 
 /** Capture the interrupted execution's source, never a later steering participant. */
-function captureSessionRestartOperatorSource(
+export function captureSessionRestartOperatorSource(
   operation: ReplyOperation,
 ): QueuedOperatorRecoverySource | undefined {
   try {

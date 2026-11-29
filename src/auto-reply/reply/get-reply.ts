@@ -24,6 +24,7 @@ import type { ApplyMediaUnderstandingResult } from "../../media-understanding/ap
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
@@ -37,6 +38,7 @@ import {
 import type { ReplyPayload } from "../reply-payload.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
+import { cancelRateLimitResumeForUserTurn } from "./agent-runner-rate-limit-resume.js";
 import { finishCommandTurn } from "./command-turn-completion.js";
 import { resolveDefaultModel } from "./directive-handling.defaults.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
@@ -493,6 +495,11 @@ async function resolveReplyFromConfig(
       bodyStripped,
     } = sessionState;
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
+    // A person speaking (chat.send or a channel message) retires the pending automatic resume
+    // before this turn can run; host-originated events never do.
+    if (sessionKey && storePath && !isHostGeneratedInputProvenance(finalized.InputProvenance)) {
+      await cancelRateLimitResumeForUserTurn({ agentId, sessionKey, storePath });
+    }
     const replyContext = { ...workspaceContext, ...replySession };
     const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
     const scheduledModel = opts?.scheduledAutomation

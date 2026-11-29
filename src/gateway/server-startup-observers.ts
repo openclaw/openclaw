@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
 import type { createHookRunner } from "../plugins/hooks.js";
 import type { PluginRegistry } from "../plugins/registry.js";
@@ -26,6 +27,8 @@ export async function runGatewayStartupObservers(params: {
   workspaceDir: string;
   getCron: () => PluginHookGatewayCronService | undefined;
   isClosing?: () => boolean;
+  /** Owns the rate-limit resume wakeups; absent in minimal harnesses. */
+  scheduler?: GatewayScheduler;
   unlockStartupMethods?: () => void | Promise<void>;
   startupTrace?: GatewayStartupTrace;
   log: { warn: (message: string) => void };
@@ -81,6 +84,23 @@ export async function runGatewayStartupObservers(params: {
         params.signal.throwIfAborted();
         params.log.warn(`Restart resume discovery failed: ${String(error)}`);
         await unlock();
+      }
+      if (params.scheduler && !params.signal.aborted && !params.isClosing?.()) {
+        try {
+          // After restart resume: markers recover first, then pending rate-limit resumes re-arm.
+          const { startRateLimitResumeRuntime, rearmPersistedRateLimitResumes } =
+            await import("./rate-limit-resume-runtime.js");
+          const stop = startRateLimitResumeRuntime({
+            scheduler: params.scheduler,
+            context,
+            log: params.log,
+          });
+          params.signal.addEventListener("abort", () => void stop(), { once: true });
+          await rearmPersistedRateLimitResumes();
+        } catch (error) {
+          params.signal.throwIfAborted();
+          params.log.warn(`Rate-limit resume re-arm failed: ${String(error)}`);
+        }
       }
     },
     "startup:session-resume",

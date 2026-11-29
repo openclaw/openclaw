@@ -53,6 +53,9 @@ type ActiveRuntime = {
 };
 let runtime: ActiveRuntime | undefined;
 
+/** A record is only promised when this Gateway process can fire it. */
+export const isRateLimitResumeRuntimeActive = () => runtime !== undefined;
+
 export const rateLimitResumeSchedulerId = (sessionKey: string) => `cli-resume:${sessionKey}`;
 
 export function startRateLimitResumeRuntime(params: {

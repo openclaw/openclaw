@@ -151,15 +151,15 @@ type RateLimitResetContext = {
   nowMs?: number;
 };
 
-/** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
-export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
-  const resetAt = params.rateLimitResetAt ?? 0;
-  const remainingMs = resetAt - (params.nowMs ?? Date.now());
-  if (remainingMs <= 60_000 || !Number.isFinite(remainingMs)) {
-    return undefined;
-  }
-  const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
-  const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
+function formatRateLimitResetTimes(params: {
+  resetAt: number;
+  remainingMs: number;
+  unit: "day" | "hour" | "minute";
+  divisor: number;
+  locale?: string;
+  timeZone?: string;
+}): { absolute: string; relative: string } {
+  const { resetAt, remainingMs, unit, divisor } = params;
   const options: Intl.DateTimeFormatOptions = {
     year: "numeric",
     month: "short",
@@ -169,19 +169,60 @@ export function renderRateLimitResetCopy(params: RateLimitResetContext): string 
     timeZoneName: "short",
     timeZone: params.timeZone,
   };
-  let absolute: string;
-  let relative: string;
   try {
-    absolute = new Intl.DateTimeFormat(params.locale, options).format(resetAt);
-    relative = new Intl.RelativeTimeFormat(params.locale).format(
-      Math.ceil(remainingMs / divisor),
-      unit,
-    );
+    return {
+      absolute: new Intl.DateTimeFormat(params.locale, options).format(resetAt),
+      relative: new Intl.RelativeTimeFormat(params.locale).format(
+        Math.ceil(remainingMs / divisor),
+        unit,
+      ),
+    };
   } catch {
     // Invalid saved display preferences must not hide the provider's reset.
-    absolute = new Date(resetAt).toISOString();
-    relative = new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit);
+    return {
+      absolute: new Date(resetAt).toISOString(),
+      relative: new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit),
+    };
   }
+}
+
+/** The line appended to rate-limit reply copy when an automatic resume was scheduled. */
+export function renderRateLimitResumeNotice(params: {
+  resumeAtMs: number;
+  locale?: string;
+  timeZone?: string;
+  nowMs?: number;
+}): string {
+  const remainingMs = Math.max(0, params.resumeAtMs - (params.nowMs ?? Date.now()));
+  return `Resuming automatically at ${
+    formatRateLimitResetTimes({
+      resetAt: params.resumeAtMs,
+      remainingMs,
+      unit: "minute",
+      divisor: 60_000,
+      locale: params.locale,
+      timeZone: params.timeZone,
+    }).absolute
+  }.`;
+}
+
+/** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
+export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
+  const resetAt = params.rateLimitResetAt ?? 0;
+  const remainingMs = resetAt - (params.nowMs ?? Date.now());
+  if (remainingMs <= 60_000 || !Number.isFinite(remainingMs)) {
+    return undefined;
+  }
+  const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
+  const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
+  const { absolute, relative } = formatRateLimitResetTimes({
+    resetAt,
+    remainingMs,
+    unit,
+    divisor,
+    locale: params.locale,
+    timeZone: params.timeZone,
+  });
   const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
   return `⚠️ ${route} is rate-limited. The provider says to retry ${relative} (${absolute}). Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
