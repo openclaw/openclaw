@@ -473,6 +473,15 @@ it("replans a retained conflict when the legacy file changes or a claim is inter
   expect(detectForDoctor().planned).toBe(false);
 });
 
+it("plans a retained conflict when its receipt cannot be read", async () => {
+  await retainConflict();
+  closeOpenClawStateDatabaseForTest();
+  const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+  await fsp.writeFile(databasePath, "not a sqlite database");
+  // An unreadable record is not proof of a settled outcome; detection plans and never throws.
+  expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+});
+
 it.each([
   { name: "matches the legacy bytes", canonical: "legacy", planned: true, security: "full" },
   { name: "is deleted", canonical: "deleted", planned: true, security: "full" },

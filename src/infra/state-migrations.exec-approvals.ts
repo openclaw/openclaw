@@ -112,12 +112,18 @@ function isRecordedRetainedConflict(env: NodeJS.ProcessEnv, sourcePath: string):
     return false;
   }
   const snapshot = readRetainedSourceSnapshotSync(sourcePath);
-  const facts =
-    snapshot &&
-    withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
-      ({ db }) => readLegacyExecApprovalsPreparationFacts(db, sourcePath),
-      { env },
-    );
+  let facts: LegacyExecApprovalsFacts | undefined;
+  try {
+    facts =
+      snapshot &&
+      withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
+        ({ db }) => readLegacyExecApprovalsPreparationFacts(db, sourcePath),
+        { env },
+      );
+  } catch {
+    // An unreadable record is not proof of a settled outcome; the step's owner decides.
+    return false;
+  }
   if (
     !snapshot ||
     !facts?.canonical ||
