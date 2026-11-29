@@ -1,3 +1,4 @@
+import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
 // Plugin integration tests retain Gateway runtime setup outside core source.
@@ -304,6 +305,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-history-worker.integration.test.ts",
   "src/gateway/session-involvement.test.ts",
   "src/gateway/session-lifecycle-incognito.test.ts",
+  "src/gateway/session-lifecycle-run-failure-policy.test.ts",
   "src/gateway/session-lifecycle-run-failure.test.ts",
   "src/gateway/session-lifecycle-source-authority.test.ts",
   "src/gateway/session-lifecycle-state.persistence.test.ts",
@@ -766,7 +768,10 @@ export const gatewayCoreTestExclude = [
   "src/gateway/sessions-history-http.test.ts",
 ];
 
-export const gatewayServerExcludedTestFiles = ["src/gateway/gateway.test.ts"];
+export const gatewayServerExcludedTestFiles = [
+  "src/gateway/gateway.test.ts",
+  ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
+];
 
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);
 const gatewayServerExcludedTestFileSet = new Set(gatewayServerExcludedTestFiles);
