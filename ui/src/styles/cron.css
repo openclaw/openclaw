@@ -1284,10 +1284,6 @@
   }
 }
 
-.cron-run-entry__summary--empty {
-  color: var(--muted);
-}
-
 .cron-run-entry__error {
   color: var(--muted-strong);
 }

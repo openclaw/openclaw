@@ -2,6 +2,8 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { parseSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
+import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import {
   childSessionListQuery,
   fetchChildSessionRows,
@@ -12,7 +14,10 @@ import {
   isPersistedSessionRow,
   readSessionChangedEvent,
 } from "../lib/sessions/session-row-reconcile.ts";
-import { projectSidebarSessionReference } from "./app-sidebar-agent-session-rows.ts";
+import {
+  projectSidebarSessionReference,
+  type SidebarReferenceMemo,
+} from "./app-sidebar-agent-session-rows.ts";
 import {
   buildReconciledSidebarZone,
   findSidebarSessionRow,
@@ -32,6 +37,7 @@ import {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import type { SessionOwnerFilter } from "./session-owner-filter.ts";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 
 type PersonalNavigationHost = {
@@ -112,6 +118,7 @@ export function createSidebarPinnedSessions(
   type Read = {
     observation?: ReturnType<ApplicationContext["sessions"]["observeRow"]>;
     settled: boolean;
+    retryTimer?: ReturnType<typeof globalThis.setTimeout>;
   };
   const reads = new Map<string, Read | "invalidated">();
   type ChildRead = { observation?: ReturnType<ApplicationContext["sessions"]["observeList"]> };
@@ -120,6 +127,7 @@ export function createSidebarPinnedSessions(
   function retire(key: string, keepSeed = false) {
     const read = reads.get(key);
     if (read && read !== "invalidated") {
+      globalThis.clearTimeout(read.retryTimer);
       read.observation?.dispose();
     }
     reads.delete(key);
@@ -233,14 +241,13 @@ export function createSidebarPinnedSessions(
           return;
         }
         if (!host.isConnected || pinBackingRow(host, key)) {
+          retire(key, true);
           if (refresh) {
             reads.set(key, "invalidated");
-          } else {
-            reads.delete(key);
           }
           return;
         }
-        const observation = currentSource.observeRow(
+        owned.observation ??= currentSource.observeRow(
           { key, agentId: host.sessionNavigationAgentId({ key }) },
           publish,
           {
@@ -256,8 +263,7 @@ export function createSidebarPinnedSessions(
             },
           },
         );
-        owned.observation = observation;
-        const reconcile = observation.captureReconcile();
+        const reconcile = owned.observation.captureReconcile();
         const accept = (row?: GatewaySessionRow | null) => {
           if (!current()) {
             return;
@@ -275,10 +281,25 @@ export function createSidebarPinnedSessions(
           : currentSource.describe({ key });
         await description.then(
           (result) => accept(result.session),
-          () => accept(),
+          (error: unknown) => {
+            accept();
+            if (
+              current() &&
+              owned.retryTimer === undefined &&
+              isRetryableGatewayReadError(error, "sessions.describe")
+            ) {
+              // Keep unresolved pins hidden. Spend at most one more background read per observation.
+              owned.retryTimer = globalThis.setTimeout(
+                enqueue,
+                resolveGatewayReadRetryDelayMs(error),
+              );
+            }
+          },
         );
       };
-      void context.connectionBootstrap.run(describe, describe, { background: true });
+      const enqueue = () =>
+        void context.connectionBootstrap.run(describe, describe, { background: true });
+      enqueue();
     }
     return read;
   }
@@ -376,6 +397,7 @@ function resolvePinnedSession(
   navigationState: SidebarSessionNavigationState,
   sidebarPin: boolean,
   rosterResult: SessionsListResult | null | undefined,
+  referenceMemo: SidebarReferenceMemo,
 ) {
   const involvingMe = host.sessionInvolvingMeFilterActive;
   const scopedResultFor = (agentId: string) =>
@@ -396,6 +418,7 @@ function resolvePinnedSession(
       agentId,
       navigationState,
       resolveAttention: host.resolveSessionAttention,
+      referenceMemo,
       involvingMe,
       result,
       involvedChildren:
@@ -428,6 +451,8 @@ export function personalSidebarZone(
 ) {
   let navigationState: SidebarSessionNavigationState | undefined;
   const canonical = new Map(rows.map((row) => [row.key, row]));
+  // Pins share a filtered roster only during this synchronous projection.
+  const referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
   const pins = [...savedSessionReferences(host.sidebarEntries)].flatMap(([key, sidebarPin]) => {
     // Query replacement may retain a descriptor; a known deletion may not.
     if (host.sessionDataContext?.sessions.deletionState(key)) {
@@ -439,7 +464,8 @@ export function personalSidebarZone(
         ? undefined
         : canonical.get(key);
     const row =
-      projected ?? resolvePinnedSession(host, key, navigationState, sidebarPin, rosterResult);
+      projected ??
+      resolvePinnedSession(host, key, navigationState, sidebarPin, rosterResult, referenceMemo);
     return row ? [row] : [];
   });
   if (pins.length) {

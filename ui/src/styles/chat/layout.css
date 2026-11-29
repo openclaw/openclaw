@@ -1559,25 +1559,18 @@ openclaw-chat-video-player {
   white-space: nowrap;
 }
 
-/* One gutter stacks notices and suggestions. On wide panes the tray deliberately
-   overhangs the transcript; the full-width notice lane passes pointer input through. */
+/* The full-width notice lane passes pointer input through to the transcript. */
 .chat-gutter-stack {
   position: absolute;
   z-index: 24;
   top: calc(var(--chat-mobile-pane-header-height, 0px) + 10px);
   right: 14px;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
   width: calc(100% - 28px);
   min-height: 0;
   max-height: calc(100cqh - var(--chat-mobile-pane-header-height, 0px) - 20px);
   justify-items: end;
-  gap: var(--space-3);
   pointer-events: none;
-}
-
-.chat-gutter-stack > * {
-  pointer-events: auto;
 }
 
 .chat-gutter-header {
@@ -2697,21 +2690,25 @@ openclaw-chat-ci-details {
     margin-left: auto;
   }
 
-  .agent-chat__input--chat .context-ring {
-    justify-content: center;
-    width: var(--chat-composer-control-size);
-    height: var(--chat-composer-chip-height);
-    gap: 0;
-    padding-inline: 0;
-  }
+  @media (max-width: 768px),
+    (max-width: 932px) and (max-height: 500px) and (orientation: landscape),
+    (pointer: coarse) {
+    .agent-chat__input--chat .context-ring {
+      justify-content: center;
+      width: var(--chat-composer-control-size);
+      height: var(--chat-composer-chip-height);
+      gap: 0;
+      padding-inline: 0;
+    }
 
-  .agent-chat__input--chat .context-ring__dial,
-  .agent-chat__input--chat .chat-controls__permission-icon,
-  .agent-chat__input--chat .chat-controls__permission-lock,
-  .agent-chat__input--chat .chat-talk-input-picker__trigger svg {
-    width: 16px;
-    height: 16px;
-    flex-basis: 16px;
+    .agent-chat__input--chat .context-ring__dial,
+    .agent-chat__input--chat .chat-controls__permission-icon,
+    .agent-chat__input--chat .chat-controls__permission-lock,
+    .agent-chat__input--chat .chat-talk-input-picker__trigger svg {
+      width: 16px;
+      height: 16px;
+      flex-basis: 16px;
+    }
   }
 }
 @media (max-width: 560px) {

@@ -1237,7 +1237,7 @@ src/agents/tool-result-error.ts	1
 src/agents/tool-schema-hints.ts	1
 src/agents/tool-search-catalog.ts	2
 src/agents/tool-search-directory.ts	1
-src/agents/tool-search-runtime.ts	4
+src/agents/tool-search-runtime.ts	3
 src/agents/tool-search-transcript.ts	1
 src/agents/tools-effective-inventory-build.ts	2
 src/agents/tools-effective-inventory.ts	4
