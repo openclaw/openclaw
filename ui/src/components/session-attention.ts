@@ -4,16 +4,7 @@ import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/
 import type { GatewaySessionRow } from "../api/types.ts";
 import { compactApprovalCommand } from "../app/approval-presentation.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { canUseQuestionPrompts } from "../app/question-prompt-client.ts";
-import {
-  type createQuestionPromptState,
-  disposeQuestionPromptState,
-  handleQuestionPromptEvent,
-  listQuestionPrompts,
-  refreshPendingQuestionsWithRetry,
-  setQuestionPromptClient,
-} from "../app/question-prompt.ts";
-import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { acquireQuestionAttention } from "../app/question-attention.ts";
 import { projectGateway, projectOverlays } from "../lib/reactive/application.ts";
 import { projectAgents } from "../lib/reactive/domain-capabilities.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
@@ -36,7 +27,6 @@ export type SessionAttention = ReturnType<typeof createSessionAttention>;
 /** Question records outlive a view root; subscriptions and display deadlines do not. */
 export function createSessionAttention(
   context: ApplicationContext,
-  questions: ReturnType<typeof createQuestionPromptState>,
   host: HTMLElement,
   presented: () => boolean,
 ) {
@@ -45,6 +35,7 @@ export function createSessionAttention(
   const agents = projectAgents(context.agents);
   const hello = createMemo(() => gateway.read().snapshot.hello);
   const agentsList = createMemo(() => agents.read().agentsList);
+  const { feed: questions, release } = acquireQuestionAttention(context.gateway);
   const prompts = projectOwner(questions, (state) => state.revision);
   const [clock, setClock] = createSignal(0);
   const presentationClock = createParkedProjection(clock, presented);
@@ -59,46 +50,8 @@ export function createSessionAttention(
   };
   const wake = createSessionSnoozeWake(invalidateDeadline);
   onSettled(() => {
-    let client: ApplicationContext["gateway"]["snapshot"]["client"] | undefined;
-    const synchronize = () => {
-      const snapshot = context.gateway.snapshot;
-      const next =
-        snapshot.phase === "connected" &&
-        canUseQuestionPrompts(snapshot) &&
-        isGatewayMethodAdvertised({ hello: snapshot.hello }, "question.list") === true
-          ? snapshot.client
-          : null;
-      if (client === next) {
-        return;
-      }
-      if (client !== undefined) {
-        disposeQuestionPromptState(questions);
-      }
-      client = next;
-      setQuestionPromptClient(questions, next);
-      if (next) {
-        refreshPendingQuestionsWithRetry(
-          questions,
-          next,
-          () =>
-            host.isConnected &&
-            context.gateway.snapshot.phase === "connected" &&
-            context.gateway.snapshot.client === next,
-        );
-      }
-    };
-    // Retire the old question client before replacement-connection events arrive.
-    const stopGateway = context.gateway.subscribe(synchronize);
-    const stopEvents = context.gateway.subscribeEvents((event) => {
-      if (host.isConnected) {
-        handleQuestionPromptEvent(questions, event);
-      }
-    });
-    synchronize();
     return () => {
-      stopGateway();
-      stopEvents();
-      disposeQuestionPromptState(questions);
+      release();
       globalThis.clearTimeout(agentStatusExpiryTimer);
       wake([]);
     };
@@ -143,17 +96,15 @@ export function createSessionAttention(
           agentsList: context.agents.state.agentsList,
         };
         const requests = [
-          ...listQuestionPrompts(questions)
-            .filter((prompt) => prompt.status === "pending")
-            .map((prompt) => ({
-              sessionKey: prompt.sessionKey,
-              agentId: prompt.agentId,
-              kind: "question" as const,
-              id: prompt.id,
-              preview: attentionPreview(prompt.questions[0]?.question ?? ""),
-              count: prompt.questions.length,
-              createdAtMs: prompt.createdAtMs,
-            })),
+          ...questions.pending.map((prompt) => ({
+            sessionKey: prompt.sessionKey,
+            agentId: prompt.agentId,
+            kind: "question" as const,
+            id: prompt.id,
+            preview: attentionPreview(prompt.questions[0]?.question ?? ""),
+            count: prompt.questions.length,
+            createdAtMs: prompt.createdAtMs,
+          })),
           ...context.overlays.snapshot.approvalQueue.map((approval) => ({
             sessionKey: approval.request.sessionKey,
             agentId: approval.request.agentId,

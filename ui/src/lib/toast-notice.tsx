@@ -3,7 +3,9 @@ import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { ErrorDetails } from "../components/config-error.tsx";
 import { Icon, type IconName } from "../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
+import { ViewerAvatar } from "../components/solid/viewer-facepile.tsx";
 import { formatUiExternalText } from "./format-error.ts";
+import { MentionToastText } from "./mention-toast-text.tsx";
 import { shouldHandleNavigationClick } from "./navigation-click.ts";
 import { t } from "./reactive/i18n.ts";
 import {
@@ -47,7 +49,7 @@ export function ToastNotice(props: {
   const lane = () => props.lane;
   const dismiss = (reason: "action" | "dismiss") => props.onDismiss?.(reason);
   const content = createMemo(() => toast().message);
-  const hasAction = () => Boolean(toast().actionLabel && toast().onAction);
+  const hasAction = () => Boolean(toast().actionLabel && (toast().actionHref || toast().onAction));
   const [singleRow, setSingleRow] = createSignal(false);
   let swipeStart: Touch | undefined;
   let contentElement!: HTMLDivElement;
@@ -76,7 +78,8 @@ export function ToastNotice(props: {
   const copy = createMemo(() => {
     const value = content();
     const text = typeof value === "string" ? formatUiExternalText(value) : "";
-    const split = toast().description ? null : /^(.+?[.!?])\s+(?=\p{Lu})(.+)$/su.exec(text);
+    const split =
+      toast().description || toast().mention ? null : /^(.+?[.!?])\s+(?=\p{Lu})(.+)$/su.exec(text);
     return split
       ? { title: split[1]!, description: split[2]! }
       : { title: text, description: toast().description };
@@ -97,6 +100,7 @@ export function ToastNotice(props: {
           "app-toast",
           props.class,
           {
+            "app-toast--mention": Boolean(toast().mention),
             "app-toast--anchored": Boolean(anchor()),
             "app-toast--success": toast().severity === "success",
             "app-toast--info": toast().severity === "info",
@@ -137,7 +141,8 @@ export function ToastNotice(props: {
             props.active === false ||
             event.touches.length !== 1 ||
             !(event.target instanceof Element) ||
-            event.target.closest("a, button, input, select, textarea, summary")
+            (event.target.closest("a, button, input, select, textarea, summary") &&
+              !(toast().mention && event.target === actionElement))
           ) {
             return;
           }
@@ -220,7 +225,24 @@ export function ToastNotice(props: {
           }
         }}
       >
-        {toast().avatar ? (
+        {toast().mention ? (
+          <Show when={toast().mention} keyed>
+            {(item) => (
+              <span class="app-toast__avatar" aria-hidden="true">
+                <ViewerAvatar
+                  user={{
+                    id: item.senderProfileId,
+                    identity: { type: "profile", id: item.senderProfileId },
+                    name: item.senderLabel,
+                    avatarUrl: item.senderAvatarUrl,
+                    watchedSessions: [],
+                  }}
+                  markAsViewer={false}
+                />
+              </span>
+            )}
+          </Show>
+        ) : toast().avatar ? (
           <span class="app-toast__avatar" aria-hidden="true">
             <AgentIdentityAvatar agent={toast().avatar!} />
           </span>
@@ -232,7 +254,9 @@ export function ToastNotice(props: {
         <div class="app-toast__content" ref={(element) => (contentElement = element)}>
           <div class="app-toast__body" ref={(element) => (bodyElement = element)}>
             <span class="app-toast__message" ref={(element) => (messageElement = element)}>
-              {message()}
+              <Show when={toast().mention} keyed fallback={message()}>
+                {(item) => <MentionToastText item={item} />}
+              </Show>
             </span>
             {copy().description ? " " : undefined}
             {copy().description ? (
@@ -257,6 +281,7 @@ export function ToastNotice(props: {
                   "app-toast__action",
                   { "app-toast__action--primary": toast().actionPrimary },
                 ]}
+                aria-label={toast().mention ? `${toast().actionLabel}: ${copy().title}` : undefined}
                 href={toast().actionHref}
                 onClick={(event) => {
                   const action = toast().onAction;

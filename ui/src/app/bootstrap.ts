@@ -63,6 +63,7 @@ import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
+import { showInboxNotification } from "./inbox-notification.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
@@ -317,6 +318,7 @@ export function bootstrapApplication(
     overlays,
     scopeUpgrade,
     connectionBootstrap,
+    onArrival: (arrival, signal) => showInboxNotification(context, arrival, signal),
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
   const stopUpdateToast = bindUpdateToast(gateway, overlays, () => context.navigate("updates"));

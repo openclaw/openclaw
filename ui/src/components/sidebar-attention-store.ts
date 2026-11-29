@@ -40,6 +40,7 @@ import {
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
+import { bindInboxRequests } from "./sidebar-inbox-requests.ts";
 
 type SidebarAttentionOwner = {
   connectionRevision: number;
@@ -91,6 +92,7 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
+  private readonly requests;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   #modelAuthStatus: ModelAuthStatusResult | null = null;
@@ -98,7 +100,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #modelAuthRefreshAt?: number;
   #healthRefreshTimer?: ReturnType<typeof globalThis.setTimeout>;
   #loadedOwner: SidebarAttentionOwner | null = null;
-  private loadedClient = this.sources.gateway.snapshot.client;
+  private loadedClient: GatewayBrowserClient | null = null;
   private presentationClient = this.sources.gateway.snapshot.client;
   private presentationScope = gatewayPresentationScope(this.sources.gateway);
   private loadedAgentScope = { ...this.sources.agentSelection.state };
@@ -124,8 +126,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     // Load with the Inbox, but keep its profile state across presenter unmounts.
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
+      onArrival: (item, signal) => sources.onArrival?.({ kind: "mention", item }, signal),
     });
-    this.loadedClient = null;
+    this.requests = bindInboxRequests(sources, onChange, (dismissal) =>
+      isSidebarAttentionDismissed(this.#dismissed, dismissal),
+    );
     // Reconcile owner scope and publish aggregate attention synchronously for downstream consumers.
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
@@ -148,7 +153,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       }),
       sources.agentSelection.subscribe(() => this.#synchronizeGateway()),
       sources.agents.subscribe(onChange),
-      sources.overlays.subscribe(onChange),
       this.mentions.subscribe(onChange),
       subscribeStoredChatOutboxChanges(onChange),
       subscribeChatOutboxAttentionChanges(onChange),
@@ -170,6 +174,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       });
     this.#synchronizeGateway();
   }
+
+  readonly refreshReviews = (pairingOnly = false) => this.requests.refresh(pairingOnly);
 
   get entries(): readonly SidebarInboxEntry[] {
     return this.#buildEntries().filter(
@@ -300,6 +306,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     });
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
+      questions: this.requests.questions,
+      reviews: this.requests.reviews,
       attention: [
         ...attention,
         ...(historicalUpdate ? [historicalUpdate] : []),
@@ -578,6 +586,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ? this.#dismissalKey
         : resolveSidebarAttentionKey(this.sources.gateway);
     const dismissalKeyChanged = key !== this.#dismissalKey;
+    if (identityChanged || snapshot.phase !== "connected" || dismissalKeyChanged) {
+      this.requests.reset();
+    }
     if (dismissalKeyChanged) {
       this.#dismissalKey = key;
       this.#dismissed = loadDismissals(key);
@@ -615,6 +626,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     }
     if (dismissalKeyChanged || snapshot.client !== this.loadedClient) {
       void this.#importCronDismissals();
+      if (this.requests.opened) {
+        this.refreshReviews();
+      }
     }
     const owner = this.#owner();
     const agentScope = this.sources.agentSelection.state;
@@ -698,6 +712,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   dismiss(dismissal: SidebarAttentionDismissal): void {
     const run = this.sources.overlays.snapshot.updateRun;
+    if (dismissal.kind === "assignment") {
+      this.requests.dismiss(dismissal.signature);
+    }
     if (dismissal.kind === "outbox") {
       // Offline review has no authenticated storage key; retain it through reconnect.
       this.#reviewedOutbox.add(dismissal.signature);
@@ -727,5 +744,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
+    this.requests.dispose();
   }
 }

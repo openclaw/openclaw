@@ -78,6 +78,17 @@ export const MentionInboxItemSchema = closedObject({
   createdAt: MentionTimestampSchema,
   expiresAt: MentionTimestampSchema,
   excerpt: Type.Optional(Type.String({ maxLength: 280 })),
+  /** Selected mentions inside the excerpt, as UTF-16 offsets; no other recipient IDs are exposed. */
+  excerptMentions: Type.Optional(
+    Type.Array(
+      closedObject({
+        start: Type.Integer({ minimum: 0, maximum: 279 }),
+        end: Type.Integer({ minimum: 1, maximum: 280 }),
+        own: Type.Boolean(),
+      }),
+      { maxItems: MAX_HUMAN_MENTIONS },
+    ),
+  ),
 });
 
 export const MentionsListParamsSchema = closedObject({});

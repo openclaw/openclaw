@@ -1,5 +1,13 @@
 import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
 
+export function decisionHref(
+  basePath: string,
+  kind: keyof typeof CONTROL_UI_DOCUMENT_ROUTE_PATHS,
+  id: string,
+) {
+  return `${normalizeBasePath(basePath)}${CONTROL_UI_DOCUMENT_ROUTE_PATHS[kind]}/${encodeURIComponent(id)}`;
+}
+
 export type ControlUiDocumentMode =
   | { kind: "approval"; approvalId: string | null }
   | { kind: "question"; questionId: string | null };

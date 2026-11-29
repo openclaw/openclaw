@@ -78,7 +78,7 @@ describe("sidebar attention projection", () => {
 
     expect(sidebarInboxTabCounts(entries)).toEqual({
       all: 6,
-      approvals: 1,
+      requests: 1,
       mentions: 2,
       system: 3,
     });
@@ -97,7 +97,7 @@ describe("sidebar attention projection", () => {
     expect(entries).toHaveLength(1);
     expect(sidebarInboxTabCounts(entries)).toEqual({
       all: 0,
-      approvals: 0,
+      requests: 0,
       mentions: 0,
       system: 0,
     });

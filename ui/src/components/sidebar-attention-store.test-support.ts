@@ -3,7 +3,10 @@ import type { CronCompactJob, CronJob, CronJobsListResult } from "../api/types.t
 import { createApplicationConfigCapability } from "../app/config.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
-import { createSidebarAttentionStore } from "../app/sidebar-attention-store.ts";
+import {
+  createSidebarAttentionStore,
+  type SidebarAttentionStoreSources,
+} from "../app/sidebar-attention-store.ts";
 import { hiddenScopeUpgradeCapability } from "../test-helpers/application-context.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 
@@ -50,6 +53,7 @@ export function createStore(
     snapshot: { approvalQueue: [] },
     subscribe: () => () => undefined,
   } as unknown as ApplicationContext["overlays"],
+  onArrival?: SidebarAttentionStoreSources["onArrival"],
 ) {
   const agentSelection =
     selection ??
@@ -67,6 +71,7 @@ export function createStore(
     } as unknown as ApplicationContext["agents"],
     overlays,
     scopeUpgrade: hiddenScopeUpgradeCapability,
+    onArrival,
     connectionBootstrap,
   });
 }

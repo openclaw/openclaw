@@ -18,6 +18,7 @@ import {
   parseApprovalResolvedEvent,
   resolveApprovalRequest,
   type ExecApprovalPromptState,
+  type ExecApprovalRequest,
 } from "./exec-approval.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -49,7 +50,9 @@ export function createApplicationOverlays(
     devicePairSetupLifecycle: { phase: "selection", access: "full" },
     devicePairPendingCount: 0,
   };
-  const listeners = new Set<(next: ApplicationOverlaySnapshot) => void>();
+  const listeners = new Set<
+    (next: ApplicationOverlaySnapshot, arrival?: ExecApprovalRequest) => void
+  >();
   let disposed = false;
   let activeClient = gateway.snapshot.client;
   let presentationScopeKey = gatewayPresentationScope(gateway).key;
@@ -85,7 +88,7 @@ export function createApplicationOverlays(
     execApprovalExpiryTimers: new Map(),
   };
 
-  function publish() {
+  function publish(arrival?: ExecApprovalRequest) {
     refreshApprovalNodeNames();
     snapshot = {
       ...snapshot,
@@ -100,7 +103,7 @@ export function createApplicationOverlays(
       ...(pairing ? pairing.runtime.readDevicePairSetupSnapshot(pairing.state) : {}),
     };
     for (const listener of listeners) {
-      listener(snapshot);
+      listener(snapshot, arrival);
     }
   }
   promptState.execApprovalChanged = publish;
@@ -328,8 +331,11 @@ export function createApplicationOverlays(
       if (!canReview && requestedApproval.canDecide !== true) {
         return;
       }
+      const fresh = !promptState.execApprovalQueue.some(
+        (entry) => entry.id === requestedApproval.id,
+      );
       enqueueExecApprovalPrompt(promptState, requestedApproval);
-      publish();
+      publish(fresh && requestedApproval.expiresAtMs > Date.now() ? requestedApproval : undefined);
       return;
     }
     if (resolvedApproval) {

@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, type Setter } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { createQuestionPromptState } from "../app/question-prompt.ts";
 import { isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import * as sidebar from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
@@ -24,11 +23,9 @@ function mountAttention(
 ) {
   const context = sidebar.createContext(gateway, sidebar.createSessions("main", []));
   const host = document.body.appendChild(document.createElement("section"));
-  const questions = createQuestionPromptState(() => {});
-  const view = mountSolid(
-    () => render(createSessionAttention(context, questions, host, () => true)),
-    { container: host },
-  );
+  const view = mountSolid(() => render(createSessionAttention(context, host, () => true)), {
+    container: host,
+  });
   onTestFinished(() => host.remove());
   return view;
 }

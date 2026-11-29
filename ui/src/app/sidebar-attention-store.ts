@@ -12,6 +12,7 @@ import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import type { InboxArrival } from "./inbox-notification.ts";
 import type { MentionsCapability } from "./mentions.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
 
@@ -23,6 +24,7 @@ export type SidebarAttentionStoreSources = {
   overlays: ApplicationOverlays;
   scopeUpgrade: ScopeUpgradeCapability;
   connectionBootstrap?: ConnectionBootstrapCoordinator;
+  onArrival?: (arrival: InboxArrival, signal: AbortSignal) => void;
 };
 
 export type SidebarAttentionStoreOwner = {
@@ -32,6 +34,7 @@ export type SidebarAttentionStoreOwner = {
   dismiss(dismissal: SidebarAttentionDismissal): void;
   syncDismissals(): void;
   refreshOpenClawId(): void;
+  refreshReviews(pairingOnly?: boolean): void;
   dispose(): void;
 };
 
@@ -71,6 +74,9 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     activate(Owner: SidebarAttentionStoreOwnerConstructor) {
       owner ??= new Owner(sources, listeners.publish);
       return owner.mentions;
+    },
+    refreshReviews(pairingOnly = false) {
+      owner?.refreshReviews(pairingOnly);
     },
     refreshOpenClawId() {
       owner?.refreshOpenClawId();

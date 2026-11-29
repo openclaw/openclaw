@@ -176,7 +176,7 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
       const headerHeight = bounds(part(shell, "header")).height;
       const tabsTop = bounds(part(shell, "tabs")).top;
 
-      selectInboxTab(shell, "approvals");
+      selectInboxTab(shell, "requests");
       expect(shell.querySelector('[data-value="dismiss-shown"]')).toBeNull();
       expect(shell.querySelector('[data-value="notifications"]')).not.toBeNull();
       expect(bounds(part(shell, "header")).height).toBe(headerHeight);

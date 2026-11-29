@@ -1,4 +1,3 @@
-import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../lib/sessions/session-key.ts";
@@ -16,15 +15,7 @@ import {
 import { connectControlUiFaviconArtwork } from "./control-ui-favicon-artwork.runtime.ts";
 import { controlUiPaletteStyle } from "./control-ui-palette-style.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
-import { canUseQuestionPrompts } from "./question-prompt-client.ts";
-import {
-  createQuestionPromptState,
-  disposeQuestionPromptState,
-  handleQuestionPromptEvent,
-  listQuestionPrompts,
-  refreshPendingQuestionsWithRetry,
-  setQuestionPromptClient,
-} from "./question-prompt.ts";
+import { acquireQuestionAttention } from "./question-attention.ts";
 
 export function connectControlUiFavicon(
   shell: HTMLElement,
@@ -42,19 +33,12 @@ export function connectControlUiFavicon(
   let scope = gatewayPresentationScope(context.gateway);
   let activeRosterSessions = new Map<string, string | undefined>();
   const seenCompletions = new WeakSet<ChatRunUiStatus>();
-  let questions = createQuestionPromptState(() => synchronize());
+  const questions = acquireQuestionAttention(context.gateway);
 
   function synchronizeScope() {
     const snapshot = context.gateway.snapshot;
     const nextScope = gatewayPresentationScope(context.gateway);
     const nextAgentId = context.agentSelection.state.selectedId;
-    if (
-      scope !== nextScope ||
-      (snapshot.client && questions.ownerClient && snapshot.client !== questions.ownerClient)
-    ) {
-      disposeQuestionPromptState(questions);
-      questions = createQuestionPromptState(() => synchronize());
-    }
     if (client !== snapshot.client || agentId !== nextAgentId || scope !== nextScope) {
       unread = false;
       activeRosterSessions.clear();
@@ -127,8 +111,7 @@ export function connectControlUiFavicon(
       unread = false;
     }
     const attention =
-      context.overlays.snapshot.approvalQueue.length > 0 ||
-      listQuestionPrompts(questions).some((question) => question.status === "pending");
+      context.overlays.snapshot.approvalQueue.length > 0 || questions.feed.pending.length > 0;
     applyControlUiFaviconStatus(
       attention
         ? "attention"
@@ -142,35 +125,10 @@ export function connectControlUiFavicon(
     );
   }
 
-  function synchronizeGateway() {
-    synchronizeScope();
-    const snapshot = context.gateway.snapshot;
-    const questionClient =
-      snapshot.phase === "connected" &&
-      canUseQuestionPrompts(snapshot) &&
-      isGatewayMethodAdvertised({ hello: snapshot.hello }, "question.list")
-        ? snapshot.client
-        : null;
-    if (questions.client !== questionClient) {
-      setQuestionPromptClient(questions, questionClient);
-      if (questionClient) {
-        refreshPendingQuestionsWithRetry(
-          questions,
-          questionClient,
-          () =>
-            !disposed &&
-            context.gateway.snapshot.client === questionClient &&
-            context.gateway.snapshot.phase === "connected",
-        );
-      }
-    }
-    synchronize();
-  }
-
   // Track completion transitions and write the document favicon outside Solid rendering.
   const stops = [
-    context.gateway.subscribe(synchronizeGateway),
-    context.gateway.subscribeEvents((event) => handleQuestionPromptEvent(questions, event)),
+    context.gateway.subscribe(synchronize),
+    questions.feed.subscribe(synchronize),
     context.overlays.subscribe(synchronize),
     context.agentSelection.subscribe(synchronize),
     context.sessions.subscribe(synchronize),
@@ -196,14 +154,14 @@ export function connectControlUiFavicon(
     attributes: true,
     attributeFilter: ["style", "data-theme", "data-theme-mode", "data-theme-mascot"],
   });
-  synchronizeGateway();
+  synchronize();
   const stopArtwork = connectControlUiFaviconArtwork(context);
   return () => {
     stopArtwork();
     disposed = true;
     stops.forEach((stop) => stop());
     palette.disconnect();
-    disposeQuestionPromptState(questions);
+    questions.release();
     applyControlUiFaviconStatus("idle");
   };
 }

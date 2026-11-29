@@ -3,7 +3,6 @@ import type { SessionObserverDigest } from "../../../packages/gateway-protocol/s
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
@@ -297,7 +296,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   private readonly rowProjection = new SidebarSessionRowProjection();
-  readonly attentionQuestions = createQuestionPromptState(() => {});
   declare attention: SessionAttention;
 
   abstract get sidebarNarrationLines(): ReadonlyMap<string, string>;
