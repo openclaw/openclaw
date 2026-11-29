@@ -10,3 +10,8 @@ export function cliInterimAssistantItemId(
 ): string {
   return `${cliAssistantItemId(runId)}:interim:${nativeIdentity.cliSessionId}:${nativeIdentity.externalId}`;
 }
+
+/** The usage-only row of a turn whose answer was delivered by the message tool. */
+export function cliTurnUsageItemId(runId: string): string {
+  return `${cliAssistantItemId(runId)}:usage`;
+}

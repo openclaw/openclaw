@@ -207,3 +207,53 @@ it.each([
     ]);
   },
 );
+
+it("keeps turn usage when a message-tool reply already delivered the answer", async () => {
+  const { target, persist } = await transcriptFixture("delivered");
+  const usage = { input: 3, output: 120, cacheRead: 250_000, cacheWrite: 9_000 };
+  const result = await persist({
+    text: "",
+    usage: (
+      await buildCliAssistantTranscriptUsage({
+        runParams: { provider: "claude-cli", config: {} },
+        modelId: "claude-sonnet-4-6",
+        usage,
+      })
+    ).usage,
+  });
+  // The delivered reply stays the run's answer: nothing here claims or completes the turn.
+  expect(result).toEqual({ owned: false });
+  const messages = await transcriptMessages(target);
+  expect(messages).toMatchObject([
+    {
+      role: "assistant",
+      content: [],
+      stopReason: "toolUse",
+      display: false,
+      provider: "claude-cli",
+      usage: expect.objectContaining(usage),
+    },
+  ]);
+  expect(sanitizeChatHistoryMessages(messages)).toEqual([]);
+  // A retried commit reuses the same row.
+  await persist({
+    text: "",
+    usage: messages[0]!.role === "assistant" ? messages[0]!.usage : undefined,
+  });
+  expect(await transcriptMessages(target)).toHaveLength(1);
+});
+
+it("writes nothing for an empty turn that measured no tokens", async () => {
+  const { target, persist } = await transcriptFixture("unmeasured");
+  await persist({ text: "" });
+  await persist({
+    text: "",
+    usage: (
+      await buildCliAssistantTranscriptUsage({
+        runParams: { provider: "claude-cli", config: {} },
+        modelId: "claude-sonnet-4-6",
+      })
+    ).usage,
+  });
+  expect(await transcriptMessages(target)).toEqual([]);
+});
