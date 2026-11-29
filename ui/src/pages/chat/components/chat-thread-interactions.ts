@@ -341,13 +341,9 @@ export function resetThreadPresentation(paneId?: string, owner?: ParentNode) {
   resetChatThreadState(paneId);
 }
 
-/** Toggles transcript search and retains the shortcut origin for focus restoration. */
-export function toggleTranscriptSearch(
-  paneId: string,
-  triggerEvent?: Event,
-  restoreFocus?: () => void,
-): void {
-  getTranscriptState(paneId).search.toggle(triggerEvent, restoreFocus);
+/** Toggles transcript search and restores focus when it closes. */
+export function toggleTranscriptSearch(paneId: string, restoreFocus?: () => void): void {
+  getTranscriptState(paneId).search.toggle(restoreFocus);
 }
 
 let activeReplyContextMenu: {

@@ -61,6 +61,23 @@ function fixture(value: string, person = false) {
 }
 afterEach(() => replaceSlashCommands(buildFallbackSlashCommands()));
 
+it("restores the selected draft text as soon as the rich composer regains focus", async () => {
+  const f = fixture("Use $clawhub later");
+  await expect.poll(f.chip).not.toBeNull();
+  focusComposerInput(f.input);
+  const end = f.input.value.length;
+  selectComposerInput(f.input, end - "later".length, end);
+
+  const search = document.createElement("input");
+  search.value = "find";
+  f.surface.append(search);
+  search.focus();
+  search.select();
+  focusComposerInput(f.input, { preventScroll: true });
+
+  expect(document.getSelection()?.toString()).toBe("later");
+});
+
 it("uses atomic selection, deletion, undo, clipboard text and boundary typing for skill names", async () => {
   const f = fixture("@Alex use $clawhub now", true);
   await expect.poll(f.chip).not.toBeNull();
