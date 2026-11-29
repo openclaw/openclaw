@@ -406,6 +406,7 @@ export default {
     collapseColumn: "Collapse {column} column",
     expandColumn: "Expand {column} column",
     emptyColumn: "Drop work here",
+    emptyBoardsTitle: "No boards yet",
     emptyColumnTitle: "No cards yet",
     emptyFilteredTitle: "No cards match this view",
     emptyFilteredHint: "Try fewer filters or a different search.",

@@ -639,8 +639,12 @@ export function WorkboardView(
               </div>
             ) : null}
             <Show when={view().cardsKnown}>
-              {(view().filtered.length === 0 && view().activeFiltering) ||
-              view().visibleStatuses.length === 0 ? (
+              {state().boards.length === 0 && state().cards.length === 0 ? (
+                <div class="workboard-empty-state" role="status">
+                  <strong>{t("workboard.emptyBoardsTitle")}</strong>
+                </div>
+              ) : (view().filtered.length === 0 && view().activeFiltering) ||
+                view().visibleStatuses.length === 0 ? (
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>

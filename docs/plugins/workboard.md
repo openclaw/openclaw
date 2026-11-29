@@ -85,11 +85,11 @@ Sidebar labels use the board name; boards with the same name include their kind
 in parentheses, such as **Planning (Cards)** and **Planning (Sessions)**.
 Boards you create in the Control UI are pinned in the sidebar immediately.
 Right-click a board, or focus its link and press **Shift+F10** or the context-menu
-key, to **Pin to sidebar**, **Unpin from sidebar**, or **Delete board…**.
-Deleting asks for confirmation naming the board and requires write access.
-The default board and boards that still contain cards cannot be deleted.
-Deleting the open board returns to the Workboard root page. You can also use
-**Customize** to manage pins; removed pins stay removed.
+key, to **Pin to sidebar** or **Unpin from sidebar**. With write access, the menu
+also offers **Delete board…** for boards with no active or archived cards, including
+the default board. The confirmation names the board. Deleting the open board opens
+the first remaining unarchived board, or **All boards** if none remain.
+You can also use **Customize** to manage pins; removed pins stay removed.
 Pinned boards remain available as top-level entries when you leave Workboard,
 and you can drag them to reorder them.
 
@@ -413,7 +413,8 @@ between page requests.
 When more than one board exists, the toolbar includes a **Board** filter backed
 by persisted board metadata rather than only the currently visible cards. Empty
 and archived boards therefore remain selectable. Cards without an explicit
-board id belong to the primary `default` board. Each board has a primary
+board id belong to the `default` board. It appears only while it has cards
+or saved board metadata. Each board has a primary
 `/workboard/<boardId>` page that can be bookmarked, shared, or pinned in the
 sidebar. The previously shipped `/workboard?board=<boardId>` form remains a
 compatibility alias and redirects to that page while preserving other query
