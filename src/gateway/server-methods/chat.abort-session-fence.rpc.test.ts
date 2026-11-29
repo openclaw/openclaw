@@ -2,7 +2,6 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -10,11 +9,6 @@ import {
   type WorkerInferenceTerminalFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { closeGatewayTestWebSocket } from "../../../test/helpers/gateway-websocket.js";
-import {
-  clearTestEmbeddedRun,
-  createEmbeddedRunHandle,
-  registerTestEmbeddedRun,
-} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
@@ -148,7 +142,7 @@ it("fences exact local runs without granting cancellation authority or stopping 
     expect(sibling.input.abortSignal.aborted).toBe(true);
   }));
 
-it("does not let an invited send member's run-less Stop stop work they do not own", () =>
+it("keeps an invited send member's run-less Stop on the participation path", () =>
   withAbortFixture(async (f) => {
     const cfg = rolePolicyConfig();
     const invited = expectDefined(cfg.gateway?.roles?.definitions.invited, "invited role");
@@ -177,21 +171,21 @@ it("does not let an invited send member's run-less Stop stop work they do not ow
       addedBy: "creator",
       access: "send",
     });
-    // A controller-less run (for example an OpenAI-compatible HTTP request) has no owner
-    // identity. A session manager's whole-session Stop stops it; a participant stops only
-    // their own runs, so their run-less chat.abort must leave it running.
-    const recoveredAbort = vi.fn();
-    const recovered = createEmbeddedRunHandle({ runId: "recovered-run", abort: recoveredAbort });
-    registerTestEmbeddedRun("shared-session", recovered, shared.sessionKey);
-    try {
-      const [, payload] = await chatRpc(f.context, member, "chat.abort", {
-        sessionKey: shared.sessionKey,
-      });
-      expect(recoveredAbort).not.toHaveBeenCalled();
-      expect(asOptionalRecord(payload)?.aborted ?? false).toBe(false);
-    } finally {
-      clearTestEmbeddedRun("shared-session", recovered, shared.sessionKey);
-    }
+    // Hidden work the member does not own. A participant's Stop leaves it alone and still
+    // answers; the whole-session lifecycle Stop would refuse the member instead.
+    const hidden = createActiveRun(shared.sessionKey, {
+      agentId: "main",
+      sessionId: "shared-session",
+      owner: { connId: f.owner.connId },
+      controlUiVisible: false,
+    });
+    f.sources.push(hidden);
+    rpcSourceTesting.set("hidden-owner-run", hidden);
+    const response = await chatRpc(f.context, member, "chat.abort", {
+      sessionKey: shared.sessionKey,
+    });
+    expect(response.slice(0, 2)).toMatchObject([true, { aborted: false }]);
+    expect(hidden.input.abortSignal.aborted).toBe(false);
   }));
 
 async function withWorkerTransport(

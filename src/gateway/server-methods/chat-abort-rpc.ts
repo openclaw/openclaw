@@ -1,7 +1,7 @@
 import { validateChatAbortParams } from "../../../packages/gateway-protocol/src/index.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
-import { handleChatAbortRequest } from "./chat-abort-handler.js";
+import { handleChatAbortRequest, respondStopContention } from "./chat-abort-handler.js";
 import { stopWholeSession } from "./sessions-abort.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -9,7 +9,8 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
  * `chat.abort`: an exact `runId` stops that run and its children. Without one, it is a
  * whole-session Stop, the same as `sessions.abort`, so it also stops the session's
  * subagents, a dormant target subagent and a yielded parent. An invited participant keeps
- * participation authority: they stop only their own runs, and their Stop cancels no subagents.
+ * participation authority: they stop only their own runs, and their Stop cancels no
+ * subagents, so their run-less Stop stays on the run handler's session path.
  */
 export async function handleChatAbortRpc(options: GatewayRequestHandlerOptions): Promise<void> {
   const { params } = options;
@@ -25,19 +26,22 @@ export async function handleChatAbortRpc(options: GatewayRequestHandlerOptions):
     return;
   }
   options.context.logGateway.info(formatStopRequest("chat.abort", options.client, params));
-  await stopWholeSession(
-    options,
-    {
-      key: params.sessionKey,
-      agentId: params.agentId,
-      userInitiated: params.userInitiated,
-      preserveSideRuns: params.preserveSideRuns,
-    },
-    (runIds, aborted, warning) => ({
-      ok: true,
-      aborted,
-      runIds: [...runIds],
-      ...(warning ? { warning } : {}),
-    }),
+  await respondStopContention(options.respond, () =>
+    stopWholeSession(
+      options,
+      {
+        method: "chat.abort",
+        key: params.sessionKey,
+        agentId: params.agentId,
+        userInitiated: params.userInitiated,
+        preserveSideRuns: params.preserveSideRuns,
+      },
+      (runIds, aborted, warning) => ({
+        ok: true,
+        aborted,
+        runIds: [...runIds],
+        ...(warning ? { warning } : {}),
+      }),
+    ),
   );
 }

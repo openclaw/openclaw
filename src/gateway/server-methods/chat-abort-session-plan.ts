@@ -444,8 +444,8 @@ export function prepareChatSessionAbort(
     (hasWorkerRun && (!selectedRunId || !workerCancellation?.runIds.includes(selectedRunId)));
   return {
     canCascade: canRunLifecycleCleanup && !hasUnauthorizedLifecycleOwner,
-    // A preserved side run cannot spawn subagents (side questions run without OpenClaw
-    // tools), so it keeps itself without keeping the session's children alive.
+    // The parent's descendants stop even while a preserved side run continues: the side
+    // run keeps itself, and controller cleanup below still spares it.
     canStopDescendants:
       mayStopDescendants &&
       !hasHiddenActiveRuns &&

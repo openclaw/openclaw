@@ -51,7 +51,10 @@ import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
 import { descendantAbortError } from "./chat-abort-descendants.js";
-import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
+import {
+  handleChatAbortRequestWithLifecycle,
+  respondStopContention,
+} from "./chat-abort-handler.js";
 import { abortDormantSubagentSession } from "./chat-abort-runtime.js";
 import { abortedPartialPersistenceError } from "./chat-aborted-partial.js";
 import { respondError } from "./response.js";
@@ -78,6 +81,8 @@ function sessionAbortResult(abortedRunId: string | null, aborted: boolean, warni
 }
 
 export type WholeSessionStopRequest = {
+  /** The RPC that asked; hooks record it as the Stop's command source. */
+  method: "sessions.abort" | "chat.abort";
   key?: string;
   runId?: string;
   agentId?: string;
@@ -94,8 +99,12 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       return;
     }
     context.logGateway.info(formatStopRequest("sessions.abort", client, params));
-    await stopWholeSession(options, params, (runIds, aborted, warning) =>
-      sessionAbortResult(runIds[0] ?? null, aborted, warning),
+    await respondStopContention(respond, () =>
+      stopWholeSession(
+        options,
+        { ...params, method: "sessions.abort" },
+        (runIds, aborted, warning) => sessionAbortResult(runIds[0] ?? null, aborted, warning),
+      ),
     );
   },
 };
@@ -338,7 +347,7 @@ export async function stopWholeSession(
     sessionKey: canonicalKey,
     sessionEntry,
     sessionId: sessionEntry?.sessionId,
-    commandSource: "gateway:sessions.abort",
+    commandSource: `gateway:${p.method}`,
     senderId: requester.deviceId ?? requester.connId,
   };
   // Controller-backed runs must keep the requester checks and lifecycle cleanup below.

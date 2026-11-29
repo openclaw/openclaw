@@ -692,8 +692,16 @@ export async function handleChatAbortRequest(options: GatewayRequestHandlerOptio
       formatStopRequest("chat.abort", options.client, options.params),
     );
   }
+  await respondStopContention(options.respond, () => handleChatAbortRequestWithLifecycle(options));
+}
+
+/** Both Stop RPCs answer busy state the same way instead of failing raw. */
+export async function respondStopContention(
+  respond: GatewayRequestHandlerOptions["respond"],
+  stop: () => Promise<void>,
+): Promise<void> {
   try {
-    await handleChatAbortRequestWithLifecycle(options);
+    await stop();
   } catch (error) {
     const contention = resolveStateContentionPresentation(error);
     if (!contention) {
@@ -701,7 +709,7 @@ export async function handleChatAbortRequest(options: GatewayRequestHandlerOptio
     }
     // A session read can fail even though cancellation takes effect. Do not
     // replay Stop or claim it had no effect; preserve uncertainty at the RPC boundary.
-    options.respond(
+    respond(
       false,
       undefined,
       errorShape(
