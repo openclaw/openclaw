@@ -70,6 +70,7 @@ export const MemoryWikiConfigSource = z
         autoCompile: z.boolean().optional(),
         maxConcurrentJobs: z.number().int().min(1).optional(),
         allowUrlIngest: z.boolean().optional(),
+        agentMarkdownDirectories: z.record(z.string(), z.string()).optional(),
       })
       .optional(),
     search: z
@@ -163,6 +164,7 @@ export function resolveMemoryWikiConfig(
       autoCompile: safeConfig.ingest?.autoCompile ?? true,
       maxConcurrentJobs: safeConfig.ingest?.maxConcurrentJobs ?? 1,
       allowUrlIngest: safeConfig.ingest?.allowUrlIngest ?? true,
+      agentMarkdownDirectories: safeConfig.ingest?.agentMarkdownDirectories ?? {},
     },
     search: {
       backend: safeConfig.search?.backend ?? "shared",

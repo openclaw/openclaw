@@ -211,10 +211,13 @@ Serialized image parts are omitted; serialized text parts are decoded as text.
 - `wiki_status`
 - `wiki_lint`
 - `wiki_apply`
+- `wiki_ingest` (optional; sandboxed agent vaults only)
 - `wiki_search`
 - `wiki_get`
 
 The plugin also registers a non-exclusive memory corpus supplement, so shared `memory_search` / `memory_get` flows can reach the wiki when the active memory plugin supports corpus selection.
+
+To enable `wiki_ingest`, set `vault.scope` to `agent`, configure `ingest.agentMarkdownDirectories` with the agent ID and its workspace-relative import directory (for example, `{ "research": "drafts/wiki" }`), and explicitly allow `wiki_ingest` for that agent, including its sandbox policy. The sandbox needs Python 3. Pass one `.md` basename immediately inside that directory (UTF-8, up to 512 KiB). The tool returns `sourceId` for citation without modifying the input file. Changed content gets its own source; an identical import never overwrites a source. If an import result is uncertain, use `wiki_search` before retrying. Removing the directory entry disables new imports without removing registered sources.
 
 `wiki_apply` accepts structured `claims` payloads for synthesis and metadata updates, so the wiki can store claim-level evidence instead of only page-level prose.
 
