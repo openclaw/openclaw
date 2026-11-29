@@ -198,6 +198,11 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   >;
   let creatorAuthorityPromise: ReturnType<CreatorAuthorityResolver> | undefined;
   let resolveCreatorAuthorityImpl: CreatorAuthorityResolver | undefined;
+  const commandExit: {
+    observe?: NonNullable<Parameters<typeof buildDynamicTools>[0]["observeCommandExit"]>;
+  } = {};
+  const observeCommandExit: NonNullable<typeof commandExit.observe> = (handle, signal) =>
+    commandExit.observe?.(handle, signal) ?? Promise.resolve(undefined);
   const runtimeYieldCompletionClaim: {
     current?: () => boolean | { pendingChildren: NativePendingChild[] };
   } = {};
@@ -230,6 +235,12 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       toolState.yieldMessage = message;
       toolState.yieldAcknowledgment = acknowledgment;
     },
+    observeCommandExit:
+      nativeToolSurfaceEnabled &&
+      !params.oneShotCliRun &&
+      params.hostCapabilities.retainSourceAuthority
+        ? observeCommandExit
+        : undefined,
     claimYieldCompletion: () => runtimeYieldCompletionClaim.current?.() ?? false,
     onCodexAppServerEvent: (event: Parameters<typeof emitCodexAppServerEvent>[1]) => {
       void emitCodexAppServerEvent(params, event);
@@ -675,6 +686,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       suppressedDynamicToolOutcomeOrdinals,
       allocateCodexToolOutcomeOrdinal,
       runtimeYieldCompletionClaim,
+      commandExit,
     };
   } catch (error) {
     await disposeTools("error");
