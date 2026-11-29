@@ -49,11 +49,14 @@ it("rechecks request authority after asynchronous observation before dispatch", 
   expect(provider).not.toHaveBeenCalled();
 });
 
-it("keeps transient context movement distinguishable from an edited prefix after tool ID normalization", async () => {
+it.each([
+  { name: "accepts carrier movement alone", edit: false },
+  { name: "rejects an ordinary message edit during carrier movement", edit: true },
+])("$name on the same normalized tool continuation", async ({ edit }) => {
   vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
   const { activeSession } = createSession();
   const observer = createPromptCacheRequestObserver(
-    { sessionId, streamStrategy: "test" },
+    { sessionId: `${sessionId}-normalized-${edit}`, streamStrategy: "test" },
     () => {},
   );
   activeSession.agent.streamFn = (model) =>
@@ -85,10 +88,12 @@ it("keeps transient context movement distinguishable from an edited prefix after
         recordRuntimeContextProjection(undefined, messages);
         await activeSession.agent.streamFn(testModel, { messages });
       };
-      await send([user, carrier]);
+      const priorReply = createAssistant(testModel, "prior answer");
+      await send([user, carrier, priorReply]);
       const toolCallId = "call-1";
       const toolLoop: Parameters<StreamFn>[1]["messages"] = [
         user,
+        edit ? { ...priorReply, content: [{ type: "text", text: "edited answer" }] } : priorReply,
         {
           ...createAssistant(testModel, ""),
           stopReason: "toolUse",
@@ -104,10 +109,14 @@ it("keeps transient context movement distinguishable from an edited prefix after
         },
         carrier,
       ];
-      await send(toolLoop);
-      await expect(send([{ ...user, content: "edited" }, ...toolLoop.slice(1)])).rejects.toThrow(
-        "historyRewrite",
-      );
+      if (edit) {
+        await expect(send(toolLoop)).rejects.toThrow("historyRewrite");
+      } else {
+        await send(toolLoop);
+        await expect(send([{ ...user, content: "edited" }, ...toolLoop.slice(1)])).rejects.toThrow(
+          "historyRewrite",
+        );
+      }
     },
   });
 });
