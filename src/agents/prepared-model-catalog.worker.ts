@@ -346,10 +346,12 @@ async function runCatalogRequest(
     );
     // A lightweight catalog entry covers listing, not renewal of its selected account.
     // Expiry can change between requests on a worker whose catalog plan is already warm.
-    const mayNeedOAuthOwner = Object.values(authStore.profiles).some(
-      (profile) =>
-        profile.type === "oauth" && !profile.oauthRef && !hasUsableOAuthCredential(profile),
-    );
+    const mayNeedOAuthOwner =
+      value.sourceConfigForSecrets.models?.mode !== "replace" &&
+      Object.values(authStore.profiles).some(
+        (profile) =>
+          profile.type === "oauth" && !profile.oauthRef && !hasUsableOAuthCredential(profile),
+      );
     const ownedProviderIds = new Set(
       discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
     );
@@ -382,7 +384,7 @@ async function runCatalogRequest(
           providers: discoveryPlan?.providers ?? retainedProviders ?? [],
           providerIds: exactAgentFacts.providerIds,
           registered: registeredPluginIds,
-          config,
+          config: value.sourceConfigForSecrets,
           manifests: pluginMetadataSnapshot.byPluginId,
           authStore,
           resolveProviderAuth: createProviderAuthResolver(

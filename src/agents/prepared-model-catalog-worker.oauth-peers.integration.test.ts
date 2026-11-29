@@ -112,6 +112,7 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
       id: PROVIDER_ID,
       providers: [PROVIDER_ID],
       providerCatalogEntry: "./discovery.cjs",
+      providerEndpoints: [{ endpointClass: "fixture", hosts: ["127.0.0.1"] }],
       modelCatalog: { discovery: { [PROVIDER_ID]: "refreshable" } },
       configSchema: { type: "object", additionalProperties: false },
     },
@@ -133,20 +134,32 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
   } });
 } };`,
   });
-  const config: OpenClawConfig = {
-    plugins: { allow: [PROVIDER_ID], entries: { [PROVIDER_ID]: { enabled: true } } },
-  };
   await prepareSharedAuthStoreOwnership(env);
-  const task = catalogTask(
-    createPreparedModelCatalogWorkerInput({
-      agentFacts: makeCatalogAgentFacts({ agentId, agentDir, workspaceDir, config, env }),
-      pluginMetadataSnapshot: loadPluginMetadataSnapshot({ config, env, workspaceDir }),
-    }),
-  );
-  task.request = { ...task.request, kind: "catalog", providerIds: [PROVIDER_ID], refresh: true };
+  const makeTask = (mode: "replace" | "merge") => {
+    const config: OpenClawConfig = {
+      models:
+        mode === "replace"
+          ? { mode }
+          : { mode, providers: { [PROVIDER_ID]: { baseUrl: "   ", models: [] } } },
+      plugins: { allow: [PROVIDER_ID], entries: { [PROVIDER_ID]: { enabled: true } } },
+    };
+    const task = catalogTask(
+      createPreparedModelCatalogWorkerInput({
+        agentFacts: makeCatalogAgentFacts({ agentId, agentDir, workspaceDir, config, env }),
+        pluginMetadataSnapshot: loadPluginMetadataSnapshot({ config, env, workspaceDir }),
+      }),
+    );
+    task.request = { ...task.request, kind: "catalog", providerIds: [PROVIDER_ID], refresh: true };
+    return task;
+  };
   const pool = createCatalogPool(env);
   resources.defer(() => pool.close());
-  const discover = async (selected: string, expires: number, modelId: string) => {
+  const discover = async (
+    task: ReturnType<typeof catalogTask>,
+    selected: string,
+    expires: number,
+    modelId?: string,
+  ) => {
     await state.writeAuthProfiles(
       {
         version: 1,
@@ -159,15 +172,20 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
     expect(result).toMatchObject({
       status: "ok",
       kind: "catalog",
-      snapshot: { entries: expect.arrayContaining([catalogEntry(modelId)]) },
+      ...(modelId
+        ? { snapshot: { entries: expect.arrayContaining([catalogEntry(modelId)]) } }
+        : {}),
     });
   };
-  // An unselected expiring grant must not make API-key discovery load the full plugin.
-  await discover(keyId, Date.now() + 120_000, "api-key-model");
-  await discover(profileId, original.expires, "original-oauth-model");
-  expect(fs.existsSync(registration)).toBe(false);
+  await discover(makeTask("replace"), profileId, Date.now() + 120_000);
+  const task = makeTask("merge");
+  await discover(task, keyId, Date.now() + 120_000, "api-key-model");
+  await discover(task, profileId, original.expires, "original-oauth-model");
+  expect
+    .soft(fs.existsSync(registration), "only a live catalog needing renewal loads the plugin")
+    .toBe(false);
   // Keep the prepared context warm; only the selected credential expiry in the local store changes.
-  await discover(profileId, Date.now() + 120_000, "rotated-oauth-model");
+  await discover(task, profileId, Date.now() + 120_000, "rotated-oauth-model");
   expect(loadPersistedAuthProfileStore(agentDir)?.profiles[profileId]).toEqual(rotated);
   expect(pool.getSnapshot().workersCreated).toBe(1);
 }, 60_000);

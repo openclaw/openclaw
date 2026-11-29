@@ -11,7 +11,10 @@ import type {
   ProviderCatalogOutcome,
   ProviderCatalogResult,
 } from "../plugins/provider-catalog.types.js";
-import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
+import {
+  isProviderCatalogSourceAllowed,
+  resolveConfiguredProviderCatalogBaseUrl,
+} from "../plugins/provider-config-owner.js";
 import {
   normalizePluginDiscoveryResult,
   type runProviderCatalog,
@@ -97,7 +100,7 @@ export async function listCatalogOAuthRuntimeOwners(params: {
         provider: ref,
         config: params.config,
         plugin,
-        sourceBaseUrl: findNormalizedProviderValue(params.config.models?.providers, ref)?.baseUrl,
+        sourceBaseUrl: resolveConfiguredProviderCatalogBaseUrl(params.config, ref),
       }),
     );
     return catalogPreparesOAuth(provider, eligibleRefs) &&
