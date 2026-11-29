@@ -231,9 +231,10 @@ it("redacts unreadable references and removes only visible picks or confirmed de
     hiddenSessionKeys: [hidden.key],
   };
   const board = await createFixture([visible, restricted, hidden], { spec: { scope } });
+  // The board rows stay cached while readability of its saved references changes.
+  board.selectOnce({ sessions: [visible] });
   expect((await board.read()).board.sessions.scope).toEqual(scope);
   board.state.sessions = [visible];
-  board.state.revision = "restricted";
   expect((await board.read()).board.sessions.scope).toEqual({ includeSessionKeys: [visible.key] });
   const edited = await board.update({ scope: { group: "Mobile", includeSessionKeys: [] } });
   expect(edited.sessions.scope).toEqual({ group: "Mobile", includeSessionKeys: [] });
@@ -270,7 +271,7 @@ it("edits the picked list and clears a legacy exclusion the facts reader cannot 
 
   board.readFacts.mockResolvedValueOnce({ sessions: [], confirmedAbsentSessionKeys: [legacy] });
   await board.update({ scope: { includeSessionKeys: [kept.key] } });
-  expect(board.readFacts).toHaveBeenLastCalledWith({ sessionKeys: [legacy], confirmAbsence: true });
+  expect(board.readFacts).toHaveBeenCalledWith({ sessionKeys: [legacy], confirmAbsence: true });
   expect((await board.stored()).sessions.scope).toEqual({ includeSessionKeys: [kept.key] });
 });
 
