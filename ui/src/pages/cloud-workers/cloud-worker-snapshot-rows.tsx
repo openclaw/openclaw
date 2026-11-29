@@ -157,6 +157,7 @@ export function CloudWorkerSnapshotRow(
 
 export function CloudWorkerBuildRow(props: {
   environment: EnvironmentSummary;
+  actionTarget: string | undefined;
   label?: string;
   destroying: boolean;
   canCall: (method: string) => boolean;
@@ -185,7 +186,7 @@ export function CloudWorkerBuildRow(props: {
             class="btn btn--sm"
             type="button"
             disabled={props.destroying}
-            aria-label={`${t(failed() ? "cloudWorkersPage.snapshots.dismiss" : "common.cancel")}: ${props.environment.id}`}
+            aria-label={`${t(failed() ? "cloudWorkersPage.snapshots.dismiss" : "common.cancel")}: ${props.actionTarget ?? props.environment.id}`}
             onClick={() => props.onDestroy(props.environment, failed())}
           >
             {t(failed() ? "cloudWorkersPage.snapshots.dismiss" : "common.cancel")}
@@ -199,6 +200,7 @@ export function CloudWorkerBuildRow(props: {
 export function CloudWorkerEnvironmentSheet(
   props: SnapshotActions & {
     environment: CloudEnvironment;
+    buildTargets: ReadonlyMap<string, string>;
     profiles: SnapshotProfile[];
     snapshotsKnown: boolean;
     destroying: boolean;
@@ -316,6 +318,7 @@ export function CloudWorkerEnvironmentSheet(
             {(worker) => (
               <CloudWorkerBuildRow
                 environment={worker()}
+                actionTarget={props.buildTargets.get(worker().id)}
                 destroying={props.destroying}
                 canCall={props.canCall}
                 onDestroy={props.onDestroy}

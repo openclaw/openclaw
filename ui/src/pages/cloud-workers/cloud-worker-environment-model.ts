@@ -103,6 +103,24 @@ export function isUnassignedPreparation(environment: EnvironmentSummary): boolea
       worker.error),
   );
 }
+export function preparationActionTargets(inventory: EnvironmentSummary[]): Map<string, string> {
+  const targets = new Map<string, string>();
+  const actionable = inventory.filter(
+    (item) =>
+      isUnassignedPreparation(item) &&
+      showPreparationRow(item) &&
+      item.worker?.state !== "orphaned",
+  );
+  for (const [label, builds] of Map.groupBy(
+    actionable,
+    (item) => item.preparation?.details?.project?.label || item.worker?.profileId || item.id,
+  )) {
+    for (const { id } of builds) {
+      targets.set(id, builds.length > 1 && label !== id ? `${label} (${id})` : label);
+    }
+  }
+  return targets;
+}
 export function cloudEnvironments(
   images: SnapshotImage[],
   inventory: EnvironmentsListResult | null,

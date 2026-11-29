@@ -715,6 +715,9 @@ it.each([
     if (!labeled) {
       expect(page.querySelectorAll(".cloud-environments__row")).toHaveLength(0);
     }
+    expect(button(surface, action).getAttribute("aria-label")).toBe(
+      `${action}: ${labeled ? "github.com/acme/app" : "linux-build"}`,
+    );
     button(surface, action).click();
     await waitRequest(request, "environments.destroy", {
       environmentId: "build-app",
