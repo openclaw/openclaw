@@ -432,6 +432,20 @@ describe("update formatting", () => {
       excludes: "stale build",
     },
     {
+      name: "ahead source with an unverified runtime",
+      update: {
+        installKind: "git",
+        git: {
+          ...cleanGit,
+          ahead: 1,
+          sha: "abc123456789",
+          builtSha: "def987654321",
+          artifacts: { ready: false },
+        },
+      },
+      contains: "runtime artifacts missing or unverified; run openclaw update",
+    },
+    {
       name: "git status with registry summary",
       update: {
         installKind: "git",
@@ -444,7 +458,7 @@ describe("update formatting", () => {
           markerPath: "node_modules/.modules.yaml",
         },
       },
-      expected: `Update: git main · ↔ origin/main · dirty · behind 2 · npm latest ${VERSION} · deps ok`,
+      expected: `Update: git main · ↔ origin/main · dirty · behind 2 · npm latest ${VERSION}`,
     },
     {
       name: "beta registry tag",
@@ -504,6 +518,45 @@ describe("update formatting", () => {
     if (excludes !== undefined) {
       expect(line).not.toContain(excludes);
     }
+  });
+
+  it.each([false, true])(
+    "distinguishes missing runtime artifacts from source execution (source=%s)",
+    (source) => {
+      vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", source ? "/repo" : "");
+      const line = formatUpdateOneLiner(
+        buildUpdate({
+          installKind: "git",
+          git: { ...cleanGit, sha: "abc123", builtSha: "abc123", artifacts: { ready: false } },
+        }),
+      );
+      if (source) {
+        expect(line).toContain("up to date");
+      } else {
+        expect(line).not.toContain("up to date");
+        expect(line).toContain("runtime artifacts missing or unverified");
+        expect(line).toContain("run openclaw update");
+      }
+    },
+  );
+
+  it("omits non-actionable npm dev and dependency noise", () => {
+    const line = formatUpdateOneLiner(
+      buildUpdate({
+        installKind: "git",
+        git: cleanGit,
+        registry: { latestVersion: null, tag: "dev", error: "HTTP 404" },
+        deps: {
+          manager: "pnpm",
+          status: "ok",
+          lockfilePath: "pnpm-lock.yaml",
+          markerPath: "node_modules/.modules.yaml",
+        },
+      }),
+    );
+    expect(line).toContain("up to date");
+    expect(line).not.toContain("npm dev unknown");
+    expect(line).not.toContain("deps ok");
   });
 
   it.each(["none", "registry", "cached-git"])("renders the %s update hint", (mode) => {
