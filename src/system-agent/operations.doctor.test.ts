@@ -81,3 +81,14 @@ it("bounds Doctor output and preserves split UTF-8", async () => {
   expect(Buffer.byteLength(lines.join("\n"))).toBeLessThan(1024 * 1024 + 512);
   expect(lines.at(-1)).toMatch(/Doctor output was truncated.*`openclaw doctor --lint`/);
 });
+
+it("delivers the last diagnostic before reporting uncertain cleanup", async () => {
+  vi.mocked(runUtf8CommandWithTimeout).mockImplementation(async (_argv, options) => {
+    assert(typeof options !== "number");
+    options.onOutputChunk?.(Buffer.from("last diagnostic"), "stderr");
+    return completed({ cleanup: "uncertain", termination: "signal" });
+  });
+  const { runtime, lines } = createSystemAgentTestRuntime();
+  await expect(execute({ kind: "doctor" }, runtime)).rejects.toThrow(/cleanup could not confirm/i);
+  expect(lines).toContain("last diagnostic");
+});
