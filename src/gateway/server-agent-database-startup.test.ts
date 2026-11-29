@@ -6,6 +6,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createAcpMeta } from "../acp/runtime/session-meta-lifecycle.test-support.js";
+import { writeAcpSessionMetaForMigration } from "../acp/runtime/session-meta.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { listConfiguredOwnerInputs } from "../agents/prepared-model-runtime.configured.js";
@@ -59,8 +61,10 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
+import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import "./server-methods/chat-send-external-entry.js";
 // Keep cold module evaluation outside the lifecycle and RPC behavior deadlines.
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
@@ -904,3 +908,104 @@ it("reports history in a skipped unconfigured agent store as not found", async (
     started.envSnapshot.restore();
   }
 });
+
+it.each([false, true])(
+  "keeps serving main when b has a deferred custom agentDir store refusal (trial=%s)",
+  async (trial) => {
+    const env = { ...process.env };
+    const agentDir = path.join(resolveStateDir(env), "agents", "b");
+    testState.agentsConfig = {
+      ownership: "explicit",
+      entries: { main: {}, b: { agentDir } },
+    };
+    testState.agentConfig = { systemAgent: { agentId: "main" } };
+    const cfg = loadGatewayTestConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const paths = [
+      openOpenClawAgentDatabase({ agentId: "main", env }).path,
+      openOpenClawAgentDatabase({ agentId: "b", env }).path,
+      openOpenClawAgentDatabase({
+        agentId: "b",
+        path: path.join(agentDir, "openclaw-agent.sqlite"),
+        env,
+      }).path,
+    ];
+    await upsertSessionEntryCore(
+      { agentId: "b", sessionKey: "agent:b:acp:retained", env },
+      { sessionId: "retained", lifecycleRevision: "retained-revision", updatedAt: 100 },
+    );
+    writeAcpSessionMetaForMigration({
+      env,
+      sessionKey: "agent:B:acp:retained",
+      lifecycleRevision: "retained-revision",
+      meta: createAcpMeta({ agent: "b" }),
+      now: () => 100,
+    });
+    fs.writeFileSync(path.join(resolveStateDir(env), "openclaw.json"), JSON.stringify(cfg));
+    if (trial) {
+      const target = path.join(resolvePrefix(env), "releases", "candidate", "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const pending = await createTrialPending(
+        {
+          runId: "agent-store-refusal",
+          target,
+          previous: resolveStateDir(env),
+          version: "synthetic",
+        },
+        resolvePrefix(env),
+      );
+      await writeTrial({ ...pending, phase: "trial" }, resolvePrefix(env));
+    }
+    await closeDatabases();
+    for (const pathname of paths) {
+      retireSqliteDatabaseAdmissionForPath(pathname);
+    }
+    const brokenPath = paths[2]!;
+    revokeSqliteDatabaseAdmissionsForPath(brokenPath);
+    {
+      using db = new DatabaseSync(brokenPath);
+      db.exec(
+        "PRAGMA foreign_keys=OFF; CREATE TABLE broken_parent(id INTEGER PRIMARY KEY); CREATE TABLE broken_child(parent_id REFERENCES broken_parent(id)); INSERT INTO broken_child VALUES (42)",
+      );
+    }
+    if (trial) {
+      await expect(upgradeStateOnGatewayStart(env, () => true)).rejects.toMatchObject({
+        code: 78,
+        message: expect.stringContaining("b"),
+      });
+      return;
+    }
+    await upgradeStateOnGatewayStart(env, () => true);
+    vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
+    let preparation: Promise<unknown> | undefined;
+    const started = await withAgentDatabaseStartupAdmission(async (admission) => {
+      await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
+      preparation = admission.pendingPreparation;
+      return startConnectedServerWithClient();
+    });
+    try {
+      await started.server.startupSettled;
+      await preparation;
+      expect((await probeGateway(started.port, "/readyz")).status).toBe(200);
+      expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
+      expect(readAgentDatabaseAdmissionRefusal("b", { env })).toMatchObject({
+        agentId: "b",
+        code: "agent-database-inspection-failed",
+        repairHint: expect.stringContaining("openclaw doctor"),
+      });
+      const agents = await rpcReq<{ agents: Array<{ id: string; status?: string }> }>(
+        started.ws,
+        "agents.list",
+        {},
+      );
+      expect(agents.ok).toBe(true);
+      expect(agents.payload?.agents).toContainEqual(
+        expect.objectContaining({ id: "b", status: "degraded" }),
+      );
+    } finally {
+      started.ws.close();
+      await started.server.close();
+      started.envSnapshot.restore();
+    }
+  },
+);
