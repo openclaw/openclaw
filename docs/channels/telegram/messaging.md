@@ -212,6 +212,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
     When reply threading is enabled and the original text/caption is available, OpenClaw adds a native quote excerpt automatically. Telegram caps native quote text at 1024 UTF-16 code units; longer messages are quoted from the start and fall back to a plain reply if Telegram rejects the quote.
 
+    With `all`, if you quote selected text from another person’s message and send `/followup` while a turn is running, the queued answer replies to that selection rather than to the `/followup` command.
+
     `off` disables implicit reply threading only; explicit `[[reply_to_*]]` tags are still honored.
 
     In partial streaming mode, a final reply that targets a different message replaces the preview instead of editing it in place. Telegram does not allow edits to change a message's reply target.

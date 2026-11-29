@@ -65,7 +65,7 @@ async function replayGh(
     const result = await runWatcher(
       ghProgram(callsPath, `const fixture = ${JSON.stringify(options.fixture)};\n${body}`),
       options.head ?? sha,
-      options.args ?? [],
+      options.args ?? ["--timeout", "1"],
       options.clock,
     );
     const callText = readFileSync(callsPath, "utf8");
@@ -207,7 +207,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       head: placeholderFixture.run.head_sha,
       args:
         evidence.watchTimeout === undefined
-          ? []
+          ? ["--timeout", "1"]
           : [
               "--timeout",
               String(evidence.watchTimeout),
@@ -231,6 +231,7 @@ function replaySummary({
   detailContexts,
   supersededFailure = false,
   completeAfter = 3,
+  args = ["--timeout", "3"],
 }: {
   state?: string;
   counts?: Record<string, unknown>;
@@ -239,6 +240,7 @@ function replaySummary({
   detailContexts?: unknown;
   supersededFailure?: boolean;
   completeAfter?: number;
+  args?: string[];
 }) {
   return replayGh(
     `
@@ -261,7 +263,7 @@ if (args[0] === "browse") {
   value = { workflow_runs: [{ ...identity, id: 201, check_suite_id: 20_000 },
     ...(${supersededFailure} ? [{ ...identity, id: 100, check_suite_id: 10_000 }] : [])] };
 } else if (args[0] === "run" && args[1] === "view") {
-  const completed = ${supersededFailure} ? runReads >= ${completeAfter} : ${runStatus === "completed"};
+  const completed = ${runStatus === "completed"} || (${supersededFailure} && runReads >= ${completeAfter});
   value = { status: completed ? "completed" : ${JSON.stringify(runStatus)}, conclusion: completed ? "success" : null };
 } else if (args[1] === "repos/openclaw/openclaw/actions/runs/100") {
   value = { ...identity, id: 100, check_suite_id: 10_000 };
@@ -290,7 +292,7 @@ if (args[0] === "browse") {
   throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 }
 `,
-    { args: ["--timeout", "3"] },
+    { args },
   );
 }
 
@@ -417,7 +419,7 @@ describe("watch-pr-ci", () => {
       headSha: sha,
       repo: "openclaw/openclaw",
       attachTimeout: 900,
-      timeout: 3600,
+      timeout: undefined,
       interval: 120,
       completion: "rollup",
       once: false,
@@ -547,7 +549,7 @@ if (args[0] === "browse") {
   throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 }
 `,
-      { args: ["--completion", "ci-run"] },
+      { args: ["--completion", "ci-run", "--timeout", "1"] },
     );
     expectRun(result, 16, `STATUS run=queued conclusion=pending ${progress}`);
     expect(result.stdout).toContain("TIMEOUT completion=ci-run");
@@ -674,7 +676,7 @@ if (args[0] === "browse") {
 `,
           ),
           sha,
-          ["--repo", repo, "--completion", "ci-run"],
+          ["--repo", repo, "--completion", "ci-run", "--timeout", "1"],
           slowQuota ? { readClock: readClockPath } : slowPr ? "wall" : "poll",
           notifier ? { OPENCLAW_PR_LOCK_NOTIFY_FD: "3" } : {},
           notifierPath,
@@ -713,6 +715,25 @@ if (args[0] === "browse") {
   // These replay groups own their CLI process, files, and polling clock per case.
   // Vitest bounds concurrent cases; real-deadline coverage stays in serial groups.
   describe.skipIf(process.platform === "win32")("summary polling", () => {
+    it.concurrent.each([
+      { label: "default watch", timeout: [], exitCode: 0 },
+      { label: "explicit deadline", timeout: ["--timeout", "3600"], exitCode: 16 },
+    ])(
+      "honors the $label with a superseded failure and pending check",
+      async ({ timeout, exitCode }) => {
+        const result = await replaySummary({
+          state: "FAILURE",
+          supersededFailure: true,
+          runStatus: "completed",
+          completeAfter: 4,
+          args: ["--interval", "1800", ...timeout],
+        });
+        expectRun(result, exitCode, "STATUS rollup=pending github_rollup=FAILURE pending=1");
+        expect(result.stdout).toContain(exitCode === 0 ? "\nGREEN" : "\nTIMEOUT");
+        expect(result.stdout.match(/ATTACHED run=201/g)).toHaveLength(1);
+      },
+    );
+
     it.concurrent.each<[string, number, Record<string, unknown>, number, number, number]>([
       ["superseded failures", 3, {}, 0, 10, 1],
       [
@@ -1116,7 +1137,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 console.log(JSON.stringify(value));
 `,
           sha,
-          ["--completion", completion],
+          ["--completion", completion, "--timeout", "1"],
         );
 
         expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(exitCode);
@@ -1637,10 +1658,10 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 `,
           {
             args: completion
-              ? ["--completion", completion]
+              ? ["--completion", completion, "--timeout", "1"]
               : oldRunCount > 1
                 ? ["--timeout", "6"]
-                : [],
+                : ["--timeout", "1"],
             clock: slowMetadata || slowFinalRun || slowWatchPr ? "wall" : "poll",
           },
         );
