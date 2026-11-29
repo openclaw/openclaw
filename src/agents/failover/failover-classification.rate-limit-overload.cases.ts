@@ -48,6 +48,11 @@ export const rateLimitOverloadCases = [
       id: "claude-code-five-hour-limit-reset",
       message: "You've hit your 5-hour limit · resets 3pm (America/New_York)",
     },
+    {
+      id: "claude-code-model-limit-dated-reset",
+      message:
+        "You've hit your Fable limit · resets Dec 6 at 4am (Europe/Amsterdam). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+    },
   ]),
   {
     id: "retry-429-insufficient-quota-short",

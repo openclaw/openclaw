@@ -40,7 +40,24 @@ const RETRY_AFTER_VALUE_RE = RETRY_AFTER_TEXT_RE;
 const MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS = 60;
 
 const CLAUDE_LIMIT_RESET_RE =
-  /\bhit your (?:[a-z0-9-]+ ){0,2}limit\b[^\r\n]*?\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?(?:\s*\(([A-Za-z][A-Za-z0-9_+\-/]*)\))?/i;
+  /\bhit your (?:[a-z0-9-]+ ){0,2}limit\b[^\r\n]*?\bresets?\s+(?:(?:on\s+)?(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(?<day>\d{1,2})(?:st|nd|rd|th)?\b,?\s+)?(?:at\s+)?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?\s*(?<meridiem>[ap])\.?m\.?(?:\s*\((?<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?/i;
+
+const CLAUDE_LIMIT_MONTHS = [
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "may",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+];
+/** Dated resets further out than this are treated as unparseable rather than trusted. */
+const CLAUDE_LIMIT_MAX_DATED_RESET_MS = 35 * 24 * 60 * 60 * 1000;
 
 function zonedParts(ms: number, timeZone: string | undefined) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -86,7 +103,9 @@ function zonedWallClockToEpochMs(
 /**
  * Claude Code reports subscription limits as "... · resets 12:10am (Asia/Dhaka)": a clock time
  * in an IANA zone (host zone when omitted). Returns ms until the next occurrence of that time,
- * rolling to the next day when it has already passed today in that zone.
+ * rolling to the next day when it has already passed today in that zone. A leading month/day
+ * ("resets Dec 6 at 4am (Europe/Amsterdam)") resolves to the nearest future occurrence of that
+ * date (next year if already past) and is dropped when invalid or more than ~35 days ahead.
  */
 export function parseClaudeLimitResetDelayMs(
   message: string | undefined,
@@ -96,13 +115,14 @@ export function parseClaudeLimitResetDelayMs(
   if (!match) {
     return undefined;
   }
-  const hour12 = Number(match[1]);
-  const minute = match[2] === undefined ? 0 : Number(match[2]);
+  const groups = match.groups ?? {};
+  const hour12 = Number(groups.hour);
+  const minute = groups.minute === undefined ? 0 : Number(groups.minute);
   if (hour12 < 1 || hour12 > 12 || minute > 59) {
     return undefined;
   }
-  const hour = (hour12 % 12) + (match[3]?.toLowerCase() === "p" ? 12 : 0);
-  let timeZone: string | undefined = match[4];
+  const hour = (hour12 % 12) + (groups.meridiem?.toLowerCase() === "p" ? 12 : 0);
+  let timeZone: string | undefined = groups.zone;
   try {
     if (timeZone) {
       zonedParts(nowMs, timeZone);
@@ -111,6 +131,21 @@ export function parseClaudeLimitResetDelayMs(
     timeZone = undefined;
   }
   const today = zonedParts(nowMs, timeZone);
+  if (groups.month !== undefined) {
+    const month = CLAUDE_LIMIT_MONTHS.indexOf(groups.month.slice(0, 3).toLowerCase()) + 1;
+    const day = Number(groups.day);
+    for (const year of [today.year, today.year + 1]) {
+      const check = new Date(Date.UTC(year, month - 1, day));
+      if (check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) {
+        return undefined;
+      }
+      const at = zonedWallClockToEpochMs(year, month, day, hour, minute, timeZone);
+      if (at > nowMs) {
+        return at - nowMs <= CLAUDE_LIMIT_MAX_DATED_RESET_MS ? at - nowMs : undefined;
+      }
+    }
+    return undefined;
+  }
   for (let addDays = 0; addDays <= 2; addDays++) {
     const day = new Date(Date.UTC(today.year, today.month - 1, today.day + addDays));
     const at = zonedWallClockToEpochMs(
