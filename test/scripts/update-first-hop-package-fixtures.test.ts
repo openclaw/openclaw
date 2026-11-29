@@ -154,7 +154,9 @@ it.each(["candidate", "harness"])("removes %s bridges, retaining stable/native e
   const native = "current-runtime-12345678.mjs";
   const stable = "new-runtime.js";
   const metadata = "dist/update-compat-inventory.json";
-  const latest = readJson("scripts/lib/update-compat-inventory.json").releases.at(-1);
+  const latest = readJson("scripts/lib/update-compat-inventory.json").releases.findLast(
+    (release: { chunks: unknown[] }) => release.chunks.length > 0,
+  );
   const bridge =
     kind === "candidate"
       ? "new-runtime-12345678.mjs"
