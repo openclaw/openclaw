@@ -380,6 +380,33 @@ describe("session activity semantics", () => {
 });
 
 describe("session activity people filter", () => {
+  it("distinguishes same-name choices without changing which profile is selected", () => {
+    const ids = [
+      "a547e1bf-252c-4d02-b5b7-d689d7f0a02c",
+      "d9537bc0-2c3a-4619-92ce-62959fa2697d",
+      "private@example.test",
+      "mira",
+    ];
+    const input = props({ filters: { personId: ids[1]!, query: "", time: "7d" } });
+    input.result!.people = ids.map((id) => ({
+      identity: { type: "profile", id },
+      label: id === "mira" ? "Mira Chen" : "Alex Kim",
+      sessionCount: 1,
+    }));
+    show(input);
+    const choices = Array.from(all<HTMLButtonElement>("[data-activity-person]")).slice(1);
+    expect(choices.map((choice) => text(".activity-feed__person-ref", choice))).toEqual([
+      "a547e1bf",
+      "d9537bc0",
+      "#3",
+      undefined,
+    ]);
+    expect(container.textContent).not.toContain("private@");
+    expect(text(".activity-feed__people-trigger .activity-feed__person-ref")).toBe("d9537bc0");
+    choices[1]!.click();
+    expect(input.onFiltersChange).toHaveBeenCalledWith({ ...input.filters, personId: ids[1] });
+  });
+
   it.each([false, true])("keeps unnamed identities private and unresolved (phone: %s)", (phone) => {
     const matchMedia = window.matchMedia;
     vi.stubGlobal("matchMedia", (query: string) =>

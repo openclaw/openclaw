@@ -86,6 +86,7 @@ function PersonAvatar(props: {
 
 function PersonRow(props: {
   person: ActivityPerson | null;
+  qualifier?: string;
   view: PeopleView;
   count?: number;
   onSelect: (personId: string | null) => void;
@@ -108,6 +109,7 @@ function PersonRow(props: {
         <span class="activity-feed__people-name">
           {props.person ? compactPersonLabel(props.person) : t("activityFeed.everyone")}
         </span>
+        {props.qualifier && <span class="activity-feed__person-ref">{props.qualifier}</span>}
       </span>
       <span class="activity-feed__people-count">{props.count ?? props.person?.count}</span>
     </button>
@@ -132,6 +134,29 @@ export function PeopleControl(props: {
   const overflow = () => props.people.length - visible().length;
   const resolved = createMemo(() => props.people.filter((person) => !isUnresolvedPerson(person)));
   const unresolved = createMemo(() => props.people.filter(isUnresolvedPerson));
+  const qualifiers = createMemo(() => {
+    getLocale();
+    const result = new Map<string, string>();
+    for (const group of Map.groupBy(props.people, (person) =>
+      compactPersonLabel(person).trim().toLowerCase(),
+    ).values()) {
+      if (group.length < 2) {
+        continue;
+      }
+      const ids = group.map((person) => person.id).toSorted();
+      for (const [index, id] of ids.entries()) {
+        // Retained IDs can be login addresses. Only show unambiguous opaque references.
+        const prefix = id.slice(0, 8);
+        const usePrefix =
+          /^[a-f0-9]{8}[a-f0-9-]*$/iu.test(id) &&
+          !ids[index - 1]?.startsWith(prefix) &&
+          !ids[index + 1]?.startsWith(prefix);
+        result.set(id, usePrefix ? prefix : `#${index + 1}`);
+      }
+    }
+    return result;
+  });
+  const selectedQualifier = () => props.selectedPerson && qualifiers().get(props.selectedPerson.id);
   return (
     <div class="activity-feed__people-control">
       <button
@@ -144,7 +169,17 @@ export function PeopleControl(props: {
           "btn btn--sm activity-feed__people-trigger",
           { active: phone() && Boolean(props.selectedPerson) },
         ]}
-        aria-label={t("activityFeed.peopleButtonLabel")}
+        aria-label={
+          props.selectedPerson
+            ? [
+                t("activityFeed.peopleButtonLabel"),
+                compactPersonLabel(props.selectedPerson),
+                selectedQualifier(),
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : t("activityFeed.peopleButtonLabel")
+        }
         aria-haspopup="dialog"
         aria-controls="activity-feed-people-popover"
         aria-expanded="false"
@@ -161,6 +196,9 @@ export function PeopleControl(props: {
             <span class="activity-feed__selected-person">
               {compactPersonLabel(props.selectedPerson)}
             </span>
+            {selectedQualifier() && (
+              <span class="activity-feed__person-ref">{selectedQualifier()}</span>
+            )}
           </>
         ) : (
           <span class="activity-feed__facepile" aria-hidden="true">
@@ -219,7 +257,14 @@ export function PeopleControl(props: {
             onSelect={selectPerson}
           />
           <For each={resolved()} keyed={(person) => person.id}>
-            {(person) => <PersonRow person={person()} view={props.view} onSelect={selectPerson} />}
+            {(person) => (
+              <PersonRow
+                person={person()}
+                qualifier={qualifiers().get(person().id)}
+                view={props.view}
+                onSelect={selectPerson}
+              />
+            )}
           </For>
           {unresolved().length > 0 ? (
             <>
@@ -228,7 +273,12 @@ export function PeopleControl(props: {
               <div data-activity-unresolved>
                 <For each={unresolved()} keyed={(person) => person.id}>
                   {(person) => (
-                    <PersonRow person={person()} view={props.view} onSelect={selectPerson} />
+                    <PersonRow
+                      person={person()}
+                      qualifier={qualifiers().get(person().id)}
+                      view={props.view}
+                      onSelect={selectPerson}
+                    />
                   )}
                 </For>
               </div>

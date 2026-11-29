@@ -281,6 +281,14 @@ a.activity-current-work__row:hover {
   color: var(--text-strong);
 }
 
+.activity-feed__person-ref {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .activity-feed__people-count {
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
