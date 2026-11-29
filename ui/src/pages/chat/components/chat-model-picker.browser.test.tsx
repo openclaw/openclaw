@@ -130,6 +130,28 @@ it("keeps numeric shortcuts functional without visible keycaps", async () => {
   expect(composer.value).toBe("Keep this draft");
 });
 
+it("finds only the routed Opus when searching by provider and partial model name", async () => {
+  const { params, update, open } = mountPicker();
+  const id = "anthropic/claude-opus-5";
+  const routed = `clawrouter/${id}`;
+  params.modelOptions = [
+    modelOption("clawrouter", id, { label: "Claude Opus" }),
+    modelOption("anthropic", "claude-opus-5", { label: "Claude Opus" }),
+    modelOption("clawrouter", "google/gemini", { label: "Gemini" }),
+  ];
+  update();
+  await open();
+  await page.getByRole("combobox", { name: "Search models" }).fill("clawrouter opu");
+  expect(
+    Array.from(
+      container.querySelectorAll<HTMLElement>("[data-chat-model-option]"),
+      (row) => row.dataset.chatModelOption,
+    ),
+  ).toEqual([routed]);
+  await userEvent.click(option(routed));
+  expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith(routed, "main", undefined);
+});
+
 it("centers provider icons with their model labels in search results", async () => {
   const { params, update, open, picker } = mountPicker();
   params.modelOptions = [
@@ -775,6 +797,7 @@ it("opens account choices without covering model choices while closed", async ()
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
   params.accountSection = {
+    prefetch: undefined,
     onClose() {},
     viewProps: (startIndex) => ({
       selectionKind: "automatic",
@@ -784,6 +807,8 @@ it("opens account choices without covering model choices while closed", async ()
       currentValue: "current",
       open: false,
       error: null,
+      loading: null,
+      onNextPage: undefined,
       startIndex,
       onToggle() {},
       onSelect() {},

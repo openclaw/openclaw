@@ -525,6 +525,11 @@
         display: none;
       }
 
+      /* Before session metadata arrives, chat cannot promise saved messages. */
+      html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton__message {
+        display: none;
+      }
+
       /* The chat composer's surface; fallbacks match the default theme's tokens
          until the app stylesheet defines --chat-composer-surface. */
       html[data-openclaw-boot-chat]
@@ -999,26 +1004,6 @@
         )
         .loading-skeleton__header {
         justify-content: flex-start;
-      }
-
-      /* Chat Details automatically reserves 300px plus its 13px inset in a
-         frame at least 1200px wide. Match that first painted destination. */
-      @container (min-width: 1200px) {
-        html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton,
-        .connect-splash[data-chat] .loading-skeleton,
-        .content--workbench .lazy-view-state--route .loading-skeleton {
-          padding-inline-end: 331px;
-        }
-
-        html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton__header,
-        .connect-splash[data-chat] .loading-skeleton__header,
-        .content--workbench .lazy-view-state--route .loading-skeleton__header {
-          margin-inline-end: -331px;
-        }
-
-        .connect-splash[data-chat] .connect-splash__status {
-          inset-inline-end: 331px;
-        }
       }
 
       @media (max-width: 900px),
