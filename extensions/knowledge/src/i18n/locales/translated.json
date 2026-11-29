@@ -654,7 +654,30 @@
           "ownerless": "无法开始运行，因为此自动化已无所有者。",
           "invalid-spec": "无法开始运行，因为此自动化的计划无效。",
           "other": "无法开始运行。"
-        }
+        },
+        "noSaves": "未找到本次运行保存的内容",
+        "savesUnknown": "无法检查已保存的内容",
+        "saved": {
+          "claims": {
+            "one": "已保存 1 条主张",
+            "other": "已保存 {count} 条主张"
+          },
+          "records": {
+            "one": "已保存 1 条记录",
+            "other": "已保存 {count} 条记录"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "已保存至少 1 条主张",
+            "other": "已保存至少 {count} 条主张"
+          },
+          "records": {
+            "one": "已保存至少 1 条记录",
+            "other": "已保存至少 {count} 条记录"
+          }
+        },
+        "reported": "Scribe 报告：{summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -1692,7 +1715,30 @@
           "ownerless": "無法開始執行，因為此自動化已沒有擁有者。",
           "invalid-spec": "無法開始執行，因為此自動化的排程無效。",
           "other": "無法開始執行。"
-        }
+        },
+        "noSaves": "找不到此次執行的儲存內容",
+        "savesUnknown": "無法確認已儲存的內容",
+        "saved": {
+          "claims": {
+            "one": "已儲存 1 項主張",
+            "other": "已儲存 {count} 項主張"
+          },
+          "records": {
+            "one": "已儲存 1 筆記錄",
+            "other": "已儲存 {count} 筆記錄"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "已儲存至少 1 項主張",
+            "other": "已儲存至少 {count} 項主張"
+          },
+          "records": {
+            "one": "已儲存至少 1 筆記錄",
+            "other": "已儲存至少 {count} 筆記錄"
+          }
+        },
+        "reported": "Scribe 回報：{summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -2730,7 +2776,30 @@
           "ownerless": "Não foi possível iniciar a execução porque a automação não tem mais um proprietário.",
           "invalid-spec": "Não foi possível iniciar a execução porque o agendamento da automação não é válido.",
           "other": "Não foi possível iniciar a execução."
-        }
+        },
+        "noSaves": "Nenhum salvamento encontrado para esta execução",
+        "savesUnknown": "Não foi possível verificar o que foi salvo",
+        "saved": {
+          "claims": {
+            "one": "1 afirmação salva",
+            "other": "{count} afirmações salvas"
+          },
+          "records": {
+            "one": "1 registro salvo",
+            "other": "{count} registros salvos"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Pelo menos 1 afirmação salva",
+            "other": "Pelo menos {count} afirmações salvas"
+          },
+          "records": {
+            "one": "Pelo menos 1 registro salvo",
+            "other": "Pelo menos {count} registros salvos"
+          }
+        },
+        "reported": "Scribe informou: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -3768,7 +3837,30 @@
           "ownerless": "Der Lauf konnte nicht gestartet werden, da die Automatisierung keinen Eigentümer mehr hat.",
           "invalid-spec": "Der Lauf konnte nicht gestartet werden, da der Zeitplan der Automatisierung ungültig ist.",
           "other": "Der Lauf konnte nicht gestartet werden."
-        }
+        },
+        "noSaves": "Keine gespeicherten Einträge für diesen Durchlauf gefunden",
+        "savesUnknown": "Es konnte nicht geprüft werden, was gespeichert wurde",
+        "saved": {
+          "claims": {
+            "one": "1 Aussage gespeichert",
+            "other": "{count} Aussagen gespeichert"
+          },
+          "records": {
+            "one": "1 Datensatz gespeichert",
+            "other": "{count} Datensätze gespeichert"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Mindestens 1 Aussage gespeichert",
+            "other": "Mindestens {count} Aussagen gespeichert"
+          },
+          "records": {
+            "one": "Mindestens 1 Datensatz gespeichert",
+            "other": "Mindestens {count} Datensätze gespeichert"
+          }
+        },
+        "reported": "Scribe meldete: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -4806,7 +4898,30 @@
           "ownerless": "No se pudo iniciar la ejecución porque la automatización ya no tiene propietario.",
           "invalid-spec": "No se pudo iniciar la ejecución porque la programación de la automatización no es válida.",
           "other": "No se pudo iniciar la ejecución."
-        }
+        },
+        "noSaves": "No se encontraron datos guardados para esta ejecución",
+        "savesUnknown": "No se pudo comprobar qué se guardó",
+        "saved": {
+          "claims": {
+            "one": "1 afirmación guardada",
+            "other": "{count} afirmaciones guardadas"
+          },
+          "records": {
+            "one": "1 registro guardado",
+            "other": "{count} registros guardados"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Al menos 1 afirmación guardada",
+            "other": "Al menos {count} afirmaciones guardadas"
+          },
+          "records": {
+            "one": "Al menos 1 registro guardado",
+            "other": "Al menos {count} registros guardados"
+          }
+        },
+        "reported": "Scribe informó: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -5844,7 +5959,30 @@
           "ownerless": "自動化の所有者がいなくなったため、実行を開始できませんでした。",
           "invalid-spec": "自動化のスケジュールが無効なため、実行を開始できませんでした。",
           "other": "実行を開始できませんでした。"
-        }
+        },
+        "noSaves": "この実行では保存された項目が見つかりません",
+        "savesUnknown": "保存された内容を確認できませんでした",
+        "saved": {
+          "claims": {
+            "one": "1件の主張を保存しました",
+            "other": "{count}件の主張を保存しました"
+          },
+          "records": {
+            "one": "1件のレコードを保存しました",
+            "other": "{count}件のレコードを保存しました"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "少なくとも1件の主張を保存しました",
+            "other": "少なくとも{count}件の主張を保存しました"
+          },
+          "records": {
+            "one": "少なくとも1件のレコードを保存しました",
+            "other": "少なくとも{count}件のレコードを保存しました"
+          }
+        },
+        "reported": "Scribeからの報告：{summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -6882,7 +7020,30 @@
           "ownerless": "자동화에 더 이상 소유자가 없어 실행을 시작하지 못했습니다.",
           "invalid-spec": "자동화 일정이 유효하지 않아 실행을 시작하지 못했습니다.",
           "other": "실행을 시작하지 못했습니다."
-        }
+        },
+        "noSaves": "이번 실행에서 저장된 항목이 없습니다",
+        "savesUnknown": "저장된 항목을 확인할 수 없습니다",
+        "saved": {
+          "claims": {
+            "one": "주장 1개 저장됨",
+            "other": "주장 {count}개 저장됨"
+          },
+          "records": {
+            "one": "기록 1개 저장됨",
+            "other": "기록 {count}개 저장됨"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "주장 최소 1개 저장됨",
+            "other": "주장 최소 {count}개 저장됨"
+          },
+          "records": {
+            "one": "기록 최소 1개 저장됨",
+            "other": "기록 최소 {count}개 저장됨"
+          }
+        },
+        "reported": "Scribe 보고: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -7920,7 +8081,30 @@
           "ownerless": "Impossible de démarrer l’exécution, car l’automatisation n’a plus de propriétaire.",
           "invalid-spec": "Impossible de démarrer l’exécution, car la planification de l’automatisation n’est pas valide.",
           "other": "Impossible de démarrer l’exécution."
-        }
+        },
+        "noSaves": "Aucune sauvegarde trouvée pour cette exécution",
+        "savesUnknown": "Impossible de vérifier ce qui a été enregistré",
+        "saved": {
+          "claims": {
+            "one": "1 affirmation enregistrée",
+            "other": "{count} affirmations enregistrées"
+          },
+          "records": {
+            "one": "1 entrée enregistrée",
+            "other": "{count} entrées enregistrées"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Au moins 1 affirmation enregistrée",
+            "other": "Au moins {count} affirmations enregistrées"
+          },
+          "records": {
+            "one": "Au moins 1 entrée enregistrée",
+            "other": "Au moins {count} entrées enregistrées"
+          }
+        },
+        "reported": "Scribe a indiqué : {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -8958,7 +9142,30 @@
           "ownerless": "रन शुरू नहीं हो सका क्योंकि अब इस ऑटोमेशन का कोई स्वामी नहीं है।",
           "invalid-spec": "रन शुरू नहीं हो सका क्योंकि ऑटोमेशन की समय-सारणी मान्य नहीं है।",
           "other": "रन शुरू नहीं हो सका।"
-        }
+        },
+        "noSaves": "इस रन में सहेजी गई कोई जानकारी नहीं मिली",
+        "savesUnknown": "यह जाँचा नहीं जा सका कि क्या सहेजा गया था",
+        "saved": {
+          "claims": {
+            "one": "1 दावा सहेजा गया",
+            "other": "{count} दावे सहेजे गए"
+          },
+          "records": {
+            "one": "1 रिकॉर्ड सहेजा गया",
+            "other": "{count} रिकॉर्ड सहेजे गए"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "कम से कम 1 दावा सहेजा गया",
+            "other": "कम से कम {count} दावे सहेजे गए"
+          },
+          "records": {
+            "one": "कम से कम 1 रिकॉर्ड सहेजा गया",
+            "other": "कम से कम {count} रिकॉर्ड सहेजे गए"
+          }
+        },
+        "reported": "Scribe ने बताया: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -9996,7 +10203,30 @@
           "ownerless": "تعذّر بدء التشغيل لأن الأتمتة لم يعد لها مالك.",
           "invalid-spec": "تعذّر بدء التشغيل لأن جدول الأتمتة غير صالح.",
           "other": "تعذّر بدء التشغيل."
-        }
+        },
+        "noSaves": "لم يُعثر على أي عناصر محفوظة لهذا التشغيل",
+        "savesUnknown": "تعذّر التحقق مما تم حفظه",
+        "saved": {
+          "claims": {
+            "one": "تم حفظ ادعاء واحد",
+            "other": "تم حفظ {count} ادعاءات"
+          },
+          "records": {
+            "one": "تم حفظ سجل واحد",
+            "other": "تم حفظ {count} سجلات"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "تم حفظ ادعاء واحد على الأقل",
+            "other": "تم حفظ {count} ادعاءات على الأقل"
+          },
+          "records": {
+            "one": "تم حفظ سجل واحد على الأقل",
+            "other": "تم حفظ {count} سجلات على الأقل"
+          }
+        },
+        "reported": "أفاد المدوّن: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -11034,7 +11264,30 @@
           "ownerless": "Impossibile avviare l’esecuzione perché l’automazione non ha più un proprietario.",
           "invalid-spec": "Impossibile avviare l’esecuzione perché la pianificazione dell’automazione non è valida.",
           "other": "Impossibile avviare l’esecuzione."
-        }
+        },
+        "noSaves": "Nessun salvataggio trovato per questa esecuzione",
+        "savesUnknown": "Impossibile verificare cosa è stato salvato",
+        "saved": {
+          "claims": {
+            "one": "1 affermazione salvata",
+            "other": "{count} affermazioni salvate"
+          },
+          "records": {
+            "one": "1 record salvato",
+            "other": "{count} record salvati"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Almeno 1 affermazione salvata",
+            "other": "Almeno {count} affermazioni salvate"
+          },
+          "records": {
+            "one": "Almeno 1 record salvato",
+            "other": "Almeno {count} record salvati"
+          }
+        },
+        "reported": "Scribe ha segnalato: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -12072,7 +12325,30 @@
           "ownerless": "Otomasyonun artık bir sahibi olmadığı için çalıştırma başlatılamadı.",
           "invalid-spec": "Otomasyonun zamanlaması geçerli olmadığı için çalıştırma başlatılamadı.",
           "other": "Çalıştırma başlatılamadı."
-        }
+        },
+        "noSaves": "Bu çalıştırmada kaydedilen bir şey bulunamadı",
+        "savesUnknown": "Nelerin kaydedildiği kontrol edilemedi",
+        "saved": {
+          "claims": {
+            "one": "1 iddia kaydedildi",
+            "other": "{count} iddia kaydedildi"
+          },
+          "records": {
+            "one": "1 kayıt kaydedildi",
+            "other": "{count} kayıt kaydedildi"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "En az 1 iddia kaydedildi",
+            "other": "En az {count} iddia kaydedildi"
+          },
+          "records": {
+            "one": "En az 1 kayıt kaydedildi",
+            "other": "En az {count} kayıt kaydedildi"
+          }
+        },
+        "reported": "Scribe bildirdi: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -13110,7 +13386,30 @@
           "ownerless": "Не вдалося почати виконання, оскільки автоматизація більше не має власника.",
           "invalid-spec": "Не вдалося почати виконання, оскільки розклад автоматизації недійсний.",
           "other": "Не вдалося почати виконання."
-        }
+        },
+        "noSaves": "Для цього запуску збережень не знайдено",
+        "savesUnknown": "Не вдалося перевірити, що було збережено",
+        "saved": {
+          "claims": {
+            "one": "Збережено 1 твердження",
+            "other": "Збережено тверджень: {count}"
+          },
+          "records": {
+            "one": "Збережено 1 запис",
+            "other": "Збережено записів: {count}"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Збережено щонайменше 1 твердження",
+            "other": "Збережено тверджень: щонайменше {count}"
+          },
+          "records": {
+            "one": "Збережено щонайменше 1 запис",
+            "other": "Збережено записів: щонайменше {count}"
+          }
+        },
+        "reported": "Звіт писаря: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -14148,7 +14447,30 @@
           "ownerless": "Tidak dapat memulai proses karena otomatisasi tidak lagi memiliki pemilik.",
           "invalid-spec": "Tidak dapat memulai proses karena jadwal otomatisasi tidak valid.",
           "other": "Tidak dapat memulai proses."
-        }
+        },
+        "noSaves": "Tidak ada hasil yang disimpan untuk proses ini",
+        "savesUnknown": "Tidak dapat memeriksa apa yang telah disimpan",
+        "saved": {
+          "claims": {
+            "one": "1 klaim disimpan",
+            "other": "{count} klaim disimpan"
+          },
+          "records": {
+            "one": "1 catatan disimpan",
+            "other": "{count} catatan disimpan"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Setidaknya 1 klaim disimpan",
+            "other": "Setidaknya {count} klaim disimpan"
+          },
+          "records": {
+            "one": "Setidaknya 1 catatan disimpan",
+            "other": "Setidaknya {count} catatan disimpan"
+          }
+        },
+        "reported": "Scribe melaporkan: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -15186,7 +15508,30 @@
           "ownerless": "Nie udało się rozpocząć uruchomienia, ponieważ automatyzacja nie ma już właściciela.",
           "invalid-spec": "Nie udało się rozpocząć uruchomienia, ponieważ harmonogram automatyzacji jest nieprawidłowy.",
           "other": "Nie udało się rozpocząć uruchomienia."
-        }
+        },
+        "noSaves": "Nie znaleziono zapisów dla tego uruchomienia",
+        "savesUnknown": "Nie udało się sprawdzić, co zapisano",
+        "saved": {
+          "claims": {
+            "one": "Zapisano 1 twierdzenie",
+            "other": "Zapisane twierdzenia: {count}"
+          },
+          "records": {
+            "one": "Zapisano 1 rekord",
+            "other": "Zapisane rekordy: {count}"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Zapisano co najmniej 1 twierdzenie",
+            "other": "Zapisane twierdzenia: co najmniej {count}"
+          },
+          "records": {
+            "one": "Zapisano co najmniej 1 rekord",
+            "other": "Zapisane rekordy: co najmniej {count}"
+          }
+        },
+        "reported": "Skryba zgłosił: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -16224,7 +16569,30 @@
           "ownerless": "ไม่สามารถเริ่มการทำงานได้ เนื่องจากระบบอัตโนมัตินี้ไม่มีเจ้าของแล้ว",
           "invalid-spec": "ไม่สามารถเริ่มการทำงานได้ เนื่องจากกำหนดเวลาของระบบอัตโนมัติไม่ถูกต้อง",
           "other": "ไม่สามารถเริ่มการทำงานได้"
-        }
+        },
+        "noSaves": "ไม่พบข้อมูลที่บันทึกไว้ในการทำงานครั้งนี้",
+        "savesUnknown": "ไม่สามารถตรวจสอบได้ว่าบันทึกอะไรไว้บ้าง",
+        "saved": {
+          "claims": {
+            "one": "บันทึกข้อกล่าวอ้างแล้ว 1 ข้อ",
+            "other": "บันทึกข้อกล่าวอ้างแล้ว {count} ข้อ"
+          },
+          "records": {
+            "one": "บันทึกข้อมูลแล้ว 1 รายการ",
+            "other": "บันทึกข้อมูลแล้ว {count} รายการ"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "บันทึกข้อกล่าวอ้างแล้วอย่างน้อย 1 ข้อ",
+            "other": "บันทึกข้อกล่าวอ้างแล้วอย่างน้อย {count} ข้อ"
+          },
+          "records": {
+            "one": "บันทึกข้อมูลแล้วอย่างน้อย 1 รายการ",
+            "other": "บันทึกข้อมูลแล้วอย่างน้อย {count} รายการ"
+          }
+        },
+        "reported": "Scribe รายงานว่า: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -17262,7 +17630,30 @@
           "ownerless": "Không thể bắt đầu lượt chạy vì tác vụ tự động hóa không còn chủ sở hữu.",
           "invalid-spec": "Không thể bắt đầu lượt chạy vì lịch của tác vụ tự động hóa không hợp lệ.",
           "other": "Không thể bắt đầu lượt chạy."
-        }
+        },
+        "noSaves": "Không tìm thấy nội dung nào được lưu trong lần chạy này",
+        "savesUnknown": "Không thể kiểm tra nội dung đã lưu",
+        "saved": {
+          "claims": {
+            "one": "Đã lưu 1 nhận định",
+            "other": "Đã lưu {count} nhận định"
+          },
+          "records": {
+            "one": "Đã lưu 1 bản ghi",
+            "other": "Đã lưu {count} bản ghi"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Đã lưu ít nhất 1 nhận định",
+            "other": "Đã lưu ít nhất {count} nhận định"
+          },
+          "records": {
+            "one": "Đã lưu ít nhất 1 bản ghi",
+            "other": "Đã lưu ít nhất {count} bản ghi"
+          }
+        },
+        "reported": "Scribe đã báo cáo: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -18300,7 +18691,30 @@
           "ownerless": "De uitvoering kon niet worden gestart omdat de automatisering geen eigenaar meer heeft.",
           "invalid-spec": "De uitvoering kon niet worden gestart omdat het schema van de automatisering ongeldig is.",
           "other": "De uitvoering kon niet worden gestart."
-        }
+        },
+        "noSaves": "Geen opgeslagen items gevonden voor deze uitvoering",
+        "savesUnknown": "Kon niet controleren wat er is opgeslagen",
+        "saved": {
+          "claims": {
+            "one": "1 bewering opgeslagen",
+            "other": "{count} beweringen opgeslagen"
+          },
+          "records": {
+            "one": "1 record opgeslagen",
+            "other": "{count} records opgeslagen"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Minstens 1 bewering opgeslagen",
+            "other": "Minstens {count} beweringen opgeslagen"
+          },
+          "records": {
+            "one": "Minstens 1 record opgeslagen",
+            "other": "Minstens {count} records opgeslagen"
+          }
+        },
+        "reported": "Scribe meldde: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -19338,7 +19752,30 @@
           "ownerless": "اجرا شروع نشد، چون این خودکارسازی دیگر مالکی ندارد.",
           "invalid-spec": "اجرا شروع نشد، چون زمان‌بندی این خودکارسازی معتبر نیست.",
           "other": "اجرا شروع نشد."
-        }
+        },
+        "noSaves": "هیچ مورد ذخیره‌شده‌ای برای این اجرا یافت نشد",
+        "savesUnknown": "بررسی موارد ذخیره‌شده ممکن نشد",
+        "saved": {
+          "claims": {
+            "one": "۱ ادعا ذخیره شد",
+            "other": "{count} ادعا ذخیره شد"
+          },
+          "records": {
+            "one": "۱ رکورد ذخیره شد",
+            "other": "{count} رکورد ذخیره شد"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "حداقل ۱ ادعا ذخیره شد",
+            "other": "حداقل {count} ادعا ذخیره شد"
+          },
+          "records": {
+            "one": "حداقل ۱ رکورد ذخیره شد",
+            "other": "حداقل {count} رکورد ذخیره شد"
+          }
+        },
+        "reported": "گزارش Scribe: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -20376,7 +20813,30 @@
           "ownerless": "Не удалось запустить выполнение, поскольку у автоматизации больше нет владельца.",
           "invalid-spec": "Не удалось запустить выполнение, поскольку расписание автоматизации недействительно.",
           "other": "Не удалось запустить выполнение."
-        }
+        },
+        "noSaves": "Для этого запуска сохранений не найдено",
+        "savesUnknown": "Не удалось проверить, что было сохранено",
+        "saved": {
+          "claims": {
+            "one": "Сохранено 1 утверждение",
+            "other": "Сохранено утверждений: {count}"
+          },
+          "records": {
+            "one": "Сохранена 1 запись",
+            "other": "Сохранено записей: {count}"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Сохранено как минимум 1 утверждение",
+            "other": "Сохранено утверждений: не менее {count}"
+          },
+          "records": {
+            "one": "Сохранена как минимум 1 запись",
+            "other": "Сохранено записей: не менее {count}"
+          }
+        },
+        "reported": "Отчёт Scribe: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -21414,7 +21874,30 @@
           "ownerless": "Det gick inte att starta körningen eftersom automatiseringen inte längre har någon ägare.",
           "invalid-spec": "Det gick inte att starta körningen eftersom automatiseringens schema är ogiltigt.",
           "other": "Det gick inte att starta körningen."
-        }
+        },
+        "noSaves": "Inget sparat hittades för den här körningen",
+        "savesUnknown": "Det gick inte att kontrollera vad som sparades",
+        "saved": {
+          "claims": {
+            "one": "1 påstående sparat",
+            "other": "{count} påståenden sparade"
+          },
+          "records": {
+            "one": "1 post sparad",
+            "other": "{count} poster sparade"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Minst 1 påstående sparat",
+            "other": "Minst {count} påståenden sparade"
+          },
+          "records": {
+            "one": "Minst 1 post sparad",
+            "other": "Minst {count} poster sparade"
+          }
+        },
+        "reported": "Scribe rapporterade: {summary}"
       },
       "scribeDialog": {
         "plugin": {
@@ -22452,7 +22935,30 @@
           "ownerless": "No s’ha pogut iniciar l’execució perquè l’automatització ja no té propietari.",
           "invalid-spec": "No s’ha pogut iniciar l’execució perquè la programació de l’automatització no és vàlida.",
           "other": "No s’ha pogut iniciar l’execució."
-        }
+        },
+        "noSaves": "No s'ha trobat res desat en aquesta execució",
+        "savesUnknown": "No s'ha pogut comprovar què s'ha desat",
+        "saved": {
+          "claims": {
+            "one": "1 afirmació desada",
+            "other": "{count} afirmacions desades"
+          },
+          "records": {
+            "one": "1 registre desat",
+            "other": "{count} registres desats"
+          }
+        },
+        "atLeastSaved": {
+          "claims": {
+            "one": "Com a mínim 1 afirmació desada",
+            "other": "Com a mínim {count} afirmacions desades"
+          },
+          "records": {
+            "one": "Com a mínim 1 registre desat",
+            "other": "Com a mínim {count} registres desats"
+          }
+        },
+        "reported": "Scribe ha informat: {summary}"
       },
       "scribeDialog": {
         "plugin": {
