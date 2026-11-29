@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { checkRequesterOwner } from "../cron/execution-context-admission.js";
@@ -62,7 +61,6 @@ export async function captureCronJobTurnTarget(params: {
   }
   // Parent-bound sources follow their chat by key; standalone sources retain device authority independently.
   const { source } = requester;
-  const captured = job.operatorSource;
   let operator: Awaited<ReturnType<typeof restoreGatewayOperatorSource>> | undefined;
   try {
     if (
@@ -76,11 +74,8 @@ export async function captureCronJobTurnTarget(params: {
       startGrant: "operator.cron",
       target: source.kind === "gateway" ? undefined : { agentId, sessionKey },
       context,
-      assertCurrent: () => {
-        if (!isDeepStrictEqual(context.cron.getJob(job.id)?.operatorSource, captured)) {
-          throw new Error("Automation operator source changed");
-        }
-      },
+      // Future occurrences admit the edited requester; this turn retains its admitted source.
+      assertCurrent: assertJobCurrent,
     });
     // As for the job's in-session runs, a restored source is an owner only when it was an
     // authenticated UI administrator; otherwise it is the job's non-owner requester.

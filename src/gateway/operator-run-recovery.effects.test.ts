@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -11,6 +11,10 @@ import { readPersistedFileStat } from "../agents/sessions/tools/file-write-verif
 import { createWriteTool } from "../agents/sessions/tools/write.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
+import {
+  prepareSessionEventTargetForHost,
+  readSessionEventTargetOperatorAuthority,
+} from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { CronService } from "../cron/service.js";
@@ -207,3 +211,70 @@ it.each(["device revocation", "email reassignment", "email restoration"] as cons
       }
     }),
 );
+
+it("keeps an admitted cron repair through updates but fences removal", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const profile = ensureProfileForEmail("cron-edit@example.test");
+    const fixture = await recoveryFixture(stateDir, profile.id, {
+      device: pairedOperator(),
+      clientInfo: { id: "openclaw-macos", mode: "ui" },
+    });
+    setRuntimeConfigSnapshot({});
+    const source = decodeGatewayOperatorRecoverySource({
+      version: 1,
+      agentId: fixture.target.agentId,
+      sessionKey: fixture.target.sessionKey,
+      sessionId: fixture.target.sessionId,
+      sourceRunId: "native-scheduled-source",
+      snapshot: fixture.snapshot,
+    });
+    const job: CronStoredJob = {
+      ...makeCronJob({ enabled: false }),
+      operatorSource: { executionRevision: "fixture-revision", source },
+    };
+    const storePath = path.join(stateDir, "cron", "jobs.json");
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const cron = new CronService({
+      scheduler: createTestGatewayScheduler(),
+      nowMs: () => Date.now(),
+      storePath,
+      cronEnabled: false,
+      defaultAgentId: "main",
+      log: createNoopLogger(),
+      enqueueSystemEvent: () => {},
+      runIsolatedAgentJob: async () => ({ status: "ok" }),
+    });
+    fixture.context.cron = cron;
+    await cron.list({ includeDisabled: true });
+    const captured = await captureCronJobTurnTarget({
+      job,
+      agentId: fixture.target.agentId,
+      sessionKey: fixture.target.sessionKey,
+      context: fixture.context,
+    });
+    const admitted = await prepareSessionEventTargetForHost(captured.target);
+    const authority = expectDefined(
+      readSessionEventTargetOperatorAuthority(captured.target),
+      "restored cron operator",
+    );
+    try {
+      authority.assertCurrent();
+      // Model the store restamp at the lookup boundary. Removal below uses the real store.
+      const getJob = vi.spyOn(cron, "getJob").mockReturnValue({
+        ...job,
+        operatorSource: { source, executionRevision: "edited-revision" },
+      });
+      try {
+        expect(() => authority.assertCurrent()).not.toThrow();
+        expect(() => admitted.assertCurrent()).not.toThrow();
+      } finally {
+        getJob.mockRestore();
+      }
+      await cron.remove(job.id);
+      expect(() => admitted.assertCurrent()).toThrow("no longer exists");
+      expect(() => authority.assertCurrent()).toThrow();
+    } finally {
+      admitted.release();
+      captured.release();
+    }
+  }));
