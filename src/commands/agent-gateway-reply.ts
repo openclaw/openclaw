@@ -215,7 +215,7 @@ export function createYieldFollower(params: {
       for (const event of buffered.splice(0)) {
         observe(event);
       }
-      // `--timeout 0` disables the turn's deadline, and so the wait's.
+      // Only an explicit --timeout bounds the wait; omitted or `0` leaves it to the follow-up.
       if (timeoutSeconds !== undefined && timeoutSeconds > 0) {
         const deadline = AbortSignal.timeout(timeoutSeconds * 1000);
         deadline.addEventListener("abort", () => done.resolve({ kind: "timeout" }), { once: true });
