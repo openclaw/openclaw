@@ -227,6 +227,100 @@ describe("descendant cascade ownership", () => {
     },
   );
 
+  it("cancels the native children of every turn a run-less Stop stops", async () => {
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    // Each live turn holds its native child's custody until the turn unwinds after Stop.
+    const turns = ["first-turn", "second-turn"].map((runId) => {
+      const identity: ExecRequestIdentity = {
+        ...mainIdentity,
+        runId,
+        ownerConnId: "request-owner",
+      };
+      const run = mainRun({ connId: "request-owner" });
+      const unwound = createDeferred();
+      run.input.abortSignal.addEventListener("abort", () => unwound.resolve(), { once: true });
+      const child = { runId, custody: undefined as unknown, cancel: vi.fn() };
+      const live = withExecRequestTurn({ identity }, async () => {
+        child.custody = expectDefined(captureExecRequestCustody(identity), "turn custody");
+        await unwound.promise;
+      });
+      return { runId, run, child, live, unwound };
+    });
+    installNativeCancellation((params, run) =>
+      run(async () => {
+        const selected = turns.filter(
+          ({ child }) =>
+            !child.cancel.mock.calls.length && params.acceptsRequest(child.custody as never),
+        );
+        selected.forEach(({ child }) => child.cancel());
+        return { killed: selected.length, cancelledRequesters: [] };
+      }),
+    );
+    try {
+      const respond = await stop({
+        context: createChatAbortContext({ sources: turns.map(({ runId, run }) => [runId, run]) }),
+        request: { sessionKey: mainIdentity.sessionKey },
+        client: requestOwner,
+      });
+
+      expect(requireLastRespondCall(respond)).toMatchObject([
+        true,
+        { aborted: true, runIds: expect.arrayContaining(["first-turn", "second-turn"]) },
+      ]);
+      for (const { runId, child } of turns) {
+        expect(child.cancel, runId).toHaveBeenCalledOnce();
+      }
+    } finally {
+      turns.forEach(({ unwound }) => unwound.resolve());
+      await Promise.all(turns.map(({ live }) => live));
+      consumeSelectedSystemEventEntries(
+        mainIdentity.sessionKey,
+        peekSystemEventEntries(mainIdentity.sessionKey),
+      );
+    }
+  });
+
+  it("still cancels the stopped turn's children when a hidden run blocks a whole-session Stop", async () => {
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    const turn = mainRun({ connId: "request-owner" });
+    const hidden = createActiveRun(mainIdentity.sessionKey, {
+      ...mainIdentity,
+      owner: { connId: "request-owner" },
+      controlUiVisible: false,
+    });
+    for (const requesterTurnRunId of ["parent-turn", "earlier-turn"]) {
+      const childKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
+      await writeSession(childKey, `${requesterTurnRunId}-child`);
+      await registerDescendant(`${requesterTurnRunId}-child`, childKey, { requesterTurnRunId });
+    }
+    const respond = await stop({
+      handler: cascade,
+      context: createChatAbortContext({
+        sources: [
+          ["parent-turn", turn],
+          ["hidden-turn", hidden],
+        ],
+      }),
+      request: { sessionKey: mainIdentity.sessionKey },
+      client: requestOwner,
+    });
+
+    expect(requireLastRespondCall(respond)[0]).toBe(true);
+    expect(turn.input.abortSignal.aborted).toBe(true);
+    expect(hidden.input.abortSignal.aborted).toBe(false);
+    expect(
+      await getSubagentRunByChildSessionKey("agent:main:subagent:child-of-parent-turn"),
+    ).toMatchObject({ endedReason: "subagent-killed" });
+    expect(
+      (await getSubagentRunByChildSessionKey("agent:main:subagent:child-of-earlier-turn"))
+        ?.execution.endedAt,
+    ).toBeUndefined();
+    consumeSelectedSystemEventEntries(
+      mainIdentity.sessionKey,
+      peekSystemEventEntries(mainIdentity.sessionKey),
+    );
+  });
+
   it("lets an invited member's run-less Stop cancel their own turn's children only", async () => {
     await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
     const { id: memberId } = ensureProfileForEmail("stopping-member@example.test");

@@ -4,6 +4,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { captureDormantSubagentStop } from "../../agents/subagents/dormant-stop.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../infra/agent-events.js";
@@ -231,6 +232,34 @@ export function abortDormantSubagentSession(
   })();
 }
 
+type DescendantStop = Awaited<ReturnType<typeof abortControlledSubagents>>;
+
+/** One Stop's report over several stopped runs: every child counts, any failure fails it. */
+function mergeDescendantStops(merged: DescendantStop, next: DescendantStop): DescendantStop {
+  if (!merged || !next) {
+    return merged ?? next;
+  }
+  const combined = {
+    killed: merged.killed + next.killed,
+    labels: [...merged.labels, ...next.labels],
+    cancelledRequesters: [...merged.cancelledRequesters, ...next.cancelledRequesters],
+    execAborted: merged.execAborted || next.execAborted,
+    ...(merged.continuationRetired || next.continuationRetired
+      ? { continuationRetired: true as const }
+      : {}),
+  };
+  if (merged.status === "error" || next.status === "error") {
+    const failures = [merged, next].filter((stop) => stop.status === "error");
+    return {
+      ...combined,
+      status: "error",
+      failed: failures.reduce((sum, stop) => sum + stop.failed, 0),
+      error: failures.map((stop) => stop.error).join("; "),
+    };
+  }
+  return { ...merged, ...combined };
+}
+
 export async function abortChatRunsForSessionKeyWithPartials(
   initialParams: ChatSessionAbortParams,
   prepareSession?: () => Promise<ChatAbortSessionSnapshot>,
@@ -283,62 +312,46 @@ export async function abortChatRunsForSessionKeyWithPartials(
         },
         stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
       });
-    } else if (params.announceRunStopped) {
-      // A user's run-less Stop also stops what the stopped turns started: each stopped run
-      // cascades to its own descendants, as an exact-run Stop does. Work it did not stop,
-      // such as a preserved side run, another person's run or an earlier finished turn,
-      // keeps its children. Every turn's children are captured before the parents stop.
-      if (prepare) {
-        await prepare();
-      }
-      const cfg = params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig();
-      const lifecycleRevision = params.session?.ok
-        ? params.session.value.entry?.lifecycleRevision
-        : undefined;
-      const stopTurns = async (
-        runIds: readonly string[],
-      ): Promise<Awaited<ReturnType<typeof abortControlledSubagents>>[]> => {
-        const [runId, ...rest] = runIds;
-        if (runId === undefined) {
-          plan.abort();
-          return [];
-        }
-        let inner: Awaited<ReturnType<typeof abortControlledSubagents>>[] = [];
-        const own = await abortControlledSubagents({
-          cfg,
-          sessionKey: params.sessionKey,
-          agentId: params.agentId,
-          sessionId: params.sessionId,
-          requesterTurnRunId: runId,
-          lifecycleRevision,
-          assertCurrent: params.assertCurrent,
-          beforeKill: async () => {
-            inner = await stopTurns(rest);
-            return result.runIds.includes(runId);
-          },
-          stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
-        });
-        return [own, ...inner];
-      };
-      // One failure is the answer; otherwise report every stopped child.
-      descendants = (await stopTurns(plan.selectedRunIds)).reduce<typeof descendants>(
-        (merged, next) =>
-          !next || merged?.status === "error"
-            ? merged
-            : !merged || next.status === "error"
-              ? next
-              : {
-                  ...merged,
-                  killed: merged.killed + next.killed,
-                  execAborted: merged.execAborted || next.execAborted,
-                },
-        undefined,
-      );
     } else {
       if (prepare) {
         await prepare();
       }
+      // A user's run-less Stop also stops what the stopped turns started: each stopped run
+      // cascades to its own descendants, as an exact-run Stop does. Work this Stop did not
+      // stop, such as a preserved side run, another person's run or an earlier finished
+      // turn, keeps its children; sessions.abort and /stop stop the whole session. Native
+      // children follow their turn's exec custody, which ends when the turn unwinds, so it
+      // is captured for every selected run before any parent stops.
+      const custody = params.announceRunStopped
+        ? new Map(
+            plan.selectedRunIds.map((runId) => [
+              runId,
+              captureExecRequestCancellation({
+                runId,
+                sessionKey: params.sessionKey,
+                sessionId: params.sessionId,
+                agentId: params.agentId,
+              }),
+            ]),
+          )
+        : undefined;
       plan.abort();
+      for (const runId of custody ? [...result.runIds] : []) {
+        const next = await abortControlledSubagents({
+          cfg: params.context.getRuntimeConfig(),
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          requesterTurnRunId: runId,
+          execCancellation: custody?.get(runId),
+          lifecycleRevision: params.session?.ok
+            ? params.session.value.entry?.lifecycleRevision
+            : undefined,
+          assertCurrent: params.assertCurrent,
+          stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
+        });
+        descendants = mergeDescendantStops(descendants, next);
+      }
     }
     if (!result.unauthorized && !result.error) {
       params.assertCurrent?.();
