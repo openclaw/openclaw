@@ -48,6 +48,7 @@ suite.define(() => {
       );
       expect(loaded).toBeGreaterThan(0);
       expect(await textEdges()).toEqual(before);
+      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Only rendered text exposes line breaks between glyph boxes.
       expect(await label.innerText()).not.toContain("\n");
       const family = await label.evaluate((element) => getComputedStyle(element).fontFamily);
       expect(family).toMatch(/^"?JetBrains Mono/u);
