@@ -82,10 +82,11 @@ export function createChatSearchMatcher(
   recovery?: ChatMessageRecovery,
 ): (message: unknown) => boolean {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  if (!normalizedQuery) {
+  const phrase = normalizedQuery && phraseQueryPattern(query);
+  if (!phrase) {
     return () => true;
   }
-  const phrase = phraseQueryPattern(query);
+  const phraseMatches = (text: string) => text.search(phrase) >= 0;
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
   return (message) => {
@@ -111,29 +112,23 @@ export function createChatSearchMatcher(
     if (expansion?.status === "loaded") {
       const markdown =
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
-      const recovered = expansion.message ? prepareChatMessageRender(expansion.message) : undefined;
       return (
         sourceMatches(markdown) ||
-        (phrase !== null &&
-          markdownVisibleTexts(expansion, markdown, {
-            mode: "document",
-            humanMentions:
-              recovered?.displayMarkdown === markdown ? recovered.humanMentions : undefined,
-            assistant: role === "assistant",
-          }).some((text) => text.search(phrase) >= 0))
+        markdownVisibleTexts(expansion, markdown, {
+          mode: "document",
+          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
+          assistant: role === "assistant",
+        }).some(phraseMatches)
       );
     }
     if (sourceMatches(extractTextCached(message))) {
       return true;
     }
     const prepared = prepareChatMessageRender(message);
-    return (
-      phrase !== null &&
-      markdownVisibleTexts(message, prepared.displayMarkdown, {
-        humanMentions: prepared.humanMentions,
-        assistant: prepared.normalizedMessage.role === "assistant",
-      }).some((text) => text.search(phrase) >= 0)
-    );
+    return markdownVisibleTexts(message, prepared.displayMarkdown, {
+      prepared,
+      assistant: prepared.normalizedMessage.role === "assistant",
+    }).some(phraseMatches);
   };
 }
 

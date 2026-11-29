@@ -1,6 +1,7 @@
 import type { MarkdownIt, Token } from "markdown-it";
 import { ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE } from "../../../packages/markdown-core/src/assistant-transcript.js";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
+import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
@@ -18,7 +19,8 @@ let parser: MarkdownIt | undefined;
 // Letter-led prose lines have no Markdown structure to remove. Keep punctuation
 // narrow: list markers, internal dots, colons, slashes, and markup need the parser.
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
-type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "humanMentions"> & {
+type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
+  prepared?: ChatMessageRenderPreparation;
   assistant?: boolean;
 };
 const visibleTexts = new WeakMap<
@@ -27,7 +29,6 @@ const visibleTexts = new WeakMap<
     markdown: string;
     document: boolean;
     assistant: boolean;
-    humanMentions: VisibleTextOptions["humanMentions"];
     texts: readonly string[];
   }
 >();
@@ -35,7 +36,7 @@ const visibleTexts = new WeakMap<
 function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
-  trees: Map<number, string> | undefined,
+  trees: [number, string][] | undefined,
 ): void {
   for (const token of tokens) {
     switch (token.type) {
@@ -53,7 +54,7 @@ function collectVisibleText(
         if (trees) {
           const json = parseMarkdownJson(token.content, token.info.trim().split(/\s+/, 1)[0]);
           if (json?.root) {
-            trees.set(parts.length, renderMarkdownJsonTree(json, "text") + "\n");
+            trees.push([parts.length, renderMarkdownJsonTree(json, "text") + "\n"]);
           }
         }
         parts.push(token.content);
@@ -91,28 +92,20 @@ export function markdownVisibleTexts(
   markdown: string,
   options: VisibleTextOptions = {},
 ): readonly string[] {
-  const cacheOwner = owner !== null && typeof owner === "object" ? owner : undefined;
+  // Recovered views may wrap the same saved message in a new expansion. Its
+  // immutable source owns the selected mention offsets for these exact bytes.
+  const prepared = options.prepared?.displayMarkdown === markdown ? options.prepared : undefined;
+  const sourceOwner = prepared?.message ?? owner;
+  const cacheOwner =
+    sourceOwner !== null && typeof sourceOwner === "object" ? sourceOwner : undefined;
   const document = options.mode === "document";
   const assistant = options.assistant === true;
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
-  const mentions = options.humanMentions ?? [];
-  const sameMentions =
-    cached &&
-    (cached.humanMentions?.length ?? 0) === mentions.length &&
-    mentions.every((mention, index) => {
-      const previous = cached.humanMentions?.[index];
-      return (
-        previous?.profileId === mention.profileId &&
-        previous.start === mention.start &&
-        previous.end === mention.end
-      );
-    });
   if (
     cached &&
     cached.markdown === markdown &&
     cached.document === document &&
-    cached.assistant === assistant &&
-    sameMentions
+    cached.assistant === assistant
   ) {
     return cached.texts;
   }
@@ -129,26 +122,27 @@ export function markdownVisibleTexts(
     const parts: string[] = [];
     try {
       parser ??= createMarkdownParser();
-      const prepared = prepareMarkdownHumanMentions(
+      const humanMentions = prepared?.humanMentions;
+      const selected = prepareMarkdownHumanMentions(
         markdown,
-        options.humanMentions ?? [],
+        humanMentions ?? [],
         parser.utils.normalizeReference,
       );
       const source = normalizeMarkdownLineBreaks(
-        stripUnsupportedCitationControlMarkers(prepared.source),
+        stripUnsupportedCitationControlMarkers(selected.source),
       );
       const environment = normalizeMarkdownRenderOptions({
         fileLinks: true,
         sessionLinks: true,
         mode: options.mode,
-        humanMentions: options.humanMentions,
+        humanMentions,
         assistantTranscriptRoleHeaders: assistant,
       });
-      environment.humanMentionTokens = prepared.tokens;
-      const trees = assistant ? new Map<number, string>() : undefined;
+      environment.humanMentionTokens = selected.tokens;
+      const trees: [number, string][] | undefined = assistant ? [] : undefined;
       collectVisibleText(parser.parse(source, environment), parts, trees);
       raw = parts.join("");
-      if (trees?.size) {
+      if (trees?.length) {
         for (const [index, text] of trees) {
           parts[index] = text;
         }
@@ -167,7 +161,6 @@ export function markdownVisibleTexts(
       markdown,
       document,
       assistant,
-      humanMentions: mentions,
       texts,
     });
   }
