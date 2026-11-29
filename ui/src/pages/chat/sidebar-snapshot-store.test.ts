@@ -194,24 +194,26 @@ it("retires only legacy owner-scoped pins and restores the recaptured pin order"
   const keys = [last, parent, first];
   const legacy = {
     ...sidebarSnapshot,
-    pinnedSessions: snapshotSessions(keys.map((key) => projectSidebarSession({ key }))),
-    entries: [...keys.map((key) => `session:${key}`), `session-rail:${parent}`],
+    pinnedSessions: snapshotSessions(
+      keys.map((pinnedKey) => projectSidebarSession({ key: pinnedKey })),
+    ),
+    entries: [...keys.map((pinnedKey) => `session:${pinnedKey}`), `session-rail:${parent}`],
   };
   const store = createStore();
-  const read = () => store.readSidebar(key(scope), parseSidebarSnapshot);
+  const readSnapshot = () => store.readSidebar(key(scope), parseSidebarSnapshot);
   await putSidebar({ ...legacy, ownerId: null }, Date.now());
-  const allOwners = await read();
+  const allOwners = await readSnapshot();
   assert(allOwners);
   const unfiltered = restoreSnapshotNavigation(allOwners, "");
   expect(sidebarPinnedSessionRows(unfiltered.zone).map((row) => row.key)).toEqual(keys);
 
   const filtered = { ...legacy, ownerId: "profile-a" };
   await putSidebar(filtered, Date.now());
-  expect(await read()).toBeNull();
+  expect(await readSnapshot()).toBeNull();
 
   const recaptured = { ...filtered, ownerScopedPinKeys: [last, first] };
   expect(await store.writeSidebar(key(scope), recaptured, parseSidebarSnapshot)).toBe(true);
-  const cached = await read();
+  const cached = await readSnapshot();
   assert(cached);
   const restored = restoreSnapshotNavigation(cached, "");
   expect(sidebarPinnedSessionRows(restored.zone).map((row) => row.key)).toEqual([last, first]);
