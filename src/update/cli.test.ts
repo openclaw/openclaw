@@ -399,6 +399,7 @@ it.each(
         "running",
         "unknown",
         "lost-observation",
+        "consent-failed",
       ] as const
     ).map((outcome) => ({ storedChannel, outcome })),
   ),
@@ -416,6 +417,9 @@ it.each(
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
     vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    if (outcome === "consent-failed") {
+      runsGet.push(() => ({ run: { status: "succeeded" } }));
+    }
     if (outcome === "local-failed") {
       localRun.status = "failed";
     } else if (outcome !== "refused") {
@@ -426,7 +430,12 @@ it.each(
         if (outcome === "lost-observation") {
           throw new Error("The Gateway outcome is unavailable.");
         }
-        return { run: outcome === "unknown" ? null : { status: outcome, phase: "staging" } };
+        return {
+          run:
+            outcome === "unknown"
+              ? null
+              : { status: outcome === "consent-failed" ? "failed" : outcome, phase: "staging" },
+        };
       });
     }
     const update = runReleaseUpdateCli({
@@ -436,6 +445,7 @@ it.each(
       channel: "beta",
       storedChannel,
       timeoutMs: 5_000,
+      acceptCapabilities: outcome === "consent-failed",
     });
     if (outcome === "refused" || outcome === "lost-observation") {
       await expect(update).rejects.toThrow(
