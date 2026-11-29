@@ -4,11 +4,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { withinTest } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
-import { logGatewayReady } from "../gateway/server-startup-readiness.js";
+import {
+  createGatewayReadyAnnouncer,
+  logGatewayReady,
+} from "../gateway/server-startup-readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
 import { registerGatewayInstallationReplacementHandler } from "../gateway/stale-install.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
@@ -383,7 +386,7 @@ it.each(["succeeded", "rolled-back"] as const)(
 );
 
 it.each(["acknowledgement", "disconnect"] as const)(
-  "settles a committed trial after a delayed launcher %s",
+  "sends core readiness before startup finish, then settles after delayed launcher %s",
   async (event) => {
     const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-trial-ipc-"));
     directories.push(state);
@@ -400,6 +403,8 @@ it.each(["acknowledgement", "disconnect"] as const)(
     await writeTrial({ ...trial, phase: "trial" });
     const connected = Object.getOwnPropertyDescriptor(process, "connected");
     const send = Object.getOwnPropertyDescriptor(process, "send");
+    const sent = Promise.withResolvers<void>();
+    const dispose = registerGatewayInstallationReplacementHandler(() => {});
     const fallbackReads: Array<Promise<Trial | null>> = [];
     const readCurrentTrial = trialStore.readTrial;
     vi.spyOn(trialStore, "readTrial").mockImplementation((...args) => {
@@ -410,11 +415,27 @@ it.each(["acknowledgement", "disconnect"] as const)(
     Object.defineProperty(process, "connected", { configurable: true, value: true });
     Object.defineProperty(process, "send", {
       configurable: true,
-      value: vi.fn(() => true),
+      value: vi.fn((message: { type: string }) => {
+        if (message.type === "openclaw.ready") {
+          sent.resolve();
+        }
+        return true;
+      }),
     });
     try {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const ready = announceReady(null);
+      const ready = createGatewayReadyAnnouncer({
+        getReadiness: createPreparedReadinessFixture(),
+        log: { info: vi.fn() },
+        startupTrace: { mark: vi.fn(), detail: vi.fn(), measure: async (_name, fn) => fn() },
+        isChatSendAvailable: () => true,
+        areSidecarsReady: () => true,
+      })();
+      await awaitGateBeforeSettlement(
+        sent.promise,
+        ready,
+        "The launcher did not receive readiness before startup finish",
+      );
       await vi.advanceTimersByTimeAsync(3_000);
       vi.useRealTimers();
       await Promise.all(fallbackReads);
@@ -437,6 +458,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
       });
       expect(await readTrial()).toMatchObject({ reported: true });
     } finally {
+      dispose();
       vi.useRealTimers();
       for (const [key, descriptor] of [
         ["connected", connected],

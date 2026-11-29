@@ -298,6 +298,8 @@ export type WorkboardChange = {
   revision: number;
   cardsRevision?: number;
   sessionsRevision?: number;
+  /** Card lists only: the caller's readable Sessions board references. */
+  references?: string;
 };
 
 export type WorkboardWorkspace = {
