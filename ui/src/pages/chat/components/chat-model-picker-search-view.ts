@@ -11,7 +11,7 @@ type SearchMatch = { row: ChatModelSearchRow; rank: number };
 
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
-function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
+function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
   const name = normalizeSearch(row.name);
   if (name.startsWith(query)) {
     return 0;
@@ -19,7 +19,8 @@ function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
   if (name.includes(query)) {
     return 1;
   }
-  if (row.keywords && normalizeSearch(row.keywords).includes(query)) {
+  const keywords = normalizeSearch(row.keywords ?? "");
+  if (keywords.includes(query)) {
     return 2;
   }
   const providerLabel = normalizeSearch(row.providerLabel);
@@ -29,7 +30,18 @@ function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
   if (providerLabel.includes(query)) {
     return 4;
   }
-  return normalizeSearch(row.reference).includes(query) ? 5 : null;
+  const reference = normalizeSearch(row.reference);
+  if (reference.includes(query)) {
+    return 5;
+  }
+  // Literal matches keep their rank ahead of patterns split across row fields.
+  if (terms.length > 1) {
+    const text = [name, keywords, providerLabel, reference].join(" ");
+    if (terms.every((term) => text.includes(term))) {
+      return 6;
+    }
+  }
+  return null;
 }
 
 /** The retained lazy panel owns ranking and disclosure; input/shortcut admission stays eager. */
@@ -71,10 +83,11 @@ export function createChatModelSearchView(
   const matches = createMemo(
     () => {
       const term = normalizeSearch(query().trim());
-      const buckets: ChatModelSearchRow[][] = [[], [], [], [], [], []];
+      const terms = term.split(/\s+/u);
+      const buckets: ChatModelSearchRow[][] = [[], [], [], [], [], [], []];
       for (const row of read().rows) {
         const score = term
-          ? modelMatchRank(row, term)
+          ? modelMatchRank(row, term, terms)
           : (
                 row.provider
                   ? providerOpen(row.provider) &&
