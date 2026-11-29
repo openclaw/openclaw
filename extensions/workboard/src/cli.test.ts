@@ -145,4 +145,9 @@ describe("registerWorkboardCli", () => {
     expect(jsonOutput).toContain("archivedAt");
     expect(await captureCli("show", id)).toContain("Claimed card (archived)");
   });
+
+  it("shows a card's labels in the text detail view", async () => {
+    const card = await store.create({ title: "Labeled card", labels: ["bug", "ui"] });
+    expect(await captureCli("show", card.id.slice(0, 8))).toContain("labels: bug, ui");
+  });
 });

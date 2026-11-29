@@ -219,6 +219,9 @@ export function registerWorkboardCli(params: {
         throw new Error(error);
       }
       writeCard(card, options);
+      if (!options.json && card.labels.length > 0) {
+        writeLine(`labels: ${card.labels.map((label) => terminalText`${label}`).join(", ")}`);
+      }
       if (!options.json && card.notes) {
         writeLine(
           card.notes
