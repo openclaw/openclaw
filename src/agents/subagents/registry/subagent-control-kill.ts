@@ -34,6 +34,7 @@ import type {
   ResolvedSubagentController,
   SubagentAdminKillParams,
   SubagentAdminKillResult,
+  SubagentRunKillResult,
 } from "./subagent-control.types.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
@@ -637,7 +638,8 @@ export async function killSubagentRunAdmin(
     });
   }
 
-  let rootStopSuperseded = false;
+  const exactRunning = exactRunSelection && entry.execution.status === "running";
+  let rootStop: SubagentRunKillResult | undefined;
   return withSubagentKillScope<SubagentAdminKillResult>(
     {
       cfg: params.cfg,
@@ -671,7 +673,7 @@ export async function killSubagentRunAdmin(
         expectedOwnerKey: params.expectedOwnerKey?.trim() || undefined,
       });
       const { result: stopResult, cascade } = stopped;
-      rootStopSuperseded = stopResult.superseded === true;
+      rootStop = stopResult;
       // Descendant cleanup can yield long enough for the target run to finish.
       // Return the freshest registry state so task cancellation cannot make a stale kill sticky.
       const targetState = resolveSubagentKillTargetState(tree.entry) ?? stopResult.targetState;
@@ -708,18 +710,19 @@ export async function killSubagentRunAdmin(
       }
       // Completion can commit during the awaited handoff. Fence both the retained
       // run and its session incarnation before any synchronous result publication.
-      const ownsOutcome = !rootStopSuperseded && tree.ownsRun() && tree.canTraverse();
+      const ownsOutcome = !rootStop?.superseded && tree.ownsRun() && tree.canTraverse();
       if (!ownsOutcome) {
         tree.errors.add("Subagent ownership changed during cancellation; retry.");
       }
       const targetState = ownsOutcome ? resolveSubagentKillTargetState(tree.entry) : undefined;
+      const killed =
+        targetState?.state === "terminal" && targetState.task.status === "cancelled";
       const { errors } = collectKillErrors([tree], tree);
       const caller = getGatewayToolCallerIdentity();
       const instance = caller?.operationalRunInstance;
       if (
         errors.length === 0 &&
-        targetState?.state === "terminal" &&
-        targetState.task.status === "cancelled" &&
+        killed &&
         caller &&
         instance &&
         instance.runId === tree.entry.requesterTurnRunId &&
@@ -734,9 +737,11 @@ export async function killSubagentRunAdmin(
           childSessionKey: tree.entry.childSessionKey,
         });
       }
+      const reason = exactRunning && killed && rootStop?.killed ? rootStop.reason : undefined;
       return {
         ...result,
         ...(targetState ? { targetState } : {}),
+        ...(reason ? { reason } : {}),
         ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
       };
     },
