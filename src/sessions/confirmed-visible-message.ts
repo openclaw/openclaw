@@ -1,4 +1,5 @@
 // Records a confirmed outbound send in the destination conversation's model history.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
@@ -60,6 +61,21 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
+// One plugin action is one visible send. When its handler already recorded the send
+// through core delivery (under the queue's own identity, which recovery reuses), the
+// action's receipt commit must not add a second row.
+const pluginActionScope = new AsyncLocalStorage<{ recorded: boolean }>();
+
+/** Runs a plugin action so its receipt commit can see sends core delivery already recorded. */
+export function runPluginActionHistoryScope<T>(run: () => Promise<T>): Promise<T> {
+  return pluginActionScope.run({ recorded: false }, run);
+}
+
+/** True when a send inside the current plugin action was already added to history. */
+export function pluginActionSendRecorded(): boolean {
+  return pluginActionScope.getStore()?.recorded === true;
+}
+
 /** Commits only confirmed external output; a producing conversation already owns its own turn. */
 export async function commitConfirmedVisibleMessage(
   params: ConfirmedVisibleMessageParams,
@@ -118,7 +134,7 @@ export async function commitConfirmedVisibleMessage(
   // helpers), and a one-shot turn would otherwise load it on its startup path.
   const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   // The destination is another conversation, so the producer's write claim must not apply.
-  return await runWithoutOwnedSessionTranscriptWrites(() =>
+  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
       agentId,
       sessionKey: destinationKey,
@@ -130,6 +146,11 @@ export async function commitConfirmedVisibleMessage(
       assertCurrent: params.assertCurrent,
     }),
   );
+  const scope = pluginActionScope.getStore();
+  if (scope && result.ok && !result.skipped) {
+    scope.recorded = true;
+  }
+  return result;
 }
 
 // Prefers a recorded live conversation for the address, then the channel route.

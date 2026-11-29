@@ -179,7 +179,7 @@ the JSON cannot reimport a revoked token. The original files remain untouched,
 and their consumed claims survive a native-source rebuild. Exact private keys, token bytes,
 scope strings, and timestamps survive migration.
 
-When Gateway startup encounters a reader floor above this build's schema support, it exits with status 78 so the generated systemd service does not restart it repeatedly. On macOS, it also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to CLI bootstrap and server startup and does not depend on the database-backed crash counter. Start a build that supports the floor. The older install cannot repair an incompatible store with `openclaw doctor --fix`; run Doctor from the compatible install if migration is required, then restart through the service or deployment owner.
+When Gateway startup encounters a reader floor above this build's schema support, it exits with status 78. Direct-Gateway systemd units use `RestartPreventExitStatus=78` to stop repeated restarts; launcher-managed installs outside a trial retry with crash backoff (1, 2, 5, 10, then 30 seconds indefinitely). On macOS, direct-Gateway startup also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to CLI bootstrap and server startup and does not depend on the database-backed crash counter. Start a build that supports the floor. The older install cannot repair an incompatible store with `openclaw doctor --fix`; run Doctor from the compatible install if migration is required, then restart through the service or deployment owner.
 
 Read admission reports the newer published schema version even when this build
 cannot parse its catalog. A known legacy index defect must not replace that

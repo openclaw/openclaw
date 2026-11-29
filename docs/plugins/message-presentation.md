@@ -152,6 +152,9 @@ Button semantics:
   `openclaw/plugin-sdk/interactive-runtime`: it returns that agent input for a
   marked value and `undefined` for any other value. The mark takes 2 bytes of the
   channel's value limit.
+  Official plugins published on the 2026.11.12 stable line import the same
+  helpers from the JavaScript-only `openclaw/plugin-sdk/agent-control-runtime`.
+  The runtime keeps that path available when a core update retains an older plugin.
 - `action.type: "approval"` identifies one durable operator approval, its
   explicit `exec` or `plugin` kind, and the requested decision. Channel plugins
   encode that action into a transport-private callback and resolve it through

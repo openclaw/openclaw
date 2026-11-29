@@ -34,6 +34,11 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+Outside an update trial, startup's ACP metadata scan skips agents whose stores
+are already refused. The affected agent remains unavailable, with its name and
+repair command in the agent list and `openclaw status --all`; healthy agents
+keep serving. Trial startup retains its existing refusal and rollback behavior.
+
 A compatible schema step that preserves the derived minimum reader version
 needs no recovery image. Before a step raises that floor, boot records an
 independent preimage for the affected database. If the trial fails, the launcher
@@ -45,6 +50,8 @@ for server-backed storage requirements.
 
 `--no-restart` prepares the release but leaves the running Gateway alone; its next
 start still receives the same automatic trial and rollback protection.
+Running `openclaw --container <name> gateway run` targets the container, not the
+host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
 entries and stages an owned user service's launcher definition with a backup.
 System-owned service definitions keep their forwarding entries.
@@ -258,7 +265,7 @@ The Gateway's `update.run` and `openclaw update` both use one path:
 7. Every Gateway boot updates installed plugins in the background after core
    readiness, then reloads changed plugins through the existing runtime lifecycle.
    Changes only to resolution, installation, or capability acceptance timestamps
-   do not reload a plugin.
+   do not reload a plugin or request an already-current update's Gateway restart.
    A pending trial defers this work. The first plugin result and next command appear
    in matching update details while that plugin step is unsettled; later boots do
    not rewrite the recorded result. Failures otherwise use the Gateway warning log.
@@ -434,6 +441,12 @@ On Windows, the task supervisor starts without the Gateway's config or state
 bootstrap. Only its child opens the state databases; the waiting supervisor must
 not retain a connection or admission descriptor across a release switch.
 
+Outside an update trial, a format-5 launcher returns the Gateway's exit status
+when the Gateway reports invalid arguments. For example, `openclaw gateway run
+--port typo` prints the port error once and exits 1. A missing `--password-file`
+is not an argument error: the launcher retries, so the Gateway can start once
+the file is available. Unexpected exits still restart.
+
 The Gateway's launcher IPC listener does not keep the child process alive. Once
 Gateway cleanup settles, the child exits naturally so the resident launcher can
 start the pending release, including after a rollback. Stop and readiness messages
@@ -579,8 +592,13 @@ reflects that refusal.
 
 Plugin maintenance runs after every Gateway boot reports ready, including manual
 Git pulls, global package replacements, image swaps, and standalone binaries.
-Downgrades retain pre-trial maintenance because older releases do not have the
-post-ready job and do not migrate the schema forward. Plugin downloads and installs
+Semver-lower candidates retain pre-trial maintenance when neither their declared
+state nor agent schema is newer than the running build's; older releases lack the
+post-ready job. Missing schema metadata retains that legacy behavior. A lower
+version carrying either newer schema waits until its own Gateway is ready, so
+candidate maintenance cannot migrate live stores before the trial.
+This decision must be present in the installed updater; shipped beta updaters
+keep their existing pre-trial behavior. Plugin downloads and installs
 do not extend the restart outage. Core success is recorded first; plugin results
 arrive later in matching update details. Boot maintenance does not inherit
 `--accept-capabilities` consent from an update trial: widened capabilities are
@@ -589,8 +607,8 @@ budget. A Gateway stop can leave no plugin result for that boot; the next boot
 tries again. `openclaw plugins update --all` also runs maintenance explicitly.
 Core rollback does not wait for plugin maintenance, and a candidate that fails
 before readiness does not update plugins. The candidate must contain the post-ready
-maintenance call; the installed updater must contain the version-aware pre-restart
-decision.
+maintenance call; the installed updater must contain the version-and-schema-aware
+pre-restart decision.
 The internal maintenance-command result carries exact install-record hashes into
 the existing batch reload check. A record changed again before reload is refused.
 Removed records do not hot-unload a running plugin; the existing metadata-only

@@ -129,14 +129,14 @@ export function ChatDetailsObservers(props: {
       (snapshot?.errorKind !== "read" && snapshot?.error),
     );
   };
-  onSettled(() =>
+  onSettled(() => {
     props.onReady({
       automations: automationInventory,
       processes,
       hasKnownContent,
       hasContent: () => hasOutputs() || hasAutomations() || hasProcesses(),
-    }),
-  );
+    });
+  });
   return (
     <>
       {automationInventory.lifecycle}
