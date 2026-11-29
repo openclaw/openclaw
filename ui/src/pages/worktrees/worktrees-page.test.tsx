@@ -615,7 +615,7 @@ describe("WorktreesPage lifecycle", () => {
     ]);
     const { source, page } = mutablePage(request, { createOpen: true });
     await page.ready();
-    await waitForSolid(() => expect(page.query('span[title="/repos/first"]')).not.toBeNull());
+    await waitForSolid(() => expect(page.query('summary[title="/repos/first"]')).not.toBeNull());
     readRoot.mockClear();
     source.emit(true);
     await settle();
@@ -625,7 +625,7 @@ describe("WorktreesPage lifecycle", () => {
       worktrees: [worktree("replacement", { repoRoot: "/repos/next" })],
     });
     await page.model.load();
-    await waitForSolid(() => expect(page.query('span[title="/repos/next"]')).not.toBeNull());
+    await waitForSolid(() => expect(page.query('summary[title="/repos/next"]')).not.toBeNull());
     page.query<HTMLButtonElement>("#worktrees-create-repo")!.click();
     await waitForSolid(() => {
       const choices = [...document.querySelectorAll('[role="option"]')].map(
