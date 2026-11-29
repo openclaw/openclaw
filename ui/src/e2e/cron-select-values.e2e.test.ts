@@ -44,6 +44,60 @@ function cronResponses(jobs: CronJob[], snapshotRevision: string, enabled = true
 }
 
 suite.define(() => {
+  it("distinguishes matching owner names without changing which profile is saved", async () => {
+    const sam = "d94e785a-2a29-46f2-a38e-af7d29976e18";
+    const otherSam = "690bc6b9-e083-451e-8b29-2506430043e7";
+    const jordan = "64f002b9-7872-4e94-b634-cc1b67a6546c";
+    const unnamed = "b4827efd-2edb-41f0-82f0-ab580c907f94";
+    const profiles = [
+      { id: jordan, displayName: "Jordan Lee" },
+      { id: otherSam, displayName: "Sam Ellis" },
+      { id: sam, displayName: "Sam Ellis", emails: ["private@example.test"] },
+      { id: unnamed, displayName: null, emails: ["unnamed@example.test"] },
+      { id: "merged-jordan", displayName: "Jordan Lee", mergedInto: jordan },
+    ];
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const job = gardenJob({ ownerProfileId: otherSam });
+      const gateway = await installMockGateway(page, {
+        featureMethods: cronSidebarFeatureMethods,
+        methodResponses: { ...cronResponses([job], "owner-choices"), "users.list": { profiles } },
+      });
+      await page.goto(`${suite.server.baseUrl}automations?job=${job.id}`);
+      const trigger = page.locator("#cron-owner-profile-id");
+      for (const [name, id] of [
+        ["Sam Ellis " + sam, sam],
+        ["Jordan Lee", jordan],
+        ["Person b4827efd", unnamed],
+      ] as const) {
+        await page.locator('[data-test-id="cron-edit"]').click();
+        await page.locator('[data-test-id="cron-advanced"]').click();
+        const profileReads = await gateway.getRequests("users.list");
+        await trigger.click();
+        const menu = page.getByRole("listbox", { name: "Owner", exact: true });
+        expect(await menu.getByRole("option").allInnerTexts()).toEqual([
+          "Jordan Lee",
+          "Sam Ellis\n" + otherSam,
+          "Sam Ellis\n" + sam,
+          "Person b4827efd",
+        ]);
+        const choice = menu.getByRole("option", { name, exact: true });
+        const label = await choice.textContent();
+        await choice.click();
+        expect(await trigger.locator(".picker-select__copy").textContent()).toBe(label);
+        expect(await gateway.getRequests("users.list")).toEqual(profileReads);
+        const saved = { ...job, ownerProfileId: id };
+        await gateway.setMethodResponse("cron.get", saved);
+        await gateway.setMethodResponse("cron.update", saved);
+        const after = (await gateway.getRequests("cron.update")).length;
+        await page.locator('[data-test-id="cron-submit"]').click();
+        expect((await gateway.waitForRequest("cron.update", { after })).params).toMatchObject({
+          id: job.id,
+          patch: { ownerProfileId: id },
+        });
+      }
+    });
+  });
+
   it("keeps Daily editable and saves hourly cadence without restricting manual runs", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const job = gardenJob({

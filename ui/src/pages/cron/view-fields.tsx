@@ -267,6 +267,7 @@ export function CronSelect(props: FormProps & CronSelectOptions) {
       label={props.label}
       value={props.channel ? selected() || "last" : selected()}
       options={props.options}
+      showSelectedDescription={props.field === "ownerProfileId"}
       disabled={props.disabled}
       invalid={props.errorKey ? Boolean(error()) : undefined}
       describedBy={error() && props.errorKey ? errorIdForField(props.errorKey) : undefined}

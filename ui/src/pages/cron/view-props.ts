@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayAgentRow } from "../../api/types.ts";
+import type { PickerOption } from "../../components/select-picker-types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsViewState } from "../../lib/cron/runs.ts";
@@ -78,7 +79,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   const directory = profileDirectory(page.context().gateway);
   const selectedOwner = cron.cronForm.ownerProfileId;
   const profiles = directory.result?.profiles.filter((profile) => !profile.mergedInto) ?? [];
-  const ownerOptions = profiles.map((profile) => ({
+  const ownerOptions: PickerOption[] = profiles.map((profile) => ({
     value: profile.id,
     label:
       userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login) ||
@@ -89,6 +90,15 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
       value: selectedOwner,
       label: selectedOwner || t("cron.form.ownerUnassigned"),
     });
+  }
+  for (const sameName of Map.groupBy(ownerOptions, (option) => option.label).values()) {
+    if (sameName.length > 1) {
+      for (const option of sameName) {
+        if (option.value && option.label !== option.value) {
+          option.description = option.value;
+        }
+      }
+    }
   }
   const eventSource = page.eventSource.view;
   const persistedPayload = cron.cronEditingJob?.payload;
