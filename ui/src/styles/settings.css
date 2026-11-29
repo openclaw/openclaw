@@ -2430,9 +2430,11 @@ openclaw-settings-save-indicator:empty {
   }
 }
 
+/* A late webfont must not move this right-aligned build link under the pointer. */
 .settings-sidebar__footer .sidebar-footer-build {
   margin-left: auto;
   flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
