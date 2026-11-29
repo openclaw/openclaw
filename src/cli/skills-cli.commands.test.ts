@@ -470,15 +470,16 @@ describe("skills cli commands", () => {
       missingRequirements: [],
     });
   });
-  it("lists skills for an agent configured only on the remote Gateway", async () => {
+  it.each([
+    ["list --agent research --json", { agentId: "research" }],
+    ["list --json", {}],
+  ] as const)("lets the remote Gateway select its inventory: %s", async (argv, params) => {
     const config = { gateway: { mode: "remote" }, agents: { entries: { client: {} } } } as const;
     mocks.bestEffortConfig.mockReturnValue(config);
-    mocks.explicitAgent.mockImplementation((_config, id) => resolveConfiguredAgentId(config, id));
+mocks.explicitAgent.mockImplementation((_config, id) => resolveConfiguredAgentId(config, id));
     mocks.gateway.mockResolvedValue({ ...mocks.report, workspaceDir: "/gateway/research" });
-
-    await run("list --agent research --json");
-
-    expectOptions(mocks.gateway, { method: "skills.status", params: { agentId: "research" } });
+    await run(argv);
+    expectOptions(mocks.gateway, { method: "skills.status", params });
     expect(JSON.parse(stdout.at(-1) ?? "{}").workspaceDir).toBe("/gateway/research");
   });
   it("lists Gateway skills without reading newer local plugin metadata", async () => {

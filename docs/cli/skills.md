@@ -93,9 +93,9 @@ is copied as a new file, so that link does not fail the check. By default, `inst
 `update`, and `verify` target the active workspace `skills/` directory; with
 `--global`, they target the shared managed skills directory. `list`/`info`/`check`
 and bare `openclaw skills` request the selected Gateway's authoritative skill
-inventory. With a remote Gateway, `--agent <id>` can name an agent configured
-on the Gateway even if it is absent from the client configuration.
-A configured remote Gateway or an explicit `OPENCLAW_GATEWAY_URL`
+inventory. With a remote Gateway, omit `--agent` to use its default agent, or pass
+`--agent <id>` for an agent configured on that Gateway. A configured remote
+Gateway or an explicit `OPENCLAW_GATEWAY_URL`
 never falls back to client-local skills: missing URLs, connection failures, and
 authentication errors remain visible. Only an implicitly selected local Gateway
 can fall back to local inventory when it is unavailable. Workspace-backed

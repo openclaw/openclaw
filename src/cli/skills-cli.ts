@@ -93,19 +93,16 @@ async function loadSkillsStatusReport(
   signal?: AbortSignal,
 ): Promise<SkillStatusReport> {
   const config = await readBestEffortConfig({ observe: false, pluginValidation: "core-only" });
-  const requestStatus = (id: string) =>
+  const requestStatus = (id?: string) =>
     callSkillsGateway<SkillStatusReport>({
       config,
       method: "skills.status",
-      params: { agentId: id },
+      params: id === undefined ? {} : { agentId: id },
       signal,
     });
-  const explicit = normalizeAgentIdStrict(agentId);
-  if (explicit.ok) {
-    const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
-    if (!(await isImplicitLocalGatewayTarget({ config }))) {
-      return requestStatus(explicit.value);
-    }
+  const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  if (!(await isImplicitLocalGatewayTarget({ config }))) {
+    return requestStatus(normalizeExplicitAgentId(agentId));
   }
   const resolved = await resolveSkillsWorkspace({ config, agentId });
   try {
