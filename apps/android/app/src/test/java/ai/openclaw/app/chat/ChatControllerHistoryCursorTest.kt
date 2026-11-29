@@ -73,7 +73,7 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
-  fun configInvalidationCannotRestoreDefaultModelFromDeltaWindow() =
+  fun configRefreshKeepsOlderPagesAndReadsFreshDefaults() =
     runTest {
       val fullRead = CompletableDeferred<String>()
       val cursors = mutableListOf<String?>()
@@ -91,7 +91,8 @@ class ChatControllerHistoryCursorTest {
                 ?.content
             cursors += cursor
             when {
-              !configChanged -> page(row("a"), """, "deltaCursor":"old-cursor"""")
+              cursor == "older" -> page(row("reading-here"))
+              !configChanged -> page(listOf(row("a"), row("old-tail")).joinToString(","), """, "olderCursor":"older", "deltaCursor":"old-cursor"""")
               cursor != null -> delta("", "next-cursor")
               else -> fullRead.await()
             }
@@ -100,18 +101,26 @@ class ChatControllerHistoryCursorTest {
       controller.load(key)
       runCurrent()
       assertEquals("test/model", controller.defaultModelRef.value)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      val readingRow = controller.messages.value.first()
+      assertEquals("reading-here", readingRow.entryId)
       configChanged = true
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
       assertEquals(null, controller.defaultModelRef.value)
-      assertEquals(listOf(null, null), cursors)
-      fullRead.complete(page(row("a"), """, "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
+      assertEquals(listOf(null, "older", null), cursors)
+      fullRead.complete(page(row("a", "updated"), """, "olderCursor":"older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
       runCurrent()
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
       controller.invalidate()
       runCurrent()
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
-      assertEquals(listOf(null, null, "fresh-cursor"), cursors)
+      assertEquals(listOf(null, "older", null, "fresh-cursor"), cursors)
+      assertEquals(listOf("reading-here", "a"), controller.messages.value.map { it.entryId })
+      assertEquals(readingRow.id, controller.messages.value.first().id)
+      assertEquals("updated", controller.messages.value.last().content.single().text)
+      assertTrue(controller.historyPaging.value.olderComplete)
     }
 
   @Test

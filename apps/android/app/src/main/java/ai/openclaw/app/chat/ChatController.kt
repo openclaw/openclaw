@@ -833,6 +833,7 @@ class ChatController internal constructor(
     val history: ChatHistory,
     val mutex: Mutex = Mutex(),
     val liveMessages: List<ChatMessage> = emptyList(),
+    val needsDefaults: Boolean = false,
     val paging: Boolean = false,
   )
 
@@ -4514,12 +4515,17 @@ class ChatController internal constructor(
         val generation = historyLoadGeneration.incrementAndGet()
         // Same-route refresh retains loaded pages. Disconnect/reset/branch paths
         // retire them instead; cached rows never supply cursor authority.
-        // Delta replies omit defaults, so config invalidation also needs a full read.
-        if (reopenWindow || invalidateDefaultModel) {
+        if (reopenWindow) {
           clearHistoryWindow()
         } else {
           historyWindow?.takeIf { it.owner.generation == previousGeneration }?.let {
-            historyWindow = it.copy(owner = it.owner.copy(generation = generation), mutex = Mutex(), paging = false)
+            historyWindow =
+              it.copy(
+                owner = it.owner.copy(generation = generation),
+                mutex = Mutex(),
+                needsDefaults = it.needsDefaults || invalidateDefaultModel,
+                paging = false,
+              )
           }
           historyPagingMutable.value = historyPagingMutable.value.copy(loading = false)
         }
@@ -4735,11 +4741,27 @@ class ChatController internal constructor(
                     }
                   val parsed = parseHistory(historyJson, sessionKey, _messages.value, window?.history.takeIf { cursor != null })
                   usedDelta = cursor != null && parsed.isDelta
+                  // The full read owns the tail and defaults. Keep only the prefix that joins
+                  // its first entry in the same physical session, never an obsolete tail.
+                  val first = parsed.messages.firstOrNull()?.entryId
+                  if (
+                    window?.needsDefaults == true && parsed.olderCursor != null && first != null &&
+                    parsed.sessionId != null && parsed.sessionId == window.history.sessionId
+                  ) {
+                    val prefixSize = window.history.messages.indexOfFirst { it.entryId == first }
+                    if (prefixSize > 0) {
+                      return parsed.copy(
+                        messages = window.history.messages.take(prefixSize) + parsed.messages,
+                        olderCursor = window.history.olderCursor,
+                        olderComplete = window.history.olderComplete,
+                      )
+                    }
+                  }
                   return parsed
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
-                val cursor = window?.history?.deltaCursor.takeUnless { window?.history?.newerCursor != null }
+                val cursor = window?.takeUnless { it.needsDefaults || it.history.newerCursor != null }?.history?.deltaCursor
                 try {
                   readHistory(cursor)
                 } catch (err: InvalidHistoryCursor) {
