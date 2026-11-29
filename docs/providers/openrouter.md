@@ -129,6 +129,18 @@ fields, so optional inputs stay optional. Custom proxy endpoints keep their
 existing compatibility policy. An explicit `compat.supportsStrictMode: false`
 omits the strict field.
 
+## Spending budget errors
+
+OpenRouter can return HTTP 403 when a guardrail, workspace, or API-key spending
+budget is exhausted. OpenClaw classifies these documented budget failures as
+billing problems, not failed sign-ins. Signing in again does not raise the budget.
+Wait for the reported reset time, or ask your organization administrator to raise
+the applicable limit. A lifetime workspace budget does not reset automatically.
+Other permission or content-policy refusals are not spending-budget failures.
+
+See OpenRouter's [budget error reference](https://openrouter.ai/docs/api_reference/errors-and-debugging#budget-errors)
+and [workspace budgets](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets).
+
 ## Typed decisions
 
 ### Parallel Decisions Fast
@@ -378,6 +390,36 @@ media understanding preflight.
 OpenClaw sends OpenRouter STT requests as JSON with base64 audio under
 `input_audio` (OpenRouter's STT contract), not as multipart OpenAI form
 uploads.
+
+`providerOptions.openrouter` on `tools.media.audio` or an audio entry in
+`tools.media.models[]` sets `temperature` on the request; every other key is
+sent to the upstream provider as OpenRouter `provider.options.<slug>`, where
+`<slug>` is the model's prefix (`elevenlabs` for `elevenlabs/scribe-v2`).
+OpenRouter drops options when a different provider serves the model. For
+example, to turn off ElevenLabs Scribe's audio-event tags such as
+`(laughter)`:
+
+```json5
+{
+  tools: {
+    media: {
+      models: [
+        {
+          provider: "openrouter",
+          model: "elevenlabs/scribe-v2",
+          capabilities: ["audio"],
+        },
+      ],
+      audio: {
+        enabled: true,
+        providerOptions: {
+          openrouter: { tag_audio_events: false },
+        },
+      },
+    },
+  },
+}
+```
 
 ## Fusion router
 

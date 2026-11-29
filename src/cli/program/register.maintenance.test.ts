@@ -12,6 +12,7 @@ import { registerMaintenanceCommands } from "./register.maintenance.js";
 const mocks = vi.hoisted(() => ({
   doctorCommand: vi.fn(),
   prepareStartupClientCredentials: vi.fn(),
+  prepareLegacyMacIdentityCredentials: vi.fn(),
   triageCommand: vi.fn(),
   dashboardCommand: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
@@ -27,6 +28,7 @@ vi.mock("../../commands/doctor.js", () => ({ doctorCommand: mocks.doctorCommand 
 // mock-isolation: Verify the narrow credential dispatch without accessing operator credentials.
 vi.mock("../../commands/startup-client-credentials.js", () => ({
   prepareStartupClientCredentials: mocks.prepareStartupClientCredentials,
+  prepareLegacyMacIdentityCredentials: mocks.prepareLegacyMacIdentityCredentials,
 }));
 // mock-isolation: Capture dispatch without collecting diagnostics or launching agents.
 vi.mock("../../commands/triage.js", () => ({ triageCommand: mocks.triageCommand }));
@@ -177,6 +179,16 @@ describe("registered maintenance commands", () => {
     },
   );
 
+  it("dispatches the separate macOS identity source without Gateway runtime preparation", async () => {
+    await runCli("doctor --client-credentials macos-identity --repair --non-interactive --json");
+    expect(mocks.prepareLegacyMacIdentityCredentials).toHaveBeenCalledExactlyOnceWith(
+      process.env,
+      runtime,
+    );
+    expectNoCalls(mocks.prepareStartupClientCredentials, doctorCommand);
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true });
+  });
+
   it.each([
     ["--repair", "requires --repair (or --fix) and --non-interactive."],
     ["--non-interactive", "requires --repair (or --fix) and --non-interactive."],
@@ -215,8 +227,10 @@ describe("registered maintenance commands", () => {
         findings: [{ severity: "error", message: expect.stringContaining(message) }],
       });
     }
-    expect(JSON.stringify(runtime.writeJson.mock.calls)).not.toContain(token);
-    expectNoCalls(runtime.error);
+    expect(
+      JSON.stringify([...runtime.writeJson.mock.calls, ...runtime.error.mock.calls]),
+    ).not.toContain(token);
+    expect(runtime.error.mock.calls).toHaveLength(args === "--state-sqlite compact" ? 1 : 0);
     expect(runtime.exit).toHaveBeenCalledWith(2);
   });
 

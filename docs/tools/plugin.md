@@ -310,14 +310,18 @@ its hook registrations. Refusals are recorded instead: they appear as
 non-activating evaluation of the current files and config; `/status plugins`
 reports the refusals retained by the running Gateway for its lifetime. A refusal the operator
 never asked for — a non-bundled plugin registering a conversation hook with no
-`allowConversationAccess` setting at all — is logged at `error`, because it
-silently disables a handler nobody chose to disable. Refusals that follow an
-explicit `false` are logged at `warn`.
+`allowConversationAccess` setting and no approved conversation-access capability —
+is logged at `error`, because it silently disables a handler nobody chose to disable. Refusals that follow an
+explicit `false` are logged at `warn`. An installed plugin with approved
+`contracts.conversationAccess` needs no additional config grant; explicit `false`
+still denies access. The separate `before_model_request` opt-in remains off by
+default and reports a warning before the other gates are evaluated.
 
 `allowPromptModification` is evaluated before `allowConversationAccess`, and
-`agent_turn_prepare` and `before_prompt_build` are both prompt-injection hooks
-and conversation hooks. So with `allowPromptModification: false`, a refused
-registration of either one is reported against
+`agent_turn_prepare`, `before_prompt_build`, and `before_model_request` are both
+prompt-injection and conversation hooks. Once the model-request opt-in is satisfied,
+with `allowPromptModification: false`, a refused
+registration of one of those hooks is reported against
 `plugins.entries.<id>.hooks.allowPromptModification` at `warn` — not as an
 unset-`allowConversationAccess` `error` — because the operator did ask for that
 refusal. `heartbeat_prompt_contribution` is a prompt-injection hook only, so it
@@ -348,7 +352,7 @@ compiled bundled code and cleanup limitations.
 | Symptom                                                         | Check                                                                                                                                      | Fix                                                                                                                                                                           |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Plugin appears in `plugins list` but runtime hooks do not run   | Use `openclaw plugins inspect <id> --runtime --json` and confirm the active Gateway with `gateway status --deep --require-rpc`             | Check activation errors; reload after source edits or repairs. For config changes, check reload mode and plugin restart prefixes                                              |
-| A registered typed hook never fires and the plugin logs nothing | Read the `Blocked hooks` section of `openclaw plugins inspect <id> --runtime`, or `Blocked plugin hooks` in `/status plugins`              | Set the named key (usually `plugins.entries.<id>.hooks.allowConversationAccess: true`); hybrid reload applies it live, or run `openclaw plugins reload <id>` if reload is off |
+| A registered typed hook never fires and the plugin logs nothing | Read the `Blocked hooks` section of `openclaw plugins inspect <id> --runtime`, or `Blocked plugin hooks` in `/status plugins`              | Approve the declared conversation-access capability, or set the named key; hybrid reload applies config changes live, or run `openclaw plugins reload <id>` if reload is off |
 | Duplicate channel or tool ownership diagnostics appear          | Run `openclaw plugins list --enabled --verbose`, inspect each suspected plugin with `--runtime --json`, and compare channel/tool ownership | Disable one owner, remove stale installs, or use manifest `preferOver` for intentional replacement                                                                            |
 | Config says a plugin is missing                                 | Check [Plugin inventory](/plugins/plugin-inventory) for whether it is bundled, official external, or source-only                           | Install the external package, enable the bundled plugin, or remove stale config                                                                                               |
 | Config is invalid during install                                | Read the validation message and run `openclaw doctor --fix` if it points to stale plugin state                                             | Doctor can quarantine invalid plugin config by disabling the entry and removing the invalid payload                                                                           |

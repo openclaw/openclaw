@@ -48,6 +48,7 @@ import type { PluginProviderRegistration } from "./provider-plugin.types.js";
 import type {
   ContextEngineRegistration,
   LearnContributionRegistration,
+  MemoryBackendRegistration,
   MemoryCorpusSupplementRegistration,
   MemoryPluginCapabilityRegistration,
   MemoryPromptPreparationRegistration,
@@ -148,23 +149,19 @@ export type PluginAgentToolResultMiddlewareRegistration = PluginRegistrationOwne
   runtimes: AgentToolResultMiddlewareRuntime[];
   scopes?: AgentToolResultMiddlewareScope[];
 };
-export type PluginAgentToolResultMiddlewareOwner = {
-  pluginId: string;
-  runtimes: AgentToolResultMiddlewareRuntime[];
-  manifest: PluginManifestRecord;
-};
 /**
  * Why a typed hook registration was refused.
  *
  * `conversation-access-missing` is the only *implicit* refusal: the operator
- * never expressed an opinion, the plugin is non-bundled, and the default deny
- * silently disables a handler the plugin still believes is live. The other two
- * are deliberate operator configuration.
+ * has neither configured a grant nor approved conversation access for the
+ * non-bundled plugin. Other reasons follow explicit denial or a default-off
+ * model-request capability.
  */
 export type PluginBlockedHookReason =
   | "conversation-access-missing"
   | "conversation-access-denied"
-  | "prompt-injection-denied";
+  | "prompt-injection-denied"
+  | "model-request-disabled";
 
 /**
  * A typed hook the registry refused to register. `api.on()` returns void, so a
@@ -298,6 +295,8 @@ export type PluginRecord = {
   uiCapabilities?: PluginManifestRecord["uiCapabilities"];
   mcpServers?: Record<string, PluginManifestMcpServer>;
   memorySlotSelected?: boolean;
+  /** Operator opted this non-owner memory plugin in as a passive backend for the slot owner. */
+  memoryBackend?: boolean;
   dependencyStatus?: PluginDependencyStatus;
 };
 
@@ -366,7 +365,6 @@ export type PluginRegistry = {
   migrationProviders: PluginOwnedProviderRegistration<
     import("./types.js").MigrationProviderPlugin
   >[];
-  agentToolResultMiddlewareOwners: PluginAgentToolResultMiddlewareOwner[];
   agentToolResultMiddlewares: PluginAgentToolResultMiddlewareRegistration[];
   agentHarnesses: (PluginRegistrationOwner & {
     harness: AgentHarness;
@@ -385,6 +383,7 @@ export type PluginRegistry = {
     handler: InternalHookHandler;
   }[];
   memoryCapabilities: MemoryPluginCapabilityRegistration[];
+  memoryBackends: MemoryBackendRegistration[];
   memoryCorpusSupplements: MemoryCorpusSupplementRegistration[];
   memoryPromptPreparations: MemoryPromptPreparationRegistration[];
   memoryPromptSupplements: MemoryPromptSupplementRegistration[];

@@ -74,7 +74,7 @@ describe("loadOpenClawPlugins conversation-access and prompt-injection hook poli
       },
     ]);
   });
-  it("attributes the two prompt-injection conversation hooks to allowPromptModification when conversation access is unset", () => {
+  it("attributes prompt-injection conversation hooks to allowPromptModification when conversation access is unset", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "injection-precedence",
@@ -85,8 +85,7 @@ describe("loadOpenClawPlugins conversation-access and prompt-injection hook poli
   } };`,
     });
 
-    // `agent_turn_prepare` and `before_prompt_build` are the only two hooks that
-    // are BOTH prompt-injection hooks and conversation hooks, and the
+    // These hooks are both prompt-injection hooks and conversation hooks, and the
     // prompt-injection branch is evaluated first. So a non-bundled plugin with
     // `allowPromptModification: false` and no `allowConversationAccess` setting at
     // all gets a "warn" attributed to allowPromptModification -- not the "error"

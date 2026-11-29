@@ -7,6 +7,7 @@ import type { InternalHookHandler } from "../hooks/internal-hook-types.js";
 import type { HookEntry } from "../hooks/types.js";
 import {
   resolveConversationAccessAllowed,
+  resolveModelRequestAllowed,
   resolvePromptInjectionAllowed,
 } from "./hook-policy-decisions.js";
 import { PLUGIN_HOOK_METADATA } from "./hook-types.js";
@@ -45,11 +46,11 @@ function normalizeHookEligibility<T>(value: unknown, isEligible: (item: unknown)
 /**
  * The implicit conversation-access refusal is the only one the operator did not
  * ask for: a non-bundled plugin registers a conversation hook, nobody ever set
- * `allowConversationAccess`, and the default deny silently disables the handler
+ * `allowConversationAccess` or approved the declared capability, and default deny disables it
  * while `api.on()` reports nothing back. That combination has shipped
  * multi-day silent degradation, so the message must carry the config path, the
- * remedy, and how to verify — and it is emitted at `error`, unlike the two
- * deliberate denials below.
+ * remedy, and how to verify — and it is emitted at `error`, unlike deliberate
+ * denials and the model-request opt-in below.
  */
 function formatImplicitConversationAccessBlockDiagnostic(params: {
   pluginId: string;
@@ -58,9 +59,11 @@ function formatImplicitConversationAccessBlockDiagnostic(params: {
 }): string {
   return (
     `typed hook "${params.hookName}" from non-bundled plugin "${params.pluginId}" was NOT registered: ` +
-    `conversation hooks need an explicit grant and ${params.configPath} is unset, so the plugin's ` +
+    `conversation hooks need a grant; ${params.configPath} is unset and no approved ` +
+    `conversation-access capability was found, so the plugin's ` +
     `handler is inactive even though api.on() reported no error. ` +
-    `Fix: set "${params.configPath}": true; the default hybrid config reload applies it to the ` +
+    `Fix: declare contracts.conversationAccess ["read"] and approve the plugin's capabilities, ` +
+    `or set "${params.configPath}": true; the default hybrid config reload applies it to the ` +
     `running Gateway without a restart (with gateway.reload.mode "off", run ` +
     `\`openclaw plugins reload ${params.pluginId}\`). ` +
     `To keep the hook blocked without this error, set it to false. ` +
@@ -200,6 +203,18 @@ export function createHookRegistrars(state: PluginRegistryState) {
         source: record.source,
       });
     };
+    if (hookName === "before_model_request" && !resolveModelRequestAllowed(policy)) {
+      const configPath = `plugins.entries.${record.id}.hooks.allowModelRequest`;
+      blockTypedHook({
+        reason: "model-request-disabled",
+        severity: "warn",
+        configPath,
+        message:
+          `typed hook "before_model_request" ignored: it is off by default; set ` +
+          `${configPath}=true to enable it`,
+      });
+      return;
+    }
     if (!resolvePromptInjectionAllowed(policy) && isPromptInjectionHookName(hookName)) {
       // Deliberate operator configuration: stays a warning.
       const configPath = `plugins.entries.${record.id}.hooks.allowPromptModification`;
@@ -213,7 +228,11 @@ export function createHookRegistrars(state: PluginRegistryState) {
       });
       return;
     }
-    const conversationAccessAllowed = resolveConversationAccessAllowed(record.origin, policy);
+    const conversationAccessAllowed = resolveConversationAccessAllowed(
+      record.origin,
+      policy,
+      record.trust?.conversationAccessAccepted,
+    );
     if (PLUGIN_HOOK_METADATA[hookName].conversationAccess && !conversationAccessAllowed) {
       const configPath = `plugins.entries.${record.id}.hooks.allowConversationAccess`;
       // An operator who wrote `false` chose this outcome, whatever the plugin's

@@ -1,6 +1,6 @@
 /** @vitest-environment node */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import { challengeConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { getLatestWebSocket } from "./gateway-socket.test-support.ts";
 import { GatewayBrowserClient } from "./gateway.ts";
 
@@ -161,11 +161,8 @@ describe("GatewayBrowserClient chat delivery", () => {
         client.addEventListener(listener);
         client.start();
         let ws = getLatestWebSocket();
-        ws.emitOpen();
         if (boundary === "unsubscribe") {
-          ws.emitConnectChallenge({ nonce: "chat-events-challenge", ts: 1_800_000_000_000 });
-          await vi.advanceTimersByTimeAsync(0);
-          const connect = JSON.parse(ws.sent.at(-1) ?? "{}");
+          const { connectFrame: connect } = await challengeConnect(client, "chat-events-challenge");
           expect(connect.method).toBe("connect");
           ws.emitMessage({
             type: "res",
@@ -174,6 +171,8 @@ describe("GatewayBrowserClient chat delivery", () => {
             payload: { type: "hello-ok", protocol: 4 },
           });
           await vi.advanceTimersByTimeAsync(0);
+        } else {
+          ws.emitOpen();
         }
         ws.emitMessage({
           type: "event",
