@@ -5757,6 +5757,7 @@
     {"path":"apps/macos/Sources/OpenClaw/MenuBar.swift","kind":"ui-call","surface":"apple","id":"native.apple.2d12e01fc2bab388","source":"Systems"},
     {"path":"apps/macos/Sources/OpenClaw/MenuBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.490b8f515f128aaa","source":"OpenClaw app update required"},
     {"path":"apps/macos/Sources/OpenClaw/MenuBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5214eb9ddbe24f87","source":"OpenClaw client credentials need recovery"},
+    {"path":"apps/macos/Sources/OpenClaw/MenuBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.38bf2526e036bd5a","source":"OpenClaw configuration could not be read"},
     {"path":"apps/macos/Sources/OpenClaw/MenuBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e04e35b94288da2c","source":"OpenClaw could not update its Gateway"},
     {"path":"apps/macos/Sources/OpenClaw/MenuBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4b8aa5dbbf85ac82","source":"Reload"},
     {"path":"apps/macos/Sources/OpenClaw/MenuBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6ccda6e515da182d","source":"Run openclaw update."},
