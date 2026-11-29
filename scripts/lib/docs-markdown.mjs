@@ -743,17 +743,17 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
     outline.length &&
     outline.every((line) => typeof line === "string" && /^#{1,6} [^\r\n]*$/.test(line))
   ) {
-    const source = parseDocsDocument(outline.join("\n\n"), md).tokens.filter(
+    const sourceHeadings = parseDocsDocument(outline.join("\n\n"), md).tokens.filter(
       (t) => t.type === "heading_open",
     );
     const translated = tokens.flatMap((t, i) =>
       t.type === "heading_open" ? [{ tag: t.tag, inline: tokens[i + 1] }] : [],
     );
     if (
-      source.length === translated.length &&
-      source.every((t, i) => t.tag === translated[i].tag)
+      sourceHeadings.length === translated.length &&
+      sourceHeadings.every((t, i) => t.tag === translated[i].tag)
     ) {
-      for (const [i, heading] of source.entries()) {
+      for (const [i, heading] of sourceHeadings.entries()) {
         for (const alias of [heading.attrGet("id"), heading.meta?.anchorAlias]) {
           if (!alias || reserved.has(alias)) {
             continue;
