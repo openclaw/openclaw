@@ -36,6 +36,7 @@ export function Switch(props: SwitchProps) {
     >
       <input
         ref={[liveChecked(() => props.checked), (element) => props.inputRef?.(element)]}
+        id={props.inputId}
         class="settings-toggle__input"
         type="checkbox"
         role="switch"
