@@ -691,7 +691,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     defaultRuntime.exit(EXIT_CONFIG_ERROR);
     return;
   }
-  const tailscaleOverride = tailscaleMode ? { mode: tailscaleMode } : undefined;
 
   gatewayLog.info("starting...");
   startupTrace.mark("cli.gateway-loop");
@@ -782,13 +781,15 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
         const startupConfigSnapshotReadForThisStart = startupConfigSnapshotReadForNextStart;
         startupConfigSnapshotReadForNextStart = undefined;
         try {
+          // Boot maintenance can retire earlier database handles. Bind capture to the serving owner.
+          await hooks.startDebugProxyCapture?.();
           return await startGatewayServer(port, {
             bind,
             ...(opts.updateCanary ? { updateCanary: true } : {}),
             ...(activeBootId ? { bootId: activeBootId } : {}),
             restartResumeWindows: boot?.restartResumeWindows,
             auth: authOverride,
-            tailscale: tailscaleOverride,
+            tailscale: tailscaleMode ? { mode: tailscaleMode } : undefined,
             ...startupOptions,
             ...(requestHotReloadRecovery ? { hotReloadRecovery: requestHotReloadRecovery } : {}),
             startupConfigSnapshotRead: startupConfigSnapshotReadForThisStart,
