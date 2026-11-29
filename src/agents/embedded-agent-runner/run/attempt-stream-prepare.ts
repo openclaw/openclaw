@@ -89,22 +89,17 @@ function prepareStream(
     | undefined;
   let activeQueueAdmissions = 0;
   const isSteeringAdmissionOpen = () => {
-    const state = input.getRunState();
-    return (
-      admission.accepting &&
-      !state.aborted &&
-      !state.yieldDetected &&
-      !input.runAbortController.signal.aborted
-    );
+    const { aborted, yieldDetected } = input.getRunState();
+    const { signal } = input.runAbortController;
+    return admission.accepting && !aborted && !yieldDetected && !signal.aborted;
   };
-  const shouldRunBeforeAgentFinalize =
-    attempt.operation !== "settled-tool-finalization" &&
-    hookRunner?.hasHooks("before_agent_finalize");
+  const canRevise = attempt.operation !== "settled-tool-finalization";
+  const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
   const settlingChildren =
     attempt.inputProvenance?.kind === "inter_session" &&
     attempt.inputProvenance.sourceTool === "subagent_settle";
   const completionCheck =
-    attempt.operation !== "settled-tool-finalization" &&
+    canRevise &&
     (settlingChildren ||
       (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
       ? attempt.completionCheck
@@ -274,9 +269,13 @@ function prepareStream(
               }
             }
             const currentState = input.getRunState();
+            const userToolWork =
+              (attempt.currentInboundEventKind === "user_request" ||
+                attempt.inputProvenance?.kind === "external_user") &&
+              event.messages.some((message) => message.role === "toolResult");
             if (
               !completionCheck ||
-              (!completionCheck.unfinishedPlan && !settlingChildren) ||
+              (!completionCheck.unfinishedPlan && !settlingChildren && !userToolWork) ||
               completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
