@@ -40,6 +40,7 @@ const native = vi.hoisted(() => ({
   schedule: { code: 0, stderr: "" },
   restart: "no",
   holdActive: true,
+  existingHold: false,
   calls: [] as string[][],
 }));
 vi.mock("../../daemon/systemd-scope.js", async (importOriginal) => ({
@@ -78,7 +79,10 @@ vi.mock("../../daemon/systemd-exec.js", async (importOriginal) => ({
       args[0] === "show"
         ? `Restart=${native.restart}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`
         : "";
-    const code = args[0] === "is-active" && !native.holdActive ? 3 : 0;
+    const held =
+      native.holdActive &&
+      (native.existingHold || native.calls.some((call) => call[0] === "systemd-run"));
+    const code = args[0] === "is-active" && !held ? 3 : 0;
     return { stdout, stderr: "", code, termination: "exit" };
   },
 }));
@@ -164,6 +168,7 @@ beforeEach(() => {
   native.schedule = { code: 0, stderr: "" };
   native.restart = "no";
   native.holdActive = true;
+  native.existingHold = false;
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     stdout += String(chunk);
     return true;
@@ -261,6 +266,7 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(commands()).toEqual([
       "/usr/bin/getent",
       "/usr/sbin/runuser",
+      "systemctl",
       "systemd-run",
       "systemctl",
     ]);
@@ -301,6 +307,17 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(verdict.verdict).toBe("admit");
     expect(verdict.warnings[0]?.message).toContain("journalctl -u company-gateway.service");
     expect(scheduled()).toContain("company-gateway.service");
+  });
+
+  it("reuses the hold a repeated admission of the same run finds, and never stops it", async () => {
+    native.existingHold = true;
+    expect((await admit()).verdict).toBe("admit");
+    native.restart = "always";
+    stdout = "";
+    expect((await admit()).verdict).toBe("refuse");
+
+    expect(commands()).not.toContain("systemd-run");
+    expect(native.calls.filter((call) => ["stop", "daemon-reload"].includes(call[1]!))).toEqual([]);
   });
 
   it.each([
@@ -388,7 +405,7 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(verdict.verdict).toBe("refuse");
     expect(verdict.reasons[0]?.message).toContain(reason);
     const after = native.calls
-      .filter((call) => call[0] === "systemctl" && call[1] !== "show")
+      .filter((call) => call[0] === "systemctl" && !["show", "is-active"].includes(call[1]!))
       .map((call) => [call[1]]);
     expect(after).toEqual(cleanup);
   });
@@ -442,6 +459,7 @@ describe("post-core child of a held run", () => {
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", "1");
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", context.run.id);
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_RESULT_PATH", resultPath);
+    native.existingHold = true;
     const before = snapshotUpdateFixtureFiles(stateDir);
     await updateCommand({ yes: true });
 
@@ -497,7 +515,9 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
       ],
       { env: { PATH: `${bin}:/usr/bin:/bin` } },
     );
-    const exited = new Promise<number | null>((resolve) => waiter.on("exit", resolve));
+    const exited = new Promise<number | null>((resolve) => {
+      waiter.on("exit", resolve);
+    });
     let heldWhileRunning = "";
     if (params.start === undefined) {
       await vi.waitFor(() => expect(fs.existsSync(log)).toBe(true));

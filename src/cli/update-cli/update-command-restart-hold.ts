@@ -118,7 +118,8 @@ export async function holdServiceRestartForShippedUpdater(params: {
   if (entry.code !== 0 || fields.length !== 7 || ![fields[0], fields[2]].includes(serviceUser)) {
     return refuse(`the unit's User= (${serviceUser}) does not resolve to an account`);
   }
-  const [account, , , , , home] = fields as [string, string, string, string, string, string];
+  const account = fields[0] ?? "";
+  const home = fields[5];
   const serviceState = [
     environment.OPENCLAW_STATE_DIR,
     environment.OPENCLAW_CONFIG_PATH && path.dirname(environment.OPENCLAW_CONFIG_PATH),
@@ -168,28 +169,32 @@ export async function holdServiceRestartForShippedUpdater(params: {
     .then((bytes) => createHash("sha256").update(bytes).digest("hex"))
     .catch(() => "none");
   const hold = holdUnit(params.runId);
-  const scheduled = await execFileUtf8(
-    "systemd-run",
-    [
-      `--unit=${hold}`,
-      "--collect",
-      "--quiet",
-      `--description=Hold ${unitName} until OpenClaw update ${params.runId} exits`,
-      `--property=ExecStopPost=rm -f ${dropIn}`,
-      `--property=ExecStopPost=-rmdir ${path.dirname(dropIn)}`,
-      "--property=ExecStopPost=systemctl daemon-reload",
-      process.execPath,
-      "-e",
-      WAITER,
-      unitName,
-      String(updater),
-      String(started),
-      dropIn,
-      buildInfo,
-      build,
-    ],
-    { timeout: 10_000 },
-  );
+  // A repeated admission of the same run reuses its hold; only the scheduler cleans one up.
+  const scheduledHere = !(await isServiceRestartHeld(params.runId));
+  const scheduled = !scheduledHere
+    ? { code: 0, stderr: "" }
+    : await execFileUtf8(
+        "systemd-run",
+        [
+          `--unit=${hold}`,
+          "--collect",
+          "--quiet",
+          `--description=Hold ${unitName} until OpenClaw update ${params.runId} exits`,
+          `--property=ExecStopPost=rm -f ${dropIn}`,
+          `--property=ExecStopPost=-rmdir ${path.dirname(dropIn)}`,
+          "--property=ExecStopPost=systemctl daemon-reload",
+          process.execPath,
+          "-e",
+          WAITER,
+          unitName,
+          String(updater),
+          String(started),
+          dropIn,
+          buildInfo,
+          build,
+        ],
+        { timeout: 10_000 },
+      );
   if (scheduled.code !== 0) {
     return refuse(
       `the restart hold could not be scheduled (${scheduled.stderr.trim() || `exit ${scheduled.code}`})`,
@@ -226,10 +231,12 @@ export async function holdServiceRestartForShippedUpdater(params: {
     }
     await delay(200);
   }
-  // The waiter's ExecStopPost removes the drop-in; remove it here too if the stop fails.
-  await execSystemctl(["stop", hold], undefined, 10_000);
-  await fs.rm(dropIn, { force: true });
-  await execSystemctl(["daemon-reload"], undefined, 10_000);
+  if (scheduledHere) {
+    // The waiter's ExecStopPost removes the drop-in; remove it here too if the stop fails.
+    await execSystemctl(["stop", hold], undefined, 10_000);
+    await fs.rm(dropIn, { force: true });
+    await execSystemctl(["daemon-reload"], undefined, 10_000);
+  }
   return refuse(`the restart hold did not take effect (effective Restart=${restart || "unknown"})`);
 }
 

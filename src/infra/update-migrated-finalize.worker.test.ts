@@ -160,7 +160,7 @@ vi.mock("./update-doctor-result.js", () => ({
   recordUpdateDoctorConfigWriteRefusal: vi.fn(),
   writeUpdatePostInstallDoctorResult: fixture.writeDoctorResult,
 }));
-// The hold's systemd answer has its own admission tests; here it only selects the branch.
+// mock-isolation: The hold's systemd answer has its own admission tests; here it only selects the branch.
 vi.mock("../cli/update-cli/update-command-restart-hold.js", () => ({
   isServiceRestartHeld: fixture.held,
 }));
