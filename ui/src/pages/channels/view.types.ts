@@ -29,7 +29,6 @@ export type ChannelSaveFeedback = { channelId: string } & (
 export type ChannelsProps = {
   /** Unsaved form edits per channel; they reach the config only through Save. */
   configEdits: ChannelsState["configEdits"];
-  savingChannel: string | null;
   savedChannel: string | null;
   saveFeedback: ChannelSaveFeedback | null;
   mutationBusy?: Readonly<Partial<Record<"config" | "pairing" | "whatsapp" | "wizard", boolean>>>;

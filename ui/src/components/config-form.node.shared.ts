@@ -41,6 +41,8 @@ export type ConfigNodeRenderParams = {
   rawAvailable?: boolean;
   unsupported: Set<string>;
   disabled: boolean;
+  /** Fields being submitted by the enclosing form; their descendants share the lock. */
+  lockedPaths?: ReadonlyArray<ReadonlyArray<string | number>>;
   isRequired?: boolean;
   sourceIdentity?: unknown;
   controlIdentity?: unknown;
@@ -93,6 +95,7 @@ export function configChildRenderOptions(params: ConfigNodeRenderParams) {
     maskSensitive: params.maskSensitive,
     unsupported: params.unsupported,
     disabled: params.disabled,
+    lockedPaths: params.lockedPaths,
     compact: params.compact,
     commitOnBlur: params.commitOnBlur,
     collapseObjects: params.collapseObjects,

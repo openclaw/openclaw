@@ -10,6 +10,7 @@ import {
   resolveChannelConfigValue,
   type ChannelConfigBase,
   type ChannelConfigEdit,
+  type ChannelConfigSave,
 } from "../../lib/channels/index.ts";
 import {
   isEnvPlaceholder,
@@ -23,6 +24,16 @@ import {
 import { coerceConfigFormValues } from "../../lib/config/config-draft-model.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { storedSecretSource } from "../../lib/config/stored-secret-source.ts";
+
+/** Later edits append to the submitted draft. A discard or scope change retires it. */
+export function editsAfterChannelSave(
+  save: ChannelConfigSave,
+  current: readonly ChannelConfigEdit[] | undefined,
+) {
+  return current && save.edits.every((edit, i) => current[i] === edit)
+    ? current.slice(save.edits.length)
+    : null;
+}
 
 /** The form's view of a channel: its saved values with the unsaved edits on top. */
 export function applyChannelConfigEdits(
@@ -307,6 +318,20 @@ export function keptChannelEdits(
       value,
     });
     return kept ? [{ ...edit, value: kept.value }] : [];
+  });
+}
+
+/** The same minimal patch decides what to send and whether a disconnected Save landed. */
+export function channelSavePatch(
+  config: ChannelEditState & { configSchema: unknown },
+  snapshot: Record<string, unknown>,
+  save: ChannelConfigSave,
+) {
+  return buildChannelConfigPatch({
+    base: resolveChannelConfigValue(snapshot, save.channelId),
+    channelId: save.channelId,
+    edits: keptChannelEdits(config, save.channelId, snapshot, save.edits),
+    schema: config.configSchema,
   });
 }
 

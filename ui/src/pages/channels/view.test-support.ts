@@ -58,7 +58,6 @@ export function createChannelsViewProps(
     channels: createChannelsState(snapshot, pairingSnapshot, channels),
     config: { ...createInitialConfigState(), ...config },
     configEdits: {},
-    savingChannel: null,
     savedChannel: null,
     saveFeedback: null,
     presentation: {

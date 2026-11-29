@@ -8,9 +8,8 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import {
   createChannelCapability,
-  resolveChannelConfigValue,
   resolveChannelPairingAuthSignature,
-  type ChannelConfigEdit,
+  type ChannelConfigSave,
 } from "../../lib/channels/index.ts";
 import {
   currentConfigConnectionEpoch,
@@ -28,11 +27,11 @@ import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
-  buildChannelConfigPatch,
+  channelSavePatch,
   dropConflictingChannelConfigEdits,
   editChannelField,
+  editsAfterChannelSave,
   findChannelConfigConflicts,
-  keptChannelEdits,
   rebaseChannelConfigEdits,
 } from "./channel-config-draft.ts";
 import { createChannelConfigNavigation } from "./channel-config-navigation.ts";
@@ -53,10 +52,9 @@ export function ChannelsPage() {
   const [selectedChannel, setSelectedChannel] = createSignal<string | null>(
     channelCapability.takeConfigReview(),
   );
-  const [savingChannel, setSavingChannel] = createSignal<string | null>(null);
   const [savedChannel, setSavedChannel] = createSignal<string | null>(null);
   const [saveFeedback, setSaveFeedback] = createSignal<ChannelSaveFeedback | null>(null);
-  let interruptedSave: { channelId: string; edits: readonly ChannelConfigEdit[] } | null = null;
+  let interruptedSave: ChannelConfigSave | null = null;
   const [pairingChannelFilter, setPairingChannelFilter] = createSignal<string | null>(null);
   const [pairingAccountFilter, setPairingAccountFilter] = createSignal<string | null>(null);
   const [pairingNotice, setPairingNotice] = createSignal<string | null>(null);
@@ -285,17 +283,28 @@ export function ChannelsPage() {
   }
 
   /** The one place these edits reach the config. Returns whether nothing is left unsaved. */
-  async function saveChannelConfig(
-    channelId: string,
-    onSaved?: () => void,
-    retry = true,
-  ): Promise<boolean> {
-    const edits = channelCapability.state.configEdits[channelId];
-    if (!edits) {
+  async function saveChannelConfig(channelId: string, onSaved?: () => void): Promise<boolean> {
+    if (!hasUnsavedConfig(channelId)) {
       onSaved?.();
       return true;
     }
-    const bases = channelCapability.state.configEditBases[channelId] ?? [];
+    const save = channelCapability.beginConfigSave(channelId);
+    if (!save) {
+      return false;
+    }
+    try {
+      return await submitChannelSave(save, onSaved, true);
+    } finally {
+      channelCapability.endConfigSave(save);
+    }
+  }
+
+  async function submitChannelSave(
+    save: ChannelConfigSave,
+    onSaved: (() => void) | undefined,
+    retry: boolean,
+  ): Promise<boolean> {
+    const { channelId, bases } = save;
     const config = context.runtimeConfig.state;
     const client = config.client;
     const configEpoch = currentConfigConnectionEpoch(config);
@@ -303,38 +312,28 @@ export function ChannelsPage() {
     let sent = false;
     interruptedSave = null;
     setSaveFeedback(null);
-    setSavingChannel(channelId);
-    const patched = await context.runtimeConfig
-      .patchFromSnapshot((snapshot) => {
-        conflicts = findChannelConfigConflicts(bases, snapshot);
-        if (conflicts.length > 0) {
-          // Lists go out whole and removed keys as deletions, so writing over a field that
-          // changed elsewhere would silently drop that change. Nothing is written.
-          return { options: { raw: {}, note: "", canDispatch: () => false } };
-        }
-        const built = buildChannelConfigPatch({
-          base: resolveChannelConfigValue(snapshot, channelId),
-          channelId,
-          // A reference that arrived while editing is never written over, nor a secret emptied.
-          edits: keptChannelEdits(config, channelId, snapshot, edits),
-          schema: config.configSchema,
-        });
-        return {
-          options: {
-            raw: built?.patch ?? {},
-            replacePaths: built?.replacePaths,
-            note: `channels: update ${channelId}`,
-            canDispatch: () => {
-              sent = true;
-              return true;
-            },
+    const patched = await context.runtimeConfig.patchFromSnapshot((snapshot) => {
+      conflicts = findChannelConfigConflicts(bases, snapshot);
+      if (conflicts.length > 0) {
+        // Lists go out whole and removed keys as deletions, so writing over a field that
+        // changed elsewhere would silently drop that change. Nothing is written.
+        return { options: { raw: {}, note: "", canDispatch: () => false } };
+      }
+      const built = channelSavePatch(config, snapshot, save);
+      return {
+        options: {
+          raw: built?.patch ?? {},
+          replacePaths: built?.replacePaths,
+          note: `channels: update ${channelId}`,
+          canDispatch: () => {
+            sent = true;
+            return true;
           },
-        };
-      })
-      .finally(() => setSavingChannel(null));
+        },
+      };
+    });
     if (patched) {
-      await finishChannelSave(channelId, edits, onSaved);
-      return true;
+      return finishChannelSave(save, onSaved);
     }
     if (conflicts.length > 0) {
       setSaveFeedback({ channelId, kind: "conflict", paths: conflicts });
@@ -344,7 +343,7 @@ export function ChannelsPage() {
       // A dropped connection settles the request without an answer; only a fresh read says
       // whether the write landed.
       if (sent) {
-        interruptedSave = { channelId, edits };
+        interruptedSave = save;
         setSaveFeedback({ channelId, kind: "interrupted" });
         void confirmInterruptedSave();
       } else {
@@ -356,7 +355,8 @@ export function ChannelsPage() {
       // The file moved on before this page heard of it. Re-read it; Save goes ahead only if
       // none of the edited fields changed.
       await context.runtimeConfig.discardDraft({ reloadOnly: true });
-      return saveChannelConfig(channelId, onSaved, false);
+      // Retry only this submission, never a later edit or a discarded draft.
+      return remainingEdits(save) !== null && submitChannelSave(save, onSaved, false);
     }
     if (sent && config.lastError) {
       setSaveFeedback({ channelId, kind: "error", message: config.lastError });
@@ -364,17 +364,26 @@ export function ChannelsPage() {
     return false;
   }
 
-  async function finishChannelSave(
-    channelId: string,
-    edits: readonly ChannelConfigEdit[],
-    onSaved?: () => void,
-  ) {
-    if (channelCapability.state.configEdits[channelId] === edits) {
-      channelCapability.discardConfigEdits(channelId);
-      setSavedChannel(channelId);
-      onSaved?.();
+  const remainingEdits = (save: ChannelConfigSave) =>
+    editsAfterChannelSave(save, channelCapability.state.configEdits[save.channelId]);
+
+  async function finishChannelSave(save: ChannelConfigSave, onSaved?: () => void) {
+    const { channelId } = save;
+    const remaining = remainingEdits(save);
+    if (remaining) {
+      channelCapability.replaceConfigEdits(
+        channelId,
+        remaining,
+        channelCapability.state.configEditBases[channelId] ?? [],
+      );
+      if (!remaining.length) {
+        setSavedChannel(channelId);
+        onSaved?.();
+      }
     }
+    channelCapability.endConfigSave(save);
     await channelCapability.refresh(true);
+    return !hasUnsavedConfig(channelId);
   }
 
   /** Once reconnected, a fresh read decides how an interrupted Save ended. */
@@ -384,7 +393,7 @@ export function ChannelsPage() {
       return;
     }
     interruptedSave = null;
-    const { channelId, edits } = pending;
+    const { channelId } = pending;
     const config = context.runtimeConfig.state;
     const previous = config.configSnapshot;
     await context.runtimeConfig.refresh();
@@ -395,19 +404,13 @@ export function ChannelsPage() {
     }
     const saved = resolveEditableSnapshotConfig(config.configSnapshot);
     // Edited or discarded meanwhile: a later Save or Discard reports instead.
-    if (!active || !saved || channelCapability.state.configEdits[channelId] !== edits) {
+    if (!active || !saved || remainingEdits(pending) === null) {
       return;
     }
-    const landed =
-      buildChannelConfigPatch({
-        base: resolveChannelConfigValue(saved, channelId),
-        channelId,
-        edits: keptChannelEdits(config, channelId, saved, edits),
-        schema: config.configSchema,
-      }) === null;
+    const landed = channelSavePatch(config, saved, pending) === null;
     setSaveFeedback(landed ? null : { channelId, kind: "notSaved" });
     if (landed) {
-      await finishChannelSave(channelId, edits);
+      await finishChannelSave(pending);
     }
   }
 
@@ -642,7 +645,6 @@ export function ChannelsPage() {
       channels,
       config,
       configEdits: channels.configEdits,
-      savingChannel: savingChannel(),
       savedChannel: savedChannel(),
       saveFeedback: saveFeedback(),
       presentation: pluginPresentation,

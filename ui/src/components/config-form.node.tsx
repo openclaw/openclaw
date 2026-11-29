@@ -155,6 +155,13 @@ export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Eleme
   const node = createMemo(() => resolveNode(props.params.schema, props.params));
   const params = createMemo(() => ({
     ...props.params,
+    disabled:
+      props.params.disabled ||
+      props.params.lockedPaths?.some(
+        (path) =>
+          path.length === props.params.path.length &&
+          path.every((key, i) => key === props.params.path[i]),
+      ) === true,
     schema: node().schema,
     shorthandObject: node().shorthandObject,
   }));

@@ -30,10 +30,13 @@ const EXTRA_CHANNEL_FIELDS = ["groupPolicy", "streamMode", "dmPolicy"] as const;
 
 const channelConfigFormId = (channelId: string) => `channel-config-${channelId}`;
 
-function isSavingChannelConfig(channelId: string, props: ChannelsProps) {
-  return (
-    props.savingChannel === channelId || props.mutationBusy?.config || props.config.configSaving
-  );
+function channelConfigSaving(read: () => ChannelsProps) {
+  return () => {
+    const props = read();
+    return (
+      props.channels.configSave !== null || props.mutationBusy?.config || props.config.configSaving
+    );
+  };
 }
 
 /** A changed field by the name its form row shows. */
@@ -69,7 +72,7 @@ export function ChannelConfigFeedback(params: { channelId: string; props: Channe
           ? { danger: false, text: t("channels.config.saveInterrupted") }
           : null;
   };
-  const busy = () => isSavingChannelConfig(params.channelId, params.props);
+  const busy = channelConfigSaving(() => params.props);
   // The settings save indicator's own "changed elsewhere" look: text and actions, no tinted box.
   return (
     <Show when={feedback() || blockedSetup()}>
@@ -141,7 +144,7 @@ export function ChannelConfigStatus(params: { channelId: string; props: Channels
 /** Discard and Save close the footer, only while there is something to decide. The form owns
     Save through `form`: wrapping the dialog would make plugin views' own buttons submit it. */
 export function ChannelConfigActions(params: { channelId: string; props: ChannelsProps }) {
-  const saving = () => isSavingChannelConfig(params.channelId, params.props);
+  const saving = channelConfigSaving(() => params.props);
   return (
     <Show when={params.props.configEdits[params.channelId]}>
       {/* One unit, so a narrow footer wraps the decision together instead of splitting it. */}
@@ -184,13 +187,10 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
   const extraFields = () =>
     EXTRA_CHANNEL_FIELDS.filter((field) => field in value() && !node()?.properties?.[field]);
   const unsupported = createMemo(() => new Set(analysis().unsupportedPaths));
-  const saving = () =>
-    params.props.savingChannel === params.channelId ||
-    params.props.mutationBusy?.config ||
-    params.props.config.configSaving;
-  const disabled = createMemo(
-    () => !params.props.canAdmin || saving() || params.props.config.configSchemaLoading,
-  );
+  const lockedPaths = createMemo(() => {
+    const save = params.props.channels.configSave;
+    return save?.channelId === params.channelId ? save.edits.map((edit) => edit.path) : undefined;
+  });
   return (
     <Show
       when={!params.props.config.configSchemaLoading}
@@ -240,7 +240,8 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
                         path: ["channels", params.channelId],
                         hints: params.props.config.configUiHints,
                         unsupported: unsupported(),
-                        disabled: disabled(),
+                        disabled: !params.props.canAdmin,
+                        lockedPaths: lockedPaths(),
                         showLabel: false,
                         maskSensitive: true,
                         replaceStoredSecrets: {

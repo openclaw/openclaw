@@ -279,6 +279,12 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
           schema: additionalProperties,
           value: objectValue,
           sourceIdentity: objectSourceIdentity,
+          // Renaming or removing a map key replaces the containing object.
+          disabled:
+            params.disabled ||
+            params.lockedPaths?.some(
+              (locked) => path.length <= locked.length && path.every((key, i) => key === locked[i]),
+            ) === true,
           reservedKeys,
           validateKey: (key: string) => isObjectPropertyNameValid(schema, key),
           searchCriteria: childSearchCriteria,

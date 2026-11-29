@@ -530,7 +530,9 @@ autosave for new edits; an offline reload keeps the pending draft.
 **Save**. They hold connection settings such as bot tokens, and writing a
 half-typed value can restart the channel against it, so they don't autosave.
 While a channel has edits, its dialog footer shows **Unsaved changes** with
-**Discard** and **Save**. Closing the dialog with Escape, a click outside it,
+**Discard** and **Save**. While a save is in progress, you can keep editing
+other fields. Those edits stay in the form until you select **Save** again.
+Closing the dialog with Escape, a click outside it,
 or the close button asks whether to save, discard, or keep editing; **Run
 setup** asks the same before setup starts. Leaving the page keeps the edits
 without saving them: a notice names every channel with edits, and each of those
