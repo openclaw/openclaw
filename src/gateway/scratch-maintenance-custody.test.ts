@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -123,6 +124,44 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 const config = { agents: { entries: { main: { workspace: "/fixture/project" } } } };
+
+it.runIf(process.platform === "darwin")(
+  "expires coverage under the macOS system temp alias",
+  async ({ onTestFinished }) => {
+    const systemTemp = execFileSync("getconf", ["DARWIN_USER_TEMP_DIR"], {
+      encoding: "utf8",
+    }).trim();
+    const root = await fs.mkdtemp(path.join(systemTemp, "scratch-coverage-"));
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+    const alias = (await fs.realpath(root)).replace(/^\/private/u, "");
+    expect(alias).toMatch(/^\/var\/folders\//u);
+    vi.stubEnv("TMPDIR", alias);
+    const directory = path.join(root, "node-coverage-expired");
+    const file = path.join(directory, "coverage.json");
+    await fs.mkdir(directory);
+    await fs.writeFile(file, "{}");
+    const now = Date.now();
+    const old = new Date(now - SCRATCH_TTL_MS - 1_000);
+    await fs.utimes(file, old, old);
+    await fs.utimes(directory, old, old);
+    const prepared = await prepareScratchMaintenanceTargets(config);
+    const cursor: ScratchCleanupCursor = {};
+    try {
+      const result = await cleanScratch({
+        targets: prepared.targets.filter((target) => target.kind === "coverage"),
+        now,
+        assertCurrent: () => {},
+        pause: async () => {},
+        cursor,
+      });
+      expect(result).toMatchObject({ entriesRemoved: 1, deferred: 0 });
+      await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await closeScratchCleanupCursor(cursor);
+      prepared.release();
+    }
+  },
+);
 
 it.each(["shared", "attachment", "library"])(
   "expires %s sandbox scratch only after queued work settles",
