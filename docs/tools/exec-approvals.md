@@ -733,9 +733,14 @@ native approval clients), see
 ## Control UI editing
 
 Use the **Control UI → Devices → Command approvals** card to edit defaults,
-per-agent overrides, and allowlists. Pick a scope (Defaults or an agent),
+per-agent overrides, and allowlists. Pick a scope (Host defaults or an agent),
 tweak the policy, add/remove allowlist patterns, then **Save**. The UI
 shows last-used metadata per pattern so you can keep the list tidy.
+
+With the Gateway selected, **Gateway command defaults** combines the saved
+Gateway configuration with the host’s saved approval defaults. It does not
+include agent or session overrides. Setting host security to **Full** does not
+allow commands that the Gateway configuration denies.
 
 The target selector chooses **Gateway** (local approvals) or a **Node**.
 Nodes must advertise `system.execApprovals.get/set` (macOS app or headless
