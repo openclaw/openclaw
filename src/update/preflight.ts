@@ -178,6 +178,13 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    if (reason === "missing-tool" && params.kind === "package" && hasErrnoCode(error, "ENOENT")) {
+      const bin = path.dirname(params.node ?? process.execPath);
+      return refuse(
+        reason,
+        `The updater could not start npm. Install npm alongside Node.js in ${bin} and retry the update. The Gateway service may have a different PATH than your shell.`,
+      );
+    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       (hasErrnoCode(error, "EACCES") ||

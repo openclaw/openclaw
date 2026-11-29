@@ -221,6 +221,7 @@ it.each([
 });
 
 it("holds a trailing Activity refresh through page hiding and retires it on disconnect", async () => {
+  vi.setSystemTime(dayAt(8, 27, 12));
   const documentEvents = Object.assign(new EventTarget(), { visibilityState: "visible" });
   const pageEvents = new EventTarget();
   vi.stubGlobal("document", documentEvents);

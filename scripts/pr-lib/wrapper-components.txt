@@ -531,6 +531,7 @@ src/auto-reply/reply/inbound-context-marker.ts
 src/auto-reply/reply/message-injection-authority.ts
 src/auto-reply/reply/mixed-silent-reply-tokens.ts
 src/auto-reply/reply/strip-inbound-meta.ts
+src/auto-reply/reply/tagged-reply-control.ts
 src/auto-reply/thinking.shared.ts
 src/auto-reply/thinking.ts
 src/auto-reply/tokens.ts
@@ -2263,6 +2264,7 @@ src/state/openclaw-agent-write-admission.ts
 src/state/openclaw-agent-write-admission-state.ts
 src/state/openclaw-database-preflight-agent-scheduler.ts
 src/state/openclaw-database-preflight-cleanup.ts
+src/state/openclaw-database-preflight-in-place.ts
 src/state/openclaw-database-preflight-state-path.ts
 src/state/openclaw-database-preflight-targets.ts
 src/state/openclaw-database-preflight.messages.ts

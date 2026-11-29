@@ -69,6 +69,7 @@ function applyWhamCooldownResult(params: {
       cooldownReason: undefined,
       cooldownClassification: undefined,
       cooldownModel: undefined,
+      rateLimitReset: undefined,
     };
   }
   const { cooldownClassification } = params.whamResult;
@@ -99,6 +100,7 @@ function applyWhamCooldownResult(params: {
       : params.computed.cooldownReason,
     cooldownClassification,
     cooldownModel: cooldownClassification ? undefined : params.computed.cooldownModel,
+    rateLimitReset: undefined,
   };
 }
 
@@ -129,6 +131,7 @@ export function reconcileWhamBlock(
           cooldownReason: undefined,
           cooldownClassification: undefined,
           cooldownModel: undefined,
+          rateLimitReset: undefined,
         }
       : {}),
   };
