@@ -1,6 +1,7 @@
 import type { UsersSelfResult } from "@openclaw/gateway-protocol";
 import type {
   WorkboardBoardSummary,
+  WorkboardSessionsBoard,
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardRevision,
   WorkboardSessionsBoardView,
@@ -39,6 +40,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
   let draggedKey: string | undefined;
   let dropColumn: string | undefined;
   let peopleFilter = "everyone";
+  let agentFilter: string | undefined;
   let viewerProfileId: string | undefined;
   let gatewayId: string | undefined;
   let identityLoad: Promise<{ gatewayId?: string; viewerProfileId?: string }> | undefined;
@@ -120,6 +122,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         restoreFilter(id);
         const view: WorkboardSessionsBoardView = {
           includePeople: true,
+          ...(agentFilter ? { agentId: agentFilter } : {}),
           ...(peopleFilter === "me" ? { involvingMe: true } : {}),
           ...(peopleFilter.startsWith("profile:")
             ? { involvingProfileId: peopleFilter.slice(8) }
@@ -278,6 +281,13 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     },
     sync(board: WorkboardBoardSummary | undefined | null, enabled: boolean) {
       const nextId = board?.kind === "sessions" ? board.id : undefined;
+      const nextAgent = host.agents.scopeId || undefined;
+      const agentChanged = agentFilter !== nextAgent;
+      const clearSessions = () => {
+        snapshot = snapshot ? { ...snapshot, sessions: [], nextCursor: undefined } : undefined;
+        sessionsLoaded = false;
+        error = undefined;
+      };
       if (boardId !== nextId || active !== enabled) {
         invalidate();
         attempted = false;
@@ -290,6 +300,8 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           snapshot = undefined;
           sessionsLoaded = false;
           error = undefined;
+        } else if (agentChanged) {
+          clearSessions();
         }
         if (enabled && !active) {
           resetIdentity();
@@ -297,6 +309,12 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         }
         boardId = nextId;
         active = enabled;
+        agentFilter = nextAgent;
+      } else if (agentChanged) {
+        agentFilter = nextAgent;
+        invalidate();
+        attempted = false;
+        clearSessions();
       }
       if (active && boardId && !attempted) {
         void read();
@@ -307,6 +325,39 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     move: (sessionKey: string, columnId: string) =>
       write(async (id) => {
         await host.request("workboard.sessionsBoard.move", { boardId: id, sessionKey, columnId });
+      }),
+    hide: (sessionKey: string) =>
+      write(async (id, receipt) => {
+        const previous = snapshot;
+        if (!previous) {
+          return;
+        }
+        const scope = previous.board.sessions.scope ?? {};
+        const nextScope = {
+          ...scope,
+          hiddenSessionKeys: [...new Set([...(scope.hiddenSessionKeys ?? []), sessionKey])],
+        };
+        // Hiding takes effect at once; the read that follows the write reconciles the board.
+        snapshot = {
+          ...previous,
+          board: { ...previous.board, sessions: { ...previous.board.sessions, scope: nextScope } },
+          sessions: previous.sessions.filter((row) => row.key !== sessionKey),
+        };
+        notify();
+        try {
+          const { board } = await host.request<{ board: WorkboardSessionsBoard }>(
+            "workboard.sessionsBoard.update",
+            { boardId: id, patch: { scopeChanges: { hideSessionKey: sessionKey } } },
+          );
+          if (current(id, receipt) && snapshot) {
+            snapshot = { ...snapshot, board };
+          }
+        } catch (cause) {
+          if (current(id, receipt) && snapshot !== previous) {
+            snapshot = previous;
+          }
+          throw cause;
+        }
       }),
     drag(sessionKey?: string, columnId?: string) {
       draggedKey = sessionKey;

@@ -7,6 +7,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import type {
   ManagedRunStdin,
@@ -171,6 +172,8 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  /** A restored process's saved requester; its exit wakes the chat as them, admitted again. */
+  operatorSource?: QueuedOperatorRecoverySource;
   /** One-shot run (hidden subagent, cron run): the exit continues it only after sessions_yield. */
   exitWakeAfterYield?: true;
   /** sessions_yield awaits this command, so its exit resumes the yielded origin run. */
@@ -270,6 +273,7 @@ const activeExecSessions = new Map<
 let finishedSessionOutputChars = 0;
 
 let sweeper: NodeJS.Timeout | null = null;
+let sweeperDueAt = 0;
 let observeDurableProcesses: (() => Promise<void>) | undefined;
 
 /** Reuse the retention timer for bounded durable-unit observation. */
@@ -796,7 +800,6 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 }
 
 function scheduleSweeper() {
-  stopSweeper();
   const now = Date.now();
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
@@ -813,10 +816,18 @@ function scheduleSweeper() {
     nextExpiration = Math.min(nextExpiration, now + 5_000);
   }
   if (!Number.isFinite(nextExpiration)) {
+    stopSweeper();
     return;
   }
+  // Finishing another command must not postpone an already scheduled observation.
+  if (sweeper && sweeperDueAt <= nextExpiration) {
+    return;
+  }
+  stopSweeper();
+  sweeperDueAt = nextExpiration;
   sweeper = runInDetachedAsyncContext(() =>
     setTimeout(() => {
+      sweeper = null;
       const observation = observeDurableProcesses?.();
       if (observation) {
         void observation.then(scheduleSweeper, scheduleSweeper);
