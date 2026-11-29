@@ -11,10 +11,7 @@ import {
   type SessionStoreTarget,
 } from "../../config/sessions/targets.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  listAgentDatabaseAdmissionRefusals,
-  readAgentDatabaseAdmissionRefusal,
-} from "../../state/agent-database-admission.js";
+import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
@@ -53,11 +50,9 @@ export async function assertAcpSessionKeysMigratedForStartup(
   // Historical ACP rows do not admit retired stores. Keep physical shared stores
   // in scope, and let the admission owner's refusals defer configured stores.
   const configuredPaths = resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env });
-  const refusedPaths = admittedDatabase
-    ? []
-    : listAgentDatabaseAdmissionRefusals({ env }).flatMap(
-        ({ agentId }) => readAgentDatabaseAdmissionRefusal(agentId, { env })?.paths ?? [],
-      );
+  const refusals = admittedDatabase ? [] : listAgentDatabaseAdmissionRefusals({ env });
+  const refusedAgents = new Set(refusals.map(({ agentId }) => agentId));
+  const refusedPaths = refusals.flatMap(({ paths }) => paths);
   const matchesPath = createOpenClawAgentDatabasePathMatcher();
   const candidatePath = (agentId: string, storePath: string, sessionKey: string) =>
     resolveOpenClawAgentSqlitePath(
@@ -69,7 +64,8 @@ export async function assertAcpSessionKeysMigratedForStartup(
       return false;
     }
     return admittedPath === undefined
-      ? !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath))
+      ? !refusedAgents.has(agentId) &&
+          !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath))
       : matchesPath(pathname, admittedPath);
   };
   for (const row of result.rows) {

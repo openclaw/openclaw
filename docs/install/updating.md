@@ -124,6 +124,11 @@ state readers and retained file handles. Standalone respawns finish process
 cleanup and a final state closure before spawning; the retiring process observes
 readiness over HTTP with captured configuration, without reopening SQLite.
 
+Startup can keep serving healthy agents when an optional agent database is
+deferred or refused. Other path aliases owned by that agent do not block the
+fleet ACP metadata scan; its own database still must pass inspection before
+readmission.
+
 The candidate Doctor keeps deferred advisory inspection selectors in its final
 retirement-only receipt. Shipped updaters read that receipt and run those
 inspections after Gateway readiness; the narrow pass keeps the list without
