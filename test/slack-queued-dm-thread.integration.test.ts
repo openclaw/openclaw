@@ -72,9 +72,9 @@ async function deliverQueuedAnswer(drained: FollowupRun) {
   });
 }
 
-it("threads the first final answer to each standalone Slack DM, including a queued followup", async () => {
+async function expectThreadedDmReplies(mode: "first" | "batched") {
   const channel = "D00000001";
-  const user = "U00000001";
+  const user = mode === "first" ? "U00000001" : "U00000002";
   const idleTs = "1700000000.000001";
   const queuedTs = "1700000000.000002";
   const posts: Record<string, string>[] = [];
@@ -86,6 +86,9 @@ it("threads the first final answer to each standalone Slack DM, including a queu
         if (req.url === "/api/chat.postMessage" && req.method === "POST") {
           fields.delete("token");
           posts.push(Object.fromEntries(fields));
+          if (process.env.OPENCLAW_SLACK_REPLY_WIRE_PROOF === "1") {
+            console.log(mode, "chat.postMessage", JSON.stringify(posts.at(-1)));
+          }
           reply = { ok: true, channel, ts: `1700000001.00000${posts.length}` };
         } else if (req.url === "/api/conversations.open" && fields.get("users") === user) {
           reply = { ok: true, channel: { id: channel } };
@@ -115,7 +118,7 @@ it("threads the first final answer to each standalone Slack DM, including a queu
                 botToken: "xoxb-loopback",
                 dmPolicy: "open",
                 allowFrom: ["*"],
-                replyToModeByChatType: { direct: "first" },
+                replyToModeByChatType: { direct: mode },
                 streaming: { mode: "off" },
               },
             },
@@ -201,11 +204,13 @@ it("threads the first final answer to each standalone Slack DM, including a queu
       ),
   );
   const wire = JSON.stringify(posts);
-  if (process.env.OPENCLAW_SLACK_REPLY_WIRE_PROOF === "1") {
-    console.log("chat.postMessage", wire);
-  }
   expect(posts, wire).toMatchObject([
     { channel, text: "Idle answer", thread_ts: idleTs },
     { channel, text: "Queued answer", thread_ts: queuedTs },
   ]);
-});
+}
+
+it.each(["first", "batched"] as const)(
+  "threads idle and queued standalone Slack DM answers in %s mode",
+  expectThreadedDmReplies,
+);

@@ -102,7 +102,7 @@ type Facts = (
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
   // A session's person with no recorded source: a background turn admits only their role.
   | { kind: "person"; snapshot: { profileId: string } }
-) & { agentId?: string };
+) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
   context: OperatorAdmissionContext;
@@ -640,6 +640,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           : undefined,
       channelOwner: live?.channelOwner,
       grant: decideTurnGrant(scopes),
+      originStartGrant: facts.originStartGrant,
       modelPolicy,
       rolePolicy: role
         ? {
