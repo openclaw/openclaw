@@ -278,6 +278,7 @@ describe("templates cli", () => {
     expect(output()).toMatchObject({
       schemaVersion: "openclaw.templateInspect.v1",
       stability: "experimental",
+      valid: true,
       ok: true,
       source: { kind: "development", version: "0.0.0-development" },
       manifest: { schemaVersion: 1, agent: { id: "demo-agent" } },

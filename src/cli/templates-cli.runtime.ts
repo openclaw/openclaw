@@ -136,6 +136,7 @@ export async function runTemplatesInspectCommand(
     emitTemplateFailure(opts.json, formatTemplateDiagnostics(result.diagnostics), {
       schemaVersion: TEMPLATE_INSPECT_RESULT_SCHEMA_VERSION,
       stability: TEMPLATE_OUTPUT_STABILITY,
+      valid: false,
       ok: false,
       diagnostics: result.diagnostics,
     });
@@ -148,6 +149,7 @@ export async function runTemplatesInspectCommand(
   const payload = {
     schemaVersion: TEMPLATE_INSPECT_RESULT_SCHEMA_VERSION,
     stability: TEMPLATE_OUTPUT_STABILITY,
+    valid,
     ok: valid,
     source: result.source,
     manifest: result.manifest,
@@ -271,6 +273,7 @@ async function runTemplatesAddFromSource(
     emitTemplateFailure(opts.json, formatTemplateDiagnostics(result.diagnostics), {
       schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
       stability: TEMPLATE_OUTPUT_STABILITY,
+      valid: false,
       ok: false,
       diagnostics: result.diagnostics,
     });
