@@ -7,7 +7,6 @@ import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../test/helpers/tls-fixture
 import { createConfigIO } from "./config/config.js";
 import { probeDockerGatewayHealth } from "./docker-healthcheck.js";
 import { readActiveGatewayLockPort } from "./infra/gateway-lock.js";
-
 import { withTestDir } from "./test-helpers/temp-dir.js";
 
 vi.mock("./config/config.js", async (importOriginal) => {

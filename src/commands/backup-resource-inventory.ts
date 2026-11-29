@@ -79,7 +79,15 @@ export type BackupResourceInventory = BackupResourcePolicy &
     ) => BackupCoreDatabase | { role: "plugin" } | { role: "unresolvable-link" } | undefined;
   }>;
 
-const MANAGED_STATE_ROOTS = ["dev", "git", "npm", "npm-runtime", "plugin-runtime-deps", "tmp", "tools"] as const;
+const MANAGED_STATE_ROOTS = [
+  "dev",
+  "git",
+  "npm",
+  "npm-runtime",
+  "plugin-runtime-deps",
+  "tmp",
+  "tools",
+] as const;
 
 async function listDefaultAgentTemporaryRoots(
   stateDir: string,

@@ -715,8 +715,7 @@ export async function killSubagentRunAdmin(
         tree.errors.add("Subagent ownership changed during cancellation; retry.");
       }
       const targetState = ownsOutcome ? resolveSubagentKillTargetState(tree.entry) : undefined;
-      const killed =
-        targetState?.state === "terminal" && targetState.task.status === "cancelled";
+      const killed = targetState?.state === "terminal" && targetState.task.status === "cancelled";
       const { errors } = collectKillErrors([tree], tree);
       const caller = getGatewayToolCallerIdentity();
       const instance = caller?.operationalRunInstance;

@@ -118,7 +118,6 @@ export function registerGatewayRestartPortTests({
       },
     );
   });
-
 }
 
 export function registerInvalidConfigResetTests(configState: {

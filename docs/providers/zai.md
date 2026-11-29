@@ -166,15 +166,15 @@ openclaw models list --all --provider zai
 
 The manifest-backed catalog includes:
 
-| Model ref           | Notes                                                              |
-| ------------------- | ------------------------------------------------------------------ |
-| `zai/glm-5.4`         | Coding Plan model; text and image input; 1,048,576-token context |
-| `zai/glm-5.3`       | Coding Plan default; 1,048,576-token context                         |
-| `zai/glm-5.3-flash` | Multimodal text and image model; 1,048,576 context                 |
-| `zai/glm-5.2`       | General API default; 1M context                                    |
-| `zai/glm-5-turbo`   | OpenClaw-optimized text model; 200K context                        |
-| `zai/glm-5v-turbo`  | Multimodal coding model; 200K context                              |
-| `zai/glm-5.1`       | Deprecated; hidden unless configured; use GLM-5.2                  |
+| Model ref           | Notes                                                            |
+| ------------------- | ---------------------------------------------------------------- |
+| `zai/glm-5.4`       | Coding Plan model; text and image input; 1,048,576-token context |
+| `zai/glm-5.3`       | Coding Plan default; 1,048,576-token context                     |
+| `zai/glm-5.3-flash` | Multimodal text and image model; 1,048,576 context               |
+| `zai/glm-5.2`       | General API default; 1M context                                  |
+| `zai/glm-5-turbo`   | OpenClaw-optimized text model; 200K context                      |
+| `zai/glm-5v-turbo`  | Multimodal coding model; 200K context                            |
+| `zai/glm-5.1`       | Deprecated; hidden unless configured; use GLM-5.2                |
 
 Z.AI also accepts video and file input for GLM-5.4. OpenClaw sends text and
 images to this model.
