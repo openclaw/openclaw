@@ -41,7 +41,9 @@ function assertOptionalString(
     | "lastAuthorizationUrl"
     | "redirectUrl"
     | "authorizationId"
-    | "refreshClaim",
+    | "refreshClaim"
+    | "tokenPublicClientBinding"
+    | "pendingPublicClientBinding",
 ): void {
   const value = store[field];
   if (value !== undefined && (typeof value !== "string" || value.length === 0)) {
@@ -180,6 +182,8 @@ export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthS
       "tokensAuthorizationServerUrl requires tokens",
     );
   }
+  assertOptionalString(storeKey, value, "tokenPublicClientBinding");
+  assertOptionalString(storeKey, value, "pendingPublicClientBinding");
   assertOptionalString(storeKey, value, "codeVerifier");
   assertOptionalString(storeKey, value, "lastAuthorizationUrl");
   assertOptionalString(storeKey, value, "redirectUrl");
@@ -230,11 +234,17 @@ export function readMcpOAuthStoreInDatabase(
 export const MCP_OAUTH_PENDING_STATE_TTL_MS = 10 * 60 * 1000;
 
 export type McpOAuthReadOnlyOperations = {
-  "mcpOAuth.statuses": { input: readonly string[]; output: McpOAuthPrincipalStatus[] };
+  "mcpOAuth.statuses": {
+    input: readonly { storeKey: string; publicClientBinding?: string }[];
+    output: McpOAuthPrincipalStatus[];
+  };
   "mcpOAuth.readOnly": { input: string; output: McpOAuthStore };
   "mcpOAuth.keys": { input: string; output: string[] };
   "mcpOAuth.pending": { input: string; output: string | undefined };
-  "mcpOAuth.countPrincipals": { input: string; output: number };
+  "mcpOAuth.countPrincipals": {
+    input: { prefix: string; publicClientBinding?: string };
+    output: number;
+  };
 };
 
 export function readMcpOAuthStoreIfPresentInDatabase(
@@ -248,22 +258,25 @@ export function readMcpOAuthStoreIfPresentInDatabase(
 
 export function readMcpOAuthStatusesInDatabase(
   database: EngineConnection,
-  storeKeys: readonly string[],
+  selectors: McpOAuthReadOnlyOperations["mcpOAuth.statuses"]["input"],
 ): McpOAuthPrincipalStatus[] {
   if (!tableExists(database, "mcp_oauth_stores")) {
-    return storeKeys.map(() => projectMcpOAuthCredentialsStatus({}));
+    return selectors.map(() => projectMcpOAuthCredentialsStatus({}));
   }
   const rows = executeSqliteQuerySync(
     database,
     getNodeSqliteKysely<McpOAuthDatabase>(database)
       .selectFrom("mcp_oauth_stores")
       .select(["store_key", "format_version", "store_json"])
-      .where("store_key", "in", sqliteStringSet(storeKeys)),
+      .where("store_key", "in", sqliteStringSet(selectors.map(({ storeKey }) => storeKey))),
   ).rows;
   const rowsByKey = new Map(rows.map((row) => [row.store_key, row]));
   // Decode in caller order so a corrupt row reports the same first failing principal.
-  return storeKeys.map((storeKey) =>
-    projectMcpOAuthCredentialsStatus(storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey)))),
+  return selectors.map(({ storeKey, publicClientBinding }) =>
+    projectMcpOAuthCredentialsStatus(
+      storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey))),
+      publicClientBinding,
+    ),
   );
 }
 
@@ -289,7 +302,7 @@ export function listMcpOAuthStoreKeysInDatabase(
 
 export function countMcpOAuthPrincipalsInDatabase(
   database: EngineConnection,
-  prefix: string,
+  { prefix, publicClientBinding }: McpOAuthReadOnlyOperations["mcpOAuth.countPrincipals"]["input"],
 ): number {
   if (!tableExists(database, "mcp_oauth_stores")) {
     return 0;
@@ -306,7 +319,8 @@ export function countMcpOAuthPrincipalsInDatabase(
   );
   let count = 0;
   for (const row of rows) {
-    if (storeFromRow(row.store_key, row).tokens !== undefined) {
+    const store = storeFromRow(row.store_key, row);
+    if (store.tokens !== undefined && store.tokenPublicClientBinding === publicClientBinding) {
       count++;
     }
   }

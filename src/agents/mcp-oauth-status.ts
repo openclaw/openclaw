@@ -7,12 +7,16 @@ export type McpOAuthPrincipalStatus =
   | { state: "pending-authorization" }
   | { state: "unauthenticated" };
 
-export function projectMcpOAuthCredentialsStatus(store: McpOAuthStore): McpOAuthPrincipalStatus {
+export function projectMcpOAuthCredentialsStatus(
+  store: McpOAuthStore,
+  publicClientBinding?: string,
+): McpOAuthPrincipalStatus {
   // A refresh claim also exists briefly during a live exchange; a fenced one persists
   // and blocks every token use until a new sign-in replaces the grant.
   if (
     store.pendingAuthorizationChallenge?.requiresAuthorization === true ||
-    store.refreshClaim !== undefined
+    store.refreshClaim !== undefined ||
+    (store.tokens !== undefined && store.tokenPublicClientBinding !== publicClientBinding)
   ) {
     return { state: "requires-authorization" };
   }

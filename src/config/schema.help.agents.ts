@@ -256,6 +256,12 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Exact MCP tool names or simple '*' globs to expose from this server. When omitted, all server tools remain eligible unless excluded.",
   "mcp.servers.*.toolFilter.exclude":
     "Exact MCP tool names or simple '*' globs to hide from this server.",
+  "mcp.servers.*.oauth.allowUnadvertisedPkce":
+    "Allows a pre-registered public OAuth client to use an issuer that omits PKCE capabilities. Defaults to false. Enable only after verifying that the issuer enforces S256 PKCE.",
+  "mcp.servers.*.oauth.clientId":
+    "The ID of a pre-registered public OAuth client. Set issuer and the exact registered redirect URL with it. OpenClaw uses PKCE and no client secret.",
+  "mcp.servers.*.oauth.issuer":
+    "The exact issuer identifier from the authorization server metadata for the pre-registered public client. OpenClaw rejects a discovered issuer that differs.",
   "mcp.servers.*.oauth.identity":
     'OAuth credential ownership for this server. Omit this field or use "shared" for operator-managed credentials; use "per-requester" to let each authenticated sender connect their own account.',
   "mcp.servers.*.oauth.authProfileId":

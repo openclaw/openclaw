@@ -64,14 +64,14 @@ export async function readMcpOAuthStoreReadOnly(
 }
 
 export async function readMcpOAuthStoreStatuses(
-  storeKeys: readonly string[],
+  selectors: McpOAuthReadOnlyOperations["mcpOAuth.statuses"]["input"],
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
 ): Promise<McpOAuthPrincipalStatus[]> {
-  if (storeKeys.length === 0) {
+  if (selectors.length === 0) {
     return [];
   }
-  const result = await readExisting(context, { type: "mcpOAuth.statuses", input: [...storeKeys] });
-  return result?.value ?? storeKeys.map(() => projectMcpOAuthCredentialsStatus({}));
+  const result = await readExisting(context, { type: "mcpOAuth.statuses", input: selectors });
+  return result?.value ?? selectors.map(() => projectMcpOAuthCredentialsStatus({}));
 }
 
 /** List canonical store keys matching one server/principal prefix without creating state. */
@@ -83,9 +83,15 @@ export async function listMcpOAuthStoreKeysByPrefix(
   return result?.value ?? [];
 }
 
-export async function countMcpOAuthStorePrincipals(prefix: string): Promise<number> {
+export async function countMcpOAuthStorePrincipals(
+  prefix: string,
+  publicClientBinding?: string,
+): Promise<number> {
   const context = captureOpenClawStateWorkerContext();
-  const result = await readExisting(context, { type: "mcpOAuth.countPrincipals", input: prefix });
+  const result = await readExisting(context, {
+    type: "mcpOAuth.countPrincipals",
+    input: { prefix, publicClientBinding },
+  });
   return result?.value ?? 0;
 }
 

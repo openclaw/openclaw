@@ -178,10 +178,11 @@ export async function createRequesterMcpConnect(params: {
   const { requesterMcpOAuthIdentity } = await import("./mcp-oauth-identity.js");
   const { readMcpOAuthCredentialsStatuses, startMcpOAuthAuthorization } =
     await import("./mcp-oauth.js");
-  const identities = configured.map(({ serverName, resolved }) =>
-    requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
-  );
-  const statuses = await readMcpOAuthCredentialsStatuses(identities);
+  const connections = configured.map(({ serverName, resolved }) => ({
+    identity: requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
+    config: resolved.oauth,
+  }));
+  const statuses = await readMcpOAuthCredentialsStatuses(connections);
   const servers = new Map<
     string,
     (assertCurrent?: () => void) => Promise<AgentToolResult<unknown>>
@@ -189,29 +190,26 @@ export async function createRequesterMcpConnect(params: {
   const authorizedServerNames: string[] = [];
   for (const [index, { serverName, resolved }] of configured.entries()) {
     const status = expectDefined(statuses[index], "requester MCP OAuth status");
+    const { identity } = expectDefined(connections[index], "requester MCP OAuth connection");
     servers.set(serverName, (assertCurrent) =>
       connectRequesterOAuthServer({
         serverName,
         publicOrigin: params.cfg?.gateway?.publicOrigin,
         authorize: (redirectUrl) =>
-          startMcpOAuthAuthorization(
-            requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
-            resolved,
-            {
-              redirectUrl,
-              ...(assertCurrent
-                ? {
-                    login: {
-                      signal: getSessionMcpRequestSignal() ?? new AbortController().signal,
-                      assertCurrent,
-                      onAuthorizationPublished: assertCurrent,
-                      beforeTokensSaved: assertCurrent,
-                      onTokensSaved: assertCurrent,
-                    },
-                  }
-                : {}),
-            },
-          ),
+          startMcpOAuthAuthorization(identity, resolved, {
+            redirectUrl,
+            ...(assertCurrent
+              ? {
+                  login: {
+                    signal: getSessionMcpRequestSignal() ?? new AbortController().signal,
+                    assertCurrent,
+                    onAuthorizationPublished: assertCurrent,
+                    beforeTokensSaved: assertCurrent,
+                    onTokensSaved: assertCurrent,
+                  },
+                }
+              : {}),
+          }),
       }),
     );
     if (status.state === "authorized") {

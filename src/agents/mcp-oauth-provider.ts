@@ -9,6 +9,7 @@ import type {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { resolveMcpOAuthPublicClient, type McpOAuthConfig } from "./mcp-oauth-client-binding.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
@@ -16,11 +17,7 @@ import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mc
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
 import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
 
-export type McpOAuthConfig = {
-  scope?: unknown;
-  redirectUrl?: unknown;
-  clientMetadataUrl?: unknown;
-};
+export type { McpOAuthConfig } from "./mcp-oauth-client-binding.js";
 
 export type McpOAuthLoginLifecycle = {
   signal: AbortSignal;
@@ -103,12 +100,15 @@ export async function createMcpOAuthClientProvider(params: {
   allowAuthorizationRedirect?: boolean;
   suppressStoredTokens?: boolean;
   replaceAuthorization?: boolean;
+  exchangeAuthorizationCode?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
   login?: McpOAuthLoginLifecycle;
   storeContext: OpenClawStateWorkerContext;
   refreshBoundary?: McpOAuthRefreshBoundary;
 }): Promise<OAuthClientProvider> {
   const config = params.config ?? {};
+  const publicClient = resolveMcpOAuthPublicClient(config);
+  const publicClientBinding = publicClient?.binding;
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
   let preparedVerifier: string | undefined;
@@ -185,6 +185,7 @@ export async function createMcpOAuthClientProvider(params: {
         params.login.assertCurrent();
         if (
           store.tokens?.access_token &&
+          store.tokenPublicClientBinding === publicClientBinding &&
           // Only an earlier attempt's fenced claim makes these tokens unusable; this attempt's own
           // failed refresh still reports instead of starting authorization.
           (!store.refreshClaim || store.refreshClaim === params.refreshBoundary?.claim) &&
@@ -199,9 +200,30 @@ export async function createMcpOAuthClientProvider(params: {
       // State validates one browser round trip. It is not reusable persisted state.
       return randomUUID();
     },
-    async clientInformation() {
+    async clientInformation(context) {
       const store = await readStore();
       params.login?.assertCurrent();
+      if (publicClient) {
+        const metadata = store.discoveryState?.authorizationServerMetadata;
+        if (context?.issuer !== publicClient.issuer || metadata?.issuer !== publicClient.issuer) {
+          throw new Error("Discovered MCP OAuth issuer does not match oauth.issuer.");
+        }
+        const methods = metadata.code_challenge_methods_supported;
+        if (methods === undefined) {
+          if (!publicClient.allowUnadvertisedPkce) {
+            throw new Error(
+              "MCP OAuth issuer omits code_challenge_methods_supported. Set oauth.allowUnadvertisedPkce only after verifying the issuer enforces S256 PKCE.",
+            );
+          }
+        } else if (!methods.includes("S256")) {
+          throw new Error("MCP OAuth issuer does not advertise support for S256 PKCE.");
+        }
+        return {
+          client_id: publicClient.clientId,
+          issuer: publicClient.issuer,
+          token_endpoint_auth_method: "none",
+        };
+      }
       // The SDK can replace a mismatched client before requesting authorization.
       // Background refresh must preserve the original registration and tokens;
       // only an explicit login may start registration with another issuer.
@@ -238,6 +260,9 @@ export async function createMcpOAuthClientProvider(params: {
       }
       const store = await readStore();
       params.login?.assertCurrent();
+      if (store.tokenPublicClientBinding !== publicClientBinding) {
+        return undefined;
+      }
       if (store.refreshClaim && store.refreshClaim !== params.refreshBoundary?.claim) {
         if (params.allowAuthorizationRedirect) {
           return undefined;
@@ -253,6 +278,7 @@ export async function createMcpOAuthClientProvider(params: {
           kind: "tokens",
           tokens,
           tokenExpiresAt: resolveTokenExpiresAt(tokens),
+          ...(publicClientBinding === undefined ? {} : { publicClientBinding }),
           ...(params.replaceAuthorization ? { replaceAuthorization: true } : {}),
           ...(params.refreshBoundary?.claim ? { refreshClaim: params.refreshBoundary.claim } : {}),
         },
@@ -275,6 +301,7 @@ export async function createMcpOAuthClientProvider(params: {
           authorizationUrl: authorizationUrl.toString(),
           redirectUrl: normalizeOptionalString(config.redirectUrl),
           codeVerifier: preparedVerifier,
+          ...(publicClientBinding === undefined ? {} : { publicClientBinding }),
         },
         {
           onAcknowledged: () => {
@@ -310,7 +337,7 @@ export async function createMcpOAuthClientProvider(params: {
     async invalidateCredentials(scope) {
       params.login?.assertCurrent();
       params.refreshBoundary?.assertCanInvalidate();
-      if (params.login) {
+      if (params.login || (publicClient && params.exchangeAuthorizationCode)) {
         throw new McpOAuthCredentialsRetainedError();
       }
       await updateStore({
@@ -320,13 +347,22 @@ export async function createMcpOAuthClientProvider(params: {
       });
     },
     async saveDiscoveryState(discoveryState) {
+      if (
+        publicClient &&
+        (discoveryState.resourceMetadata?.authorization_servers?.[0] !== publicClient.issuer ||
+          discoveryState.authorizationServerMetadata?.issuer !== publicClient.issuer)
+      ) {
+        throw new Error("Discovered MCP OAuth issuer does not match oauth.issuer.");
+      }
       await updateStore({ kind: "discoveryState", discoveryState });
       params.login?.assertCurrent();
     },
     async discoveryState() {
       const store = await readStore();
       params.login?.assertCurrent();
-      return store.discoveryState;
+      // Re-discover for new authorization and refresh. The code exchange uses the
+      // discovery associated with its pending PKCE verifier for response issuer checks.
+      return !publicClient || params.exchangeAuthorizationCode ? store.discoveryState : undefined;
     },
   };
 }

@@ -99,6 +99,7 @@ export async function prepareMcpEventCredentialConnection(
             : operatorMcpOAuthIdentity(selector.serverName, transport.url, selector.cfg);
         authority = await captureMcpOAuthAuthorization({
           identity,
+          config: transport.oauth,
           assertCurrent: assertCallerCurrent,
         });
         kind = "oauth";

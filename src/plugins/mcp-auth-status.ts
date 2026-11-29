@@ -152,22 +152,22 @@ export async function readPluginMcpAuthStatus(params: {
   const servers = mergeConfiguredBundleMcpServers(declarations.bundled, {
     cfg: params.config,
   }).config.mcpServers;
-  const identities = (declarations.byPluginId.get(params.pluginId) ?? []).flatMap(
+  const connections = (declarations.byPluginId.get(params.pluginId) ?? []).flatMap(
     ({ serverName: name, url }) => {
       const configured = resolveOperatorMcpOAuthConfig(name, servers[name]);
       // An operator override can reuse a name for a different service. Only the
       // exact plugin endpoint may present that connection's credential state.
       return configured && configured.url === url
-        ? [operatorMcpOAuthIdentity(name, configured.url)]
+        ? [{ identity: operatorMcpOAuthIdentity(name, configured.url), config: configured.oauth }]
         : [];
     },
   );
-  if (identities.length === 0) {
+  if (connections.length === 0) {
     return undefined;
   }
   const { readMcpOAuthCredentialsStatuses } = await import("../agents/mcp-oauth.js");
-  const statuses = await readMcpOAuthCredentialsStatuses(identities);
-  return identities.map((identity, index) => ({
+  const statuses = await readMcpOAuthCredentialsStatuses(connections);
+  return connections.map(({ identity }, index) => ({
     serverName: identity.serverName,
     state: statuses[index]!.state,
   }));

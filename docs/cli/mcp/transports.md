@@ -168,6 +168,57 @@ requesting personal access.
 
 For per-requester accounts, missing `gateway.publicOrigin` is reported by the sign-in result and `openclaw doctor`. Shared operator sign-in instead falls back to the Gateway's loopback address. `openclaw mcp login` and `openclaw mcp logout` manage only shared credentials, not per-requester accounts.
 
+### Pre-registered public OAuth clients
+
+If your authorization server issued a client ID for a public app using
+authorization code with PKCE, set `oauth.clientId`, `oauth.issuer`, and
+`oauth.redirectUrl` together. Use the exact `issuer` from the authorization
+server's discovery document and the exact redirect URI registered with
+the client. A public client has no client secret.
+
+```json5
+{
+  gateway: { publicOrigin: "https://gateway.example.com" },
+  mcp: {
+    servers: {
+      calendar: {
+        url: "https://calendar.example.com/mcp",
+        auth: "oauth",
+        oauth: {
+          identity: "per-requester",
+          clientId: "calendar-public-client",
+          issuer: "https://accounts.example.com/tenant",
+          redirectUrl: "https://gateway.example.com/oauth/mcp/callback",
+        },
+      },
+    },
+  },
+}
+```
+
+OpenClaw still discovers the authorization server from the MCP resource and
+requires its issuer to match. The configured client bypasses dynamic registration
+and client ID metadata documents. Configure one registration method per server.
+`oauth.authProfileId` uses a separate credential source and cannot be combined
+with this configuration.
+
+By default, the public-client flow requires the authorization server metadata
+to advertise `S256` in `code_challenge_methods_supported`. A provider can enforce
+S256 and still omit that field. If you have verified that the configured issuer
+enforces S256, set `oauth.allowUnadvertisedPkce: true` on that MCP server.
+This is a compatibility exception to the metadata requirement in the
+[July 2026 MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations#authorization-code-protection).
+It applies only when the field is absent. A published list without S256 still
+causes an error. OpenClaw continues to use S256 and verify the exact issuer and
+registered callback. Remove the option when the provider advertises S256.
+
+The example uses the Gateway callback for channel consent. For a shared client,
+choose a sign-in flow that uses your registered redirect. Gateway sign-in links
+use `/oauth/mcp/callback`, and stopped-Gateway CLI sign-in can use a registered
+loopback callback. The selected callback must match exactly. Each requester
+authorizes separately. Changing or removing the client ID, issuer, or redirect
+requires a new sign-in. Existing consent for another registration is ineligible.
+
 Sign-in links are single-use bearer links: any chat participant who opens one connects their own account to the sender the link was issued for. Use per-requester OAuth only on mutually trusted chat surfaces or in a private session; a requester-private sign-in handoff is tracked as follow-up work.
 
 The shared operator flow uses the following commands:
