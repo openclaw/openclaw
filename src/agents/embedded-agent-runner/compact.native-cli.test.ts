@@ -8,6 +8,11 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import {
+  loadPersistedSessionEntry,
+  seedSessionStore,
+  withTempSessionStore,
+} from "../command/session-store.test-support.js";
 import { createParticipationTestAuthority } from "../participation-ceiling.test-support.js";
 import { attachCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 
@@ -127,6 +132,42 @@ it("resumes the bound backend session with the backend-owned command", async () 
   await expect(call?.preparedRunAdmission?.admit("embedded")).rejects.toThrow(
     "prepared execution context is already closed",
   );
+});
+
+it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
+  await withTempSessionStore(async ({ storePath }) => {
+    const sessionKey = "agent:main:fork";
+    const sessionId = "local-child";
+    const binding = {
+      sessionId: "native-parent",
+      resumeCheckpointId: "checkpoint",
+      forkNextResume: true as const,
+    };
+    await seedSessionStore(storePath, {
+      [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
+    });
+    runCliAgentMock.mockImplementationOnce(async (run) => {
+      expect(run.forkCliSessionOnResume).toBe(true);
+      expect(await run.claimCliSessionFork?.()).toBe(true);
+      await run.persistCliSessionForkSuccessor?.("native-child");
+      return { meta: { durationMs: 1 } };
+    });
+    const result = await compactEmbeddedAgentSessionDirect(
+      compactParams({
+        sessionKey,
+        sessionId,
+        sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
+        agentHarnessId: "claude-cli",
+        cliSessionBinding: binding,
+      }),
+    );
+    expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+    const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
+      "claude-cli"
+    ];
+    expect(saved?.sessionId).toBe("native-child");
+    expect(saved?.forkNextResume).toBeUndefined();
+  });
 });
 
 describe("session pin conversion for the CLI child", () => {
