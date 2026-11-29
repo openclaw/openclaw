@@ -698,8 +698,8 @@ owner in one read transaction while writes continue. Native SQLite may update SH
 read marks; it does not change stored rows or the WAL. An absent, dead, or
 unverifiable owner retains the artifact-preserving copy path. If a writer
 invalidates a copy of a complete WAL family (main, WAL, and index present) and
-another commit follows within the retry backoff, or the writer moves the family
-through every copy attempt, that path takes one read transaction instead. Only a
+another commit follows within as long as that copy took, or the writer moves the
+family through every copy attempt, that path takes one read transaction instead. Only a
 live connection commits, so the index is current and its 96-byte commit header
 stays unchanged. The follow-up commit is read from the index header and WAL with
 plain reads; a rebuilt index resets only its change counter and checksum, so it
