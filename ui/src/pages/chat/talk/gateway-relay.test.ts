@@ -637,7 +637,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     },
   );
 
-  it("treats aborted consult chat events as cancellation", async () => {
+  it("preserves explicit user Stop on aborted consult chat events", async () => {
     const onStatus = vi.fn();
     const client = createConsultClient();
     const { transport } = await startRelay(client, { onStatus });
@@ -647,7 +647,10 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
       relaySessionId: "relay-1",
     });
 
-    emitGatewayFrame({ event: "chat", payload: { runId: "run-1", state: "aborted" } });
+    emitGatewayFrame({
+      event: "chat",
+      payload: { runId: "run-1", state: "aborted", stopReason: "rpc", userInitiated: true },
+    });
 
     await waitForFast(() => expect(onStatus).toHaveBeenCalledWith("listening"));
     expect(client["request"]).toHaveBeenCalledWith("talk.session.submitToolResult", {

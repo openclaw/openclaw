@@ -512,7 +512,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     expect(ws.readyState).toBe(3);
   });
 
-  it("returns a no-retry result when the acknowledged consult run is aborted", async () => {
+  it("returns a no-retry result when the user stops the acknowledged consult run", async () => {
     const { listeners, client } = consultClient((method) => {
       expect(method).toBe("talk.client.toolCall");
       return consultRunResult();
@@ -527,7 +527,10 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     ws.emitCalls(consultCall("call-aborted", { question: "check the session" }));
     await waitForFast(() => expect(listeners.size).toBe(1));
     for (const listener of listeners) {
-      listener({ event: "chat", payload: { runId: "run-1", state: "aborted" } });
+      listener({
+        event: "chat",
+        payload: { runId: "run-1", state: "aborted", stopReason: "rpc", userInitiated: true },
+      });
     }
     await waitForFast(() =>
       expectToolResponse(ws, "call-aborted", REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, {

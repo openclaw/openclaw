@@ -102,7 +102,17 @@ type ChatPayload = {
   state?: string;
   errorMessage?: string;
   message?: unknown;
+  userInitiated?: boolean;
 };
+
+class ChatRunAbortError extends DOMException {
+  constructor(
+    message: string,
+    readonly userInitiated: boolean,
+  ) {
+    super(message, "AbortError");
+  }
+}
 
 type AgentWaitResult = Omit<Partial<GatewayAgentWaitResult>, "status" | "timeoutPhase"> & {
   status?: string;
@@ -248,7 +258,10 @@ export function waitForChatResult(params: {
         waitForEmptyFinalFallback();
       } else if (payload.state === "aborted") {
         settle(
-          new DOMException(payload.errorMessage ?? "OpenClaw tool call aborted", "AbortError"),
+          new ChatRunAbortError(
+            payload.errorMessage ?? "OpenClaw tool call aborted",
+            payload.userInitiated === true,
+          ),
         );
       } else if (payload.state === "error") {
         settle(new Error(payload.errorMessage ?? "OpenClaw tool call failed"));
@@ -366,13 +379,9 @@ export async function submitRealtimeTalkConsult(params: {
     await submit(callId, result);
     submissionCompleted = true;
   };
-  const submitAbortResult = async (): Promise<void> => {
+  const submitAbortResult = async (userStopped: boolean): Promise<void> => {
     if (params.submitAbortResult !== false) {
-      await submitOnce(
-        aborted || params.signal?.aborted
-          ? buildRealtimeVoiceAgentCancelProviderResult(undefined, true)
-          : buildRealtimeVoiceAgentCancelProviderResult(),
-      );
+      await submitOnce(buildRealtimeVoiceAgentCancelProviderResult(undefined, userStopped));
     }
   };
   const abortRun = () => {
@@ -394,7 +403,7 @@ export async function submitRealtimeTalkConsult(params: {
     waitController.abort();
   };
   if (params.signal?.aborted) {
-    await submitAbortResult();
+    await submitAbortResult(true);
     return;
   }
   if (params.detachSignal?.aborted) {
@@ -408,7 +417,7 @@ export async function submitRealtimeTalkConsult(params: {
       typeof params.args === "string" ? JSON.parse(params.args || "{}") : (params.args ?? {});
     await ctx.flushTranscriptWrites?.();
     if (params.signal?.aborted) {
-      await submitAbortResult();
+      await submitAbortResult(true);
       return;
     }
     if (params.detachSignal?.aborted) {
@@ -428,7 +437,7 @@ export async function submitRealtimeTalkConsult(params: {
     ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
       abortRun();
-      await submitAbortResult();
+      await submitAbortResult(true);
       return;
     }
     if (params.detachSignal?.aborted) {
@@ -449,14 +458,14 @@ export async function submitRealtimeTalkConsult(params: {
       throw error;
     }
     if (aborted || params.signal?.aborted) {
-      await submitAbortResult();
+      await submitAbortResult(true);
       return;
     }
     if (detached || params.detachSignal?.aborted) {
       return;
     }
     if (isAbortError(error)) {
-      await submitAbortResult();
+      await submitAbortResult(error instanceof ChatRunAbortError && error.userInitiated);
       return;
     }
     await submitOnce({

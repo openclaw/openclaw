@@ -347,6 +347,7 @@ export function prepareChatSessionAbort(
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
+        userInitiated: params.userInitiated,
         onAbortPrepared: () => {
           if (!authorizedRuns.some((candidate) => candidate.entry === entry)) {
             return undefined;

@@ -405,6 +405,8 @@ export function abortChatRunById(
     sessionKey: string;
     stopReason?: string;
     diagnosticReason?: ChatAbortDiagnosticReason;
+    /** Presentation only; true for an explicit user Stop. */
+    userInitiated?: boolean;
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
     expectedEntry?: RpcSourceRef;
@@ -495,7 +497,7 @@ export function abortChatRunById(
       ? params.cancel()
       : requestRpcSourceCancellation(
           active,
-          createChatAbortSignalReason(stopReason),
+          createChatAbortSignalReason(stopReason, params.userInitiated),
           params.assertCurrent,
         );
   } catch (error) {
@@ -557,6 +559,7 @@ export function abortChatRunById(
       seq: (ops.agentRunSeq.get(runId) ?? 0) + 1,
       state: "aborted" as const,
       stopReason,
+      ...(params.userInitiated ? { userInitiated: true as const } : {}),
       ...(localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
       ...(errorMessage ? { errorMessage } : {}),
       message: message ? { ...message, timestamp: Date.now() } : undefined,

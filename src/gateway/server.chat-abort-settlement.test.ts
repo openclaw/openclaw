@@ -309,7 +309,7 @@ describe("gateway WebSocket chat abort settlement", () => {
         expect(aborted.ok).toBe(true);
         expect(aborted.payload).toMatchObject({ ok: true, aborted: true, runIds: [runId] });
         await expect(withinTest(abortedFrame, signal)).resolves.toMatchObject({
-          payload: { runId, state: "aborted" },
+          payload: { runId, state: "aborted", stopReason: "rpc", userInitiated: true },
         });
         const outcome = {
           runId,
