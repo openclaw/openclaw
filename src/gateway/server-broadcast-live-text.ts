@@ -189,7 +189,7 @@ export function createGatewayLiveTextDelivery(params: {
   };
 
   return {
-    captureHistoryEventSeq(client: GatewayClient | null, group?: AbortSignal) {
+    captureHistoryEventSeq: (client: GatewayClient | null, group?: AbortSignal) => {
       const state = client && deliveries.get(client);
       if (!state || state.draining) {
         return undefined;

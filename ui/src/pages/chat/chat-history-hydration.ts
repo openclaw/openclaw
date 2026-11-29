@@ -233,13 +233,14 @@ export async function hydrateChatHistory(
     const runResponse = response;
     const run = runResponse.inFlightRun;
     // Idle history needs no stream restoration. A capped run with no events skips progress replay.
-    const stream = run
-      ? run.events?.length === 0
-        ? await import("./chat-history-live-stream.ts")
-        : await import("./chat-history-progress.ts")
-      : undefined;
-    const applyStream =
-      run && stream ? await stream.prepareHistoryStream(run, runResponse.messages) : undefined;
+    let applyStream;
+    if (run) {
+      const { prepareHistoryStream } =
+        run.events?.length === 0
+          ? await import("./chat-history-live-stream.ts")
+          : await import("./chat-history-progress.ts");
+      applyStream = await prepareHistoryStream(run, runResponse.messages);
+    }
     // First history has no held transcript to reconcile. Load recovery only
     // after other async prerequisites, before capturing the state it may retain.
     const { fillHeldHistoryGap, reconcileHistoryTail } =
