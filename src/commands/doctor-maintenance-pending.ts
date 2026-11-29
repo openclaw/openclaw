@@ -1,5 +1,4 @@
 import { isGatewayStartupTraceEnabled, measureGatewayBootstrapStep } from "../cli/startup-trace.js";
-import { isTruthyEnvValue } from "../infra/env.js";
 
 /**
  * Whether a Doctor maintenance step has work. "undecidable" means the step's owner
@@ -21,17 +20,12 @@ export type DoctorMaintenancePendingCheck = () =>
  * with `pending=` and `check=default|owner`). A step without a check has work.
  * Returns whether the step has work; callers do not act on it yet. The trace is the only
  * consumer, so an untraced run does not evaluate the check: several read whole stores.
- * Update drivers enable the trace for section timing and drop these lines; every shipped
- * driver marks its Doctor with OPENCLAW_UPDATE_IN_PROGRESS.
  */
 export async function traceDoctorMaintenancePending(
   step: string,
   check?: DoctorMaintenancePendingCheck,
 ): Promise<boolean> {
-  if (
-    !isGatewayStartupTraceEnabled() ||
-    isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
-  ) {
+  if (!isGatewayStartupTraceEnabled()) {
     return true;
   }
   let pending: DoctorMaintenancePending = "work";
