@@ -531,6 +531,7 @@ src/auto-reply/reply/inbound-context-marker.ts
 src/auto-reply/reply/message-injection-authority.ts
 src/auto-reply/reply/mixed-silent-reply-tokens.ts
 src/auto-reply/reply/strip-inbound-meta.ts
+src/auto-reply/reply/tagged-reply-control.ts
 src/auto-reply/thinking.shared.ts
 src/auto-reply/thinking.ts
 src/auto-reply/tokens.ts
