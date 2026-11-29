@@ -33,7 +33,7 @@ import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
-import * as transcriptPersistence from "./chat-transcript-persistence.js";
+import * as transcriptPersistence from "./chat-aborted-partial-persistence.js";
 import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
 import { sessionAbortHandlers } from "./sessions-abort.js";
 import { stopSession } from "./sessions.abort-lifecycle.test-support.js";

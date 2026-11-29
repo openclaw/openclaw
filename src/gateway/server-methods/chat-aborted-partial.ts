@@ -7,6 +7,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { RpcSourceAdapter } from "../../sessions/session-controller.rpc-sources.js";
+import type { ChatTerminalProducer } from "../../sessions/session-controller.rpc-sources.types.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import {
   loadGatewaySessionEntryReadOnlyInWorker,
@@ -173,8 +174,11 @@ export function captureAbortedPartial(params: {
       throw new Error("Aborted partial transcript session changed before persistence");
     }
     const producer = params.resolveTerminalProducer?.();
-    const settlement = {
-      deferred: false,
+    const settlement: {
+      /** The producer's handed-off write; it settles after the producer finishes. */
+      deferred?: Promise<void>;
+      producer?: ChatTerminalProducer;
+    } = {
       producer:
         producer?.sessionId === params.sessionId && producer.sessionKey === params.sessionKey
           ? producer
@@ -223,16 +227,17 @@ export function deferAbortedPartialPersistence(
     return undefined;
   }
   let revoked = false;
+  let persisted: Promise<void> | undefined;
   try {
-    snapshot.settlement.deferred = snapshot.settlement.producer.handoff((producerCompleted) =>
-      context.trackExecution(async () => {
+    const accepted = snapshot.settlement.producer.handoff((producerCompleted) => {
+      persisted = context.trackExecution(async () => {
         const producerError = await producerCompleted;
         if (revoked || isCliPartialOutputRejected(producerError)) {
           return;
         }
         let warning: string | undefined;
         try {
-          const { persistAbortedPartial } = await import("./chat-transcript-persistence.js");
+          const { persistAbortedPartial } = await import("./chat-aborted-partial-persistence.js");
           warning = await persistAbortedPartial({ context, snapshot, producerSettled: true });
         } catch (error) {
           context.logGateway.warn(
@@ -258,9 +263,11 @@ export function deferAbortedPartialPersistence(
             );
           }
         }
-      }),
-    );
-    if (snapshot.settlement.deferred) {
+      });
+      return persisted;
+    });
+    if (accepted) {
+      snapshot.settlement.deferred = persisted;
       return () => {
         revoked = true;
       };

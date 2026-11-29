@@ -7,10 +7,14 @@ import {
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
-import { waitForChatAbortTerminalPersistence } from "./chat-abort-lifecycle-internal.js";
+import {
+  waitForChatAbortAcknowledgment,
+  waitForChatAbortTerminalPersistence,
+} from "./chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
+import { persistAbortedPartials } from "./server-methods/chat-aborted-partial-persistence.js";
 import {
   captureAbortedPartial,
   deferAbortedPartialPersistence,
@@ -18,7 +22,6 @@ import {
   type AbortedPartialSnapshot,
 } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
-import { persistAbortedPartials } from "./server-methods/chat-transcript-persistence.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 
@@ -30,6 +33,10 @@ type AccessLossStopReason = "access-removed" | "access-reduced";
  * person's access (AGENTS.md "Decide authority once"). Only permission writers call it, after
  * their write commits. It selects work by the requester that admission recorded when the work
  * started, and never reads roles, membership or admission, so it cannot become a re-check.
+ *
+ * It returns once the runs have stopped; the writer's reply never waits for their partial
+ * replies. The notice follows those saves in the background, or at the Stop acknowledgment bound
+ * when a save does not settle.
  *
  * Accepted edge: admission records the requester after awaited preparation. A run admitted with
  * the old access in the same instant as the write is not recorded yet, so it finishes.
@@ -67,8 +74,36 @@ export async function stopWorkStartedBy(
   await commands.settle().catch((error: unknown) => {
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
+  void context
+    .trackExecution(() => recordStoppedRuns(context, profileId, stopped))
+    .catch((error: unknown) => {
+      context.logGateway.warn(`Could not record stopped runs: ${formatErrorMessage(error)}`);
+    });
+}
+
+/** Posts one notice per session after the stopped runs' partial replies are saved. */
+async function recordStoppedRuns(
+  context: GatewayRequestContext,
+  profileId: string,
+  stopped: Array<StoppedRun | undefined>,
+) {
+  const settled = Promise.all(
+    stopped.map((run) =>
+      run?.saved.then(
+        () => run,
+        (error: unknown) => {
+          context.logGateway.warn(
+            `Could not stop run ${run.runId} after access loss: ${formatErrorMessage(error)}`,
+          );
+          return undefined;
+        },
+      ),
+    ),
+  );
+  // A save that never settles still gets its notice at the bound; the run itself has stopped.
+  const counted = await waitForChatAbortAcknowledgment(settled).catch(() => stopped);
   const bySession = new Map<string, { agentId?: string; runs: number }>();
-  for (const session of stopped) {
+  for (const session of counted) {
     if (session) {
       const current = bySession.get(session.sessionKey);
       bySession.set(session.sessionKey, {
@@ -94,13 +129,16 @@ export async function stopWorkStartedBy(
   }
 }
 
+/** A run that stopped; `saved` settles once its partial output and children settle. */
+type StoppedRun = { runId: string; sessionKey: string; agentId?: string; saved: Promise<void> };
+
 /** The ordinary exact-run Stop: partial output, its children, then transcript settlement. */
 async function stopRun(
   context: GatewayRequestContext,
   runId: string,
   active: RpcSourceRef,
   stopReason: AccessLossStopReason,
-) {
+): Promise<StoppedRun | undefined> {
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   const cfg = context.getRuntimeConfig();
   const session = await prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
@@ -131,17 +169,26 @@ async function stopRun(
       return deferAbortedPartialPersistence(snapshot, context);
     },
   });
-  if (aborted) {
-    await Promise.all([
-      snapshot && persistAbortedPartials({ context, snapshots: [snapshot] }),
-      waitForChatAbortTerminalPersistence(active),
-    ]);
+  if (!aborted) {
+    if (failure) {
+      throw failure.error;
+    }
+    if (descendants?.status === "error") {
+      throw new Error(descendants.error);
+    }
+    return undefined;
   }
-  if (failure) {
-    throw failure.error;
-  }
-  if (descendants?.status === "error") {
-    throw new Error(descendants.error);
-  }
-  return aborted ? { sessionKey, agentId } : undefined;
+  const saved = Promise.all([
+    snapshot && persistAbortedPartials({ context, snapshots: [snapshot] }),
+    waitForChatAbortTerminalPersistence(active),
+  ]).then(() => {
+    if (failure) {
+      throw failure.error;
+    }
+    if (descendants?.status === "error") {
+      throw new Error(descendants.error);
+    }
+  });
+  void saved.catch(() => {});
+  return { runId, sessionKey, agentId, saved };
 }

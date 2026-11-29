@@ -6,7 +6,7 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { registerWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
-import * as persistence from "./chat-transcript-persistence.js";
+import * as persistence from "./chat-aborted-partial-persistence.js";
 import {
   createSingleAbortContext,
   expectAbortPayload,
