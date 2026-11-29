@@ -1,5 +1,14 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { Duplex } from "node:stream";
 import { expect, it } from "vitest";
+import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createAnchorFixture } from "./anchor-protocol.test-support.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { ServiceChildAnchorMessage, ServiceChildStart } from "./service-child-protocol.js";
@@ -195,6 +204,114 @@ it.skipIf(process.platform === "win32")(
       await exited;
       control.destroy();
       child.stdio[4]?.destroy();
+    }
+  },
+);
+
+// Red against the pure wall clock: with the anchor's event loop blocked past
+// its 5s grace the expiry timer fires late, so the old code reads
+// `monotonicNow() >= deadline` and SIGKILLs before the (also stalled) host can
+// acknowledge. The stall-tolerant grace credits the late timer and resumes.
+it.skipIf(process.platform === "win32")(
+  "retires gracefully when the closing receipt arrives after a stalled event loop",
+  async () => {
+    const generation = randomUUID();
+    const argv = resolveRuntimeWorkerArgv(
+      resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.serviceChildGroupAnchor),
+    );
+    // Imported before the anchor entry: the stall trigger below blocks this
+    // anchor's own event loop synchronously, exactly like the observed 6161 ms
+    // Gateway main-thread stall during plugin load.
+    const probe = `data:text/javascript,${encodeURIComponent(
+      [
+        'import { createReadStream } from "node:fs";',
+        "const SAB = new Int32Array(new SharedArrayBuffer(4));",
+        "const trigger = createReadStream(null, { fd: 6, autoClose: false });",
+        'trigger.on("data", () => { Atomics.wait(SAB, 0, 0, 6000); trigger.close(); });',
+        "trigger.resume();",
+      ].join("\n"),
+    )}`;
+    const child = spawn(process.execPath, [...argv.slice(0, -1), "--import", probe, argv.at(-1)!], {
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe", "pipe", "pipe", "ipc", "pipe"],
+    });
+    const exited = createDeferredCore<{ code: number | null; signal: NodeJS.Signals | null }>();
+    child.once("exit", (code, signal) => exited.resolve({ code, signal }));
+    child.once("error", exited.reject);
+    const control = child.stdio[3];
+    const lineage = child.stdio[4];
+    const stallTrigger = child.stdio[6];
+    if (!(control instanceof Duplex) || !(lineage instanceof Duplex) || !stallTrigger) {
+      child.kill("SIGKILL");
+      throw new Error("Missing anchor fixture pipes");
+    }
+    let stderr = "";
+    let pending = "";
+    let outboundSequence = 0;
+    let closingAt = 0;
+    child.stdout?.resume();
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    lineage.once("end", () => {
+      if (!control.destroyed) {
+        control.write(
+          `${JSON.stringify({ type: "lineage-closed", generation, sequence: ++outboundSequence })}\n`,
+        );
+      }
+    });
+    lineage.resume();
+    control.on("error", () => {});
+    control.setEncoding("utf8").on("data", (chunk: string) => {
+      pending += chunk;
+      for (;;) {
+        const newline = pending.indexOf("\n");
+        if (newline < 0) {
+          return;
+        }
+        // SAFETY: this exact spawned anchor is the sole writer on its control channel.
+        const message = JSON.parse(pending.slice(0, newline)) as ServiceChildAnchorMessage;
+        pending = pending.slice(newline + 1);
+        if (message.type !== "closing") {
+          continue;
+        }
+        closingAt = performance.now();
+        // Model the stalled Gateway: it cannot acknowledge during the stall, so
+        // the receipt only becomes possible once both loops have resumed.
+        stallTrigger.write("stall");
+        setTimeout(() => {
+          if (!control.destroyed) {
+            control.write(
+              `${JSON.stringify({ type: "closing-ack", generation, sequence: ++outboundSequence, closingSequence: message.sequence })}\n`,
+            );
+          }
+        }, GRACEFUL_CANCEL_TIMEOUT_MS + 1_100);
+      }
+    });
+    try {
+      child.send({
+        type: "start",
+        generation,
+        command: process.execPath,
+        args: ["-e", ""],
+        env: {},
+        stdinMode: "pipe-closed",
+        controlFd: 3,
+        lineageFd: 4,
+        acknowledgeClosing: true,
+      } satisfies ServiceChildStart);
+      const result = await exited.promise;
+      expect(result, stderr).toEqual({ code: 0, signal: null });
+      expect(closingAt, "the closing frame must be observed").toBeGreaterThan(0);
+      expect(
+        performance.now() - closingAt,
+        "the receipt join must outlive the blocked event loop",
+      ).toBeGreaterThanOrEqual(6_000);
+    } finally {
+      child.kill("SIGKILL");
+      await exited.promise;
+      control.destroy();
+      lineage.destroy();
     }
   },
 );

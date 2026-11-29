@@ -1,5 +1,9 @@
 import { performance } from "node:perf_hooks";
-import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
+import {
+  createStallTolerantGrace,
+  GRACEFUL_CANCEL_TIMEOUT_MS,
+  type StallTolerantGrace,
+} from "./cancellation-policy.js";
 import { getProcessCleanupBudget, type ProcessCleanupBudget } from "./cleanup-budget.js";
 
 /** One deadline spans cancellation, receipt, native joins, and output drain. */
@@ -9,6 +13,7 @@ export function createServiceChildCleanupDeadline(params: {
   force: () => void;
 }) {
   let deadline: number | undefined;
+  let grace: StallTolerantGrace | undefined;
   let startedAt: number | undefined;
   let budget: ProcessCleanupBudget | undefined;
   let expiryTimer: NodeJS.Timeout | undefined;
@@ -34,6 +39,20 @@ export function createServiceChildCleanupDeadline(params: {
     budget = shutdownBudget;
     deadline = budget?.deadline ?? startedAt + GRACEFUL_CANCEL_TIMEOUT_MS;
     const remainingMs = budget ? Math.max(0, deadline - now) : GRACEFUL_CANCEL_TIMEOUT_MS;
+    // The window is a stall tolerance, not a latency budget: if this expiry
+    // timer fires late because the event loop was blocked (6161 ms observed
+    // while plugins loaded, vs. ~50 ms normally) the block cannot be peer
+    // progress, so the remaining window resumes from the moment control returns
+    // instead of being spent inside a stall nobody could observe. This mirrors
+    // the anchor's receipt join so a stalled Gateway cannot retire cleanup
+    // early. A caller-owned shutdown budget stays authoritative and is never
+    // renewed (see cleanup-budget.ts), so resumption is disabled for it.
+    grace = createStallTolerantGrace({
+      deadline,
+      // Same monotonic clock as the rest of this module (performance.now).
+      now: () => performance.now(),
+      resumable: budget === undefined,
+    });
     if (budget) {
       // Leave time to observe native exit after escalation on a short stop budget.
       escalationTimer = setTimeout(
@@ -43,13 +62,30 @@ export function createServiceChildCleanupDeadline(params: {
     }
     // A busy host can have native completion queued behind this timer.
     // Timers truncate fractional delays; round up so expiry cannot run early.
-    expiryTimer = setTimeout(() => {
-      expiryPoll = setImmediate(params.expire);
-    }, Math.ceil(remainingMs));
+    const armExpiry = () => {
+      const delayMs = grace!.remaining();
+      if (delayMs <= 0) {
+        expiryPoll = setImmediate(params.expire);
+        return;
+      }
+      const armedAt = performance.now();
+      expiryTimer = setTimeout(() => {
+        // A late fire means the loop was stalled; resume the window and re-arm
+        // rather than expiring inside a stall nobody could observe.
+        if (grace!.creditTimer(armedAt, delayMs)) {
+          armExpiry();
+          return;
+        }
+        expiryPoll = setImmediate(params.expire);
+      }, Math.ceil(delayMs));
+    };
+    armExpiry();
   };
   return {
     get at() {
-      return deadline;
+      // Report the live grace deadline so callers that compare against it honor
+      // a stall-resume rather than the original wall-clock instant.
+      return grace?.deadline ?? deadline;
     },
     get startedAt() {
       return startedAt;
