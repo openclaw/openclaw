@@ -90,7 +90,7 @@ export function runServiceChildGroupAnchor(): void {
     });
   };
 
-  const finish = (code: number) => finishAnchorTransport(control, code);
+  const finish = (code: number) => finishAnchorTransport(control, code, !command && send);
 
   const closeAuthority = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],

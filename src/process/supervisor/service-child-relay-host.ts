@@ -21,10 +21,16 @@ import { readServiceChildControl } from "./service-child-control-reader.js";
 import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
 import { createOutputRelay } from "./service-child-output-relay.js";
 import {
-  readServiceChildMessage,
   sendServiceChildMessage,
   type ServiceChildAnchorMessage,
 } from "./service-child-protocol.js";
+import {
+  createPreReadyDiagnosis,
+  isTransportCloseError,
+  routeControlLine,
+  routeRelayMessage,
+  unlessTransportClose,
+} from "./service-child-relay-diagnostics.js";
 import { createServiceChildHandOff } from "./service-child-relay-hand-off.js";
 import {
   assertServiceChildSpawn,
@@ -41,6 +47,11 @@ import {
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
 
+// The anchor writes its final control byte immediately before it exits, so a
+// no-receipt control EOF can precede the child `exit` event by a few ms. Bound
+// how long the failure line waits for that exit; never a pre-readiness deadline.
+const ANCHOR_EXIT_OBSERVATION_MS = 200;
+
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
@@ -51,6 +62,7 @@ export async function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>> {
   const generation = randomUUID();
+  const constructionStartedAt = performance.now();
   using preparation = prepareServiceChildRelay(params);
   const { useWindowsJobAnchor, useLinuxSubreaper, controlFd, lineageFd } = preparation;
 
@@ -106,6 +118,17 @@ export async function createServiceChildRelayAdapter(
           events.emitError(error, "stderr"),
         )
       : undefined;
+  // A pre-`ready` anchor death leaves `observedError=none`: the anchor's own reason is
+  // not a process error, a control error, or lineage EOF. Capture the anchor's first
+  // stderr line so the no-receipt diagnosis can carry it instead of guessing. Bounded
+  // to one line and only meaningful before readiness; a later line is ordinary command
+  // output and must not be reattributed to the anchor. Skipped when stderr is piped to a
+  // dedicated destination (the consumer there owns the stream).
+  const preReady = createPreReadyDiagnosis(
+    { child, control, lineage, generation, useLinuxSubreaper, constructionStartedAt },
+    params.stderrDestination ? undefined : stderrRelay,
+    () => state === "starting",
+  );
   if (!params.terminateOnHostLoss) {
     child.stdin?.on("error", (error) => events.emitError(error, "stdin"));
   }
@@ -297,7 +320,23 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     void sendControlMessage({ type: "lineage-closed" }).catch((error: unknown) => {
-      if (state === "starting" || state === "active") {
+      // A control channel that is already closed cannot receive this notification,
+      // so its write failure carries no new fact: the close itself is what
+      // finishPosixAuthority reports, with the full pre-ready diagnosis
+      // (readiness=, anchorPid=, ...). Charging the write failure here (identity
+      // loss is first-wins) would replace that line with the bare
+      // `service child control pipe is closed`. Only a failure on a channel that
+      // is still open is news. The Windows Job anchor has no control pipe and
+      // keeps its IPC delivery failure authoritative.
+      // A transport-level write failure (the peer anchor is already gone) is not
+      // news either, even when the local socket is not yet marked destroyed: the
+      // close itself is what finishPosixAuthority reports, with the full pre-ready
+      // diagnosis. Charging it (identity loss is first-wins) would replace that
+      // line with the bare errno text (`write EPIPE`) before it can be built.
+      const notificationIsAuthoritative =
+        useWindowsJobAnchor ||
+        (control !== null && !control.destroyed && !isTransportCloseError(error));
+      if ((state === "starting" || state === "active") && notificationIsAuthoritative) {
         loseIdentity(toErrorObject(error, "lineage notification failed").message);
       }
     });
@@ -318,12 +357,12 @@ export async function createServiceChildRelayAdapter(
     constructionAbort.reject(waitError ?? new Error("service child construction aborted"));
   };
 
-  const finishAuthorityClose = (missingReceiptError: string) => {
+  const finishAuthorityClose = (missingReceiptError: () => string) => {
     if (state === "closed" || state === "identity-lost") {
       return;
     }
     if (!closingReceipt) {
-      loseIdentity(missingReceiptError);
+      loseIdentity(missingReceiptError());
       return;
     }
     state = "closed";
@@ -341,16 +380,31 @@ export async function createServiceChildRelayAdapter(
   };
 
   const finishPosixAuthority = async () => {
-    const missingReceiptError =
+    // A no-receipt control EOF is charged as identity loss the instant it fires,
+    // but the anchor writes its final control byte just before it exits, so that
+    // EOF can precede the child `exit` event by a few ms. Give the exit a bounded
+    // chance to arrive first so the failure line can tell an anchor crash from a
+    // transport split. This only delays the failure line, never a success path or
+    // a pre-readiness deadline.
+    if ((!closingReceipt || !anchorPid) && !childExited) {
+      await Promise.race([relayExit.promise, sleep(ANCHOR_EXIT_OBSERVATION_MS)]);
+    }
+    // Built lazily: the liveness probe is only meaningful (and only cheap) on the
+    // no-receipt failure path, never on a confirmed close.
+    // Before `ready`, a transport-close control error (a failed `stdin-end` write, or the
+    // socket's own EPIPE) is the close itself, not news: keep the full diagnosis instead.
+    const missingReceiptError = () =>
       childError?.message ??
-      controlError?.message ??
-      "anchor channel closed without a matching closing receipt";
+      (state === "starting" && isTransportCloseError(controlError)
+        ? undefined
+        : controlError?.message) ??
+      preReady.describe(state, childExited, childError, controlError, anchorPid, commandPid);
     retirement.reconcile();
     if (state === "closed" || state === "identity-lost") {
       return;
     }
     if (!closingReceipt || !anchorPid) {
-      loseIdentity(missingReceiptError);
+      loseIdentity(missingReceiptError());
       return;
     }
     if (useLinuxSubreaper && closingReceipt !== "linux-subreaper") {
@@ -414,7 +468,8 @@ export async function createServiceChildRelayAdapter(
         params,
         isStarting: () => state === "starting",
         sendControlMessage,
-        onError: (error) => loseIdentity(String(error)),
+        // Covers the `launch` write and the refusal path's `cancel` write alike.
+        onError: unlessTransportClose((error) => loseIdentity(String(error))),
         onRefused: (cause) => {
           // No command exists yet: fail startup and join the anchor's startup-error receipt.
           cleanupDeadline.begin();
@@ -496,8 +551,10 @@ export async function createServiceChildRelayAdapter(
         loseIdentity(message.error);
       }
       startupErrorAckDelivery = sendControlMessage({ type: "startup-error-ack" });
-      void startupErrorAckDelivery.catch((error: unknown) =>
-        loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message),
+      void startupErrorAckDelivery.catch(
+        unlessTransportClose((error) =>
+          loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message),
+        ),
       );
     }
   };
@@ -505,17 +562,7 @@ export async function createServiceChildRelayAdapter(
   if (control) {
     readServiceChildControl(
       control,
-      (line) => {
-        try {
-          const message = readServiceChildMessage(JSON.parse(line));
-          if (!("sequence" in message)) {
-            throw new Error("invalid anchor message");
-          }
-          handleAnchorMessage(message);
-        } catch {
-          loseIdentity("invalid anchor message");
-        }
-      },
+      (line) => routeControlLine(line, handleAnchorMessage, loseIdentity),
       () => {
         // Dispatch forced cleanup through the retained anchor before revoking its authority.
         kill("SIGKILL");
@@ -547,31 +594,16 @@ export async function createServiceChildRelayAdapter(
     control.on("error", recordControlError);
   }
 
-  child.on("message", (raw: unknown) => {
-    const message = readServiceChildMessage(raw);
-    if (!message || typeof message !== "object") {
-      if (useWindowsJobAnchor) {
-        loseIdentity("invalid anchor message");
-      }
-      return;
-    }
-    if (useWindowsJobAnchor) {
-      if (!("sequence" in message)) {
-        loseIdentity("invalid anchor message");
-        return;
-      }
-      handleAnchorMessage(message);
-      return;
-    }
-    if (message.generation !== generation) {
-      return;
-    }
-    if (message.type === "relay-error") {
-      if (!retirement.recordSignalError(new Error(message.error))) {
-        loseIdentity(message.error);
-      }
-    }
-  });
+  child.on("message", (raw: unknown) =>
+    routeRelayMessage(
+      raw,
+      useWindowsJobAnchor,
+      generation,
+      handleAnchorMessage,
+      (error) => retirement.recordSignalError(error),
+      loseIdentity,
+    ),
+  );
   child.once("error", (error) => {
     // The direct control pipe may still contain the anchor's authoritative closing receipt.
     childError ??= error;
@@ -580,7 +612,8 @@ export async function createServiceChildRelayAdapter(
   const finishWindowsAuthority = () => {
     if (useWindowsJobAnchor && childDisconnected && childExited) {
       finishAuthorityClose(
-        childError?.message ?? "Windows service child anchor exited without a closing receipt",
+        () =>
+          childError?.message ?? "Windows service child anchor exited without a closing receipt",
       );
     }
   };
@@ -679,7 +712,7 @@ export async function createServiceChildRelayAdapter(
       signal: normalized,
     }).catch((error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
-      if (state === "active") {
+      if (state === "active" && !isTransportCloseError(error)) {
         loseIdentity(toErrorObject(error, "service child cancellation failed").message);
       }
     });
@@ -745,7 +778,7 @@ export async function createServiceChildRelayAdapter(
       ? () => {
           startGateClosed = true;
           void sendControlMessage({ type: "worker-close" }).catch((error: unknown) => {
-            if (state === "active") {
+            if (state === "active" && !isTransportCloseError(error)) {
               loseIdentity("worker startup channel could not be closed", { cause: error });
             }
           });
