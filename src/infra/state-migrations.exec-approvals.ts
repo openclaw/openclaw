@@ -10,6 +10,7 @@ import {
   openOpenClawStateDatabaseForDoctor,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import { readFileDescriptorBoundedSync } from "./boundary-file-read.js";
 import { openClientCredentialCustodyAsync } from "./client-credential-store.js";
 import { parsePersistedExecApprovals, resolveExecApprovalsPath } from "./exec-approvals-config.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
@@ -167,10 +168,8 @@ function readRetainedSourceSnapshotSync(sourcePath: string): LegacySourceSnapsho
     if (!stat.isFile() || stat.size > BigInt(MAX_LEGACY_EXEC_APPROVALS_BYTES)) {
       return undefined;
     }
-    const buffer = fs.readFileSync(fd);
-    if (buffer.byteLength > MAX_LEGACY_EXEC_APPROVALS_BYTES) {
-      return undefined;
-    }
+    // Bounded: a writer may grow the file after the size check; overflow plans the step.
+    const buffer = readFileDescriptorBoundedSync(fd, MAX_LEGACY_EXEC_APPROVALS_BYTES);
     return decodeLegacySourceSnapshot({
       buffer,
       dev: stat.dev,

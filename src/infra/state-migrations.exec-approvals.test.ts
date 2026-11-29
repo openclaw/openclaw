@@ -482,6 +482,12 @@ it("plans a retained conflict when its receipt cannot be read", async () => {
   expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
 });
 
+it("plans a legacy file above the step's read limit", async () => {
+  await retainConflict();
+  await fsp.appendFile(sourcePath, " ".repeat(4 * 1024 * 1024));
+  expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+});
+
 it.each([
   { name: "matches the legacy bytes", canonical: "legacy", planned: true, security: "full" },
   { name: "is deleted", canonical: "deleted", planned: true, security: "full" },
