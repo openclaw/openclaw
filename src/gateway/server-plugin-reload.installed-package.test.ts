@@ -577,7 +577,9 @@ async function verifyInstalledPackageRetention(
           expect(result).toMatchObject({ details: { phase: "activate", committed: false } });
         } else {
           expect(result).toMatchObject({ runtime: { pluginIds: ["installed-probe"] } });
-          expect(result.runtime.warnings).not.toHaveLength(0);
+          expect(result).toMatchObject({
+            runtime: { warnings: expect.arrayContaining([expect.any(String)]) },
+          });
         }
         expect(await probe("sibling")).toEqual(sibling);
         fs.rmSync(stopFailurePath, { force: true });

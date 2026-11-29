@@ -97,11 +97,15 @@ export async function verifyChannelCleanupFailureFence(
       await vi.advanceTimersByTimeAsync(0);
     }
     expect(await reloading).toMatchObject({ runtime: { pluginIds: ["first"] } });
-    expect((await reloading).runtime.warnings).toContainEqual(
-      expect.stringContaining(
-        failure === "rejection" ? "channel cleanup refused" : "did not settle",
-      ),
-    );
+    expect(await reloading).toMatchObject({
+      runtime: {
+        warnings: expect.arrayContaining([
+          expect.stringContaining(
+            failure === "rejection" ? "channel cleanup refused" : "did not settle",
+          ),
+        ]),
+      },
+    });
     expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
     expect(() => first.run(() => "must remain fenced")).toThrow("reloaded or disabled");
     expect(fixture.firstStart).toHaveBeenCalledOnce();

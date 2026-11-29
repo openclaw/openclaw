@@ -632,9 +632,13 @@ export async function verifyPendingServiceCleanupRetry(
     await vi.advanceTimersByTimeAsync(0);
     const removed = await removing;
     expect(removed).toMatchObject({ runtime: { pluginIds: ["first"] } });
-    expect(removed.runtime.warnings).toContainEqual(
-      expect.stringContaining("Plugin service cleanup failed"),
-    );
+    expect(removed).toMatchObject({
+      runtime: {
+        warnings: expect.arrayContaining([
+          expect.stringContaining("Plugin service cleanup failed"),
+        ]),
+      },
+    });
     expect(serviceStop).toHaveBeenCalledTimes(2);
     expect(hookStop).toHaveBeenCalledOnce();
     expect(instance.lifecycle.signal.aborted).toBe(true);
@@ -681,9 +685,11 @@ export async function verifyGatewayCleanupRefusal(createRecoveryFixture: Recover
     hookGate.release();
     await vi.advanceTimersByTimeAsync(0);
     expect(await reloading).toMatchObject({ runtime: { pluginIds: ["first"] } });
-    expect((await reloading).runtime.warnings).toContainEqual(
-      expect.stringContaining("Plugin stop hook failed"),
-    );
+    expect(await reloading).toMatchObject({
+      runtime: {
+        warnings: expect.arrayContaining([expect.stringContaining("Plugin stop hook failed")]),
+      },
+    });
     expect(hookStart).not.toHaveBeenCalled();
     expect(fixture.firstStart).toHaveBeenCalledOnce();
     expect(fixture.candidates).toHaveLength(1);
