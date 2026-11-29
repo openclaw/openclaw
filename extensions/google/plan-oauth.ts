@@ -45,6 +45,9 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const PLAN_SCOPE = "https://www.googleapis.com/auth/generative-language.peruserquota";
 const LOOPBACK_PORT = 8787;
+// Google also accepts this Desktop client's reversed client ID as a redirect scheme. The OpenClaw
+// phone apps open the page themselves, catch that redirect and answer the prompt with it.
+const APP_REDIRECT_URI = `com.googleusercontent.apps.${CLIENT_ID.replace(".apps.googleusercontent.com", "")}:/oauth2redirect`;
 // Google: close the loopback listener after 10 minutes, which leaves time for a plan upgrade.
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 const TOKEN_TIMEOUT_MS = 30_000;
@@ -346,6 +349,37 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     buildAuthorizeUrl({ challenge, state, nonce, redirectUri });
   const chatLogin =
     ctx.isRemote && ctx.oauth.authorize !== undefined && ctx.prompter.openUrl === undefined;
+
+  if (ctx.oauth.appRedirect) {
+    const url = authorizeUrl(APP_REDIRECT_URI);
+    await withOAuthLoginAbort(ctx.openUrl(url), ctx.signal);
+    const redirected = await ctx.prompter.text({
+      message: `${SIGN_IN_NOTE}\nAfter you allow access, you return to the app automatically.`,
+      validate: (value) => {
+        try {
+          parseOAuthAuthorizationInput(value, { state, signInUrl: url });
+          return undefined;
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      },
+    });
+    const { code } = parseOAuthAuthorizationInput(redirected, { state, signInUrl: url });
+    const progress = ctx.prompter.progress("Connecting your Google AI Ultra plan…");
+    try {
+      const result = await exchangeCode(ctx, {
+        code,
+        verifier,
+        redirectUri: APP_REDIRECT_URI,
+        nonce,
+      });
+      progress.stop(connectedMessage(result.profiles[0]?.credential.email));
+      return result;
+    } catch (error) {
+      progress.stop();
+      throw error;
+    }
+  }
 
   // Control UI on a loopback address: Google returns to the Gateway's own callback. Google
   // accepts only loopback redirects for this client, so other origins decline before core

@@ -440,6 +440,21 @@ describe("models.authLogin ownership", () => {
     },
   );
 
+  it.each([
+    { caps: ["oauth-app-redirect"], appRedirect: true },
+    { caps: ["ultrafast"], appRedirect: false },
+  ])(
+    "tells the provider whether the client catches app redirects ($appRedirect)",
+    async ({ caps, appRedirect }) => {
+      const h = harness();
+      h.client.connect.caps = caps;
+      const started = mockLogin(() => {});
+      const session = await h.begin();
+      expect((await started).appRedirect).toBe(appRedirect);
+      await whenAdmittedWizardSessionSettled(session);
+    },
+  );
+
   it("models.authLogin preserves device-flow cancellation when its managed origin is withdrawn", async () => {
     const { h, withdraw } = browserHarness({ origin: publishedOrigin.origin });
     void mockLogin(async (options) => {

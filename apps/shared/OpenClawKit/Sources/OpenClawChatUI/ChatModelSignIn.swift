@@ -263,6 +263,25 @@ final class ChatModelSignInModel {
         }
     }
 
+    /// A sign-in page that redirects to a private-use URI scheme (RFC 8252 section 7.1) comes back to the
+    /// app that opened it, so the app answers the step and nothing is typed.
+    static func appRedirect(of step: WizardStep) -> (url: URL, scheme: String)? {
+        guard wizardStepType(step) == "text", wizardStepExecutor(step) != "gateway",
+              let url = step.externalurl.flatMap(URL.init(string:)), url.scheme == "https" || url.scheme == "http",
+              let redirect = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                  .queryItems?.first(where: { $0.name == "redirect_uri" })?.value,
+                  let scheme = URL(string: redirect)?.scheme, scheme.contains(".")
+        else { return nil }
+        return (url, scheme)
+    }
+
+    /// The redirect answers only the step whose page produced it.
+    func answerAppRedirect(_ redirect: URL, stepID: String) async {
+        guard self.step?.id == stepID else { return }
+        self.text = redirect.absoluteString
+        await self.answer()
+    }
+
     func cancel() async {
         guard let id = self.sessionID, !self.cancelling else { return }
         self.cancelRequested = true

@@ -24,6 +24,23 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderAuthControllerTest {
   @Test
+  fun onlyAPrivateUseSchemeRedirectIsAnsweredByTheApp() {
+    fun scheme(
+      redirect: String,
+      type: String = "text",
+    ): String? {
+      val page = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=$redirect&state=made-up"
+      val step = """{"id":"paste","type":"$type","executor":"client","externalUrl":"$page"}"""
+      return providerAppRedirect(Json.parseToJsonElement(step).jsonObject)?.scheme
+    }
+    assertEquals("com.googleusercontent.apps.1-x", scheme("com.googleusercontent.apps.1-x%3A%2Foauth2redirect"))
+    assertNull(scheme("http%3A%2F%2F127.0.0.1%3A8787%2Foauth%2Fcallback"))
+    assertNull(scheme("https%3A%2F%2Fgateway.example%2Foauth%2Fprovider%2Fcallback"))
+    assertNull(scheme("openclaw%3A%2F%2Foauth"))
+    assertNull(scheme("com.example.app%3A%2Foauth", type = "note"))
+  }
+
+  @Test
   fun advertisedApiKeyWriteWaitsForAcknowledgementAndReadsPublishedState() =
     runTest {
       var saved = CompletableDeferred<Unit>()

@@ -631,6 +631,7 @@ private func pendingHandoffDiagnostic(
             OpenClawGatewayClientCapability.agentKind,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            OpenClawGatewayClientCapability.oauthAppRedirect,
             OpenClawGatewayClientCapability.ultrafast,
         ])
 

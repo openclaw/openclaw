@@ -302,6 +302,35 @@ describe("Sign in with Google (AI Ultra)", () => {
     return codes;
   }
 
+  it("returns to the phone app that started the sign-in, without a paste", async () => {
+    let authorizeUrl: URL | undefined;
+    const codes = stubPlanToken(() => authorizeUrl?.searchParams.get("nonce") ?? null);
+    const sent = vi.mocked(fetch).mock.calls;
+    const ctx = {
+      config: {},
+      isRemote: true,
+      openUrl: async (url: string) => {
+        authorizeUrl = new URL(url);
+      },
+      runtime: { log: () => {} },
+      prompter: {
+        text: async () =>
+          `${authorizeUrl?.searchParams.get("redirect_uri")}?code=auth-code&state=${authorizeUrl?.searchParams.get("state")}`,
+        progress: () => ({ update: () => {}, stop: () => {} }),
+      },
+      existingProfiles: [],
+      oauth: { appRedirect: true },
+    } as unknown as ProviderAuthContext;
+
+    const result = await googlePlanAuthMethod.run(ctx);
+
+    const appRedirect = `com.googleusercontent.apps.${CLIENT_ID.replace(".apps.googleusercontent.com", "")}:/oauth2redirect`;
+    expect(authorizeUrl?.searchParams.get("redirect_uri")).toBe(appRedirect);
+    expect(codes).toEqual(["auth-code"]);
+    expect(formBody(sent[0]![1]!).get("redirect_uri")).toBe(appRedirect);
+    expect(result.profiles[0]?.profileId).toBe("google:1076915035");
+  });
+
   it.each([
     [
       "a pasted address from another sign-in",

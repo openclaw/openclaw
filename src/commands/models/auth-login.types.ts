@@ -46,5 +46,6 @@ export type ModelsAuthLoginFlowOptions = ModelsAuthLoginOptions & {
   openUrl?: (url: string) => Promise<void>;
   nodes?: ProviderAuthContext["nodes"];
   browserAuthorization?: ProviderAuthContext["oauth"]["authorize"];
+  appRedirect?: boolean;
   beforePersistentEffect?: () => void | Promise<void>;
 };

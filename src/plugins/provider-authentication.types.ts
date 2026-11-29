@@ -136,6 +136,12 @@ export type ProviderAuthContext = {
       timeoutMs: number;
       buildAuthorizationUrl: (redirectUrl: string) => string;
     }) => Promise<{ code: string; state: string; iss?: string }>;
+    /**
+     * The client that started this sign-in can catch a private-use URI scheme redirect
+     * (RFC 8252 section 7.1, such as `com.example.app:/oauth2redirect`). Open a sign-in page
+     * that redirects there, then prompt for text: the client answers with the redirect URI.
+     */
+    appRedirect?: boolean;
   };
 };
 

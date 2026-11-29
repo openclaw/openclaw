@@ -13,6 +13,7 @@ export async function runProviderPluginAuthMethodUnpersisted(
     isRemote?: boolean;
     openUrl?: (url: string) => Promise<void>;
     browserAuthorization?: ProviderAuthContext["oauth"]["authorize"];
+    appRedirect?: boolean;
   },
 ): Promise<ProviderAuthResult> {
   const openBrowser =
@@ -50,6 +51,7 @@ export async function runProviderPluginAuthMethodUnpersisted(
     oauth: {
       createVpsAwareHandlers: (options) => createVpsAwareOAuthHandlers(options),
       ...(authorize ? { authorize } : {}),
+      ...(params.appRedirect ? { appRedirect: true } : {}),
     },
   });
   assertCurrent();

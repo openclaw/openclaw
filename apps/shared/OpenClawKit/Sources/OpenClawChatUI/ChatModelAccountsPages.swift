@@ -1,4 +1,5 @@
 #if os(iOS)
+import AuthenticationServices
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
@@ -335,10 +336,13 @@ private struct ChatModelSignInStepSection: View {
     let providerName: String
     let onNeedsRoom: () -> Void
     @FocusState private var fieldFocused: Bool
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     var body: some View {
         @Bindable var model = self.model
-        let answers = wizardStepExecutor(self.step) != "gateway" && self.step.id != WizardStep.starting.id
+        let appRedirect = ChatModelSignInModel.appRedirect(of: self.step)
+        let answers = appRedirect == nil && wizardStepExecutor(self.step) != "gateway"
+            && self.step.id != WizardStep.starting.id
         Section {
             if let message = self.step.message?.trimmedNonEmpty {
                 Text(verbatim: message)
@@ -359,33 +363,40 @@ private struct ChatModelSignInStepSection: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("model-auth-device-code")
             }
-            if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
-               url.scheme == "https" || url.scheme == "http", url.host != nil
+            if let appRedirect {
+                Button {
+                    Task { await self.signIn(appRedirect) }
+                } label: {
+                    self.openSignInPageLabel
+                }
+                .disabled(self.model.busy || self.model.cancelling)
+                .accessibilityIdentifier("model-auth-external-url")
+            } else if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
+                      url.scheme == "https" || url.scheme == "http", url.host != nil
             {
                 Link(destination: url) {
-                    HStack {
-                        Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
-                        Spacer(minLength: 8)
-                        Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
-                    }
+                    self.openSignInPageLabel
                 }
                 .accessibilityIdentifier("model-auth-external-url")
             }
             if answers {
                 self.input(model: $model)
             }
-            ChatModelSignInButtonRow(
-                title: ChatModelAccountsCopy.continueTitle,
-                isBusy: self.model.busy,
-                // While the server waits on the provider, Continue's box says so unless the step already
-                // does; it never grows for it.
-                busyTitle: answers || self.step.message?.trimmedNonEmpty != nil
-                    ? nil : ChatModelAccountsCopy.waiting(self.providerName),
-                id: "model-auth-continue")
-            {
-                await self.model.answer()
+            // The sign-in page answers an app redirect by itself; there is nothing to continue.
+            if appRedirect == nil {
+                ChatModelSignInButtonRow(
+                    title: ChatModelAccountsCopy.continueTitle,
+                    isBusy: self.model.busy,
+                    // While the server waits on the provider, Continue's box says so unless the step already
+                    // does; it never grows for it.
+                    busyTitle: answers || self.step.message?.trimmedNonEmpty != nil
+                        ? nil : ChatModelAccountsCopy.waiting(self.providerName),
+                    id: "model-auth-continue")
+                {
+                    await self.model.answer()
+                }
+                .disabled(!answers || self.model.busy || self.model.cancelling)
             }
-            .disabled(!answers || self.model.busy || self.model.cancelling)
             ChatModelSignInButtonRow(
                 title: ChatModelAccountsCopy.cancel,
                 isBusy: self.model.cancelling,
@@ -405,6 +416,25 @@ private struct ChatModelSignInStepSection: View {
         .onChange(of: self.fieldFocused) { _, focused in
             if focused { self.onNeedsRoom() }
         }
+    }
+
+    private var openSignInPageLabel: some View {
+        HStack {
+            Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
+        }
+    }
+
+    private func signIn(_ appRedirect: (url: URL, scheme: String)) async {
+        let stepID = self.step.id
+        // Closing the sign-in sheet throws; the step stays, ready to open the page again.
+        guard let redirect = try? await self.webAuthenticationSession.authenticate(
+            using: appRedirect.url,
+            callback: .customScheme(appRedirect.scheme),
+            additionalHeaderFields: [:])
+        else { return }
+        await self.model.answerAppRedirect(redirect, stepID: stepID)
     }
 
     private var retry: (() async -> Void)? {

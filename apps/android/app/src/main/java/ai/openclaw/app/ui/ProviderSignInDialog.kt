@@ -1,10 +1,14 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.ProviderAuthController
+import ai.openclaw.app.authTabBrowser
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
+import ai.openclaw.app.providerAppRedirect
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.ui.design.ClawTheme
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -51,6 +57,15 @@ internal fun ProviderSignInDialog(
 ) {
   val state by controller.state.collectAsState()
   val uriHandler = LocalUriHandler.current
+  val context = LocalContext.current
+  var redirectStepId by remember(controller) { mutableStateOf<String?>(null) }
+  val authTab =
+    rememberLauncherForActivityResult(AuthTabIntent.AuthenticateUserResultContract()) { result ->
+      // Closing the tab returns no redirect; the step stays, ready to open the page again.
+      val redirect = result.resultUri.takeIf { result.resultCode == AuthTabIntent.RESULT_OK }
+      val stepId = redirectStepId
+      if (redirect != null && stepId != null) controller.answerAppRedirect(stepId, redirect.toString())
+    }
   var apiKeyProvider by remember(controller) { mutableStateOf<String?>(null) }
   var apiKey by remember(controller) { mutableStateOf("") }
   var search by remember(controller) { mutableStateOf("") }
@@ -141,13 +156,25 @@ internal fun ProviderSignInDialog(
           it["deviceCode"]?.jsonObject?.get("code")?.jsonPrimitive?.content?.let { code ->
             SelectionContainer { Text(code, style = ClawTheme.type.title) }
           }
+          val appRedirect = providerAppRedirect(it)
           it["externalUrl"]?.jsonPrimitive?.content?.let { url ->
-            TextButton(onClick = { uriHandler.openUri(url) }) { Text(nativeString("Open sign-in page")) }
+            TextButton(enabled = appRedirect == null || controlsEnabled, onClick = {
+              if (appRedirect == null) {
+                uriHandler.openUri(url)
+              } else {
+                redirectStepId = appRedirect.stepId
+                val tab = AuthTabIntent.Builder().build()
+                tab.intent.setPackage(authTabBrowser(context))
+                tab.launch(authTab, appRedirect.url.toUri(), appRedirect.scheme)
+              }
+            }) { Text(nativeString("Open sign-in page")) }
           }
           if (it["executor"]?.jsonPrimitive?.content == "gateway") {
             CircularProgressIndicator()
-          } else {
+          } else if (appRedirect == null) {
             ProviderSignInAnswer(it, enabled = controlsEnabled, onAnswer = controller::answer)
+          } else if (state.busy) {
+            CircularProgressIndicator()
           }
         }
       }

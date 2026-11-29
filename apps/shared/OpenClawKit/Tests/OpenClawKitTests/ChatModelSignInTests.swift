@@ -57,6 +57,19 @@ struct ChatModelSignInTests {
         #expect(catalogRefreshes == 0)
     }
 
+    @Test func `only a private-use scheme redirect is answered by the app`() {
+        func scheme(_ redirect: String, type: String = "text") -> String? {
+            let page = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=\(redirect)&state=made-up"
+            return ChatModelSignInModel.appRedirect(of: WizardStep(
+                id: "paste", type: AnyCodable(type), executor: AnyCodable("client"), externalurl: page))?.scheme
+        }
+        #expect(scheme("com.googleusercontent.apps.1-x%3A%2Foauth2redirect") == "com.googleusercontent.apps.1-x")
+        #expect(scheme("http%3A%2F%2F127.0.0.1%3A8787%2Foauth%2Fcallback") == nil)
+        #expect(scheme("https%3A%2F%2Fgateway.example%2Foauth%2Fprovider%2Fcallback") == nil)
+        #expect(scheme("openclaw%3A%2F%2Foauth") == nil)
+        #expect(scheme("com.example.app%3A%2Foauth", type: "note") == nil)
+    }
+
     @Test func `closing during admission cancels the old wizard without publishing into the new session`() async throws {
         let started = AsyncStream<Void>.makeStream()
         var pendingLogin: CheckedContinuation<Data, Never>?

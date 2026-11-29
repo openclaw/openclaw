@@ -491,6 +491,7 @@ class ConnectionManagerTest {
       advertisedCapabilities = dispatcher::buildCapabilities,
       advertisedCommands = dispatcher::buildInvokeCommands,
       inlineWidgetsAvailable = { inlineWidgetsAvailable },
+      appRedirectAvailable = { false },
       permissionSnapshot = { permissionSnapshot },
       manualTls = { false },
     )

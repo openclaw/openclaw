@@ -128,9 +128,8 @@ export function resolveRequestedLoginProviderOrThrow(
     .map((provider) => provider.id)
     .filter(Boolean)
     .toSorted((a, b) => a.localeCompare(b));
-  const availableText = available.length > 0 ? available.join(", ") : "(none)";
   throw new Error(
-    `Unknown provider "${requested}". Loaded providers: ${availableText}. Verify plugins via \`${formatCliCommand("openclaw plugins list --json")}\`.`,
+    `Unknown provider "${requested}". Loaded providers: ${available.join(", ") || "(none)"}. Verify plugins via \`${formatCliCommand("openclaw plugins list --json")}\`.`,
   );
 }
 
@@ -172,6 +171,7 @@ async function runProviderAuthMethod(
     openUrl: params.openUrl,
     nodes: params.nodes,
     browserAuthorization: params.browserAuthorization,
+    appRedirect: params.appRedirect,
   });
   params.signal?.throwIfAborted();
   const connectionResult: ProviderAuthResult = credentialOnly

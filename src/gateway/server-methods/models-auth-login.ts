@@ -1,5 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSystemAgentSetupAuthStartParams,
@@ -231,6 +235,10 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                   openUrl,
                   nodes: createProviderAuthNodes(),
                   browserAuthorization: browser?.available ? browser.authorize : undefined,
+                  appRedirect: hasGatewayClientCap(
+                    client.connect.caps,
+                    GATEWAY_CLIENT_CAPS.OAUTH_APP_REDIRECT,
+                  ),
                   assertCurrent: assertFlowCurrent,
                   beforePersistentEffect: () => {
                     assertFlowCurrent();

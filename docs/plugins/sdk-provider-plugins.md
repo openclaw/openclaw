@@ -48,6 +48,17 @@ against a running Gateway). Offline CLI sign-in leaves it undefined, so treat
 node access as optional. Each call goes through Gateway `node.invoke` command policy with the
 sign-in caller's authority.
 
+`ProviderAuthContext.oauth.appRedirect` is set when the client that started the
+sign-in, such as the iOS or Android app, can catch a private-use URI scheme
+redirect (RFC 8252 section 7.1). If the vendor allows such a redirect for your
+OAuth client, use it as the `redirect_uri` of the page you pass to `openUrl`,
+then call `prompter.text`. The app opens the page, catches the redirect and
+answers that prompt with the redirect URI, so validate it with
+`parseOAuthAuthorizationInput` and exchange the code with the same
+`redirect_uri`. The scheme must contain a period, for example
+`com.example.app:/oauth2redirect`. Without the flag, keep your loopback,
+paired-node and paste paths.
+
 ## Checklist before you open a provider PR
 
 - **Live listing.** If the vendor has a model-list API, the provider lists the
