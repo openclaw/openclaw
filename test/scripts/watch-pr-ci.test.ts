@@ -417,7 +417,7 @@ describe("watch-pr-ci", () => {
       headSha: sha,
       repo: "openclaw/openclaw",
       attachTimeout: 900,
-      timeout: 3600,
+      timeout: undefined,
       interval: 120,
       completion: "rollup",
       once: false,
@@ -2160,6 +2160,28 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
     expect(waits).toEqual(once ? [] : [1_000]);
     expect(now).toBe(once ? 0 : 1_000);
     expect(polls).toBe(once ? 1 : 2);
+  });
+
+  it("keeps observing the same pending run across evidence windows", async () => {
+    let now = 0;
+    let deadline = 1_000;
+    let observations = 0;
+    expect(
+      await pollUntilDeadline({
+        deadline: () => deadline,
+        interval: 1,
+        now: () => now,
+        wait: async (ms) => {
+          now += ms;
+        },
+        poll: () => {
+          if (++observations === 4) return "GREEN";
+          deadline = now + 1_000;
+          return undefined;
+        },
+      }),
+    ).toBe("GREEN");
+    expect(now).toBe(3_000);
   });
 
   it("warns for an already-completed late attachment without changing attachment", () => {
