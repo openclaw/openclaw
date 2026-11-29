@@ -40,6 +40,24 @@ async function mountSessionsEditor(sessions = createDefaultWorkboardSessionsBoar
   return { board, form, page, sessions };
 }
 
+async function editColumn(form: HTMLFormElement, id: string) {
+  expectDefined(
+    form.querySelector<HTMLButtonElement>(`button[data-column-id="${id}"]`),
+    "column row",
+  ).click();
+  await vi.advanceTimersByTimeAsync(0);
+  return expectDefined(
+    form.querySelector<HTMLElement>(
+      ".workboard-sessions-editor:not(.workboard-sessions-scope__options)",
+    ),
+    "column editor",
+  );
+}
+async function backToBoard(form: HTMLFormElement) {
+  expectDefined(form.querySelector<HTMLButtonElement>('[aria-label="Back"]'), "Back").click();
+  await vi.advanceTimersByTimeAsync(0);
+}
+
 it("saves thematic filters and the subagent choice without undoing concurrent scope edits", async () => {
   const { board, form, page } = await mountSessionsEditor();
   const option = expectDefined(
@@ -79,7 +97,7 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   const label = "🌱 Sweet basil seedlings for the lower herb garden in bed 12";
   const description = "🌱 ".padEnd(394, "x") + "bed 34";
   const name = "🌱 ".padEnd(114, "x") + "bed 56";
-  const column = expectDefined(form.querySelector('[data-column-id="needs-input"]'), "column");
+  const column = await editColumn(form, "needs-input");
 
   function enter(field: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
     const input = expectDefined(field, "text field");
@@ -90,8 +108,9 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
-  const labelInput = column.querySelector<HTMLInputElement>('input[aria-label="Column label"]');
+  const labelInput = column.querySelector<HTMLInputElement>("input");
   enter(labelInput, `${label}x`);
+  await backToBoard(form);
   form.requestSubmit();
   await vi.advanceTimersByTimeAsync(0);
   expect(form.querySelector('[role="alert"]')?.textContent).toContain("column label");
@@ -100,8 +119,10 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   );
 
   enter(form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"), name);
-  enter(labelInput, label);
-  enter(column.querySelector("textarea"), description);
+  const reopened = await editColumn(form, "needs-input");
+  enter(reopened.querySelector("input"), label);
+  enter(reopened.querySelector("textarea"), description);
+  await backToBoard(form);
   form.requestSubmit();
   await vi.advanceTimersByTimeAsync(0);
 
@@ -140,20 +161,29 @@ it.each(["padded label", "fallback round trip"])(
     name.value = "Desk review";
     name.dispatchEvent(new Event("input", { bubbles: true }));
     if (gesture === "padded label") {
-      const label = input('[data-column-id="needs-input"] input[aria-label="Column label"]');
+      const column = await editColumn(form, "needs-input");
+      const label = expectDefined(column.querySelector("input"), "column label");
       label.value = " A";
       label.dispatchEvent(new Event("input", { bubbles: true }));
+      await backToBoard(form);
     } else {
-      const fallback = (id: string) => input(`[data-column-id="${id}"] input[type="radio"]`);
-      expect(fallback("done").checked).toBe(true);
-      fallback("working").click();
-      expect(fallback("working").checked).toBe(true);
-      fallback("done").click();
-      expect(fallback("done").checked).toBe(true);
+      const fallback = expectDefined(
+        form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
+        "unmatched sessions",
+      );
+      expect(fallback.value).toBe("done");
+      for (const id of ["working", "done"]) {
+        fallback.value = id;
+        fallback.dispatchEvent(new Event("change", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fallback.value).toBe(id);
+      }
     }
 
     peerColumn.label = "C";
-    expect(input('[data-column-id="working"] input[aria-label="Column label"]').value).toBe("B");
+    expect(form.querySelector('[data-column-id="working"] .settings-row__title')?.textContent).toBe(
+      "B",
+    );
     form.requestSubmit();
     await vi.advanceTimersByTimeAsync(0);
 

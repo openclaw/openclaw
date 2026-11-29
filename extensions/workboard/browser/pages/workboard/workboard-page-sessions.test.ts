@@ -950,10 +950,12 @@ it("saves a fallback-only edit without changing other session column fields", as
     page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
     "board editor",
   );
-  expectDefined(
-    form.querySelector<HTMLInputElement>('[data-column-id="working"] input[type="radio"]'),
-    "working fallback",
-  ).click();
+  const fallback = expectDefined(
+    form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
+    "unmatched sessions",
+  );
+  fallback.value = "working";
+  fallback.dispatchEvent(new Event("change", { bubbles: true }));
   form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.advanceTimersByTimeAsync(0);
 
@@ -981,22 +983,32 @@ it("validates session columns inline and preserves their ids and rules when labe
     page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
     "board editor",
   );
-  const label = expectDefined(
-    form.querySelector<HTMLInputElement>('[data-column-id="working"] input'),
-    "column label",
-  );
-  label.value = "";
-  label.dispatchEvent(new Event("input", { bubbles: true }));
-  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expectDefined(
+    form.querySelector<HTMLButtonElement>('[data-column-id="working"]'),
+    "working row",
+  ).click();
   await vi.advanceTimersByTimeAsync(0);
+  const label = () =>
+    expectDefined(
+      form.querySelector<HTMLInputElement>(".workboard-sessions-editor input.settings-input"),
+      "column label",
+    );
+  const backAndSave = async () => {
+    button(page, "Back").click();
+    await vi.advanceTimersByTimeAsync(0);
+    button(page, "Save").click();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  label().value = "";
+  label().dispatchEvent(new Event("input", { bubbles: true }));
+  await backAndSave();
   expect(form.querySelector('[role="alert"]')?.textContent).toContain("label");
   expect(page.request.mock.calls.some(([method]) => method === "workboard.boards.upsert")).toBe(
     false,
   );
-  label.value = "Building";
-  label.dispatchEvent(new Event("input", { bubbles: true }));
-  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  label().value = "Building";
+  label().dispatchEvent(new Event("input", { bubbles: true }));
+  await backAndSave();
   expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.update", {
     boardId: "sessions",
     patch: {
@@ -1112,10 +1124,12 @@ it.each(["resolved", "rejected"] as const)(
     );
     name.value = "Pending rename";
     name.dispatchEvent(new Event("input", { bubbles: true }));
-    expectDefined(
-      form.querySelector<HTMLInputElement>('[data-column-id="working"] input[type="radio"]'),
-      "changed fallback",
-    ).click();
+    const fallback = expectDefined(
+      form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
+      "unmatched sessions",
+    );
+    fallback.value = "working";
+    fallback.dispatchEvent(new Event("change", { bubbles: true }));
     const pending = createDeferred<unknown>();
     const request = expectDefined(page.request.getMockImplementation(), "request");
     page.request.mockImplementation((method, params) =>
