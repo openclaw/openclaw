@@ -5,7 +5,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { runCliProcessChild } from "../../src/cli/cli-process-child.test-helpers.js";
-import { formatDurationHuman } from "../../src/infra/format-time/format-duration.js";
 import { readRequestText } from "../helpers/gateway-integration-fixtures.js";
 import {
   createOpenAiResponsesModelConfig,
@@ -120,10 +119,11 @@ it(
     });
     try {
       const turn = ["agent", "--json", "--session-key", "agent:main:main", "-m", "hi"];
-      const limit = `the run reached its ${formatDurationHuman(2_000)} limit`;
+      const timedOut = "Request timed out before a response was generated";
 
       const local = await instance.cli([...turn, "--local"], { timeoutMs: 60_000 });
-      expect(local.stdout + local.stderr).toContain(limit);
+      expect(local.stdout + local.stderr).toContain(timedOut);
+      expect(local.stdout).not.toContain("ROUTE_DEADLINE_LATE_REPLY");
 
       // A CLI whose own config sets no deadline must not impose one on the Gateway's run:
       // without --timeout the Gateway resolves its own default, as --local did above.
@@ -136,7 +136,7 @@ it(
         env: { ...instance.env, OPENCLAW_CONFIG_PATH: clientConfigPath },
         timeoutMs: 60_000,
       });
-      expect(gateway.stdout + gateway.stderr).toContain(limit);
+      expect(gateway.stdout + gateway.stderr).toContain(timedOut);
       expect(gateway.stdout).not.toContain("ROUTE_DEADLINE_LATE_REPLY");
       expect(gateway.code).toBe(local.code);
     } finally {
