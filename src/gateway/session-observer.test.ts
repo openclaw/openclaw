@@ -3,6 +3,7 @@ import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { defaultPrepareModel } from "./session-observer-model.js";
 import {
   advanceAndFlush as advance,
@@ -48,6 +49,13 @@ it("runs the watched session's utility model, profile and CLI route when the age
       ],
     }),
   );
+  const entry = {
+    sessionId: "session-id",
+    updatedAt: 0,
+    providerOverride: "other",
+    modelOverride: "large",
+    authProfileOverride: "anthropic:team",
+  };
   const harness = createHarness({
     config: {
       agents: {
@@ -57,17 +65,19 @@ it("runs the watched session's utility model, profile and CLI route when the age
         },
       },
     },
-    readSession: vi.fn(() => ({
-      sessionId: "session-id",
-      updatedAt: 0,
-      providerOverride: "anthropic",
-      modelOverride: "large",
-      authProfileOverride: "anthropic:team",
-    })),
+    readSession: vi.fn(() => entry),
     prepareModel: vi.fn(defaultPrepareModel),
   });
   await startAndAddToolNotes(harness.observer);
-  expect(harness.readSession).toHaveBeenCalledOnce(); // Admission, not per tool event.
+  expect(harness.readSession).toHaveBeenCalledOnce();
+  entry.providerOverride = "anthropic";
+  sessionChanges.emit({
+    sessionKey: "agent:main:session-1",
+    agentId: "main",
+    scope: "session-entry",
+  });
+  await addToolNotes(harness);
+  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
   await advance(12_000);
   await vi.dynamicImportSettled();
   expect(harness.completeModel).toHaveBeenCalledWith(

@@ -6,6 +6,10 @@ import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import {
+  sessionChanges,
+  sessionChangeScopeAffectsStoredRows,
+} from "../sessions/session-row-changes.js";
 import type { SessionObserverEvent } from "./session-observer-contract.js";
 import { createSessionObserverModelSlots } from "./session-observer-model-slots.js";
 import {
@@ -60,8 +64,26 @@ export function createSessionObserverLifecycle(params: {
   // session's routing inputs so config and catalog changes can make it eligible.
   const unoffered = new Map<
     string,
-    { agentId: string; runId: string; store?: string; selection: Partial<SessionEntry> }
+    { agentId: string; store?: string; selection: Partial<SessionEntry> }
   >();
+  const unsubscribeRows = sessionChanges.subscribeFacts((change) => {
+    if (
+      !unoffered.size ||
+      !sessionChangeScopeAffectsStoredRows(change) ||
+      change.scope === "transcript"
+    ) {
+      return;
+    }
+    if ("all" in change || (!change.agentId && change.sessionKey === "global")) {
+      unoffered.clear();
+    } else {
+      unoffered.delete(
+        change.agentId
+          ? resolveSessionSubscriptionKey(change.sessionKey, change.agentId)
+          : change.sessionKey,
+      );
+    }
+  });
   const mayUseModel = (scopeKey: string, agentId: string, event: SessionObserverEvent) => {
     const cfg = params.getConfig();
     if (readUtilityModelSetting(cfg, agentId).kind === "disabled") {
@@ -71,9 +93,7 @@ export function createSessionObserverLifecycle(params: {
     if (
       !miss ||
       miss.agentId !== agentId ||
-      miss.runId !== event.runId ||
       miss.store !== cfg.session?.store ||
-      (event.sessionId && event.sessionId !== miss.selection.sessionId) ||
       event.stream === "lifecycle"
     ) {
       return true;
@@ -88,7 +108,6 @@ export function createSessionObserverLifecycle(params: {
   const admissionRoute = (
     scopeKey: string,
     agentId: string,
-    runId: string,
     session: SessionEntry,
     watchesModel: boolean,
     isPreamble: boolean,
@@ -103,10 +122,8 @@ export function createSessionObserverLifecycle(params: {
     if (!modelRef && watchesModel) {
       unoffered.set(scopeKey, {
         agentId,
-        runId,
         store: cfg.session?.store,
         selection: {
-          sessionId: session.sessionId,
           authProfileOverride: session.authProfileOverride,
           modelOverride: session.modelOverride,
           modelOverrideSource: session.modelOverrideSource,
@@ -278,6 +295,7 @@ export function createSessionObserverLifecycle(params: {
     acceptPublication,
     admit,
     dispose() {
+      unsubscribeRows();
       unsubscribeReset();
       for (const state of states.values()) {
         dropState(state);

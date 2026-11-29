@@ -561,7 +561,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           admissionRoute = lifecycle.admissionRoute(
             scopeKey,
             agentId,
-            event.runId,
             session,
             watchesModel,
             isPreamble,
