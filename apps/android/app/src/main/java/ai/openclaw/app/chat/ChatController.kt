@@ -87,6 +87,10 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
+
+// chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
+private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
+private const val CHAT_HISTORY_MAX_ENTRIES = 1000
 private const val SESSION_SCOPED_CHAT_METADATA_CAPABILITY = "session-scoped-chat-metadata"
 private const val SESSION_SCOPED_MODEL_CATALOG_CAPABILITY = "session-scoped-model-catalog"
 private val sessionClassificationFields = arrayOf("classification", "accountId", "peerKind", "isMain", "isBackground")
@@ -3300,6 +3304,7 @@ class ChatController internal constructor(
                     messages = messages,
                     olderCursor = if (older) page.olderCursor else current.history.olderCursor,
                     olderComplete = if (older) page.olderComplete else current.history.olderComplete,
+                    oldestPosition = if (older) page.oldestPosition ?: current.history.oldestPosition else current.history.oldestPosition,
                     newerCursor = if (older) current.history.newerCursor else page.newerCursor,
                     // An older page's reverse cursor describes the page, not our tail.
                     deltaCursor = if (older) current.history.deltaCursor else page.deltaCursor ?: current.history.deltaCursor,
@@ -4716,16 +4721,20 @@ class ChatController internal constructor(
         val window = synchronized(gatewayScopeApplyLock) { historyWindow?.takeIf { it.owner == windowOwner } }
         val history: ChatHistory
         val publicationBeforeRead = synchronized(gatewayScopeApplyLock) { latestAppliedHistoryRequest }
-        var usedDelta = false
         var appliedHistoryEntry: ChatSessionEntry? = null
         val applied =
           try {
             history =
               try {
-                suspend fun readHistory(cursor: String?): ChatHistory {
+                suspend fun readHistory(
+                  cursor: String?,
+                  limit: Int? = null,
+                  older: Boolean = false,
+                ): ChatHistory {
                   val historyParams =
                     sessionRequestParams(sessionKey, requestAgentId) {
                       cursor?.let { put("cursor", JsonPrimitive(it)) }
+                      limit?.let { put("limit", JsonPrimitive(it)) }
                     }.toString()
                   val historyJson =
                     if (transcriptOwner == null) {
@@ -4739,33 +4748,25 @@ class ChatController internal constructor(
                         }
                       }
                     }
-                  val parsed = parseHistory(historyJson, sessionKey, _messages.value, window?.history.takeIf { cursor != null })
-                  usedDelta = cursor != null && parsed.isDelta
-                  // The full read owns the tail and defaults. Keep only the prefix that joins
-                  // its first entry in the same physical session, never an obsolete tail.
-                  val first = parsed.messages.firstOrNull()?.entryId
-                  if (
-                    window?.needsDefaults == true && parsed.olderCursor != null && first != null &&
-                    parsed.sessionId != null && parsed.sessionId == window.history.sessionId
-                  ) {
-                    val prefixSize = window.history.messages.indexOfFirst { it.entryId == first }
-                    if (prefixSize > 0) {
-                      return parsed.copy(
-                        messages = window.history.messages.take(prefixSize) + parsed.messages,
-                        olderCursor = window.history.olderCursor,
-                        olderComplete = window.history.olderComplete,
-                      )
-                    }
-                  }
-                  return parsed
+                  return parseHistory(historyJson, sessionKey, if (older) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !older }, directional = older)
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
-                val cursor = window?.takeUnless { it.needsDefaults || it.history.newerCursor != null }?.history?.deltaCursor
+                val previous = window?.takeIf { it.needsDefaults }?.history
+                val cursor = window?.history?.deltaCursor.takeUnless { previous != null || window?.history?.newerCursor != null }
                 try {
-                  readHistory(cursor)
+                  // Keep the normal tail size for a fresh or reconnected chat. A settings
+                  // refresh asks the Gateway to project the already-loaded rows again.
+                  val count = previous?.messages?.size ?: 0
+                  val limit = count.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES).takeIf { it > CHAT_HISTORY_DEFAULT_ENTRIES }
+                  val page = readHistory(cursor, limit)
+                  if (previous == null) {
+                    page
+                  } else {
+                    refreshLoadedHistory(previous, page) { olderCursor, count -> readHistory(olderCursor, count, older = true) }
+                  }
                 } catch (err: InvalidHistoryCursor) {
-                  if (cursor == null) throw err
+                  if (cursor == null && previous == null) throw err
                   if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return HistoryRefreshResult.Superseded
                   readHistory(null)
                 }
@@ -4777,7 +4778,7 @@ class ChatController internal constructor(
               }
             historyPublicationMutex.withLock {
               if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return@withLock HistoryRefreshResult.Superseded
-              if (usedDelta && synchronized(gatewayScopeApplyLock) { latestAppliedHistoryRequest != publicationBeforeRead }) return@withLock null
+              if (history.isDelta && synchronized(gatewayScopeApplyLock) { latestAppliedHistoryRequest != publicationBeforeRead }) return@withLock null
               val previousState =
                 historyBranchState?.let { captured ->
                   // Continue only a committed history publication from this load. Never recapture after
@@ -4817,7 +4818,7 @@ class ChatController internal constructor(
                     purpose
                   }
                 val reconcileRunState = appliedPurpose != HistoryRefreshPurpose.Transcript
-                if (usedDelta && !reconcileRunState) {
+                if (history.isDelta && !reconcileRunState) {
                   appliedHistoryEntry = updateSessionFromHistory(history, requestAgentId, publishRunState = false, preserveSessionSettings = true)
                 }
                 val runIdsOwnedAfterRequest =
@@ -4867,7 +4868,7 @@ class ChatController internal constructor(
                     ?.liveMessages
                     .orEmpty()
                     .filter { it.entryId !in confirmedIds }
-                    .takeIf { usedDelta }
+                    .takeIf { history.isDelta }
                     .orEmpty()
                 historyWindow = historyWindow?.copy(liveMessages = pendingLive)
                 val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = optimisticMessagesByRunId.values)
@@ -8003,6 +8004,49 @@ class ChatController internal constructor(
 
   private class InvalidHistoryCursor : IllegalStateException("History changed; reload the conversation.")
 
+  private suspend fun refreshLoadedHistory(
+    previous: ChatHistory,
+    tail: ChatHistory,
+    readOlder: suspend (String, Int) -> ChatHistory,
+  ): ChatHistory {
+    val target = previous.oldestPosition ?: return tail
+    var boundary = tail.oldestPosition ?: return tail
+    if (tail.olderCursor == null || tail.sessionId == null || tail.sessionId != previous.sessionId || boundary.source != target.source || boundary.rawSeq <= target.rawSeq) return tail
+    val tailIds = tail.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
+    if (previous.messages.none { it.entryId in tailIds }) return tail
+
+    // Byte limits can split even a small window. Follow the fresh paging cursors
+    // only as far as the previous physical boundary; a placed activity may display earlier.
+    val seen = mutableSetOf<String>()
+    val pages = mutableListOf<List<ChatMessage>>()
+    var page = tail
+    while (boundary.rawSeq > target.rawSeq) {
+      val cursor = page.olderCursor ?: break
+      if (!seen.add(cursor)) throw InvalidHistoryCursor()
+      val count = (boundary.rawSeq - target.rawSeq).coerceAtMost(CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
+      page =
+        runCatchingCancellable { readOlder(cursor, count) }.getOrElse {
+          if (it is InvalidHistoryCursor) throw it
+          return tail
+        }
+      if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
+      val next = page.oldestPosition
+      if (next != null) {
+        if (next.source != target.source) throw InvalidHistoryCursor()
+        boundary = next
+      } else if (page.messages.isNotEmpty()) {
+        return tail
+      }
+      pages.add(page.messages)
+    }
+    return tail.copy(
+      messages = reconcileMessageIds(previous.messages, mergeHistoryMessages(tail.messages, pages.asReversed().flatten(), older = true)),
+      olderCursor = page.olderCursor,
+      olderComplete = page.olderComplete,
+      oldestPosition = boundary,
+    )
+  }
+
   private fun parseHistory(
     historyJson: String,
     sessionKey: String,
@@ -8032,6 +8076,7 @@ class ChatController internal constructor(
       } catch (_: IllegalArgumentException) {
         throw InvalidHistoryCursor()
       }
+    var oldestPosition = previousHistory?.oldestPosition.takeIf { delta }
     val messages =
       if (delta) {
         array.fold(checkNotNull(previousHistory).messages) { rows, element ->
@@ -8041,6 +8086,11 @@ class ChatController internal constructor(
         array.mapNotNull { element ->
           val obj = element.asObjectOrNull() ?: throw InvalidHistoryCursor()
           if (obj["role"].asJsonStringOrNull() == null) throw InvalidHistoryCursor()
+          val position = obj["__openclaw"].asObjectOrNull()?.get("transcriptPosition").asObjectOrNull()
+          val seq = position?.get("rawSeq").asLongOrNull()
+          if (seq != null && seq >= 0 && seq < (oldestPosition?.rawSeq ?: Long.MAX_VALUE)) {
+            position.nonBlankString("source")?.let { oldestPosition = ChatHistoryPosition(it, seq) }
+          }
           parseMessage(obj)
         }
       }.map { message ->
@@ -8062,6 +8112,7 @@ class ChatController internal constructor(
       activeLeafEntryId = infoObject.nonBlankString("activeLeafEntryId"),
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
+      oldestPosition = oldestPosition,
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true

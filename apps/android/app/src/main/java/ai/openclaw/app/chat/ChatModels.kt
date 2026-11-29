@@ -614,6 +614,12 @@ data class ChatInFlightRun(
   val text: String,
 )
 
+/** Physical position in one Gateway transcript generation, independent of display order. */
+data class ChatHistoryPosition(
+  val source: String,
+  val rawSeq: Long,
+)
+
 /**
  * Snapshot of one chat session, including optional thinking level selected on the gateway.
  */
@@ -632,6 +638,7 @@ data class ChatHistory(
   val hasActiveLeafEntryId: Boolean = false,
   val isDelta: Boolean = false,
   val olderComplete: Boolean = false,
+  val oldestPosition: ChatHistoryPosition? = null,
 )
 
 /** Paging is independent of initial hydration and never blocks the composer. */

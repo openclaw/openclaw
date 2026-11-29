@@ -73,55 +73,90 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
-  fun configRefreshKeepsOlderPagesAndReadsFreshDefaults() =
+  fun configRefreshReloadsOlderPagesWithCurrentVisibilityAndDefaults() =
     runTest {
       val fullRead = CompletableDeferred<String>()
       val cursors = mutableListOf<String?>()
       var configChanged = false
+      var rewritten = false
+
+      fun positioned(
+        id: String,
+        seq: Int,
+        fields: String = "",
+        source: String = "history",
+      ) = """{"role":"assistant","content":"$id"$fields,"__openclaw":{"id":"$id","transcriptPosition":{"source":"$source","rawSeq":$seq}}}"""
+      val activity =
+        """{"role":"assistant","content":"Task finished","__openclaw":{"id":"activity","transcriptPosition":{"source":"history","rawSeq":5,"activity":{"afterRawSeq":3,"scopeId":"task","startOrder":0}}}}"""
       val controller =
         backgroundScope.createChatController { method, params ->
           if (method != "chat.history") {
             emptyChatGatewayResponse(method)
           } else {
-            val cursor =
-              chatControllerTestJson
-                .parseToJsonElement(requireNotNull(params))
-                .jsonObject["cursor"]
-                ?.jsonPrimitive
-                ?.content
+            val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+            val cursor = request["cursor"]?.jsonPrimitive?.content
             cursors += cursor
             when {
-              cursor == "older" -> page(row("reading-here"))
-              !configChanged -> page(listOf(row("a"), row("old-tail")).joinToString(","), """, "olderCursor":"older", "deltaCursor":"old-cursor"""")
-              cursor != null -> delta("", "next-cursor")
-              else -> fullRead.await()
+              cursor == "older" -> {
+                page(positioned("reading-here", 1, """, "provider":"private", "model":"old-model""""))
+              }
+
+              !configChanged -> {
+                page(listOf(positioned("between", 2), positioned("a", 3), positioned("old-tail", 4)).joinToString(","), """, "olderCursor":"older", "deltaCursor":"old-cursor"""")
+              }
+
+              rewritten -> {
+                page(positioned("a", 3, source = "replacement"), """, "olderCursor":"replacement-older", "deltaCursor":"replacement-tail"""")
+              }
+
+              cursor == "fresh-older" -> {
+                assertEquals("2", request["limit"]?.jsonPrimitive?.content)
+                page(listOf(positioned("reading-here", 1), positioned("between", 2)).joinToString(","))
+              }
+
+              cursor == "old-cursor" -> {
+                delta("", "fresh-cursor")
+              }
+
+              cursor != null -> {
+                delta("", "next-cursor")
+              }
+
+              else -> {
+                fullRead.await()
+              }
             }
           }
         }
       controller.load(key)
       runCurrent()
-      assertEquals("test/model", controller.defaultModelRef.value)
       controller.loadHistoryPage(older = true)
       runCurrent()
       val readingRow = controller.messages.value.first()
-      assertEquals("reading-here", readingRow.entryId)
+      assertEquals("old-model", readingRow.model)
       configChanged = true
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
       assertEquals(null, controller.defaultModelRef.value)
-      assertEquals(listOf(null, "older", null), cursors)
-      fullRead.complete(page(row("a", "updated"), """, "olderCursor":"older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
+      // The reply budget split the new tail from two older rows, and model visibility changed.
+      fullRead.complete(page(listOf(positioned("a", 3), activity).joinToString(","), """, "olderCursor":"fresh-older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
       runCurrent()
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
       controller.invalidate()
       runCurrent()
-      assertEquals("updated-provider/model", controller.defaultModelRef.value)
-      assertEquals(listOf(null, "older", null, "fresh-cursor"), cursors)
-      assertEquals(listOf("reading-here", "a"), controller.messages.value.map { it.entryId })
-      val (olderRow, refreshedRow) = controller.messages.value
-      assertEquals(readingRow.id, olderRow.id)
-      assertEquals("updated", refreshedRow.content.single().text)
+      val refreshed = controller.messages.value
+      assertEquals(listOf("reading-here", "between", "a", "activity"), refreshed.map { it.entryId })
+      assertEquals(readingRow.id, refreshed.first().id)
+      assertEquals(null, refreshed.first().model)
+      assertEquals(null, refreshed.first().provider)
+      assertEquals(listOf(null, "older", null, "fresh-older", "fresh-cursor"), cursors)
       assertTrue(controller.historyPaging.value.olderComplete)
+
+      rewritten = true
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      assertEquals(listOf("a"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.hasOlder)
     }
 
   @Test
