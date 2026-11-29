@@ -1,8 +1,8 @@
-import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { GatewayAuthPolicyFacts } from "../gateway/auth-policy.types.js";
 import type { RemoteIngressPrincipalIdentity } from "../gateway/server/client-identity-types.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
+import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 import type { PreparedOperatorModelPolicy } from "./operator-model-policy.types.js";
 
 export type AdmittedRunOperatorRoleFacts = Readonly<{
@@ -10,6 +10,16 @@ export type AdmittedRunOperatorRoleFacts = Readonly<{
   assignedRole: string | null;
   githubLogin?: string | null;
   policy?: GatewayOperatorRoleDefinition;
+}>;
+
+/** What a turn may do; only `decideTurnGrant` produces it. In memory only; replays re-admit. */
+export type TurnGrant = Readonly<{
+  owner: boolean;
+  /** `manage`: every automation; `self`: the turn creates and edits its own. */
+  automations: "none" | "self" | "manage";
+  skillAuthoring: boolean;
+  questionReplace: boolean;
+  commands: "none" | "all";
 }>;
 
 export type AdmittedRunOperatorAuthority = Readonly<{
@@ -40,14 +50,17 @@ export type AdmittedRunOperatorAuthority = Readonly<{
     reference: import("../state/user-profiles.types.js").UserChannelAuthorizationReference;
     modelPolicy?: PreparedOperatorModelPolicy;
   }>;
+  /** Verified configured-owner sender; admission re-checks `commands.ownerAllowFrom` per start. */
+  channelOwner?: Readonly<UserChannelIdentity>;
   scopes: readonly string[];
-  /** Command-owner decision fixed at this run's start. */
-  requesterOwner?: boolean;
-  /** Scheduler admission belongs to its occurrence, even when an event retains the requester. */
+  /** The only answer to what this turn may do; scopes above are its operator ceiling. */
+  grant: TurnGrant;
+  /** In-memory scheduling provenance only; never used to decide authority. */
   originStartGrant?: "operator.cron";
+  /** Live original-source restriction on a participant child or completion turn. */
+  participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   /** Original access dependency; null is proven independent, undefined is unclassified. */
   gatewayAccessGrant?: GatewayAccessGrantRef | null;
-  assertCurrent: SessionSourceAssertion;
   signal?: AbortSignal;
   /** Opaque authenticated source identity, independent of per-invocation restrictions. */
   source?: object;
@@ -57,7 +70,7 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   retain?: () => () => void;
   /** Assignment and verified login from one check of the original live profile authority. */
   readCurrentRoleFacts?: (this: void) => AdmittedRunOperatorRoleFacts;
-  /** Prepared role permissions; source-policy changes revoke the owning authority. */
+  /** Role permissions fixed at this run's start. */
   rolePolicy?: Readonly<{
     sessionAccessCap: GatewayOperatorRoleDefinition["sessions"]["others"];
     sandboxRequired: boolean;
@@ -69,6 +82,13 @@ export type AdmittedRunOperatorAuthority = Readonly<{
     }>;
   }>;
   modelPolicy?: PreparedOperatorModelPolicy;
-  /** Committed policy changes invalidate only executions using a removed model. */
-  onModelPolicyChanged?: (listener: () => void) => () => void;
+}>;
+
+/** Additional request lifetime; never replaces the authenticated access grant. */
+export type AdmittedRunInvocationAuthority = Readonly<{
+  participationAuthority?: AdmittedRunOperatorAuthority;
+  participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
+  assertCurrent: () => void;
+  signal?: AbortSignal;
+  release?: () => void;
 }>;
