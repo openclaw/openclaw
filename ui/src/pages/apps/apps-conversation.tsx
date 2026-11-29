@@ -2,6 +2,7 @@ import "../chat/route-entry.ts";
 import { lazy, Loading, Show } from "solid-js";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import type { McpAppOpenDetail } from "../../components/mcp-app-launch.ts";
+import type { McpAppDiscoveryRequest } from "../../lib/mcp-app-catalog.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ChatPaneView } from "../chat/chat-pane.tsx";
 
@@ -11,7 +12,7 @@ const DiscoveryStatus = lazy(() => import("../../components/mcp-app-discovery-st
 export default function AppsConversation(props: {
   launch: McpAppOpenDetail | undefined;
   connectionRevision: number;
-  request: { promise: Promise<void> } | undefined;
+  request: McpAppDiscoveryRequest | undefined;
 }) {
   const paneKey = () =>
     props.launch ? JSON.stringify([props.launch.sessionKey, props.connectionRevision]) : "";

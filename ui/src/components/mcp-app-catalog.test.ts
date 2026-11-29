@@ -378,11 +378,17 @@ describe("app launch catalog", () => {
     },
   );
 
-  it("waits for the new session's discovery before retaining an Apps page launch", async () => {
+  it("retains a link notice during rediscovery but waits for the new session's catalog", async () => {
     const first = createDeferred<McpAppDiscoverResult>();
+    const refresh = createDeferred<McpAppDiscoverResult>();
     const second = createDeferred<McpAppDiscoverResult>();
-    const request = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    const { gateway, publish } = createApplicationGateway();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ servers: [] })
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(refresh.promise)
+      .mockReturnValueOnce(second.promise);
+    const { gateway, publish, publishEvent } = createApplicationGateway();
     publish({
       ...gateway.snapshot,
       client: createTestGatewayClient(request),
@@ -403,7 +409,12 @@ describe("app launch catalog", () => {
       { wrapper: createSolidApplicationContextProvider(context as ApplicationContext).wrapper },
     );
     try {
-      await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
+      const unavailable = () => container.querySelector('[role="alert"]')?.textContent;
+      await waitForSolid(() => expect(unavailable()).toBe(t("mcpApp.invalidLink")));
+      publishEvent({ type: "event", event: "config.changed" });
+      await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+      expect(unavailable()).toBe(t("mcpApp.invalidLink"));
+      expect(container.querySelector('[role="status"]')).toBeNull();
       first.resolve(result);
       await waitForSolid(() =>
         expect(container.querySelector("openclaw-chat-pane")?.mcpAppLaunch).toMatchObject({
@@ -411,10 +422,17 @@ describe("app launch catalog", () => {
           entrypoint: { resourceUri: "ui://parts/library" },
         }),
       );
+      publishEvent({ type: "event", event: "config.changed" });
+      await waitForSolid(() => expect(request).toHaveBeenCalledTimes(3));
       publish({ ...gateway.snapshot, sessionKey: "agent:main:two" });
       flush();
       expect(container.querySelector("openclaw-chat-pane")).toBeNull();
-      await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+      await waitForSolid(() => expect(request).toHaveBeenCalledTimes(4));
+      refresh.resolve(result);
+      await refresh.promise;
+      flush();
+      expect(container.querySelector("openclaw-chat-pane")).toBeNull();
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(t("mcpApp.loading"));
       second.resolve({
         servers: result.servers.map((server) => ({
           ...server,

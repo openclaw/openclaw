@@ -17,6 +17,8 @@ const discoveryRequests = new WeakMap<
   Map<string, Promise<McpAppDiscoverResult>>
 >();
 
+export type McpAppDiscoveryRequest = { promise: Promise<void>; statusKey: Promise<void> };
+
 /** Presentation cache only. The Gateway remains the discovery and authorization owner. */
 export function createMcpAppCatalog(
   context: ApplicationContext,
@@ -35,7 +37,7 @@ export function createMcpAppCatalog(
     servers: McpAppDiscoveredServer[];
     onboarding: NonNullable<McpAppDiscoverResult["onboarding"]>;
   }>({ servers: [], onboarding: [] }, { shallow: true });
-  const [request, setRequest] = createSignal<{ promise: Promise<void> }>();
+  const [request, setRequest] = createSignal<McpAppDiscoveryRequest>();
   let generation = 0;
   let identity = "";
   let identityClient: GatewayBrowserClient | null = null;
@@ -84,7 +86,7 @@ export function createMcpAppCatalog(
   });
   const unsubscribe = context.gateway.subscribeEvents((event) => {
     if (event.event === "config.changed") {
-      void refresh();
+      void refresh({ background: true });
     }
   });
   onCleanup(() => {
@@ -92,9 +94,13 @@ export function createMcpAppCatalog(
     unsubscribe();
   });
 
-  function refresh() {
+  function refresh(options?: { background: boolean }) {
     const promise = discover();
-    setRequest({ promise });
+    // Revalidate the mounted status. A new binding or explicit retry starts a fresh boundary.
+    setRequest((previous) => ({
+      promise,
+      statusKey: options?.background && previous ? previous.statusKey : promise,
+    }));
     // Event-driven callers may outlive their status boundary. The read keeps the rejection.
     return promise.catch(() => undefined);
   }
