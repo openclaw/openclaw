@@ -37,6 +37,13 @@ type LoadedSkillRecord = Pick<LoadedLocalSkill, "skill" | "frontmatter"> & {
 /** Admitted entries shared only within one synchronous discovery pass and environment. */
 export type SkillSourceReadBatch = Map<string, WorkspaceSkillSources["entries"]>;
 
+/** Observations from the same root read that supplied the entries, not a second scan. */
+export type SkillRootReadObservation = {
+  root: WorkspaceSkillSourcePlan["roots"][number];
+  entries: WorkspaceSkillSources["entries"];
+  diagnostics: LocalSkillLoadDiagnostic[];
+};
+
 function readSourceEntries(
   batch: SkillSourceReadBatch | undefined,
   input: readonly unknown[],
@@ -187,6 +194,11 @@ export function loadSkillRootRecords(params: {
       !discovered.rootIsSkill &&
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
+      params.onDiagnostic?.({
+        kind: "invalid",
+        path: path.resolve(params.dir),
+        message: `Skill source reached maxSkillsLoadedPerSource=${maxSkillsLoadedPerSource}; remaining candidates were not loaded`,
+      });
       break;
     }
     const record = loadCandidate(candidate);
@@ -202,15 +214,24 @@ export function loadWorkspaceSkillSourceEntries(
   plan: WorkspaceSkillSourcePlan,
   config?: OpenClawConfig,
   batch?: SkillSourceReadBatch,
+  onRootRead?: (observation: SkillRootReadObservation) => void,
 ): WorkspaceSkillSources["entries"] {
   const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
   for (const root of plan.roots) {
     const { tier, order, ...policy } = root;
     const input = { ...policy, config };
     const records = grouped.get(tier) ?? [];
-    for (const entry of readSourceEntries(batch, ["root", input], () =>
-      loadSkillRootRecords(input).map(createSkillEntry),
-    )) {
+    const diagnostics: LocalSkillLoadDiagnostic[] = [];
+    // A receipt must observe the actual read, never replay a cached entry set
+    // while pretending its errors and truncation state were also cached.
+    const rootEntries = readSourceEntries(onRootRead ? undefined : batch, ["root", input], () =>
+      loadSkillRootRecords({
+        ...input,
+        ...(onRootRead ? { onDiagnostic: (diagnostic) => diagnostics.push(diagnostic) } : {}),
+      }).map(createSkillEntry),
+    );
+    onRootRead?.({ root, entries: rootEntries, diagnostics });
+    for (const entry of rootEntries) {
       records.push(order === undefined ? entry : { ...entry, sourceOrder: order });
     }
     grouped.set(tier, records);
