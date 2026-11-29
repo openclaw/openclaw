@@ -563,8 +563,7 @@ export function ProviderRow(props: ProviderRowProps) {
     Boolean(props.probeResults[card().id]) ||
     Boolean(props.busy[`probe:${card().id}`]) ||
     needsCredentialFix(card()) ||
-    // Voice notices link here; open on the missing key they point to.
-    (props.providerQuery === card().id && Boolean(card().voiceApiKeyRequired));
+    props.providerQuery === card().id;
   const open = () => expanded() ?? startsOpen();
   // Once the account owns the reading, don't report the older sample as its status or plan.
   const summaryCard = createMemo(() =>

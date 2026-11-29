@@ -17,6 +17,7 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
+import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
@@ -169,11 +170,7 @@ export function ChatRunFailureNotice(props: {
               <button
                 type="button"
                 class="btn primary btn--sm chat-run-failure__retry"
-                onClick={() =>
-                  app?.navigate("model-providers", {
-                    search: `?provider=${encodeURIComponent(provider())}`,
-                  })
-                }
+                onClick={() => openModelProviderSettings(app, provider())}
               >
                 {t("chat.recovery.openModels")}
               </button>
