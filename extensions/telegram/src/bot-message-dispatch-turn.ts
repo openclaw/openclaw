@@ -343,9 +343,12 @@ function createTelegramDispatchReplyOptions(
       turn.previewLifecycle.reset();
       turn.finalDispatchClaimed = false;
       turn.progressCompositor.beginNewTurn({ force: true });
+      // A queued turn owns its own narration scope, exactly like its progress card.
+      turn.beginProgressNarratorTurn();
     },
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
+      turn.stopProgressNarratorTurn();
       await turn.draftEventQueue;
       await cleanupDrafts(turn, turn.isSuperseded());
     },
@@ -362,6 +365,20 @@ function createTelegramDispatchReplyOptions(
       turn.streamMode === "progress" ? turn.commentaryProgressEnabled : undefined,
     progressPreambleEnabled: turn.progressPreambleEnabled,
     commentaryPayloadsEnabled: turn.progressPreambleEnabled,
+    // Discord parity: narration rides the same progress draft that owns the
+    // status slot, and only when the channel opted into it.
+    onNarrationUpdate: turn.narrationProgressEnabled
+      ? async (payload) => {
+          await turn.pushNarrationProgress(payload.text);
+        }
+      : undefined,
+    onProgressNarratorLifecycle: turn.narrationProgressEnabled
+      ? (progressLifecycle) => turn.setProgressNarratorLifecycle(progressLifecycle)
+      : undefined,
+    isProgressDraftVisible: turn.narrationProgressEnabled
+      ? () => turn.isProgressDraftVisible()
+      : undefined,
+    narrationHideCommandText: turn.narrationHideCommandText,
     // The progress draft is the only commentary owner and retires before
     // the clean final. A durable copy would restore the queue burst this
     // owner boundary prevents; verbose still controls durable tool output.
