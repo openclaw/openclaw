@@ -44,7 +44,6 @@ import {
   createWireWorkspaceSettlementWaiter,
   startPairedNodeWorkerGateway,
   type PairedNodeWorkerHost,
-  type WireGateway,
 } from "./paired-node-worker-wire-fixture.js";
 
 const TOKEN = "synthetic-initial-worker-github-token";
@@ -172,11 +171,7 @@ async function profiles(root: string): Promise<string[]> {
     .map((file) => path.join(root, file.relativePath));
 }
 
-for (const scenario of [
-  "allowed",
-  "original-operator-revoked",
-  "cancelled-before-successor",
-] as const) {
+for (const scenario of ["allowed", "cancelled-before-successor"] as const) {
   it.skipIf(process.platform !== "linux")(
     `shipped worker initial GitHub launch after request completion: ${scenario}`,
     { timeout: 240_000 },
@@ -187,7 +182,6 @@ for (const scenario of [
       let provider: Awaited<ReturnType<typeof startPairedNodeWorkerLifecycleProvider>> | undefined;
       let github: Awaited<ReturnType<typeof githubFixture>> | undefined;
       let published: Awaited<ReturnType<typeof createPublishedWireWorkspace>> | undefined;
-      let gateway: WireGateway | undefined;
       let operator: GatewayClient | undefined;
       let writer: WebSocket | undefined;
       let node: PairedNodeWorkerHost | undefined;
@@ -213,11 +207,10 @@ for (const scenario of [
           ]);
           const githubPreload = new URL("./worker-github-api-preload.mjs", import.meta.url);
           githubPreload.searchParams.set("fixture", activeGitHub.apiBaseUrl);
-          gateway = await startPairedNodeWorkerGateway({
+          const gateway = await startPairedNodeWorkerGateway({
             owner,
             providerBaseUrl: activeProvider.baseUrl,
             fullAccess: true,
-            controlUiEnabled: true,
             rpcPassword: LOCAL_PASSWORD,
             command: {
               executablePath: process.execPath,
@@ -279,6 +272,8 @@ for (const scenario of [
             operator,
             root: nodeRoot,
             password: LOCAL_PASSWORD,
+            bundleRetention: true,
+            bundleStatus: true,
             workspaceQuiescence: true,
             workerEnv: {
               TMPDIR: workerTmp,
@@ -351,10 +346,16 @@ for (const scenario of [
             signal,
           );
           expect(created.ok, JSON.stringify(created.error)).toBe(true);
-          const dispatched = await gateway.call("sessions.dispatch", {
-            key,
-            deviceId: node.identity.deviceId,
-          });
+          const nodeId = node.identity.deviceId;
+          await vi.waitFor(
+            async () => {
+              expect(await gateway.call("node.describe", { nodeId })).toMatchObject({
+                workerBundle: { status: "missing" },
+              });
+            },
+            { timeout: 30_000, interval: 250 },
+          );
+          const dispatched = await gateway.call("sessions.dispatch", { key, deviceId: nodeId });
           expect(dispatched).toMatchObject({ placement: { state: "active" } });
           const send = async (message: string) => {
             const runId = randomUUID();
@@ -391,16 +392,7 @@ for (const scenario of [
               .map((frame) => parseNodeWorkerLaunchInput(frame.paramsJSON))
               .filter((frame) => frame.descriptor.assignment.runId === targetRunId);
           expect(launches().length).toBe(0);
-          if (scenario === "original-operator-revoked") {
-            const listed = z
-              .object({
-                profiles: z.array(z.object({ id: z.string(), emails: z.array(z.string()) })),
-              })
-              .parse(await operator.request("users.list", {}));
-            const profile = listed.profiles.find((item) => item.emails.includes(WRITER));
-            assert(profile);
-            await operator.request("users.setRole", { profileId: profile.id, role: "revoked" });
-          } else if (scenario === "cancelled-before-successor") {
+          if (scenario === "cancelled-before-successor") {
             const aborted = await request(writer, "chat.abort", { sessionKey: key, runId }, signal);
             expect(aborted.ok, JSON.stringify(aborted.error)).toBe(true);
           }

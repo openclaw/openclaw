@@ -67,7 +67,7 @@ function observePopoverPosition(doc: Document, position: () => void): () => void
   };
 }
 
-/** Status dismissal is needed while open or while a hover deadline could still open it. */
+/** Open status details share one set of dismissal listeners per document. */
 export function observeWorkboardStatusDismissal(
   doc: Document,
   status: StatusDismissal,
