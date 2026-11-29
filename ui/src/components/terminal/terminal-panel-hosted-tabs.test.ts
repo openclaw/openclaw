@@ -398,7 +398,7 @@ describe("OpenClawTerminalPanel accessibility", () => {
         detached: [{ ...current, attached: false }],
         exited: [current],
       };
-      const listing = createDeferred<void>();
+      const listing = createDeferred();
       const { client, calls, emit } = eventGateway(async (method) => {
         if (method === "terminal.list") {
           await listing.promise;
