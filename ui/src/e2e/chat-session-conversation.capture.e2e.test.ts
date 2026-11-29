@@ -214,6 +214,41 @@ suite.define(() => {
           animations: "disabled",
         });
         await writeFile(path.join(artifacts, "collapsed.png"), frame.png);
+        const attribution = await conversation
+          .locator(".chat-reply-attribution--forwarded")
+          .evaluateAll((rows) =>
+            rows.map((row) => {
+              const prefix = row.querySelector(":scope > span:not([class])")!;
+              const label = row.querySelector(".session-label")!;
+              const textBounds = (element: Element) => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                return range.getBoundingClientRect();
+              };
+              const prefixText = textBounds(prefix);
+              const labelText = textBounds(label);
+              const icon = row.querySelector(".chat-reply-attribution__icon")!;
+              const svgBox = icon.querySelector("svg")!.getBoundingClientRect();
+              const link = row.querySelector("a.markdown-session-link")!;
+              const mark = getComputedStyle(link, "::before");
+              const textCenter = prefixText.top + prefixText.height / 2;
+              return {
+                baselineDelta: labelText.bottom - prefixText.bottom,
+                iconCenterDelta: svgBox.top + svgBox.height / 2 - textCenter,
+                sourceIconCenterDelta:
+                  link.getBoundingClientRect().top +
+                  Number.parseFloat(mark.top) +
+                  new DOMMatrixReadOnly(mark.transform).m42 +
+                  Number.parseFloat(mark.height) / 2 -
+                  textCenter,
+              };
+            }),
+          );
+        for (const label of attribution) {
+          expect(Math.abs(label.baselineDelta)).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(label.iconCenterDelta)).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(label.sourceIconCenterDelta)).toBeLessThanOrEqual(0.5);
+        }
         await first.getByRole("button", { name: "Show more", exact: true }).click();
         await first.getByRole("button", { name: "Show less", exact: true }).waitFor();
         expect((await lineBox()).height).toBeGreaterThan(collapsed.height);
