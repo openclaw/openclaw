@@ -271,12 +271,27 @@ async function prepareLaunchAgentActivation(
     retryPendingTeardown: preserveDefinition,
     deadline,
   };
-  const load = (options: { skipEnable?: boolean; retryPendingTeardown?: boolean } = {}) =>
-    bootstrapLaunchAgentOrThrow({
+  const finishKickstart = (result: Awaited<ReturnType<typeof execLaunchctl>>) => {
+    if (result.code !== 0) {
+      throw new Error(`launchctl kickstart failed: ${result.stderr || result.stdout}`.trim());
+    }
+    reportMutation("kickstart");
+  };
+  const bootstrapAndStart = async (options: {
+    skipEnable?: boolean;
+    retryPendingTeardown?: boolean;
+  }) => {
+    await bootstrapLaunchAgentOrThrow({
       ...bootstrap,
       actionHint: `openclaw gateway ${action}`,
       ...options,
     });
+    // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
+    if (action === "start" || preserveDefinition) {
+      assertCurrent?.();
+      finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
+    }
+  };
   return {
     serviceEnv,
     label,
@@ -294,34 +309,20 @@ async function prepareLaunchAgentActivation(
       }
       return result.code === 0;
     },
-    bootstrap: load,
+    bootstrapAndStart,
     async kickstart(skipEnable?: boolean) {
       assertCurrent?.();
       if (action === "restart") {
         onRestartAttempted?.();
       }
-      let start = await execLaunchctl(
+      const start = await execLaunchctl(
         ["kickstart", ...(action === "restart" ? ["-k"] : []), serviceTarget],
         deadline,
       );
-      if (action === "restart" && start.code === 0) {
-        reportMutation("kickstart");
-        return;
-      }
       if (await needsLaunchAgentBootstrap(start, serviceTarget, assertCurrent, deadline)) {
-        await load({ skipEnable });
-        // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
-        if (action === "restart" && !preserveDefinition) {
-          return;
-        }
-        assertCurrent?.();
-        start = await execLaunchctl(["kickstart", serviceTarget], deadline);
-      }
-      if (start.code !== 0) {
-        throw new Error(`launchctl kickstart failed: ${start.stderr || start.stdout}`.trim());
-      }
-      if (action === "restart") {
-        reportMutation("kickstart");
+        await bootstrapAndStart({ skipEnable });
+      } else {
+        finishKickstart(start);
       }
     },
     rethrow: (error: unknown, retryPendingTeardown = preserveDefinition) =>
@@ -341,7 +342,6 @@ export async function startLaunchAgent(params: GatewayServiceControlArgs): Promi
   } catch (error) {
     await activation.rethrow(error);
   }
-  activation.reportMutation("kickstart");
 
   writeLaunchAgentActionLine(stdout, "Started LaunchAgent", activation.serviceTarget);
 }
@@ -465,7 +465,7 @@ export async function restartLaunchAgent(
       if (bootout.code === 0) {
         reportMutation("bootout");
       }
-      await activation.bootstrap({ retryPendingTeardown: true });
+      await activation.bootstrapAndStart({ retryPendingTeardown: true });
     } else {
       await activation.kickstart();
     }

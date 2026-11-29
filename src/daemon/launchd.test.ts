@@ -520,7 +520,7 @@ describe("launchd install", () => {
     },
   );
 
-  it.each(["matching", "staged"] as const)(
+  it.each(["matching", "staged", "staged demand-only"] as const)(
     "uses the %s command on the next restart",
     async (definition) => {
       const programArguments = ["/usr/bin/node", "/checkout/dist/index.js", "gateway"];
@@ -534,7 +534,7 @@ describe("launchd install", () => {
         ...programArguments.map((arg) => `\t${arg}`),
         "}",
       ].join("\n");
-      if (definition === "staged") {
+      if (definition !== "matching") {
         await stageLaunchAgent({
           ...args,
           programArguments: [
@@ -544,15 +544,19 @@ describe("launchd install", () => {
           ],
         });
       }
+      if (definition === "staged demand-only") {
+        state.bootstrapStartsService = false;
+      }
       state.launchctlCalls.length = 0;
 
       await restartLaunchAgent(control({ preserveDefinition: true }));
+      expect(state.serviceRunning).toBe(true);
 
       const commands = launchctlCommandNames();
-      if (definition === "staged") {
+      if (definition !== "matching") {
         expect(commands).toContain("bootout");
         expect(commands).toContain("bootstrap");
-        expect(commands).not.toContain("kickstart");
+        expect(state.launchctlCalls).not.toContainEqual(["kickstart", "-k", SERVICE_ID]);
       } else {
         expect(commands).toContain("kickstart");
         expect(commands).not.toContain("bootout");
