@@ -192,7 +192,7 @@ it.each([
     mockResponse([makeOllamaResponse({ content: "hello", done_reason: "stop" })]);
     const model = { ...STREAM_MODEL, provider: "ollama-fast", id: "ollama/qwen2.5:0.5b" };
     const result = await (
-      await createOllamaStreamFn(model.baseUrl)(model, realContext, {})
+      await createOllamaStreamFn(model.baseUrl)(model, realContext, { apiKey: "ollama" })
     ).result();
     const bodies = fetchWithSsrFGuardMock.mock.calls.map(([request]) =>
       JSON.parse(requestBodyText(request.init.body)),
@@ -204,6 +204,9 @@ it.each([
     expect(release).toHaveBeenCalledTimes(1);
     if (retry) {
       expect(bodies[1]).toEqual({ ...bodies[0], model: "qwen2.5:0.5b" });
+    } else if (error.includes("ollama/")) {
+      expect(result.errorMessage).toContain("***/qwen2.5:0.5b");
+      expect(result.errorMessage).not.toContain(model.id);
     }
   },
 );
