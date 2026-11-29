@@ -30,7 +30,10 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
-import { buildCliSessionForkRunParams } from "../cli-session-store.js";
+import {
+  buildCliSessionForkRunParams,
+  persistCliCompactionCheckpoint,
+} from "../cli-session-store.js";
 import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
 import { DEFAULT_PROVIDER } from "../defaults.js";
@@ -255,6 +258,20 @@ export async function compactNativeCliSession(params: {
         abortSignal: params.compactParams.abortSignal,
       });
       compactedMeta = result.meta.agentMeta;
+      if (compactedMeta?.compactionCount === 0) {
+        return; // The transcript was not rewritten; its checkpoint is still current.
+      }
+      if (entry && target?.storePath && target.sessionKey && compactedMeta?.cliSessionBinding) {
+        await persistCliCompactionCheckpoint({
+          agentId: sessionAgentId,
+          provider: runtime,
+          storePath: target.storePath,
+          sessionKey: target.sessionKey,
+          expectedSession: entry,
+          binding: compactedMeta.cliSessionBinding,
+          assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
+        });
+      }
     };
     await (params.runControlOperation
       ? params.runControlOperation(runControlOperation)
@@ -269,6 +286,9 @@ export async function compactNativeCliSession(params: {
     );
   } finally {
     preparedRunAdmission.close();
+  }
+  if (compactedMeta?.compactionCount === 0) {
+    return { ok: true, compacted: false, reason: compactedMeta.compactionSkipReason };
   }
   // Sizes come from the backend's own compaction record, when it reports one.
   const tokensBefore = compactedMeta?.compactionTokensBefore;

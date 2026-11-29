@@ -546,7 +546,7 @@ async function runPreparedCliAgentOwned(
         ...resultContext,
         output,
         preparedReply,
-        ...(!isolatedCompletion ? { effectiveCliSessionId: reusableCliSessionId } : {}),
+        effectiveCliSessionId: reusableCliSessionId && (output.sessionId ?? reusableCliSessionId),
         bindingFlushOk: true,
         assistantTranscriptOwned: false,
         usedHistoryPrompt,

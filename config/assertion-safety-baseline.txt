@@ -16,7 +16,7 @@ extensions/amazon-bedrock/register.sync.runtime.ts	10
 extensions/amazon-bedrock/stream.runtime.ts	8
 extensions/anthropic-vertex/region.ts	1
 extensions/anthropic-vertex/stream-runtime.ts	4
-extensions/anthropic/cli-backend.ts	2
+extensions/anthropic/cli-backend.ts	1
 extensions/anthropic/config-defaults.ts	2
 extensions/anthropic/session-catalog-history.ts	2
 extensions/anthropic/session-catalog-listing.ts	1

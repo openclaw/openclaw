@@ -127,6 +127,26 @@ it("resumes the bound backend session with the backend-owned command", async () 
   );
 });
 
+it("leaves a backend's unexplained compaction skip without a cause", async () => {
+  runCliAgentMock.mockResolvedValueOnce({
+    meta: {
+      durationMs: 1,
+      agentMeta: {
+        provider: "anthropic",
+        model: "opus",
+        sessionId: "native-session",
+        compactionCount: 0,
+      },
+    },
+  });
+  const result = await compactNativeCliSession({
+    runtime: "claude-cli",
+    compactParams: compactParams(),
+  });
+  expect(result).toMatchObject({ ok: true, compacted: false });
+  expect(result?.reason).toBeUndefined();
+});
+
 it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
   await withTempSessionStore(async ({ storePath }) => {
     const sessionKey = "agent:main:fork";
@@ -143,7 +163,17 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       expect(run.forkCliSessionOnResume).toBe(true);
       expect(await run.claimCliSessionFork?.()).toBe(true);
       await run.persistCliSessionForkSuccessor?.("native-child");
-      return { meta: { durationMs: 1 } };
+      return {
+        meta: {
+          durationMs: 1,
+          agentMeta: {
+            sessionId: "native-child",
+            provider: "claude-cli",
+            model: "opus",
+            cliSessionBinding: { sessionId: "native-child", resumeCheckpointId: "child-summary" },
+          },
+        },
+      };
     });
     const result = await compactEmbeddedAgentSessionDirect(
       compactParams({
@@ -159,6 +189,7 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       "claude-cli"
     ];
     expect(saved?.sessionId).toBe("native-child");
+    expect(saved?.resumeCheckpointId).toBe("child-summary");
     expect(saved?.forkNextResume).toBeUndefined();
   });
 });
