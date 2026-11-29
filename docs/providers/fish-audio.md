@@ -92,7 +92,8 @@ and free-form instructions such as `[professional broadcast tone]`.
 
 Set `tts.providers.fish-audio.model` to `"drama-3"` to opt in. The provider
 defaults to `s3-pro`; existing configurations that pin another model do not
-automatically switch. For a Talk-specific override, use
+automatically switch, and legacy `"drama-3-preview"` values automatically map
+to `"drama-3"`. For a Talk-specific override, use
 `talk.providers.fish-audio.modelId: "drama-3"`.
 
 Drama 3 uses the same hosted API, API key, and voice ids. It accepts

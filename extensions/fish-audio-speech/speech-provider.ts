@@ -141,7 +141,9 @@ function normalizeModel(value: unknown): FishAudioModel {
   if (!model) {
     return DEFAULT_MODEL;
   }
-  const supported = FISH_AUDIO_MODELS.find((candidate) => candidate === model);
+  // Preserve shipped v2026.10.10-v2026.11.10 configs while removing the preview option.
+  const canonicalModel = model === "drama-3-preview" ? "drama-3" : model;
+  const supported = FISH_AUDIO_MODELS.find((candidate) => candidate === canonicalModel);
   if (supported) {
     return supported;
   }

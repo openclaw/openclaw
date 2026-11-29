@@ -64,71 +64,75 @@ it("preserves Talk setting precedence and explicit blank-key clearing", () => {
 });
 
 it.each([
-  ["synthesize", undefined, "audio-file", "mp3", 44100],
-  ["synthesize", "s2.1-pro", "audio-file", "mp3", 44100],
-  ["synthesize", "drama-3", "audio-file", "mp3", 44100],
-  ["streamSynthesize", "s3-pro", "voice-note", "opus", 48000],
-  ["synthesizeTelephony", "drama-3", "telephony", "pcm", 8000],
-] as const)("%s with %s", async (method, model, target, outputFormat, sampleRate) => {
-  if (!model) {
-    expect(provider.defaultModel).toBe("s3-pro");
-  }
-  expect(provider.models).toContain(model ?? "s3-pro");
-  const audioBuffer = Buffer.from([1, 2, 3]);
-  const text = "[sad] x <whisper>y</whisper>";
-  const voiceCompatible = target === "voice-note";
-  const providerConfig = {
-    ...request.providerConfig,
-    model: target === "audio-file" ? model : undefined,
-    speakerVoiceId: "v",
-    latency: "normal",
-    speed: 1.1,
-    temperature: 0.6,
-    topP: 0.8,
-    normalize: false,
-  };
-  respond((url, init) => {
-    expect(url).toBe("https://api.fish.audio/v1/tts");
-    expect(Object.fromEntries(new Headers(init?.headers))).toMatchObject({
-      model: model ?? "s3-pro",
-      authorization: "Bearer key",
+  ["synthesize", undefined, "s3-pro", "audio-file", "mp3", 44100],
+  ["synthesize", "s2.1-pro", "s2.1-pro", "audio-file", "mp3", 44100],
+  ["synthesize", "drama-3-preview", "drama-3", "audio-file", "mp3", 44100],
+  ["streamSynthesize", "s3-pro", "s3-pro", "voice-note", "opus", 48000],
+  ["synthesizeTelephony", "drama-3-preview", "drama-3", "telephony", "pcm", 8000],
+] as const)(
+  "%s with %s",
+  async (method, model, expectedModel, target, outputFormat, sampleRate) => {
+    if (!model) {
+      expect(provider.defaultModel).toBe("s3-pro");
+      expect(provider.models).not.toContain("drama-3-preview");
+    }
+    expect(provider.models).toContain(expectedModel);
+    const audioBuffer = Buffer.from([1, 2, 3]);
+    const text = "[sad] x <whisper>y</whisper>";
+    const voiceCompatible = target === "voice-note";
+    const providerConfig = {
+      ...request.providerConfig,
+      model: target === "audio-file" ? model : undefined,
+      speakerVoiceId: "v",
+      latency: "normal",
+      speed: 1.1,
+      temperature: 0.6,
+      topP: 0.8,
+      normalize: false,
+    };
+    respond((url, init) => {
+      expect(url).toBe("https://api.fish.audio/v1/tts");
+      expect(Object.fromEntries(new Headers(init?.headers))).toMatchObject({
+        model: expectedModel,
+        authorization: "Bearer key",
+      });
+      expect(init?.body).toBe(
+        `{"text":"${text}","format":"${outputFormat}","reference_id":"v","sample_rate":${sampleRate},"latency":"normal","prosody":{"speed":1.1},"temperature":0.6,"top_p":0.8,"normalize":false}`,
+      );
+      const type = outputFormat === "mp3" ? "audio/mpeg" : "audio/opus";
+      return new Response(
+        audioBuffer,
+        outputFormat === "pcm" ? undefined : { headers: { "content-type": type } },
+      );
     });
-    expect(init?.body).toBe(
-      `{"text":"${text}","format":"${outputFormat}","reference_id":"v","sample_rate":${sampleRate},"latency":"normal","prosody":{"speed":1.1},"temperature":0.6,"top_p":0.8,"normalize":false}`,
-    );
-    const type = outputFormat === "mp3" ? "audio/mpeg" : "audio/opus";
-    return new Response(
-      audioBuffer,
-      outputFormat === "pcm" ? undefined : { headers: { "content-type": type } },
-    );
-  });
-  const talkConfig =
-    target === "telephony"
-      ? provider.resolveTalkConfig?.({
-          ...request,
-          baseTtsConfig: { providers: { "fish-audio": providerConfig } },
-          talkProviderConfig: { modelId: model },
-        })
-      : providerConfig;
-  assert(talkConfig);
-  const params = { ...request, text, target, providerConfig: talkConfig, timeoutMs: 12_345 };
-  const providerOverrides = voiceCompatible ? { model } : undefined;
-  const result = await provider[method]?.({ ...params, providerOverrides });
-  assert(result);
-  const metadata =
-    target === "telephony"
-      ? { outputFormat, sampleRate }
-      : { outputFormat, fileExtension: `.${outputFormat}`, voiceCompatible };
-  expect(result).toMatchObject(metadata);
-  const audio =
-    "audioStream" in result
-      ? Buffer.from(await new Response(result.audioStream).arrayBuffer())
-      : result.audioBuffer;
-  expect(audio).toEqual(audioBuffer);
-  if ("release" in result) {
-    await result.release?.();
-  }
-});
+    const talkConfig =
+      target === "telephony"
+        ? provider.resolveTalkConfig?.({
+            ...request,
+            baseTtsConfig: { providers: { "fish-audio": providerConfig } },
+            talkProviderConfig: { modelId: model },
+          })
+        : providerConfig;
+    assert(talkConfig);
+    const params = { ...request, text, target, providerConfig: talkConfig, timeoutMs: 12_345 };
+    const providerOverrides = voiceCompatible ? { model } : undefined;
+    const result = await provider[method]?.({ ...params, providerOverrides });
+    assert(result);
+    const metadata =
+      target === "telephony"
+        ? { outputFormat, sampleRate }
+        : { outputFormat, fileExtension: `.${outputFormat}`, voiceCompatible };
+    expect(result).toMatchObject(metadata);
+    const audio =
+      "audioStream" in result
+        ? Buffer.from(await new Response(result.audioStream).arrayBuffer())
+        : result.audioBuffer;
+    expect(audio).toEqual(audioBuffer);
+    if ("release" in result) {
+      await result.release?.();
+    }
+  },
+);
 
 it("lists all owned pages then one public page with deduplication", async () => {
   const own = Array.from({ length: 101 }, (_, index) => ({ _id: `own-${index}` }));
@@ -147,7 +151,7 @@ it("lists all owned pages then one public page with deduplication", async () => 
 });
 
 it.each([
-  ["model", "drama-3-preview", 'invalid Fish Audio model "drama-3-preview"'],
+  ["model", "drama-3-typo", 'invalid Fish Audio model "drama-3-typo"'],
   ["apiKey", "   ", "Fish Audio API key missing"],
 ])("rejects invalid %s before network access", async (key, value, error) => {
   vi.stubEnv("FISH_API_KEY", "   ");
@@ -165,6 +169,7 @@ it.each([
 it.each([
   ["model", "s3-pro", { model: "s3-pro" }],
   ["model", "drama-3", { model: "drama-3" }],
+  ["model", "drama-3-preview", { model: "drama-3" }],
   ["topp", "1", { topP: 1 }],
   ["speed", "0.5", { speed: 0.5 }],
 ] as const)("accepts %s=%s directives", (key, value, overrides) => {
