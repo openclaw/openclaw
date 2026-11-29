@@ -426,7 +426,6 @@ export async function runChatSendPreAdmission(
           },
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
-        abortOrigin: "stop-command",
         stopReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",

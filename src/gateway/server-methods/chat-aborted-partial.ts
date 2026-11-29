@@ -161,12 +161,16 @@ export function armAbortedPartialFallback(params: {
     if (fired) {
       return;
     }
+    // Each signal is judged by its own reason: restarts and timeouts own their outcome.
+    if (!isAgentRunDirectAbortReason(reason)) {
+      return;
+    }
     fired = true;
     disarm();
     try {
       // Abort listeners run inside cancellation, before the Stop path clears this buffer.
       const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
-      if (!isAgentRunDirectAbortReason(reason) || !text?.trim()) {
+      if (!text?.trim()) {
         return;
       }
       const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(entry);

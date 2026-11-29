@@ -166,7 +166,6 @@ export async function handleChatAbortRequestWithLifecycle(
         sessionId: requiredSessionId,
         requiredSessionId,
         defaultAgentId: compatibilityDefaultAgentId,
-        abortOrigin: "rpc",
         stopReason: "rpc",
         userInitiated: params.userInitiated,
         stopSource: "client-session",

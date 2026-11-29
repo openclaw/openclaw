@@ -480,7 +480,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           session: loadedSession ? { ok: true, value: loadedSession } : undefined,
           defaultAgentId: stableTargetOwner,
           runId: requestedRunId,
-          abortOrigin: "rpc",
           stopReason: "rpc",
           userInitiated: p.userInitiated,
           requester,
