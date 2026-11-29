@@ -27,14 +27,14 @@ import type { McpRequestOptions, SessionMcpRuntime } from "./agent-bundle-mcp-ty
 import {
   getCatalogListTimeoutMs,
   listAllMcpTools,
+  listenForMcpCatalogChanges,
   listMcpServerItems,
 } from "./mcp-catalog-listing.js";
 import { MCP_ELICITATION_TIMEOUT_MS } from "./mcp-client-elicitation.js";
 import { applyMcpConnectionOverride } from "./mcp-connection-resolver.js";
-import { buildMcpClientCapabilities, summarizeServerCapabilities } from "./mcp-metadata.js";
+import { buildMcpClientProtocol, summarizeServerCapabilities } from "./mcp-metadata.js";
 import { createMcpRequestLifecycle } from "./mcp-request-lifecycle.js";
 import {
-  mcpCallToolResultSchema,
   mcpGetPromptResultSchema,
   mcpListResourceTemplatesResultSchema,
   mcpListToolsResultSchema,
@@ -44,6 +44,7 @@ import {
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
 import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
+import { requestMcpToolCall } from "./mcp-tool-call.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
   acquireNativeMcpServer,
@@ -332,8 +333,7 @@ function createServerMcpRuntime(
             version: "0.0.0",
           },
           {
-            capabilities: nativeContext?.capabilities ?? buildMcpClientCapabilities(mcpAppsEnabled),
-            versionNegotiation: { mode: nativeContext && !legacy ? "auto" : "legacy" },
+            ...buildMcpClientProtocol(transport, mcpAppsEnabled, nativeContext, legacy),
             ...(nativeContext ? { inputRequired: { autoFulfill: false } } : {}),
             jsonSchemaValidator: schemaValidator,
             ...(nativeContext
@@ -454,7 +454,7 @@ function createServerMcpRuntime(
               await initializing.detach();
             }
           };
-          const probe = nativeContext ? observeNativeMcpProbe(session.transport) : undefined;
+          const probe = observeNativeMcpProbe(session.transport);
           try {
             await startup.connect(async () => {
               try {
@@ -486,18 +486,14 @@ function createServerMcpRuntime(
             probe?.detach();
           }
         }
-        if (
-          session.nativeBridge &&
-          session.client.getProtocolEra() === "modern" &&
-          !session.nativeSubscription
-        ) {
+        if (session.client.getProtocolEra() === "modern" && !session.catalogSubscription) {
           const subscribedSession = session;
-          const subscription = await session.nativeBridge.listenForCatalogChanges(
-            session.requestTimeoutMs,
-          );
-          session.nativeSubscription = subscription;
+          const subscription = session.nativeBridge
+            ? await session.nativeBridge.listenForCatalogChanges(session.requestTimeoutMs)
+            : await listenForMcpCatalogChanges(session.client, session.requestTimeoutMs);
+          session.catalogSubscription = subscription;
           void subscription?.closed.then(() => {
-            subscribedSession.nativeSubscription = undefined;
+            subscribedSession.catalogSubscription = undefined;
             if (!subscribedSession.retiring && !retiredCatalog) {
               invalidateCatalog();
               subscribedSession.nativeBridge?.emit({ kind: "invalidated" });
@@ -758,16 +754,14 @@ function createServerMcpRuntime(
         options?.assertCurrent?.();
         const call = () =>
           withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
-            session.client.request(
+            requestMcpToolCall(
+              session.client,
               {
-                method: "tools/call",
-                params: {
-                  name: toolName,
-                  arguments: isRecord(input) ? input : {},
-                  ...(options?._meta ? { _meta: options._meta } : {}),
-                },
+                name: toolName,
+                arguments: isRecord(input) ? input : {},
+                ...(options?._meta ? { _meta: options._meta } : {}),
               },
-              mcpCallToolResultSchema,
+              session.toolMetadata?.inputSchemaForCall(toolName),
               {
                 // The local deadline owns active work; the SDK bounds the total
                 // call, including one shared allowance for pending human input.

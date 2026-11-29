@@ -136,7 +136,7 @@ export type BundleMcpSession = {
   toolMetadata?: McpToolCatalogMetadata;
   withElicitation?: ReturnType<typeof bindMcpClientElicitation>;
   nativeBridge?: ReturnType<typeof createNativeMcpClientBridge>;
-  nativeSubscription?: McpSubscription;
+  catalogSubscription?: McpSubscription;
 };
 
 export type ServerMcpRuntime = SessionMcpRuntime & {

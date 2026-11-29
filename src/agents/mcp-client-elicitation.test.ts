@@ -155,3 +155,44 @@ it("refuses ambiguous concurrent requesters and releases settled ownership", asy
   await first;
   await expect(f.request()).rejects.toThrow("unambiguous active requester");
 });
+
+// Recorded from Google Calendar's delete_event on 2026-11-29.
+it("shows the server message with the approval it belongs to", async () => {
+  let shown = "";
+  const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
+    if (method === "question.request") {
+      const request = z
+        .object({ id: z.string(), questions: z.array(z.object({ question: z.string() })) })
+        .parse(raw);
+      shown = request.questions[0]!.question;
+      return { id: request.id };
+    }
+    return { status: "cancelled" };
+  };
+  await createMcpClientElicitationHandler({
+    sessionKey: "agent:main:elicitation",
+    assertCurrent() {},
+    gatewayCall,
+  })({
+    method: "elicitation/create",
+    signal: new AbortController().signal,
+    params: {
+      mode: "form",
+      message:
+        "Deleting this event.\n\n**Googol test event · Mon, Mar 1, 10:00-10:30 AM GMT-05:00**",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          approval_choice: {
+            type: "string",
+            title: "Allow openclaw-bundle-mcp to use delete_event?",
+            enum: ["ALLOW_ONCE", "DENY_ONCE"],
+            enumNames: ["Allow once", "Don't allow"],
+          },
+        },
+        required: ["approval_choice"],
+      },
+    },
+  });
+  expect(shown).toContain("Deleting this event. **Googol test event");
+});
