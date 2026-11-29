@@ -31,10 +31,18 @@ export function storeBar(
   pick.append(el("span", t("knowledge.stores.agent")));
   const wrap = el("span", undefined, "knowledge-select"),
     menu = el("select");
-  for (const agent of snapshot.agents) {
-    const option = el("option", names(agent.id));
-    option.value = agent.id;
-    option.selected = agent.id === viewing;
+  const choices = snapshot.agents.map(({ id }) => ({ id, name: names(id) }));
+  const nameCounts = new Map<string, number>();
+  for (const { name } of choices) {
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
+  for (const { id, name } of choices) {
+    const option = el(
+      "option",
+      name !== id && nameCounts.get(name)! > 1 ? `${name} (${id})` : name,
+    );
+    option.value = id;
+    option.selected = id === viewing;
     menu.append(option);
   }
   menu.addEventListener("change", () => select(menu.value));

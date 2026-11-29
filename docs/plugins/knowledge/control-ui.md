@@ -30,8 +30,9 @@ Open **Knowledge** from the Control UI sidebar.
   claims with evidence, typed connections, references and backlinks, retained
   originals under **File details**, and revision history.
 - **Activity & issues** shows validation findings and local Git checkpoint state.
-- An agent selector chooses whose effective store to view. It changes only what
-  you see; it does not change membership or create a store.
+- An agent selector chooses whose effective store to view. When agents share a
+  display name, the selector includes their IDs so you can tell them apart.
+  Selecting an agent does not change membership or create a store.
 
 **Original file** downloads a retained source. When the browser offers a save
 picker, the completion message waits for the file write to finish. Otherwise,
