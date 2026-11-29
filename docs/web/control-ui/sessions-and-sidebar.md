@@ -283,8 +283,9 @@ initial naming runs after submission; Start never waits for the speculative call
 The sidebar adds no placeholder row while a session is being created: the row
 appears once the Gateway lists the session and fades in. While the initial name
 is pending, the chat header shows a subtle loading bar instead of "New session",
-and the sidebar row stays blank. The title fades in when it is ready.
-Reduced-motion preferences skip the fades and keep the placeholder still.
+and the sidebar shows a short, still bar in the title slot. The title fades in
+when it is ready. Reduced-motion preferences skip the fades and keep the header
+placeholder still.
 Explicit worktree names are preserved, and typing never creates a worktree or
 runs setup.
 
@@ -580,6 +581,10 @@ team mode keeps empty agent rows visible.
 
 The sidebar uses a window of at most 300 sessions across agents for activity and previews. For a writable signed-in profile, eligible saved pins take priority before the Gateway cuts the page. Browser-local pins do not reserve a place in that window. The window does not limit saved rail shortcuts, and the open conversation can remain visible outside it. **Involving me** loads the same bounded window filtered by the Gateway; the other filters apply to the loaded sessions.
 
+With **Group by → None**, scrolling to the end of the flat list reveals more of
+the sessions already loaded. **Collapse** returns to the first page without
+revealing more rows. Scroll to the end again or select **Show more** to continue.
+
 A saved session shortcut whose title has not loaded is labeled **Open session**. Selecting it looks up that session on demand. A missing session shows **Session not found**; a failed lookup asks you to try again.
 
 The active session list applies Gateway lifecycle row snapshots to existing members without reloading the whole list. Membership changes, missing or incomplete row snapshots, and Gateway-owned filters still require an authoritative list read. Automatic roster refreshes collect events in a randomized four-to-five-second window that later events cannot postpone, spreading reads across browsers. After an automatic refresh completes, the next waits three times its duration, bounded between five and 15 seconds. Explicit refreshes, filter or agent changes, reconnects, and foreground replacements bypass that delay.
@@ -855,10 +860,9 @@ disabled plugins. An uninstalled plugin with a catalog entry opens its catalog
 page directly. Search results show the plugin artwork when available. The
 **Plugins** navigation command opens the catalog hub.
 
-Open **New session settings** beside the input to choose the agent, workspace and
-machine, or whether to use a new worktree. These controls reuse the permissions
-and device/cloud availability rules of the full New session page. Model,
-attachment, and visibility controls remain on that page.
+Open the project field beside **New session settings** to choose a workspace and
+machine or turn on **New worktree**. These controls follow the same placement rules
+as the full New session page. Choose the agent in Settings and the model beside Send.
 
 The palette starts with your usual defaults. Turn on **Remember settings** to
 reuse different choices for Cmd/Ctrl+K without changing those defaults. Clearing
