@@ -45,6 +45,7 @@ it.each(["root", "skills", "connectors", "libraries", "library:missing"] as cons
           busy: false,
           error: "Library unavailable",
           canWrite: true,
+          canRead: () => false,
           onReload: vi.fn(),
           onRead: vi.fn(),
           onActivate: vi.fn(),
