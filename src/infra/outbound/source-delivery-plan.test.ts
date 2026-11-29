@@ -64,7 +64,7 @@ describe("source delivery plan", () => {
     ${"encoded send topic"}                  | ${{ to: "-100:topic:456" }}                 | ${{ to: "-100", threadId: 456 }}
     ${"encoded send topic, resolved source"} | ${{ to: "telegram:-100:topic:456" }}        | ${{ to: "-100:topic:456", threadId: 456 }}
     ${"send thread, resolved source"}        | ${{ to: "telegram:-100", threadId: "456" }} | ${{ to: "-100:topic:456", threadId: 456 }}
-    ${"Direct Messages topic"}               | ${{ to: "telegram:123", threadId: "77" }}   | ${{ to: "123:topic:77", threadId: 77 }}
+    ${"private chat topic"}                  | ${{ to: "telegram:123", threadId: "77" }}   | ${{ to: "123:topic:77", threadId: 77 }}
   `(
     "asks the channel whether a send reached the planned source topic: $name",
     ({ sent, source }: EvidenceCase) => {
