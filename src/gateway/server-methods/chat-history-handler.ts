@@ -220,6 +220,7 @@ export async function handleChatHistoryRequest({
     const readInFlightRun = captureHistoryRunCut({
       ...runtimeScope,
       chatRunState: context.chatRunState,
+      captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),
       requestedSessionKey: sessionKey,
       canonicalSessionKey: canonicalKey,
       sessionId,
@@ -476,10 +477,7 @@ export async function handleChatHistoryRequest({
               respond(true, delta);
               return undefined;
             }
-            const inFlightRun = readInFlightRun(
-              publicationRead.physicalPaths,
-              client?.lastEventSeq,
-            );
+            const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
             if (inFlightRun === "run-changed") {
               return "run-changed" as const;
             }
@@ -525,7 +523,7 @@ export async function handleChatHistoryRequest({
           });
         };
       }
-      const inFlightRun = readInFlightRun(read.physicalPaths, client?.lastEventSeq);
+      const inFlightRun = readInFlightRun(read.physicalPaths);
       if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
         return "run-changed" as const;
       }

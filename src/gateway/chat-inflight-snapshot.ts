@@ -26,9 +26,12 @@ export function projectInFlightRunSnapshot(params: {
   runId: string;
   startedAtMs?: number;
   sessionAbortable?: boolean;
-  lastEventSeq?: number;
+  captureEventSeq?: (group?: AbortSignal) => number | undefined;
 }): InFlightRunSnapshot {
   const run = params.chatRunState.runs.get(params.runId);
+  const textThroughEventSeq = run?.liveTextEpoch?.transcriptHandoff
+    ? params.captureEventSeq?.(run.liveTextGroup?.signal)
+    : undefined;
   const projected = params.chatRunState.resolveBuffer(params.runId);
   const plan = run?.planSnapshot;
   const events = readChatRunProgressEvents(
@@ -38,9 +41,7 @@ export function projectInFlightRunSnapshot(params: {
   return {
     runId: params.runId,
     text: projected.suppress ? "" : projected.text,
-    ...(run?.liveTextEpoch?.transcriptHandoff && params.lastEventSeq !== undefined
-      ? { textThroughEventSeq: params.lastEventSeq }
-      : {}),
+    ...(textThroughEventSeq === undefined ? {} : { textThroughEventSeq }),
     ...(params.startedAtMs === undefined ? {} : { startedAt: params.startedAtMs }),
     ...(params.sessionAbortable ? { sessionAbortable: true } : {}),
     ...(plan ? { plan } : {}),

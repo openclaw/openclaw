@@ -66,6 +66,7 @@ type GatewayRequestContextRuntime = Pick<
   | "broadcast"
   | "publishPresence"
   | "broadcastToConnIds"
+  | "captureChatHistoryEventSeq"
   | "nodeSendToSession"
   | "nodeSendToAllSubscribed"
   | "nodeSubscribe"
@@ -364,6 +365,7 @@ export function createGatewayRequestContext(
     logGateway: params.log,
     broadcast,
     publishPresence: runtime.publishPresence,
+    captureChatHistoryEventSeq: runtime.captureChatHistoryEventSeq,
     getPresenceSnapshot: () => snapshotClientPresence(clients),
     broadcastToConnIds: (event, payload, connIds, opts) => {
       const id =

@@ -86,6 +86,7 @@ export function selectEmbeddedAgentRecoveryRun(
 export function captureHistoryRunCut(
   scope: Parameters<typeof selectEmbeddedAgentRecoveryRun>[0] & {
     chatRunState: ChatRunState;
+    captureEventSeq?: Parameters<typeof projectInFlightRunSnapshot>[0]["captureEventSeq"];
   },
 ) {
   const select = (params: typeof scope) =>
@@ -95,7 +96,7 @@ export function captureHistoryRunCut(
   const before = bufferFor(select(scope));
   const epoch = before?.liveTextEpoch;
   const owner = before?.assistantItems ?? (before?.buffer ? before.liveTextGroup : undefined);
-  return (physicalPaths: SessionRuntimeScope["physicalPaths"], lastEventSeq?: number) => {
+  return (physicalPaths: SessionRuntimeScope["physicalPaths"]) => {
     const after = select({ ...scope, physicalPaths });
     const current = bufferFor(after);
     // First output can join the page. Retry a retirement or the loss of a buffer that already held text.
@@ -107,7 +108,11 @@ export function captureHistoryRunCut(
     }
     return (
       after &&
-      projectInFlightRunSnapshot({ chatRunState: scope.chatRunState, ...after, lastEventSeq })
+      projectInFlightRunSnapshot({
+        chatRunState: scope.chatRunState,
+        ...after,
+        captureEventSeq: scope.captureEventSeq,
+      })
     );
   };
 }

@@ -27,6 +27,8 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { withMentionInbox } from "../mention-inbox.test-support.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
+import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
+import { liveTextDelivery } from "../server-chat-live-text.js";
 import {
   createDirectChatContext,
   createHistoryEventHandler,
@@ -517,15 +519,24 @@ it.each(["delta", "tail"] as const)(
     withHistoryState(async () => {
       const scope = await seedSession("history-live-cut");
       await appendText(scope, "Question", 1);
-      const context = await createHistoryReadContext();
-      const client = { connect: gatewayConnect(["operator.read"]), lastEventSeq: 31 };
+      const reader = createBroadcastPeer(
+        "history-reader",
+        false,
+        gatewayConnect(["operator.read"]),
+      );
+      const other = createBroadcastPeer("other");
+      const { broadcast, captureChatHistoryEventSeq } = broadcastFor([reader, other]);
+      const context = {
+        ...(await createHistoryReadContext()),
+        captureChatHistoryEventSeq,
+      };
       const request = async (params: Record<string, unknown> = {}) =>
         expectSuccess(
           await requestHistory(
             "chat.history",
             { sessionKey: scope.sessionKey, ...params },
             context,
-            client,
+            reader.client,
           ),
         );
       const { deltaCursor } = await request();
@@ -546,6 +557,17 @@ it.each(["delta", "tail"] as const)(
         state.registry.add(runId, { sessionKey: scope.sessionKey, clientRunId: runId });
         state.updateBuffer(runId, { itemId: "first", text });
         state.updateBuffer(runId, { itemId: "second", text });
+        broadcast("tick", {});
+        broadcast(
+          "chat",
+          { runId, deltaText: text },
+          {
+            liveText: liveTextDelivery(state, runId, {
+              key: "chat",
+              merge: (_previous, next) => next,
+            }),
+          },
+        );
         const commitFirst = async () => {
           const { message, messageId } = await sessions.appendTranscriptMessage(scope, {
             eventId: "saved-first",
@@ -587,8 +609,14 @@ it.each(["delta", "tail"] as const)(
         };
         expect(response).toMatchObject({
           messages: kind === "delta" ? [{ message: saved }] : [{ role: "user" }, saved],
-          inFlightRun: { runId, text, textThroughEventSeq: client.lastEventSeq },
+          inFlightRun: { runId, text, textThroughEventSeq: 2 },
         });
+        expect(reader.frames.at(-1)).toMatchObject({
+          seq: 2,
+          event: "chat",
+          payload: { deltaText: text },
+        });
+        expect(other.frames).toHaveLength(1);
       } finally {
         published.resolve(true);
         release();

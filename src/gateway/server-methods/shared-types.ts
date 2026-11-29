@@ -331,6 +331,10 @@ type GatewayTransportContext = {
   ensureSandboxHostPort?: () => Promise<number>;
   broadcast: GatewayBroadcastFn;
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
+  captureChatHistoryEventSeq?: (
+    client: GatewayClient | null,
+    group?: AbortSignal,
+  ) => number | undefined;
   getClientConnIds?: (filter?: (client: GatewayClient) => boolean) => ReadonlySet<string>;
   nodeSendToSession: (
     sessionKey: string,
