@@ -87,7 +87,8 @@ async function patchCliSessionBindingInStore(
   return committed;
 }
 
-type CliSessionForkStoreParams = Required<CliSessionStoreTarget> & {
+type CliSessionForkStoreParams = Required<Omit<CliSessionStoreTarget, "sessionStore">> & {
+  sessionStore?: Record<string, SessionEntry>;
   expectedCliSessionId: string;
   assertCommitAllowed?: SessionSourceAssertion;
 };
@@ -100,7 +101,7 @@ function getCliSessionForkSource(entry: SessionEntry, params: CliSessionForkStor
 async function patchCliSessionForkBinding(
   params: CliSessionForkStoreParams,
   updateBinding: (binding: CliSessionBinding) => CliSessionBinding | undefined,
-  entry = params.sessionStore[params.sessionKey],
+  entry = params.sessionStore?.[params.sessionKey],
 ): Promise<SessionEntry | undefined> {
   if (!entry || !getCliSessionForkSource(entry, params)) {
     return undefined;
@@ -125,7 +126,7 @@ async function patchCliSessionForkBinding(
 
 /** Arm a checkpointed fork before retrying a stalled resume. */
 export async function armCliSessionForkInStore(
-  params: CliSessionForkStoreParams,
+  params: CliSessionForkStoreParams & Required<Pick<CliSessionStoreTarget, "sessionStore">>,
 ): Promise<SessionEntry | undefined> {
   return await patchCliSessionForkBinding(params, (binding) =>
     binding.forkNextResume === true ? undefined : { ...binding, forkNextResume: true },
@@ -134,8 +135,14 @@ export async function armCliSessionForkInStore(
 
 /** The admitted CLI lane owns launch; only a distinct native successor consumes the durable marker. */
 export function buildCliSessionForkRunParams(
-  params: CliSessionForkStoreParams & { abortSignal?: AbortSignal },
-  onEntryPatched: (entry: SessionEntry) => void,
+  params: CliSessionForkStoreParams &
+    (
+      | { expectedSession: InternalSessionEntry | undefined }
+      | { sessionStore: Record<string, SessionEntry> }
+    ) & {
+      abortSignal?: AbortSignal;
+    },
+  onEntryPatched?: (entry: SessionEntry) => void,
 ) {
   const { agentId, sessionKey, storePath, expectedCliSessionId } = params;
   const assertCurrent = composeSessionSourceAssertion(
@@ -145,7 +152,8 @@ export function buildCliSessionForkRunParams(
       params.abortSignal?.throwIfAborted();
     },
   );
-  const expected = params.sessionStore[sessionKey];
+  const expected =
+    "expectedSession" in params ? params.expectedSession : params.sessionStore[sessionKey];
   let claimed: SessionEntry | undefined;
   return {
     claimCliSessionFork: async () => {
@@ -182,7 +190,7 @@ export function buildCliSessionForkRunParams(
       if (!persisted) {
         throw new Error("CLI session fork successor could not be persisted");
       }
-      onEntryPatched(persisted);
+      onEntryPatched?.(persisted);
     },
   };
 }
