@@ -88,7 +88,7 @@ function createFeed(gateway: ApplicationGateway) {
         sync();
       }
     },
-    release() {
+    release(this: void) {
       if (--users === 0) {
         for (const stop of stops) {
           stop();
