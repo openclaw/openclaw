@@ -550,6 +550,18 @@ describe("legacy device identity Doctor migration", () => {
     expect(fs.existsSync(sourcePath)).toBe(true);
   });
 
+  it("keeps retained JSON pending, without recovering it, while the credential store has a rollback journal", async () => {
+    const sourcePath = await writeLegacy();
+    expect((await migrate()).warnings).toEqual([]);
+    const journalPath = `${resolveClientCredentialStorePath(env)}-journal`;
+    await fsp.writeFile(journalPath, "");
+    const before = snapshotFiles(path.dirname(journalPath));
+    expect(detect().hasLegacy).toBe(true);
+    expect(bootGateSeesWork()).toBe(true);
+    expect(snapshotFiles(path.dirname(journalPath))).toEqual(before);
+    expect(fs.existsSync(sourcePath)).toBe(true);
+  });
+
   it("never settles a source the importer would still act on", async () => {
     // Each state: detection's answer, then the importer forced to run on the same state.
     const cases: Array<[string, () => Promise<void>]> = [

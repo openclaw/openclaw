@@ -1,5 +1,7 @@
 // The client-credential receipt decides whether retained identity and device-auth JSON is consumed.
+import fs from "node:fs";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
+import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import { readClientCredentialReceipt } from "./client-credential-readiness.js";
 import type {
   ClientCredentialLegacyKey,
@@ -26,6 +28,10 @@ export function isLegacyClientCredentialImportRecorded(
  */
 export function readRecordedLegacyClientCredentialImports(env: NodeJS.ProcessEnv): LegacyImports {
   try {
+    // Custody recovers a rollback journal through a writer; that recovery belongs to the importer.
+    if (fs.existsSync(`${resolveClientCredentialStorePath(env)}-journal`)) {
+      return {};
+    }
     return withArtifactPreservingStateReads(() => {
       using owner = openClientCredentialCustody(env, { inspect: true });
       return (
