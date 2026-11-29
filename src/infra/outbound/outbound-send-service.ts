@@ -23,7 +23,8 @@ import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capabili
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
 import {
   commitConfirmedVisibleMessage,
-  withConfirmedVisibleDeliveryId,
+  pluginActionSendRecorded,
+  runPluginActionHistoryScope,
 } from "../../sessions/confirmed-visible-message.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
@@ -216,13 +217,9 @@ export async function executeSendAction(params: SendActionParams): Promise<{
             ...params.ctx,
             params: { ...params.ctx.params, message: pluginMessage },
           };
-    // A handler may send through durable delivery and also return a native receipt;
-    // both commits share this identity so destination history records the send once.
-    const deliveryId =
-      params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID();
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await withConfirmedVisibleDeliveryId(deliveryId, () =>
+      pluginHandled = await runPluginActionHistoryScope(() =>
         tryHandleWithPluginAction({
           ctx: pluginCtx,
           action: "send",
@@ -230,7 +227,8 @@ export async function executeSendAction(params: SendActionParams): Promise<{
           onHandled: async (deliveryFact) => {
             try {
               await params.ctx.onSendAccepted?.();
-              if (!deliveryFact || deliveryFact.partialDelivery) {
+              // A handler that sent through core delivery already recorded the send.
+              if (!deliveryFact || deliveryFact.partialDelivery || pluginActionSendRecorded()) {
                 return;
               }
               if (deliveryFact.createdThreadIds.length > 1) {
@@ -255,7 +253,8 @@ export async function executeSendAction(params: SendActionParams): Promise<{
                   agentId: params.ctx.agentId,
                 }),
                 payload: { ...defaultPayload, text: pluginMessage },
-                deliveryId,
+                deliveryId:
+                  params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
                 payloadIndex: 0,
                 signal: params.ctx.abortSignal,
                 assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,

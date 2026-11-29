@@ -61,17 +61,19 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
-// One plugin action is one visible send. A durable send its handler makes and the
-// action's own receipt commit share this identity, so history records the send once.
-// Accepted edge: two sends to one destination inside one action keep only the first row.
-const actionDeliveryId = new AsyncLocalStorage<string>();
+// One plugin action is one visible send. When its handler already recorded the send
+// through core delivery (under the queue's own identity, which recovery reuses), the
+// action's receipt commit must not add a second row.
+const pluginActionScope = new AsyncLocalStorage<{ recorded: boolean }>();
 
-/** Runs a plugin action so every confirmed send inside it uses `deliveryId`. */
-export function withConfirmedVisibleDeliveryId<T>(
-  deliveryId: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  return actionDeliveryId.run(deliveryId, run);
+/** Runs a plugin action so its receipt commit can see sends core delivery already recorded. */
+export function runPluginActionHistoryScope<T>(run: () => Promise<T>): Promise<T> {
+  return pluginActionScope.run({ recorded: false }, run);
+}
+
+/** True when a send inside the current plugin action was already added to history. */
+export function pluginActionSendRecorded(): boolean {
+  return pluginActionScope.getStore()?.recorded === true;
 }
 
 /** Commits only confirmed external output; a producing conversation already owns its own turn. */
@@ -132,18 +134,23 @@ export async function commitConfirmedVisibleMessage(
   // helpers), and a one-shot turn would otherwise load it on its startup path.
   const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   // The destination is another conversation, so the producer's write claim must not apply.
-  return await runWithoutOwnedSessionTranscriptWrites(() =>
+  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
       agentId,
       sessionKey: destinationKey,
       payloads: [params.payload],
-      idempotencyKey: `outbound-delivery:${actionDeliveryId.getStore() ?? params.deliveryId}:${params.payloadIndex}`,
+      idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
       provenance: params.provenance,
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,
     }),
   );
+  const scope = pluginActionScope.getStore();
+  if (scope && result.ok && !result.skipped) {
+    scope.recorded = true;
+  }
+  return result;
 }
 
 // Prefers a recorded live conversation for the address, then the channel route.

@@ -16,7 +16,8 @@ vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
 // mock-isolation: Capture destination history without a session store.
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commitConfirmedVisibleMessage,
-  withConfirmedVisibleDeliveryId: (_id: string, run: () => Promise<unknown>) => run(),
+  pluginActionSendRecorded: () => false,
+  runPluginActionHistoryScope: (run: () => Promise<unknown>) => run(),
 }));
 
 vi.mock("./message.js", () => ({ sendMessage: mocks.sendMessage }));
