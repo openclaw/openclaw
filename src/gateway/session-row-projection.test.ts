@@ -135,10 +135,13 @@ it("retains materialized rows and sharing after unchanged prepared reads, but pu
       } else {
         removeSessionMember(scope, "fixture-viewer");
       }
+      const committed = projection.sharingRevision;
+      expect(committed).not.toBe(revision);
+      expect(projection.readMembership(query)?.has("fixture-viewer")).toBe(member);
       await projection.ensureMaterialized();
       expect(projection.describe(query)!.membership.has("fixture-viewer")).toBe(member);
       expect(projection.describe(query)!.materialized).not.toBe(prior);
-      expect(projection.sharingRevision).not.toBe(revision);
+      expect(projection.sharingRevision).toBe(committed);
     }
   }, true));
 
