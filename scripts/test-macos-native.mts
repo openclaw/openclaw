@@ -546,7 +546,16 @@ await runWithFailedTrailer("macos-native", async () => {
           await inspectService();
         }
       } else {
-        process.exitCode = await run("swift", [
+        // AppKit window animations need display refreshes to release their dispatch workers.
+        // Wake the disposable display and keep it awake for the lifetime of this Swift run.
+        process.exitCode = await run("caffeinate", [
+          "-du",
+          // macOS strips DYLD_* when entering a system binary. Restore the allowed paths for Swift.
+          "/usr/bin/env",
+          ...Object.entries(childEnv)
+            .filter(([key]) => key.startsWith("DYLD_"))
+            .map(([key, value]) => `${key}=${value}`),
+          "swift",
           "test",
           ...args,
           "--event-stream-output-path",
