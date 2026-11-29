@@ -85,6 +85,15 @@ extension ScreenshotFixtureMode {
                 ]
             }
             value = ["jobs": jobs, "hasMore": false, "snapshotRevision": "screenshot-fixture"]
+        case "tools.effective":
+            // Covers every starter example: calendar, email and web.
+            value = ["agentId": "main", "profile": "full", "groups": [[
+                "id": "core", "label": "Tools", "source": "core", "tools": [
+                    ["id": "web_fetch", "label": "Web fetch", "source": "core"],
+                    ["id": "calendar_events", "label": "Calendar", "source": "mcp", "mcpServer": "calendar"],
+                    ["id": "gmail_search", "label": "Gmail", "source": "mcp", "mcpServer": "gmail"],
+                ],
+            ]]]
         case "models.list":
             value = ["models": [
                 ["id": "claude-opus-5-5", "name": "Claude Opus 5.5", "provider": "anthropic", "available": true],

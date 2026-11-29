@@ -19,13 +19,14 @@ struct AutomationEditor: View {
         gateway: AutomationGateway,
         job: AutomationGateway.Definition? = nil,
         agentID: String?,
+        template: AutomationFormDraft? = nil,
         saved: @escaping (AutomationGateway.Definition) -> Void)
     {
         self.gateway = gateway
         self.job = job
         self.agentID = agentID
         self.saved = saved
-        let initial = AutomationFormDraft(job: job)
+        let initial = job == nil ? template ?? AutomationFormDraft() : AutomationFormDraft(job: job)
         self.original = initial
         self._draft = State(initialValue: initial)
     }
@@ -34,8 +35,8 @@ struct AutomationEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    // A new automation is named by the Gateway from its prompt.
-                    if self.job != nil {
+                    // A blank new automation is named by the Gateway from its prompt; an example keeps its name.
+                    if self.job != nil || !self.original.name.isEmpty {
                         TextField(text: self.$draft.name, prompt: Text("Name").font(OpenClawType.headline)) {
                             Text("Name").font(OpenClawType.headline)
                         }
@@ -69,7 +70,7 @@ struct AutomationEditor: View {
                             }
                         } label: { Text("Day").font(OpenClawType.body) }.tint(Color.secondary)
                     }
-                    if self.draft.frequency != .existing {
+                    if self.draft.frequency != .existing, self.draft.frequency != .hourly {
                         HStack {
                             Text(self.draft.frequency == .once ? "Run at" : "Time").font(OpenClawType.body)
                             Spacer()

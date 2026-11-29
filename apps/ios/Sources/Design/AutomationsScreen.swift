@@ -16,7 +16,7 @@ struct AutomationsScreen: View {
                 if let initialJobID {
                     AutomationDetail(gateway: client, id: initialJobID, changed: {})
                 } else {
-                    AutomationList(gateway: client, agentID: self.app.chatAgentId)
+                    AutomationList(gateway: client, agentID: self.app.chatAgentId, sessionKey: self.app.mainSessionKey)
                 }
             } else if self.resolved {
                 ContentUnavailableView {
@@ -46,7 +46,11 @@ struct AutomationsScreen: View {
 private struct AutomationList: View {
     let gateway: AutomationGateway
     let agentID: String?
+    /// The agent's main chat, used to read which tools its automations can use.
+    let sessionKey: String
     @State private var jobs: [ChatInfoAutomation] = []
+    @State private var tools: AutomationAgentTools?
+    @State private var example: AutomationExample?
     @State private var revision: String?
     @State private var nextOffset: Int?
     @State private var busy = false
@@ -77,6 +81,10 @@ private struct AutomationList: View {
                 }
             } else if self.revision == nil {
                 ProgressView()
+            } else if self.jobs.isEmpty, self.gateway.canManage {
+                AutomationExamplesSection(examples: AutomationExample.available(with: self.tools)) {
+                    self.example = $0
+                }
             } else if self.jobs.isEmpty {
                 ContentUnavailableView {
                     Label { Text("No automations yet").font(OpenClawType.headline) } icon: {
@@ -104,6 +112,17 @@ private struct AutomationList: View {
             }
         }
         .navigationTitle("Automations").refreshable { await self.load() }.task { await self.load() }
+        .safeAreaBar(edge: .bottom) {
+            if self.jobs.isEmpty, self.revision != nil, self.errorText == nil, self.gateway.canManage {
+                Button { self.showingEditor = true } label: {
+                    Label { Text("New automation") } icon: { Image(systemName: "plus") }
+                        .font(OpenClawType.headline).padding(.horizontal, 8)
+                }
+                .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+                .accessibilityIdentifier("automation-new")
+                .padding(.bottom, 6)
+            }
+        }
         .toolbar {
             if self.gateway.canManage, !self.jobs.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -117,12 +136,25 @@ private struct AutomationList: View {
                 Task { await self.load() }
             }
         }
+        .sheet(item: self.$example) { example in
+            AutomationEditor(gateway: self.gateway, agentID: self.agentID, template: example.draft()) { _ in
+                self.introduced = true
+                Task { await self.load() }
+            }
+        }
         .sheet(item: self.$selected) { job in
             NavigationStack { AutomationDetail(
                 gateway: self.gateway,
                 id: job.id,
                 changed: { Task { await self.load() } }) }.tint(Color.primary)
         }
+    }
+
+    /// Examples that need a tool the agent lacks are hidden. Without an answer, every example stays.
+    private func loadTools() async {
+        var params: AutomationGateway.Params = ["sessionKey": .init(self.sessionKey)]
+        if let agentID { params["agentId"] = .init(agentID) }
+        self.tools = try? await self.gateway.read(AutomationAgentTools.self, "tools.effective", params)
     }
 
     private func load(_ offset: Int = 0) async {
@@ -146,6 +178,7 @@ private struct AutomationList: View {
                 throw AutomationFormError.changed
             }
             self.jobs = offset == 0 ? page.jobs : self.jobs + page.jobs
+            if self.jobs.isEmpty, self.gateway.canManage, self.tools == nil { await self.loadTools() }
             self.revision = page.snapshotRevision
             self.nextOffset = page.hasMore ? page.nextOffset : nil
             self.errorText = nil

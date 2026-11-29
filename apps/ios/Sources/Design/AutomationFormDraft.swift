@@ -3,10 +3,11 @@ import OpenClawKit
 import OpenClawProtocol
 
 struct AutomationFormDraft: Equatable {
-    enum Frequency: CaseIterable { case once, daily, weekdays, weekly, existing
+    enum Frequency: CaseIterable { case once, hourly, daily, weekdays, weekly, existing
         var title: String {
             switch self {
             case .once: String(localized: "Once")
+            case .hourly: String(localized: "Hourly")
             case .daily: String(localized: "Daily")
             case .weekdays: String(localized: "Weekdays")
             case .weekly: String(localized: "Weekly")
@@ -45,6 +46,17 @@ struct AutomationFormDraft: Equatable {
                   let tz = schedule["tz"]?.stringValue, TimeZone(identifier: tz) != nil
         {
             let fields = expr.split(separator: " ")
+            if fields.count == 5, fields[1...4].allSatisfy({ $0 == "*" }), let m = Int(fields[0]), (0...59).contains(m),
+               let date = calendar.date(
+                   bySettingHour: calendar.component(.hour, from: now),
+                   minute: m,
+                   second: 0,
+                   of: now)
+            {
+                self.frequency = .hourly
+                self.date = date
+                return
+            }
             guard fields.count == 5, fields[2] == "*", fields[3] == "*", let h = Int(fields[1]),
                   (0...23).contains(h), let m = Int(fields[0]), (0...59).contains(m),
                   let date = calendar.date(bySettingHour: h, minute: m, second: 0, of: now) else { return }
@@ -58,6 +70,27 @@ struct AutomationFormDraft: Equatable {
             }
             self.date = date
         }
+    }
+
+    /// A new automation prefilled from an example: name, prompt and a clock time in `zone`.
+    init(
+        name: String,
+        instructions: String,
+        frequency: Frequency,
+        hour: Int,
+        minute: Int,
+        weekday: Int? = nil,
+        now: Date = .now,
+        zone: TimeZone = .current)
+    {
+        self.init(now: now, zone: zone)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        self.name = name
+        self.instructions = instructions
+        self.frequency = frequency
+        self.date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now) ?? self.date
+        if let weekday { self.weekday = weekday }
     }
 
     func parameters(
@@ -95,6 +128,13 @@ struct AutomationFormDraft: Equatable {
             case .once:
                 guard self.date > now else { throw AutomationFormError.pastDate }
                 schedule = ["kind": .init("at"), "at": .init(self.date.ISO8601Format())]
+            case .hourly:
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = self.zone
+                let expr = "\(calendar.component(.minute, from: self.date)) * * * *"
+                schedule = ["kind": .init("cron"), "expr": .init(expr), "tz": .init(self.zone.identifier)]
+                schedule["staggerMs"] = job?.schedule["kind"]?.stringValue == "cron" ? job?
+                    .schedule["staggerMs"] : .init(0)
             case .daily, .weekdays, .weekly:
                 var calendar = Calendar(identifier: .gregorian)
                 calendar.timeZone = self.zone
