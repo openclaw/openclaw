@@ -2,6 +2,8 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { parseSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
+import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import {
   childSessionListQuery,
   fetchChildSessionRows,
@@ -116,6 +118,7 @@ export function createSidebarPinnedSessions(
   type Read = {
     observation?: ReturnType<ApplicationContext["sessions"]["observeRow"]>;
     settled: boolean;
+    retryTimer?: ReturnType<typeof globalThis.setTimeout>;
   };
   const reads = new Map<string, Read | "invalidated">();
   type ChildRead = { observation?: ReturnType<ApplicationContext["sessions"]["observeList"]> };
@@ -124,6 +127,7 @@ export function createSidebarPinnedSessions(
   function retire(key: string, keepSeed = false) {
     const read = reads.get(key);
     if (read && read !== "invalidated") {
+      globalThis.clearTimeout(read.retryTimer);
       read.observation?.dispose();
     }
     reads.delete(key);
@@ -237,14 +241,13 @@ export function createSidebarPinnedSessions(
           return;
         }
         if (!host.isConnected || pinBackingRow(host, key)) {
+          retire(key, true);
           if (refresh) {
             reads.set(key, "invalidated");
-          } else {
-            reads.delete(key);
           }
           return;
         }
-        const observation = currentSource.observeRow(
+        owned.observation ??= currentSource.observeRow(
           { key, agentId: host.sessionNavigationAgentId({ key }) },
           publish,
           {
@@ -260,8 +263,7 @@ export function createSidebarPinnedSessions(
             },
           },
         );
-        owned.observation = observation;
-        const reconcile = observation.captureReconcile();
+        const reconcile = owned.observation.captureReconcile();
         const accept = (row?: GatewaySessionRow | null) => {
           if (!current()) {
             return;
@@ -279,10 +281,25 @@ export function createSidebarPinnedSessions(
           : currentSource.describe({ key });
         await description.then(
           (result) => accept(result.session),
-          () => accept(),
+          (error: unknown) => {
+            accept();
+            if (
+              current() &&
+              owned.retryTimer === undefined &&
+              isRetryableGatewayReadError(error, "sessions.describe")
+            ) {
+              // Keep unresolved pins hidden. Spend at most one more background read per observation.
+              owned.retryTimer = globalThis.setTimeout(
+                enqueue,
+                resolveGatewayReadRetryDelayMs(error),
+              );
+            }
+          },
         );
       };
-      void context.connectionBootstrap.run(describe, describe, { background: true });
+      const enqueue = () =>
+        void context.connectionBootstrap.run(describe, describe, { background: true });
+      enqueue();
     }
     return read;
   }
