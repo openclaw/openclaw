@@ -126,6 +126,36 @@ describe("devices pending rendering", () => {
     ]);
   });
 
+  it.each([
+    [undefined, "key", "key", "Studio workstation"],
+    ["Reported now", "key", "key", "Reported now"],
+    [undefined, "new-key", "key", "device-1"],
+    [undefined, undefined, "key", "device-1"],
+    [undefined, "key", undefined, "device-1"],
+  ] as const)(
+    "names the decision from the request or a verified pairing (%s, %s, %s)",
+    (displayName, requestKey, pairedKey, expected) => {
+      const approve = vi.fn();
+      const container = renderDevicesContainer({
+        devicesList: {
+          pending: [
+            { deviceId: "device-1", requestId: "req-1", displayName, publicKey: requestKey },
+          ],
+          paired: [
+            { deviceId: "device-1", operatorLabel: "Studio workstation", publicKey: pairedKey },
+          ],
+        },
+        onDeviceApprove: approve,
+      });
+      const row = getSettingsRow(getSection(container, "Pending approval"), expected);
+      expect(action(row, "approve").getAttribute("aria-label")).toBe(`Approve ${expected}`);
+      expect(action(row, "reject").getAttribute("aria-label")).toBe(`Reject ${expected}`);
+      expect(row.querySelector(".device-fact__id")?.textContent).toContain("device-1");
+      action(row, "approve").click();
+      expect(approve).toHaveBeenCalledWith("req-1");
+    },
+  );
+
   it("falls back to roles when role is absent", () => {
     const container = renderDevicesContainer({
       devicesList: {
