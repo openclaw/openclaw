@@ -10,7 +10,11 @@ import {
   type TranscriptPreambleSource,
 } from "../config/sessions/transcript-tool-preamble.js";
 import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
-import { jsonUtf8Bytes, jsonUtf8BytesOrInfinity } from "../infra/json-utf8-bytes.js";
+import {
+  jsonUtf8Bytes,
+  jsonUtf8BytesOrInfinity,
+  stringifyJsonWithUtf8Bytes,
+} from "../infra/json-utf8-bytes.js";
 import { logLargePayload } from "../logging/diagnostic-payload.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
@@ -252,7 +256,7 @@ export function boundInFlightRunSnapshotForChatHistory(
     candidate: InFlightRunSnapshot,
     source?: TranscriptPreambleSource,
   ): boolean => {
-    const { bytes, json } = jsonUtf8Bytes(candidate, true);
+    const { bytes, json } = stringifyJsonWithUtf8Bytes(candidate);
     if (!(messagesBytes + bytes <= params.maxBytes)) {
       if (source) {
         params.onPreambleBudgetMiss?.(bytes, source);

@@ -5,6 +5,7 @@ import {
   firstEnumerableOwnKeys,
   jsonUtf8Bytes,
   jsonUtf8BytesOrInfinity,
+  stringifyJsonWithUtf8Bytes,
 } from "./json-utf8-bytes.js";
 
 function createCircularValue() {
@@ -27,14 +28,17 @@ describe("jsonUtf8Bytes", () => {
     },
   ])("returns utf8 byte length for $name", ({ value, expected }) => {
     expect(jsonUtf8Bytes(value)).toBe(expected);
-    expect(jsonUtf8Bytes(value, true)).toEqual({ bytes: expected, json: JSON.stringify(value) });
+    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({
+      bytes: expected,
+      json: JSON.stringify(value),
+    });
   });
 
   it("uses string conversion when JSON serialization throws", () => {
     const value = createCircularValue();
     const bytes = Buffer.byteLength("[object Object]", "utf8");
     expect(jsonUtf8Bytes(value)).toBe(bytes);
-    expect(jsonUtf8Bytes(value, true)).toEqual({ bytes, json: undefined });
+    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({ bytes, json: undefined });
   });
 });
 
