@@ -9,6 +9,7 @@ import {
   type ChatHistoryDeltaResult,
   type ChatPendingInputsPage,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { capArrayByJsonBytes } from "../../gateway/session-transcript-readers.js";
@@ -74,6 +75,7 @@ const SessionsHistoryToolSchema = Type.Object({
       "Transcript session id that owns messageId. Requires messageId; omit for the latest tail.",
   }),
   includeTools: Type.Optional(Type.Boolean()),
+  conversationOnly: Type.Optional(Type.Boolean()),
 });
 
 const SessionsHistoryOutputSchema = Type.Union([
@@ -171,7 +173,9 @@ function sanitizeHistoryMessage(
       const record = block as Record<string, unknown>;
       if (
         stripToolAndSignatureBlocks &&
-        (isContractToolCallBlock(block) ||
+        (isToolCallContentType(record.type) ||
+          isToolResultContentType(record.type) ||
+          isContractToolCallBlock(block) ||
           isContractToolResultBlock(block) ||
           (isThinkingLikeBlock(record) &&
             !normalizeOptionalString(record.thinking) &&
@@ -402,7 +406,8 @@ export function createSessionsHistoryTool(opts?: {
       }
       // Keep redundant model arguments out of the strict Gateway pagination contract.
       const paginationOffset = messageId ? undefined : offset;
-      const includeTools = Boolean(params.includeTools);
+      const conversationOnly = params.conversationOnly === true;
+      const includeTools = !conversationOnly && Boolean(params.includeTools);
       const {
         cfg,
         mainKey,
@@ -546,9 +551,11 @@ export function createSessionsHistoryTool(opts?: {
       const rawMessages = Array.isArray(result?.messages) ? result.messages : [];
       const pending = result?.pendingInputs ? boundPendingInputs(result.pendingInputs) : undefined;
       const transcriptBudget = SESSIONS_HISTORY_MAX_BYTES - (pending?.bytes ?? 0);
-      const selectedMessages = includeTools ? rawMessages : stripToolMessages(rawMessages);
+      const selectedMessages = includeTools
+        ? rawMessages
+        : stripToolMessages(rawMessages, { allResultRoles: conversationOnly });
       const sanitizedMessages = selectedMessages.map((message) =>
-        sanitizeHistoryMessage(message, { stripToolAndSignatureBlocks: !includeTools }),
+        sanitizeHistoryMessage(message, { stripToolAndSignatureBlocks: conversationOnly }),
       );
       const contentTruncated =
         sanitizedMessages.some((entry) => entry.truncated) || pending?.truncated === true;

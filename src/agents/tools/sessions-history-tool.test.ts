@@ -485,15 +485,15 @@ it("paginates history with default filtering and explicit tool inclusion", async
     totalMessages: 10,
   });
 
-  for (const includeTools of [undefined, false]) {
+  for (const params of [{}, { includeTools: false }, { conversationOnly: true }]) {
     const details = readHistoryDetails(
       await tool.execute("without-tools", {
         sessionKey: "main",
         offset: 0,
-        ...(includeTools === undefined ? {} : { includeTools }),
+        ...params,
       }),
     );
-    expect(details.messages).toEqual(visibleMessages);
+    expect(details.messages).toEqual(params.conversationOnly ? visibleMessages : messages.slice(3));
     expect(details).toMatchObject({
       offset: 0,
       nextOffset: 4,
@@ -518,11 +518,20 @@ it("preserves the anchor and user text while stripping structured tool blocks", 
   const text = { type: "text", text: "Keep this user message" };
   const result = { type: "tool_result", tool_use_id: "call", content: "hidden" };
   const { tool } = historyFixture({
-    messages: [anchor, { role: "user", content: [result, text] }],
+    messages: [
+      anchor,
+      { role: "tool_result", content: [text] },
+      { role: "function", content: "result" },
+      { role: "user", content: [result, text] },
+    ],
   });
 
   const details = readHistoryDetails(
-    await tool.execute("anchored", { sessionKey: "main", messageId: "tool-only" }),
+    await tool.execute("anchored", {
+      sessionKey: "main",
+      messageId: "tool-only",
+      conversationOnly: true,
+    }),
   );
   expect(details.messages).toEqual([
     { ...anchor, content: [] },
@@ -531,7 +540,7 @@ it("preserves the anchor and user text while stripping structured tool blocks", 
   expect(details).toMatchObject({ truncated: false, droppedMessages: false });
 });
 
-it("omits Claude CLI tool blocks and signature-only thinking from default recall", async () => {
+it("omits Claude CLI tool blocks and signature-only thinking only for conversation-only recall", async () => {
   const reasoning = { type: "thinking", thinking: "Check the result", signature: "signed" };
   const answer = { type: "text", text: "The final reply" };
   const imported = {
@@ -548,12 +557,17 @@ it("omits Claude CLI tool blocks and signature-only thinking from default recall
   };
   const { tool } = historyFixture({ messages: [imported] });
 
-  for (const params of [{}, { includeTools: false }, { includeTools: true }]) {
+  for (const params of [
+    {},
+    { includeTools: false },
+    { includeTools: true },
+    { conversationOnly: true },
+  ]) {
     const { messages } = readHistoryDetails(
       await tool.execute("claude-import", { sessionKey: "main", ...params }),
     );
     expect(messages).toEqual([
-      params.includeTools ? imported : { ...imported, content: [reasoning, answer] },
+      params.conversationOnly ? { ...imported, content: [reasoning, answer] } : imported,
     ]);
   }
 });
