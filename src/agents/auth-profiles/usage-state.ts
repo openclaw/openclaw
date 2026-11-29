@@ -25,7 +25,7 @@ export const AUTH_PROFILE_FAILURE_REASONS: ReadonlySet<AuthProfileFailureReason>
 
 const [blockedFields, cooldownFields, disabledFields] = [
   ["blockedUntil", "blockedReason", "blockedSource", "blockedModel", "blockedScope"],
-  ["cooldownUntil", "cooldownReason", "cooldownClassification", "cooldownModel"],
+  ["cooldownUntil", "cooldownReason", "cooldownClassification", "cooldownModel", "rateLimitReset"],
   ["disabledUntil", "disabledReason"],
 ] as const;
 const expiryWindows = [cooldownFields, blockedFields, disabledFields];
@@ -52,6 +52,7 @@ export function resetAuthProfileFailureState(
           cooldownReason: existing.cooldownReason,
           cooldownClassification: existing.cooldownClassification,
           cooldownModel: existing.cooldownModel,
+          rateLimitReset: existing.rateLimitReset,
           errorCount: existing.errorCount,
           failureCounts: existing.failureCounts,
           lastRateLimitAt: existing.lastRateLimitAt,
@@ -96,6 +97,7 @@ export function readAuthProfileUsageStats(
     cooldownReason: undefined,
     cooldownClassification: undefined,
     cooldownModel: undefined,
+    rateLimitReset: undefined,
   };
 }
 
@@ -289,6 +291,8 @@ export function getStoredRateLimitResetAt(
         isBlockedWindowActiveForModel(stats, now, model)) ||
       (stats.cooldownUntil === resetAt &&
         stats.cooldownReason === "rate_limit" &&
+        stats.rateLimitReset?.at === resetAt &&
+        (!stats.rateLimitReset.model || stats.rateLimitReset.model === model) &&
         !isCooldownScopedToDifferentModel(stats, model))
     ) {
       return resetAt;

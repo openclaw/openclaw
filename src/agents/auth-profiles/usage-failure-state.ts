@@ -111,8 +111,12 @@ function computeRateLimitUsageStats(params: {
     ...existing,
     lastRateLimitAt: now,
     cooldownUntil: Math.max(activeUntil, providerUntil),
-    // A probe can report a shorter provider wait during an active local backoff.
-    cooldownReason: activeUntil > providerUntil ? existing.cooldownReason : "rate_limit",
+    cooldownReason: "rate_limit",
+    // An existing backoff can outlast this response, and the enforced scope can span models.
+    rateLimitReset:
+      activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
+        ? existing.rateLimitReset
+        : { at: providerUntil, model: params.modelId },
     cooldownClassification: undefined,
     cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
   };
@@ -181,6 +185,9 @@ export function computeNextProfileUsageStats(params: {
   if (disabledFailureReason) {
     updatedStats.disabledReason = disabledFailureReason;
   } else {
+    if (updatedStats.cooldownUntil !== existingUntil) {
+      updatedStats.rateLimitReset = undefined;
+    }
     updatedStats.cooldownReason = params.reason;
     updatedStats.cooldownModel = resolveNextCooldownModel(
       params.existing,
