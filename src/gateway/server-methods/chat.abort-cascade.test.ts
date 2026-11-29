@@ -51,6 +51,7 @@ import {
   createActiveRun,
   createChatAbortContext,
   invokeChatAbortHandler,
+  armTestProducer,
 } from "./chat.abort.test-helpers.js";
 
 const fixture = useChatAbortRegistryFixture();
@@ -433,6 +434,7 @@ describe("descendant cascade ownership", () => {
       const parent = createActiveRun(sessionKey, { sessionId, agentId: "main" });
       const context = createChatAbortContext({ sources: [[runId, parent]] });
       context.chatRunState.getOrCreate(runId).buffer = initialText;
+      armTestProducer(context, runId, parent);
       const entered = createDeferred();
       const proceed = createDeferred();
       const abortDescendants = chatAbortDescendants.abortControlledSubagents;
@@ -479,6 +481,7 @@ describe("descendant cascade ownership", () => {
           }),
           expect.anything(),
         );
+        await parent.adapter.abortedPartialSave;
         const lines = (await loadTranscriptEvents({
           agentId: "main",
           sessionKey,
@@ -855,6 +858,9 @@ describe("descendant cascade ownership", () => {
     if (hasOwnedActive) {
       rpcSourceTesting.set("run-mine", mine);
       context.chatRunState.getOrCreate("run-mine").buffer = "partial parent reply";
+      if (!late) {
+        armTestProducer(context, "run-mine", mine);
+      }
       mine.input.abortSignal.addEventListener("abort", () => {
         if (!late) {
           releaseSwarmRun("capacity");
@@ -976,6 +982,8 @@ describe("descendant cascade ownership", () => {
           runIds: ["run-mine"],
         });
         expect(mine.input.abortSignal.aborted).toBe(true);
+        // The run retires once its producer's partial save settles.
+        await mine.input.settlement.promise;
         expect(rpcSourceTesting.has("run-mine")).toBe(false);
         expect(rpcSourceTesting.get("run-foreign")).toBe(foreign);
       }
