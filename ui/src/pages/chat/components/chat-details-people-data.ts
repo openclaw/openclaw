@@ -3,12 +3,22 @@ import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 
+/** A sharing result belongs to the session generation that completed the read. */
+export function currentDetailsSharing(details: ChatDetailsProps | undefined) {
+  const sharing = details?.sharing;
+  return sharing?.result && sharing.sessionId !== details?.selectedSession?.sessionId
+    ? undefined
+    : sharing;
+}
+
 export function desktopDetailsPeopleState(
   details: ChatDetailsProps | undefined,
   viewer: AuthenticatedUser | null | undefined,
   session = resolveDetailsSession(details),
-  people = projectSessionPeople(session, details?.sharing),
+  projectedPeople?: ReturnType<typeof projectSessionPeople>,
 ) {
+  const sharing = currentDetailsSharing(details);
+  const people = projectedPeople ?? projectSessionPeople(session, sharing?.result);
   const creator = session?.createdActor;
   const owner = session?.owner?.actor;
   const listed = (session?.expandedParticipants ?? session?.participants ?? []).length;
@@ -22,9 +32,9 @@ export function desktopDetailsPeopleState(
   const self = viewer === undefined ? details?.userId : viewer?.identity?.id;
   return only?.type === "profile" &&
     only.id === self &&
-    ((details?.sessionFactsReady && viewer?.identity && !details.sharingPending) ||
+    ((details?.sessionFactsReady && viewer?.identity && !(sharing?.loading && !sharing.result)) ||
       details?.cachedDetails?.selfOnlyPeople) &&
-    !details?.sharing?.members.some((member) => member.identityId !== self) &&
+    !sharing?.result?.members.some((member) => member.identityId !== self) &&
     !partial &&
     (!owner || owner.identity) &&
     (!creator || creator.identity)
@@ -41,7 +51,8 @@ export function desktopPeopleSnapshotUpdate(
     return undefined;
   }
   // Do not infer that a pending or unavailable membership read was empty.
-  if (chat.sharingPending || (state === "self-only" && !chat.sharing)) {
+  const sharing = currentDetailsSharing(chat);
+  if (!sharing?.result && (sharing?.loading || state === "self-only")) {
     return undefined;
   }
   const selfOnlyPeople: true | undefined = state === "self-only" ? true : undefined;

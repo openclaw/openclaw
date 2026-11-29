@@ -154,17 +154,19 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
   await select({ ...onlySelf, createdActor: { type: "human", id: "untyped" } }, true);
   await select({ ...onlySelf, participants: [other] }, true);
   await select(onlySelf, false);
-  await updateDetails(element, {
-    sharing: {
+  const sharing: NonNullable<ChatDetailsProps["sharing"]> = {
+    loading: false,
+    result: {
       sessionKey: "agent:main:details",
       members: [{ identityId: "silent", addedAt: 1 }],
       identities: [{ type: "human", id: "silent" }],
       role: "owner",
       allowedVisibilities: ["shared"],
     },
-  });
+  };
+  await updateDetails(element, { sharing });
   expect(section()).not.toBeNull();
-  await updateDetails(element, { sharing: undefined });
+  await updateDetails(element, { sharing: { ...sharing, sessionId: "previous-session" } });
   expect(section()).toBeNull();
   await updateDetails(element, { userId: other.identity.id });
   expect(section()).not.toBeNull();
@@ -963,7 +965,7 @@ it("shows two members who have never sent, dedupes contributors, and removes rev
       participants: [member("speaker")],
       participantCount: 1,
     },
-    sharing,
+    sharing: { loading: false, result: sharing },
     desktopPresentation: {
       peopleLabel: "People",
       outputsLabel: "Outputs",
@@ -982,8 +984,11 @@ it("shows two members who have never sent, dedupes contributors, and removes rev
   expect(element.querySelector(".chat-details-people")?.textContent).not.toContain("Can send");
   await updateDetails(element, {
     sharing: {
-      ...sharing,
-      members: sharing.members.filter(({ identityId }) => identityId !== "Silent Two"),
+      loading: false,
+      result: {
+        ...sharing,
+        members: sharing.members.filter(({ identityId }) => identityId !== "Silent Two"),
+      },
     },
   });
   await waitForSolid(() =>

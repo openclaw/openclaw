@@ -13,6 +13,7 @@ import type { ChatSessionProgressProps } from "./chat-composer-types.ts";
 import type { ChatOutputsDesktopProps } from "./chat-outputs-data.ts";
 import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
+import type { ChatSessionSharingState } from "./chat-session-sharing-shared.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
 export type ChatProcessShowRequest = { instanceId: string | null; fromDetails: boolean };
@@ -94,8 +95,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     | "personActivity"
     | "onScrollPortRef"
   > & {
-    sharing?: import("../../../api/types.ts").SessionMembersListEvidenceResult;
-    sharingPending?: boolean;
+    sharing?: ChatSessionSharingState;
     cachedDetails?: ChatDetailsSnapshot;
     /** The session observation has accepted current facts; cached rows are display only. */
     sessionFactsReady?: boolean;

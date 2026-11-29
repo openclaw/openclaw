@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, onSettled } from "solid-js";
+import { Show, createMemo, onSettled } from "solid-js";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { projectMutableSource } from "../../../lib/reactive/projection.ts";
@@ -40,12 +40,7 @@ export function ChatDetailsObservers(props: {
   const self = () => gateway?.read().snapshot.selfUser;
   const people = createMemo(() => desktopDetailsPeopleState(props.chat, self()));
   // Discovery can confirm a personal chat even when there is no Details panel to mount.
-  createEffect(
-    () => desktopPeopleSnapshotUpdate(props.chat, self(), people()),
-    (update) => {
-      update?.write({ selfOnlyPeople: update.selfOnlyPeople });
-    },
-  );
+  const peopleUpdate = createMemo(() => desktopPeopleSnapshotUpdate(props.chat, self(), people()));
   const hasEnvironment = createMemo(() => Boolean(props.chat && hasDesktopEnvironment(props.chat)));
   const hasKnownContent = createMemo(() => {
     const chat = props.chat;
@@ -152,6 +147,14 @@ export function ChatDetailsObservers(props: {
   return (
     <>
       {automationInventory.lifecycle}
+      <Show when={peopleUpdate()} keyed>
+        {(update) => {
+          onSettled(() => {
+            update.write({ selfOnlyPeople: update.selfOnlyPeople });
+          });
+          return null;
+        }}
+      </Show>
       <Show when={outputsDemand()} keyed>
         {(retain) => {
           onSettled(retain);
