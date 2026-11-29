@@ -569,7 +569,15 @@ export async function prepareGatewayKernelState(params: {
     getPluginRouteRegistry: () => pluginRuntime.registry,
     isRequestRuntimeReady: () => startupState.dispatchReady,
     isStartupPluginRuntimeReady: () => startupState.sidecarsReady,
-    isChannelAutostartSuppressed: () => channelManager.getAutostartSuppression() !== null,
+    // Safe mode holds an account until breaker recovery or a manual channels.start runs it.
+    isChannelAutostartSuppressed: () =>
+      channelManager.getAutostartSuppression() !== null &&
+      Object.values(channelManager.getRuntimeSnapshot().channelAccounts).some((accounts) =>
+        Object.values(accounts ?? {}).some(
+          (account) =>
+            account.enabled !== false && account.configured !== false && !account.running,
+        ),
+      ),
     getGatewayRequestContext: resolvePluginGatewayContext,
     deps,
     log,
