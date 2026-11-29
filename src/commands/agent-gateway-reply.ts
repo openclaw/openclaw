@@ -121,7 +121,8 @@ function messageText(message: unknown): string | undefined {
  */
 export function createYieldFollower(params: {
   json?: boolean;
-  timeoutSeconds: number;
+  /** Explicit --timeout only; without it the wait ends with the follow-up, Ctrl-C or disconnect. */
+  timeoutSeconds?: number;
   runtime: RuntimeEnv;
 }) {
   const { json, timeoutSeconds, runtime } = params;
@@ -214,8 +215,8 @@ export function createYieldFollower(params: {
       for (const event of buffered.splice(0)) {
         observe(event);
       }
-      // `--timeout 0` disables the turn's deadline, and so the wait's.
-      if (timeoutSeconds > 0) {
+      // Only an explicit --timeout bounds the wait; omitted or `0` leaves it to the follow-up.
+      if (timeoutSeconds !== undefined && timeoutSeconds > 0) {
         const deadline = AbortSignal.timeout(timeoutSeconds * 1000);
         deadline.addEventListener("abort", () => done.resolve({ kind: "timeout" }), { once: true });
       }

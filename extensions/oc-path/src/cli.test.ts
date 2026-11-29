@@ -188,21 +188,23 @@ describe("openclaw path CLI", () => {
     },
   );
 
-  describe("resolve", () => {
-    it("CLI-R04 finds a leaf in yaml and prints it", async () => {
-      const { workspaceDir, filePath } = fileFixture("workflow.yaml");
-      writeFileSync(filePath, "name: inbox-triage\nsteps:\n  - id: fetch\n", "utf-8");
-      const rt = createTestRuntime();
-      await pathResolveCommand(
-        "oc://workflow.yaml/steps/0/id",
-        { cwd: workspaceDir, json: true },
-        rt,
-      );
-      expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out).toMatchObject({ resolved: true, match: { kind: "leaf", valueText: "fetch" } });
-    });
+  it.each([
+    ["oc://alias", "settings.json"],
+    ["oc://settings.json", "snapshot.md"],
+  ])("resolves, finds and sets %s/count in a JSON --file named %s", async (address, name) => {
+    const { filePath: file } = fileFixture(name);
+    writeFileSync(file, '{"count":1}');
+    const rts = [createTestRuntime(), createTestRuntime(), createTestRuntime()] as const;
+    await pathResolveCommand(`${address}/count`, { file, json: true }, rts[0]);
+    await pathFindCommand(`${address}/*`, { file, json: true }, rts[1]);
+    await pathSetCommand(`${address}/count`, "2", { file, json: true, valueJson: true }, rts[2]);
+    expect(rts.map((rt) => rt.exitCode)).toEqual([0, 0, 0]);
+    expect(JSON.parse(stdoutText(rts[0])).match.valueText).toBe("1");
+    expect(JSON.parse(stdoutText(rts[1])).matches).toMatchObject([{ path: `${address}/count` }]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ count: 2 });
+  });
 
+  describe("resolve", () => {
     it("CLI-R02 returns 1 for not-found path", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
       writeFileSync(filePath, '{ "version": "1.0" }', "utf-8");
