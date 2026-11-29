@@ -62,16 +62,18 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
   it.each<{
     name: string;
     assistantTexts?: string[];
+    isCronTrigger?: true;
     runAborted?: true;
     outcome?: "no_change" | "progress";
   }>([
-    { name: "a run without an answer" },
-    { name: "an aborted run", assistantTexts: ["NO_REPLY"], runAborted: true },
-    { name: "a scheduled no_change result", outcome: "no_change" },
-    { name: "a scheduled progress summary", outcome: "progress" },
+    { name: "a run without an answer", assistantTexts: [] },
+    { name: "a scheduled run", isCronTrigger: true },
+    { name: "an aborted run", runAborted: true },
+    { name: "a scheduled no_change result", isCronTrigger: true, outcome: "no_change" },
+    { name: "a scheduled progress summary", isCronTrigger: true, outcome: "progress" },
   ])(
-    "reports a tool failure for $name unless a summary covers it",
-    ({ name, outcome, assistantTexts = [], ...run }) => {
+    "reports a NO_REPLY tool failure for $name unless a summary covers it",
+    ({ name, outcome, assistantTexts = ["NO_REPLY"], ...run }) => {
       const result = outcome && { outcome, summary: "Published the CI repair." };
       const claim = claimAgentRunContext(name, {
         cronRunsByJobId: new Map([["job", { nextCheckEnabled: true, result }]]),
@@ -123,6 +125,7 @@ describe("buildEmbeddedRunPayloads", () => {
         currentAssistant: source === "earlier" ? null : assistant,
         agentTerminal,
         runAborted: source === "aborted",
+        isCronTrigger: true,
       });
       const outcome = resolveCronPayloadOutcome({ payloads });
       expect(outcome.hasFatalStructuredErrorPayload).toBe(true);

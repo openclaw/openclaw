@@ -200,8 +200,8 @@ export function resolveCronPayloadOutcome(params: {
     normalizedFinalAssistantVisibleText !== undefined ||
     hasSuccessfulPayloadAfterLastError ||
     hasSuccessfulPayloadBeforeLastError;
-  // Only visible terminal output recovers preceding tool warnings; a warning kept
-  // beside a silent final (an aborted run) stays fatal for scheduler alerting.
+  // Only genuinely visible terminal text can recover preceding tool warnings;
+  // silent control replies must leave the error fatal for scheduler alerting.
   const canRecoverToolWarning =
     !params.runLevelError && params.failureSignal?.fatalForCron !== true;
   const hasNonTerminalToolErrorWarning =

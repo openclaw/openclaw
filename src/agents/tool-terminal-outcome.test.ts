@@ -174,6 +174,7 @@ describe("tool terminal outcome observer", () => {
         await agent.prompt("Run the scheduled check.");
         await subscription.waitForPendingEvents();
         const payloads = buildPayloads({
+          isCronTrigger: true,
           verboseLevel,
           assistantTexts: subscription.assistantTexts,
           lastAssistant: subscription.getCurrentAttemptAssistant(),
@@ -275,6 +276,7 @@ describe("tool terminal outcome observer", () => {
     const turns = [
       [makeToolCall("call-missing", "cream_exec", { command: "cat state.json" })],
       ...(recovered ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
+      [{ type: "text" as const, text: "NO_REPLY" }],
     ];
     const agent = new Agent({
       initialState: {
@@ -297,6 +299,7 @@ describe("tool terminal outcome observer", () => {
       await subscription.waitForPendingEvents();
       expect(execute).toHaveBeenCalledTimes(recovered ? 1 : 0);
       const payloads = buildPayloads({
+        isCronTrigger: true,
         assistantTexts: subscription.assistantTexts,
         lastAssistant: subscription.getCurrentAttemptAssistant(),
         lastToolError: subscription.getLastToolError(),
@@ -463,7 +466,7 @@ describe("tool terminal outcome observer", () => {
     ).toBeUndefined();
   });
 
-  it("keeps the latest failure when a different tool succeeds", () => {
+  it("keeps a failed send when a different tool succeeds", () => {
     const observe = createToolTerminalObserver("run-1");
     observe(
       failed("message", "A failed", {
@@ -481,6 +484,21 @@ describe("tool terminal outcome observer", () => {
     const payloads = buildPayloads({ lastToolError: afterRead.lastToolError });
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({ isError: true });
+  });
+
+  // write: later work succeeded; exec: a Code Mode cell that caught a failed nested call completed.
+  it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
+    const observe = createToolTerminalObserver(`run-recovered-${next}`);
+    observe(failed("read", "File not found"));
+    expect(observe({ toolName: next, outcome: "success" }).lastToolError).toBeUndefined();
+  });
+
+  it("keeps a call denied before it ran when a different tool succeeds", () => {
+    const observe = createToolTerminalObserver("run-denied");
+    observe(failed("exec", "SYSTEM_RUN_DENIED: approval required", { executionStarted: false }));
+    expect(observe({ toolName: "read", outcome: "success" }).lastToolError).toMatchObject({
+      error: "SYSTEM_RUN_DENIED: approval required",
+    });
   });
 
   it.each(["tracked", "started", "settled blocked"] as const)(

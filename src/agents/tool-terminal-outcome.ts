@@ -101,14 +101,18 @@ export function createToolTerminalObserver(
       // A call to a missing tool did nothing and has no name a retry could reuse, so the
       // next successful executed call recovers it. A dispatch recovers by its catalog target;
       // one the catalog did not resolve has no target to retry, so any later dispatch
-      // recovers it. Otherwise only the same tool recovers.
+      // recovers it. A read-only call that ran and failed changed nothing, so any later
+      // successful executed call recovers it. Otherwise only the same tool recovers: a failed
+      // mutation, or a call that was blocked or denied before it ran.
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
           ? isDispatch &&
             (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
-          : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
-            normalizeLowercaseStringOrEmpty(observation.toolName))
+          : lastToolError.executionStarted && !lastToolError.mutatingAction
+            ? executionStarted
+            : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
+              normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
       lastToolError = undefined;
     }

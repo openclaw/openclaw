@@ -256,6 +256,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     const payloads = buildEmbeddedRunPayloads({
       assistantTexts: ["NO_REPLY"],
       lastAssistant: undefined,
+      isCronTrigger: true,
       sessionKey: "cron:delivered-report",
       verboseLevel: "off",
       didSendViaMessagingTool: true,
