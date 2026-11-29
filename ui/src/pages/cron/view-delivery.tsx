@@ -153,9 +153,6 @@ function DeliveryRows(
 /** Fields the Advanced sections hold; a validation error on one opens the disclosure. */
 const ADVANCED_FIELDS = [
   "timeoutSeconds",
-  "activeHoursStart",
-  "activeHoursEnd",
-  "activeHoursTimezone",
   "triggerScript",
   "deliveryMode",
   "deliveryDirectPolicy",
@@ -327,39 +324,6 @@ export function Advanced(
           </SettingsSection>
         ) : undefined}
         <SettingsSection title={t("cron.form.advancedConditions")}>
-          <ToggleRow
-            {...props}
-            field="activeHoursEnabled"
-            label={t("cron.form.activeHours")}
-            help={t("cron.form.activeHoursHelp")}
-          />
-          {props.form.activeHoursEnabled ? (
-            <>
-              <CronInput
-                {...props}
-                field="activeHoursStart"
-                label={t("cron.form.activeHoursStart")}
-                errorKey="activeHoursStart"
-                placeholder="09:00"
-              />
-              <CronInput
-                {...props}
-                field="activeHoursEnd"
-                label={t("cron.form.activeHoursEnd")}
-                errorKey="activeHoursEnd"
-                placeholder="17:00"
-              />
-              <CronInput
-                {...props}
-                field="activeHoursTimezone"
-                label={t("cron.form.timezoneOptional")}
-                help={t("cron.form.activeHoursTimezoneHelp")}
-                errorKey="activeHoursTimezone"
-                list="cron-tz-suggestions"
-                placeholder={t("cron.form.timezonePlaceholder")}
-              />
-            </>
-          ) : undefined}
           <ToggleRow
             {...props}
             field="idleOnly"
