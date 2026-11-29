@@ -31,7 +31,10 @@ export type ChatSessionAbortParams = {
   controllerTargets?: readonly SessionTarget[];
   requester: ChatAbortRequester;
   assertCurrent?: () => void;
-  /** Explicit user Stop: announce the stopped runs through `notifySessionRunStopped`. */
+  /**
+   * Explicit user Stop: announce the stopped runs through `notifySessionRunStopped`, and
+   * cancel each stopped run's descendants when no whole-session cascade runs.
+   */
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;

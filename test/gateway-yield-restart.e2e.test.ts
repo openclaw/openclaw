@@ -17,8 +17,8 @@ import {
   connectRestartClient,
   connectProxiedRestartOperator,
   readRestartSession,
-  restartEnv,
   restartProviderServer,
+  restartResumeEnv,
   restartToolNames,
   writeRestartJsonText,
   writeRestartToolCall,
@@ -308,7 +308,7 @@ it
           ],
         },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     toolMarker = instance.state.path("long-tool-started");
     const readChildRun = () => {
