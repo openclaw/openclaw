@@ -67,6 +67,26 @@ function conflict(card: Record<string, unknown>) {
 }
 
 describe("workboard gateway methods", () => {
+  it("deletes an empty default board without listing it again until a card needs it", async () => {
+    const { store, invoke } = createGateway();
+    const board = { id: "default" };
+    await store.upsertBoard(board);
+    expect((await invoke("boards.delete", board)).data).toEqual({ deleted: true });
+    expect((await invoke("boards.list")).data).toEqual({ boards: [] });
+    const { data } = await invoke("cards.create", { title: "Unassigned work" });
+    expect((await invoke("boards.list")).data.boards).toMatchObject([{ id: "default", total: 1 }]);
+    const remove = createWorkboardTools({ store }).find(
+      (tool) => tool.name === "workboard_board_delete",
+    )!;
+    await store.archive(data.card.id, true);
+    await expect(remove.execute("guard", board)).rejects.toThrow("board still has cards");
+    await store.delete(data.card.id);
+    expect((await invoke("boards.list")).data).toEqual({ boards: [] });
+    await store.upsertBoard(board);
+    expect((await remove.execute("delete", board)).details).toEqual({ deleted: true });
+    expect((await invoke("cards.list", {})).data.boards).toEqual([]);
+  });
+
   it("checks new Sessions board references before persisting a create", async () => {
     const { api, invoke, store } = createGateway();
     const readable = "agent:main:shared";
@@ -186,7 +206,6 @@ describe("workboard gateway methods", () => {
     });
     expect(boardRespond.ok).toBe(true);
     expect((await store.listBoards()).boards).toMatchObject([
-      { id: "default" },
       {
         id: "planning",
         automationJobId: "job-categorize-planning",
