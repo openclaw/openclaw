@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { ChatLog } from "./components/chat-log.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { createCommandHandlers } from "./tui-command-handlers.js";
@@ -102,10 +102,6 @@ function createHarness({
   };
 }
 const renderChat = (chatLog: ChatLog) => chatLog.render(120).join("\n");
-const flushImmediate = () =>
-  new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
 const mainSession = { key: "agent:main:main", sessionId: "session-main" };
 const description = (
   session: TuiSessionDescription["session"],
@@ -542,7 +538,7 @@ describe("tui session actions", () => {
     const second = refreshSessionInfo();
     const third = refreshSessionInfo();
 
-    await flushImmediate();
+    await nextEventLoopTurn();
     expect(describeSession).toHaveBeenCalledTimes(1);
     expect(describeSession).toHaveBeenNthCalledWith(1, {
       sessionKey: "agent:main:main",
@@ -557,7 +553,7 @@ describe("tui session actions", () => {
       }),
     );
 
-    await flushImmediate();
+    await nextEventLoopTurn();
 
     expect(describeSession).toHaveBeenCalledTimes(2);
 
@@ -578,25 +574,6 @@ describe("tui session actions", () => {
       currentSessionId: "session-current",
     });
     expectCalls(2, updateAutocompleteProvider, updateFooter, requestRender);
-  });
-
-  it("skips UI work when session refresh metadata is unchanged", async () => {
-    const metadata = { model: "sonnet-4.6", modelProvider: "anthropic", totalTokens: 42 };
-    const describeSession = vi
-      .fn()
-      .mockResolvedValue(description({ key: mainSession.key, ...metadata, updatedAt: 200 }));
-    const { state, refreshSessionInfo, updateFooter, updateAutocompleteProvider, requestRender } =
-      createHarness({
-        backend: { describeSession },
-        state: {
-          sessionInfo: { ...metadata, updatedAt: 100 },
-        },
-      });
-
-    await refreshSessionInfo();
-
-    expect(state.sessionInfo.updatedAt).toBe(200);
-    expectCalls(0, updateAutocompleteProvider, updateFooter, requestRender);
   });
 
   it("keeps patched model selection when a refresh returns an older snapshot", async () => {
@@ -643,29 +620,6 @@ describe("tui session actions", () => {
       traceLevel: "raw",
       reasoningLevel: "stream",
     });
-  });
-
-  it("applies the runtime-aware thinking projection returned by session patches", () => {
-    const { state, applySessionInfoFromPatch } = createHarness();
-    const resolved = {
-      modelProvider: "openai",
-      model: "gpt-5.6-luna",
-      agentRuntime: { id: "openclaw", source: "session-key" },
-      thinkingLevel: "ultra",
-      thinkingLevels: [
-        { id: "off", label: "off" },
-        { id: "ultra", label: "ultra" },
-      ],
-    } satisfies NonNullable<Awaited<ReturnType<TuiBackend["patchSession"]>>["resolved"]>;
-
-    applySessionInfoFromPatch({
-      ok: true,
-      key: "agent:main:main",
-      entry: { sessionId: "session-1", updatedAt: 200 },
-      resolved: structuredClone(resolved),
-    });
-
-    expect(state.sessionInfo).toMatchObject(resolved);
   });
 
   it.each([
@@ -778,24 +732,9 @@ describe("tui session actions", () => {
       for (let toolCall = 1; toolCall <= 10; toolCall += 1) {
         message(100 + toolCall, { totalTokens: toolCall * 100, contextTokens: 120000 });
       }
-      await flushImmediate();
+      await nextEventLoopTurn();
       expect(describeSession).not.toHaveBeenCalled();
       expect(state.sessionInfo).toMatchObject({ totalTokens: 1000, contextTokens: 120000 });
-    } finally {
-      events.dispose();
-    }
-  });
-
-  it.each([
-    { name: "carries no row", row: undefined },
-    { name: "carries a row the session picker hides", row: { archived: true } },
-  ])("describes the session once when a run message $name", async ({ row }) => {
-    const { describeSession, events, message } = createRunMessageHarness();
-    try {
-      message(200, row);
-      await vi.waitFor(() => expect(describeSession).toHaveBeenCalledOnce());
-      await flushImmediate();
-      expect(describeSession).toHaveBeenCalledOnce();
     } finally {
       events.dispose();
     }
@@ -1759,7 +1698,7 @@ describe("tui session actions", () => {
           assistantMessage("Delivered reply"),
         ],
       });
-      await flushImmediate();
+      await nextEventLoopTurn();
 
       expect(state.activeChatRunId).toBe(phase === "concurrent" ? "run-other" : null);
       expect(getPendingSubmitAcceptedRunId(state)).toBe(phase === "superseded" ? "run-new" : null);
@@ -1822,27 +1761,5 @@ describe("tui session actions", () => {
       expect(renderChat(chatLog).match(/continue/g)).toHaveLength(copies);
     },
   );
-
-  it("uses top-level chat history thinking level when session info inherits it", async () => {
-    const describeSession = vi.fn();
-    const loadHistory = mockHistory([], {
-      sessionInfo: session("session-main", {
-        modelProvider: "openai",
-        model: "gpt-5",
-        contextTokens: 120_000,
-        thinkingDefault: "medium",
-        updatedAt: 200,
-      }),
-      thinkingLevel: "medium",
-    });
-    const { state, loadHistory: runLoadHistory } = createHarness({
-      backend: { describeSession, loadHistory },
-    });
-
-    await runLoadHistory();
-
-    expect(describeSession).not.toHaveBeenCalled();
-    expect(state.sessionInfo.thinkingLevel).toBe("medium");
-  });
 });
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

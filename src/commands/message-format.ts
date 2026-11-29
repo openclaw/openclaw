@@ -1,9 +1,9 @@
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonEmptyStringPreservingWhitespace } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   getTerminalTableWidth,
-  renderTable,
   renderTerminalSafeTable,
 } from "../../packages/terminal-core/src/table.js";
 import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
@@ -57,10 +57,10 @@ function renderSummaryValue(value: unknown): string {
 }
 
 function renderObjectSummary(payload: unknown, opts: FormatOpts): string {
-  if (!payload || typeof payload !== "object") {
-    return String(payload);
+  const obj = asOptionalObjectRecord(payload);
+  if (!obj) {
+    return sanitizeTerminalText(String(payload));
   }
-  const obj = payload as Record<string, unknown>;
   const keys = Object.keys(obj);
   if (keys.length === 0) {
     return theme.muted("(empty)");
@@ -70,7 +70,7 @@ function renderObjectSummary(payload: unknown, opts: FormatOpts): string {
     const value = renderSummaryValue(obj[k]);
     return { Key: k, Value: shortenText(value, 96) };
   });
-  return renderTable({
+  return renderTerminalSafeTable({
     width: opts.width,
     columns: [
       { key: "Key", header: "Key", minWidth: 16 },
@@ -133,10 +133,10 @@ function renderMessageList(
 }
 
 function renderPaginationHint(payload: unknown, muted: (text: string) => string): string | null {
-  if (!payload || typeof payload !== "object") {
+  const obj = asOptionalObjectRecord(payload);
+  if (!obj) {
     return null;
   }
-  const obj = payload as Record<string, unknown>;
   if (
     obj.hasMore === true ||
     (typeof obj.nextBatch === "string" && obj.nextBatch) ||
@@ -154,8 +154,14 @@ export function formatMessageCliText(
   opts?: { displayLimit?: number },
 ): string[] {
   const rich = isRich();
-  const ok = (text: string) => (rich ? theme.success(text) : text);
-  const fail = (text: string) => (rich ? theme.error(text) : text);
+  const ok = (text: string) => {
+    const safeText = sanitizeTerminalText(text);
+    return rich ? theme.success(safeText) : safeText;
+  };
+  const fail = (text: string) => {
+    const safeText = sanitizeTerminalText(text);
+    return rich ? theme.error(safeText) : safeText;
+  };
   const muted = (text: string) => (rich ? theme.muted(text) : text);
   const heading = (text: string) => (rich ? theme.heading(text) : text);
 
@@ -186,7 +192,7 @@ export function formatMessageCliText(
     );
     return [
       headingLine,
-      renderTable({
+      renderTerminalSafeTable({
         width: formatOpts.width,
         columns: [
           { key: "Channel", header: "Channel", minWidth: 10 },
@@ -282,10 +288,10 @@ export function formatMessageCliText(
                 if (typeof u === "string") {
                   return u;
                 }
-                if (!u || typeof u !== "object") {
+                const user = asOptionalObjectRecord(u);
+                if (!user) {
                   return "";
                 }
-                const user = u as Record<string, unknown>;
                 return firstNonemptyString(user, "tag", "username", "id");
               })
               .filter(Boolean)

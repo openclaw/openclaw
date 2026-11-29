@@ -12,9 +12,15 @@ import {
   type AgentToolPendingInput,
 } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createWorkerGatewayToolProxies } from "../../worker/worker-gateway-tools.js";
+import { getAgentToolExecutionLocation } from "../agent-tool-metadata.js";
+import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import { createToolSurfacePresentationForTest } from "../tool-surface-plan.test-support.js";
 import { createSubagentsTool } from "./subagents-tool.js";
+
+type GatewayClient = Parameters<typeof createWorkerGatewayToolProxies>[1];
 const owner = vi.hoisted(() => ({
   runs: [] as SubagentRunRecord[],
   listeners: new Set<() => void>(),
@@ -87,6 +93,8 @@ describe("subagents native run contract", () => {
       let capturedInput: AgentToolPendingInput | undefined;
       let retainedNotifications = 0;
       const requests: NonNullable<Parameters<typeof createTurnSequenceStream>[1]> = [];
+      const call = makeCall("subagents");
+      call.arguments = { action: "wait", runIds: [entry.runId], timeoutSeconds: 60 };
       const agent = new Agent({
         initialState: {
           model,
@@ -106,19 +114,7 @@ describe("subagents native run contract", () => {
           ],
         },
         streamFn: createTurnSequenceStream(
-          [
-            [
-              {
-                ...makeCall("subagents"),
-                arguments: {
-                  action: "wait",
-                  runIds: [entry.runId],
-                  timeoutSeconds: 60,
-                },
-              },
-            ],
-            [{ type: "text", text: "Input observed; child remains running." }],
-          ],
+          [[call], [{ type: "text", text: "Input observed; child remains running." }]],
           requests,
         ),
       });
@@ -204,16 +200,51 @@ describe("subagents native run contract", () => {
   });
   it("zero-timeout and abort do not cancel execution", async () => {
     expect((await wait(0)).details).toMatchObject({ reason: "timeout" });
-    expect(tool.parameters).toHaveProperty(
-      "properties.timeoutSeconds.description",
-      expect.stringMatching(/integer.*0–60.*default: 30.*0.*snapshot/),
-    );
     const controller = new AbortController();
     const pending = wait(undefined, controller.signal);
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(owner.cancel).not.toHaveBeenCalled();
     expect(owner.listeners.size).toBe(0);
+  });
+  it("gives a worker's Gateway call enough time to outlive every wait it accepts", async () => {
+    const location = getAgentToolExecutionLocation(tool);
+    const invokeGatewayTool = vi.fn<GatewayClient["invokeGatewayTool"]>(async () => ({
+      type: "res",
+      id: "response-1",
+      ok: true,
+      payload: { content: [] },
+    }));
+    const [proxy] = createWorkerGatewayToolProxies(
+      {
+        generation: "generation-1",
+        presentation: createToolSurfacePresentationForTest(),
+        policy: prepareCoreToolPolicy({}),
+        tools: [
+          {
+            id: "tool-1",
+            execution: "gateway",
+            ...(location.kind === "gateway" && location.timeout
+              ? { timeout: location.timeout }
+              : {}),
+            definition: {
+              name: tool.name,
+              label: tool.label,
+              description: tool.description,
+              parameters: {},
+            },
+          },
+        ],
+      },
+      { invokeGatewayTool, cancelGatewayTool: vi.fn<GatewayClient["cancelGatewayTool"]>() },
+    );
+    for (const timeoutSeconds of [undefined, 60]) {
+      await proxy!.execute("wait", { action: "wait", runIds: ["run-1"], timeoutSeconds });
+    }
+    // Worker requests otherwise use a 30 s default, which a default wait races and longer waits lose.
+    const [byDefault, atMaximum] = invokeGatewayTool.mock.calls.map((call) => call[1]?.timeoutMs);
+    expect(byDefault).toBeGreaterThan(30_000);
+    expect(atMaximum).toBeGreaterThan(60_000);
   });
   it("never lets a revoked controller selection cancel after an await", async () => {
     owner.cancel.mockImplementation(

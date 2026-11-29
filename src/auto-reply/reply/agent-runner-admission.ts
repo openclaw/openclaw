@@ -1,6 +1,7 @@
 import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
+import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
@@ -16,15 +17,13 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { captureCommandOwnerAssertion } from "../command-owner-authority.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
-import { resolveQueuedReplyRuntimeConfig } from "./agent-runner-utils.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import { resolveFollowupAbortSignal } from "./queue/types.js";
 
 /** Owns reply admission and closes its delivery grant after deferred and terminal writes settle. */
-export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string) {
+export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: string) {
   const admittedRunContext: { current?: AdmittedRunContext } = {};
   const gatewayContextResolver =
     readChannelContextGatewayContextResolver(params.sessionCtx) ??
@@ -38,9 +37,6 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
       sessionKey,
       storePath: params.storePath,
     }),
-    params.followupRun.run.senderIsOwner === true
-      ? captureCommandOwnerAssertion(params.followupRun.run)
-      : undefined,
     params.followupRun.run.internalEventExecution?.assertCurrent,
     automation?.assertCurrent,
   ]);
@@ -55,21 +51,23 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
   const cronAdmission =
     automation && sessionKey
       ? prepareCronRunAdmission({
-          scheduledExecution: automation.occurrence.mint({
-            cfg: resolveQueuedReplyRuntimeConfig(params.followupRun.run.config),
+          scheduledExecution: await automation.occurrence.mint({
+            cfg: selectLiveRuntimeConfig(params.followupRun.run.config),
             agentId: params.followupRun.run.agentId,
             runId,
             runSessionKey: sessionKey,
             toolsAllow: resolveCronRunToolsAllow(automation.job),
-            operatorAuthorityRestored: params.followupRun.operatorAuthority !== undefined,
+            operatorAuthority: params.followupRun.operatorAuthority,
           }),
           admissionSource: automation.admissionSource,
           assertSourceCurrent,
-          cfg: resolveQueuedReplyRuntimeConfig(params.followupRun.run.config),
+          cfg: selectLiveRuntimeConfig(params.followupRun.run.config),
           agentId: params.followupRun.run.agentId,
           runId,
           sessionId: params.followupRun.run.sessionId,
-          sessionKey,
+          // Tools redeem the turn capability under the policy key, as for ordinary replies.
+          sessionKey: params.runtimePolicySessionKey ?? sessionKey,
+          sourceReplySessionKey: sessionKey,
           jobId: automation.job.id,
           deliveryAttemptFence: automation.deliveryAttemptFence ?? null,
           operatorAuthority: params.followupRun.operatorAuthority,
@@ -86,7 +84,7 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
     cronAdmission?.preparedRunAdmission ??
     prepareChannelRunAdmission({
       sourceContext: params.followupRun.run,
-      cfg: resolveQueuedReplyRuntimeConfig(params.followupRun.run.config),
+      cfg: selectLiveRuntimeConfig(params.followupRun.run.config),
       runId,
       agentId: params.followupRun.run.agentId,
       ingressKind: "channel",
@@ -115,8 +113,11 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
         standingGrantAuthority: cronAdmission.standingGrantAuthority,
       });
     }
-    const controllerAbortSignal = params.replyOperation?.abortSignal;
-    const callerAbortSignal = params.opts?.abortSignal;
+    const abortSignals = [
+      params.replyOperation?.abortSignal,
+      params.opts?.abortSignal,
+      resolveFollowupAbortSignal(params.followupRun),
+    ].filter((signal): signal is AbortSignal => signal !== undefined);
     const deferredLifecycle = createDeferredEmbeddedRunLifecycleManager({
       replyOperation: params.replyOperation,
       runId,
@@ -124,13 +125,8 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
       sessionId: params.followupRun.run.sessionId,
       sessionKey: params.sessionKey,
       sessionFile: params.followupRun.run.sessionFile,
-      abortSignal: resolveFollowupAbortSignal({
-        abortSignal:
-          controllerAbortSignal && callerAbortSignal
-            ? AbortSignal.any([controllerAbortSignal, callerAbortSignal])
-            : (controllerAbortSignal ?? callerAbortSignal),
-        operatorAuthority: params.followupRun.operatorAuthority,
-      }),
+      // Retained turns keep their own source/controller cancellation, not admission policy.
+      abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
     });
     return {
       preparedRunAdmission,

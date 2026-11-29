@@ -177,28 +177,9 @@ function createResamplePlan(inputSampleRate: number, outputSampleRate: number): 
   };
 }
 
-function sampleResampledPcm(
-  input: Int16Array,
-  inputStartSample: number,
-  outputIndex: number,
-  plan: ResamplePlan,
-): number {
-  const sourcePosition = (outputIndex * plan.inputSampleRate) / plan.outputSampleRate;
-  return Math.round(
-    sampleBandlimited(
-      input,
-      (plan.kernel ? Math.floor(sourcePosition) : outputIndex * plan.ratio) - inputStartSample,
-      plan.cutoffCyclesPerSample,
-      plan.kernel
-        ? expectDefined(
-            plan.kernel.coefficients[
-              (outputIndex * plan.kernel.inputStep) % plan.kernel.phaseCount
-            ],
-            "coefficients entry at (output index * kernel input step) % kernel phase count",
-          )
-        : undefined,
-    ),
-  );
+function countResampledSamples(inputSamples: number, plan: ResamplePlan): number {
+  // Dividing by a rounded rate ratio can drop a sample at an exact duration boundary.
+  return Math.floor((inputSamples * plan.outputSampleRate) / plan.inputSampleRate);
 }
 
 function renderResampledPcm(
@@ -212,8 +193,24 @@ function renderResampledPcm(
   const inputView = readInt16Samples(input);
   const outputView = canUseInt16View(output) ? int16View(output) : undefined;
   for (let offset = 0; offset < outputSamples; offset += 1) {
+    const outputIndex = firstOutputIndex + offset;
+    const sourcePosition = (outputIndex * plan.inputSampleRate) / plan.outputSampleRate;
     const sample = clamp16(
-      sampleResampledPcm(inputView, inputStartSample, firstOutputIndex + offset, plan),
+      Math.round(
+        sampleBandlimited(
+          inputView,
+          (plan.kernel ? Math.floor(sourcePosition) : outputIndex * plan.ratio) - inputStartSample,
+          plan.cutoffCyclesPerSample,
+          plan.kernel
+            ? expectDefined(
+                plan.kernel.coefficients[
+                  (outputIndex * plan.kernel.inputStep) % plan.kernel.phaseCount
+                ],
+                "coefficients entry at (output index * kernel input step) % kernel phase count",
+              )
+            : undefined,
+        ),
+      ),
     );
     if (outputView) {
       outputView[offset] = sample;
@@ -239,7 +236,7 @@ export function resamplePcm(
   }
 
   const plan = createResamplePlan(inputSampleRate, outputSampleRate);
-  const outputSamples = Math.floor(inputSamples / plan.ratio);
+  const outputSamples = countResampledSamples(inputSamples, plan);
   return renderResampledPcm(input, 0, 0, outputSamples, plan);
 }
 
@@ -267,7 +264,7 @@ export function createStreamingPcmResampler(
   let flushed = false;
 
   const renderAvailable = (includeRightEdge: boolean): Buffer => {
-    const targetOutputCount = Math.floor(totalInputSamples / plan.ratio);
+    const targetOutputCount = countResampledSamples(totalInputSamples, plan);
     let endOutputIndex = nextOutputIndex;
     while (endOutputIndex < targetOutputCount) {
       const center = Math.floor((endOutputIndex * plan.inputSampleRate) / plan.outputSampleRate);

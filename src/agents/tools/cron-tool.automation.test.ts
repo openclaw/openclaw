@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -7,6 +7,7 @@ import {
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
+import { createCatalogCodeModeHarness, resetCodeModeTestState } from "../code-mode.test-support.js";
 import {
   callGatewayMock,
   createTestCronTool,
@@ -17,53 +18,87 @@ import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const runId = "automation-result-run";
 const jobId = "automation-result-job";
+const sessionKey = "agent:main:cron:automation-result-job";
+let ownedClaim: string | undefined;
 type Invocation =
   NonNullable<AgentRunContext["cronRunsByJobId"]> extends Map<string, infer T> ? T : never;
 
 function createInvocation(nextCheckEnabled = false) {
   const invocation: Invocation = { nextCheckEnabled, assertCurrent: () => {} };
-  const claim = claimAgentRunContext(
+  ownedClaim = claimAgentRunContext(
     runId,
     {
-      sessionKey: "agent:main:main",
+      sessionKey,
       cronRunsByJobId: new Map([[jobId, invocation]]),
     },
     { trackOwner: true, ownsContext: true },
   );
   return {
     invocation,
-    claim,
     tool: createTestCronTool({
       runId,
       selfRemoveOnlyJobId: jobId,
-      agentSessionKey: "agent:main:main",
+      agentSessionKey: sessionKey,
     }),
   };
 }
 
 describe("automation invocation tools", () => {
   installCronToolTestFixture();
-  let ownedClaim: string | undefined;
   afterEach(() => {
     releaseAgentRunContext(runId, ownedClaim);
     clearAgentRunContext(runId);
+    ownedClaim = undefined;
   });
 
   it.each(["inactive", "active", "paced"] as const)(
     "describes available invocation actions for a %s automation",
     (state) => {
       const invocation = state === "inactive" ? undefined : createInvocation(state === "paced");
-      ownedClaim = invocation?.claim;
       const tool = invocation?.tool ?? createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
       expect(tool.description.includes("scratch_get")).toBe(state !== "inactive");
       expect(tool.description.includes("record_result")).toBe(state !== "inactive");
       expect(tool.description.includes("next_check")).toBe(state === "paced");
+      const conversation = { agentSessionKey: "agent:main:main" };
+      const user = createTestCronTool(conversation);
+      const scheduled = createTestCronTool({ ...conversation, runId, selfRemoveOnlyJobId: jobId });
+      expect(scheduled.description).toBe(user.description);
+      expect(scheduled.parameters).toEqual(user.parameters);
     },
   );
 
+  it.each([
+    {
+      input: {},
+      error: {
+        name: "ToolInputError",
+        status: 400,
+        message: 'Set `in` to a non-empty duration string, for example `"5m"`.',
+      },
+    },
+    ...["later", "0m"].map((value) => ({
+      input: { in: value },
+      error: {
+        name: "Error",
+        message: 'Set `in` to a duration greater than zero, for example `"5m"`.',
+      },
+    })),
+  ])("explains how to fix a next check delay with input $input", async ({ input, error }) => {
+    const { invocation, tool } = createInvocation(true);
+    await expect(tool.execute("invalid", { action: "next_check", ...input })).rejects.toMatchObject(
+      error,
+    );
+    expect(invocation.nextCheckMs).toBeUndefined();
+
+    await expect(tool.execute("retry", { action: "next_check", in: "5m" })).resolves.toMatchObject({
+      details: { ok: true, delayMs: 300_000 },
+    });
+    expect(invocation.nextCheckMs).toBe(300_000);
+    expect(callGatewayMock).not.toHaveBeenCalled();
+  });
+
   it("accepts one concise structured result without dispatching another turn", async () => {
-    const { invocation, claim, tool } = createInvocation();
-    ownedClaim = claim;
+    const { invocation, tool } = createInvocation();
     await expect(
       tool.execute("result", {
         action: "record_result",
@@ -75,6 +110,15 @@ describe("automation invocation tools", () => {
     });
     expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
     await expect(
+      tool.execute("repeat", {
+        action: "record_result",
+        outcome: "no_change",
+        summary: "Nothing new.",
+      }),
+    ).resolves.toMatchObject({
+      details: { ok: true, outcome: "no_change", summary: "Nothing new." },
+    });
+    await expect(
       tool.execute("duplicate", {
         action: "record_result",
         outcome: "done",
@@ -84,27 +128,56 @@ describe("automation invocation tools", () => {
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
+  it("reports a missing outcome through Code Mode and accepts a corrected call", async () => {
+    const { invocation, tool } = createInvocation();
+    const execute = vi.spyOn(tool, "execute");
+    onTestFinished(resetCodeModeTestState);
+    const { complete } = createCatalogCodeModeHarness([tool]);
+    for (const extra of [{ result: "no_change" }, { status: "no_change" }, {}]) {
+      const input = JSON.stringify({ action: "record_result", ...extra });
+      const failure = await complete(`return await automations(${input});`);
+      expect(failure).toMatchObject({
+        status: "failed",
+        failurePhase: "bridge",
+        code: "invalid_input",
+        error: expect.stringContaining("outcome"),
+      });
+      expect(invocation.result).toBeUndefined();
+    }
+    expect(execute).toHaveBeenCalledTimes(3);
+    const corrected = await complete(
+      'return await automations({action:"record_result",outcome:"no_change"});',
+    );
+    expect(corrected.status).toBe("completed");
+    expect(invocation.result).toEqual({ outcome: "no_change" });
+  });
+
+  it("accepts no_change without boilerplate and rejects invalid meaningful summaries", async () => {
+    const { invocation, tool } = createInvocation();
+    for (const summary of [undefined, "   ", "x".repeat(2001)]) {
+      await expect(
+        tool.execute("invalid", { action: "record_result", outcome: "progress", summary }),
+      ).rejects.toThrow();
+      expect(invocation.result).toBeUndefined();
+    }
+    await expect(
+      tool.execute("quiet", { action: "record_result", outcome: "no_change" }),
+    ).resolves.toMatchObject({ details: { ok: true, outcome: "no_change" } });
+    expect(invocation.result).toEqual({ outcome: "no_change" });
+  });
+
   it.each(["closed", "replacement", "released"] as const)(
     "retires retained result and scratch tools when the invocation is %s",
     async (reason) => {
-      const { invocation, claim, tool } = createInvocation();
-      ownedClaim = claim;
+      const { invocation, tool } = createInvocation();
       if (reason === "closed") {
         invocation.closed = true;
       } else if (reason === "replacement") {
         registerAgentRunContext(runId, {
-          cronRunsByJobId: new Map([
-            [
-              jobId,
-              {
-                nextCheckEnabled: false,
-                assertCurrent: () => {},
-              },
-            ],
-          ]),
+          cronRunsByJobId: new Map([[jobId, { ...invocation }]]),
         });
       } else {
-        releaseAgentRunContext(runId, claim);
+        releaseAgentRunContext(runId, ownedClaim);
       }
       await expect(
         tool.execute("stale-result", {
@@ -126,12 +199,11 @@ describe("automation invocation tools", () => {
   );
 
   it("carries the exact invocation fence and caller revision to the scratch owner", async () => {
-    const { invocation, claim, tool } = createInvocation();
-    ownedClaim = claim;
-    let receiptAuthority: (() => boolean | void) | undefined;
+    const { invocation, tool } = createInvocation();
+    let receiptAuthority: (() => void) | undefined;
     callGatewayMock.mockImplementationOnce(async () => {
       receiptAuthority = getGatewayToolCallerIdentity()?.receiptAuthority;
-      expect(receiptAuthority?.()).not.toBe(false);
+      expect(receiptAuthority).not.toThrow();
       return { ok: false, reason: "revision-conflict", currentRevision: 4 };
     });
     await expect(
@@ -149,6 +221,6 @@ describe("automation invocation tools", () => {
     });
     expect(receiptAuthority).toBeDefined();
     invocation.closed = true;
-    expect(receiptAuthority?.()).toBe(false);
+    expect(receiptAuthority).toThrow("Automation invocation is no longer active");
   });
 });

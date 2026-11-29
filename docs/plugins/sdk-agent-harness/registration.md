@@ -14,6 +14,17 @@ The registration call itself, and the two optional capabilities a registered har
 
 **Import:** `openclaw/plugin-sdk/agent-harness`
 
+For an ephemeral `/btw` answer, a native `runSideQuestion` hook can call
+`params.prepareIsolatedSideQuestion()`. The host supplies the sanitized conversation,
+current images, system prompt, exact model credential, deadline, and a live authority
+check for a fresh tool-free completion. Serialize the context, then call the returned
+`prepareRequest` inside the completion deadline before sending it. This preserves
+the host's final request policy. Send only its returned text and images, keeping
+image order when converting them to native attachments. If the result has
+`kind: "handled"`, return its `result`: the
+host's session-fork owner has already answered the question. Do not persist either
+result in the parent conversation or reuse the preparer after the hook returns.
+
 ```typescript
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -159,6 +170,16 @@ reasoning-privacy guarantee. Except for the documented Agents API limitation,
 if the harness cannot enforce isolation, omit the capability.
 Callers that require isolated completion then reject the run before invoking that
 harness; OpenClaw does not replay the request through another runtime.
+
+`outputSchema`, when present, carries an advisory JSON Schema for native
+final-output constraint. The host forwards the schema by reference only when
+its JSON encoding fits within 1 KiB; otherwise it is not forwarded natively.
+Callers must not mutate it after handoff. Harnesses may use the schema when
+their transport supports structured output. A
+harness may retry with a prompt-level constraint when its transport explicitly
+rejects the schema dialect; callers remain responsible for validating the
+returned value.
+
 Plugin callers request isolated execution through
 `api.runtime.llm.complete({ execution: { mode: "isolated-agent-runtime" } })`;
 the harness callback is the provider-side enforcement SPI, not a second caller

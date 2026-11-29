@@ -6,8 +6,11 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     pluginCommand: _pluginCommand,
     operatorSource: _operatorSource,
     inferenceBinding: _inferenceBinding,
+    systemEventAccount: _systemEventAccount,
+    ownerTransferPending: _ownerTransferPending,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
+    streamOperatorSource: _streamOperatorSource,
     skillLibrarySelections: _skillLibrarySelections,
     createdActor: _createdActor,
     toolsAllowProvenance: _toolsAllowProvenance,
@@ -19,8 +22,13 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   } = job;
   const state = { ...job.state };
   delete state.pluginCommandRuns;
+  delete state.pluginCommandBinding;
   delete state.queuedAtMs;
   delete state.runningReceiptId;
+  delete state.conditionCheckReceiptId;
+  delete state.runSlotWaitReceiptId;
+  delete state.runSlotWaitProvider;
+  delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
@@ -32,6 +40,16 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     state,
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }
+      : {}),
+    // Names the stored kind without exposing the private envelope or the requester's arguments.
+    ...(job.pluginCommand
+      ? {
+          payloadSource: {
+            kind: "pluginCommand" as const,
+            pluginId: job.pluginCommand.pluginId,
+            command: job.pluginCommand.command,
+          },
+        }
       : {}),
   };
 }

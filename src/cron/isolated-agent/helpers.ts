@@ -4,6 +4,10 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  readAgentTerminalPayloadSnapshot,
+  type AgentTerminalSnapshot,
+} from "../../agents/agent-terminal-snapshot.js";
 import { isExecLikeToolName } from "../../agents/tool-error-summary.js";
 import {
   getReplyPayloadMetadata,
@@ -19,6 +23,7 @@ type DeliveryPayload = Pick<
 
 /** Normalized cron run payload state used for summaries, delivery, and failure classification. */
 type CronPayloadOutcome = {
+  agentTerminal?: AgentTerminalSnapshot;
   summary?: string;
   outputText?: string;
   synthesizedText?: string;
@@ -195,8 +200,8 @@ export function resolveCronPayloadOutcome(params: {
     normalizedFinalAssistantVisibleText !== undefined ||
     hasSuccessfulPayloadAfterLastError ||
     hasSuccessfulPayloadBeforeLastError;
-  // Visible terminal output recovers preceding tool warnings. A silent final never
-  // carries a tool warning: the run already respected the model's NO_REPLY.
+  // Only visible terminal output recovers preceding tool warnings; a warning kept
+  // beside a silent final (an aborted run) stays fatal for scheduler alerting.
   const canRecoverToolWarning =
     !params.runLevelError && params.failureSignal?.fatalForCron !== true;
   const hasNonTerminalToolErrorWarning =
@@ -304,6 +309,9 @@ export function resolveCronPayloadOutcome(params: {
       : deliveryPayloadHasStructuredContent,
     hasFatalErrorPayload,
     hasFatalStructuredErrorPayload,
+    agentTerminal: hasFatalStructuredErrorPayload
+      ? readAgentTerminalPayloadSnapshot(lastErrorPayload)
+      : undefined,
     embeddedRunError: structuredErrorText
       ? structuredErrorText
       : failureSignal

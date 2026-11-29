@@ -31,6 +31,7 @@ export function resolveReplyBackendQueueMessageMismatch(
     ReplyBackendHandle,
     | "sourceReplyDeliveryMode"
     | "terminalReplyExpectation"
+    | "supportsUserReplyPromotion"
     | "supportsQueueMessageImages"
     | "taskSuggestionDeliveryMode"
     | "toolAuthorityFingerprint"
@@ -56,7 +57,12 @@ export function resolveReplyBackendQueueMessageMismatch(
   }
   if (
     options?.terminalReplyExpectation !== undefined &&
-    options.terminalReplyExpectation !== (backend.terminalReplyExpectation ?? "required")
+    options.terminalReplyExpectation !== (backend.terminalReplyExpectation ?? "required") &&
+    !(
+      options.isInboundUserMessage === true &&
+      options.terminalReplyExpectation !== "optional" &&
+      backend.supportsUserReplyPromotion === true
+    )
   ) {
     return "reply_expectation_mismatch";
   }
@@ -118,14 +124,21 @@ export function resolveReplyMessageInjectionFailure(
   } catch (sourceError) {
     return {
       status: "failed",
-      error: toErrorObject(sourceError, "Message source authority is no longer current"),
+      error: toErrorObject(sourceError, "The message source changed. Start a new turn to retry."),
     };
   }
   const targetUnavailable = candidates.findLast(
     (candidate) => candidate instanceof MessageInjectionTargetUnavailableError,
   );
   if (targetUnavailable) {
-    return { status: "rejected", reason: "injection_unavailable" };
+    return {
+      status: "rejected",
+      reason: "injection_unavailable",
+      errorMessage: targetUnavailable.message,
+      ...(targetUnavailable.runtimeReason
+        ? { runtimeReason: targetUnavailable.runtimeReason }
+        : {}),
+    };
   }
   const policyMismatch = candidates.findLast(
     (candidate) => candidate instanceof MessageInjectionPolicyMismatchError,

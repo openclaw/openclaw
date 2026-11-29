@@ -7,12 +7,13 @@ import type {
   SessionsListResult,
 } from "../../api/types.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
+import type { EmbedSandboxMode } from "../../lib/chat/canvas-embed-policy.ts";
 import type {
   ChatComposerMemoryFallback,
   ChatGuardianNotice,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
-import type { EmbedSandboxMode } from "../../lib/chat/tool-display.ts";
+import type { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import type { PendingChatAbort } from "./chat-abort-request.ts";
 import type { ChatErrorState } from "./chat-error-state.ts";
 import type { PullRequestRefreshHost } from "./chat-pull-request-refresh.ts";
@@ -41,10 +42,14 @@ export type ChatPageHost = ChatHost &
   ChatRealtimeState &
   PullRequestRefreshHost &
   Omit<SessionWorkspaceHost, "handleOpenSidebar"> & {
+    inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
+    prepareInlineCommands: (isCurrent: () => boolean, onReady: () => void) => Promise<void>;
+    clearInlineCommandError: () => void;
     handleOpenSidebar: (content: SidebarSelection | null) => SidebarOpenResult;
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
     chatMetadataIsPresented?: () => boolean;
+    accessPreferences?: DraftPreferenceState;
     assistantName: string;
     assistantAvatar: string | null;
     assistantAvatarStatus: "none" | "local" | "remote" | "data" | null;
@@ -63,6 +68,7 @@ export type ChatPageHost = ChatHost &
     resourceBasePath: string;
     chatAvatarUrl: string | null;
     senderAgentAvatars?: ReadonlyMap<string, string | null>;
+    cacheChatAvatarSource?: (agentId: string, source: string | null) => void;
     chatAvatarStatus: "none" | "local" | "remote" | "data" | null;
     chatAvatarReason: string | null;
     chatModelSwitchPromises: Record<string, Promise<boolean>>;
@@ -83,6 +89,7 @@ export type ChatPageHost = ChatHost &
     selectedChatSessionArchived: boolean;
     selectedChatSessionIncognito: boolean;
     agentsList: AgentsListResult | null;
+    readChatAgentsList: () => AgentsListResult | null;
     agentsSelectedId: string | null;
     pendingAbort: PendingChatAbort | null;
     pendingSessionMessageReloadSessionKey: string | null;
@@ -115,7 +122,7 @@ export type ChatPageHost = ChatHost &
       submissionAction?: Event,
     ) => Promise<boolean | void>;
     handleAbortChat: (options?: Parameters<typeof handleAbortChat>[1]) => Promise<void>;
-    removeQueuedMessage: (id: string) => void;
+    removeQueuedMessage: (id: string, source?: "remove" | "discard") => void;
     retryQueuedChatMessage: (id: string) => Promise<void>;
     steerQueuedChatMessage: (id: string) => Promise<void>;
     moveQueuedChatMessage: (id: string, targetId: string) => void;
@@ -131,6 +138,7 @@ export type ChatPageHost = ChatHost &
         dashboardPresentation?: "personal";
         geometryOnly?: boolean;
         automaticResource?: "desktop";
+        retireAutomaticResource?: "desktop";
       },
     ) => void;
     beginImageOpen: () => number;

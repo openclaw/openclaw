@@ -28,10 +28,7 @@ const AUTH_FAILURE_CODES = new Set<string>([
   ConnectErrorDetailCodes.AUTH_TAILSCALE_IDENTITY_MISMATCH,
 ]);
 
-const BROWSER_WEBSOCKET_SECURITY_ERROR_CODE = "BROWSER_WEBSOCKET_SECURITY_ERROR";
-
 const INSECURE_CONTEXT_CODES = new Set<string>([
-  BROWSER_WEBSOCKET_SECURITY_ERROR_CODE,
   ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
   ConnectErrorDetailCodes.DEVICE_IDENTITY_REQUIRED,
 ]);
@@ -56,21 +53,7 @@ export function readConnectionAuthReason(details: unknown): string | null {
   return typeof reason === "string" && PROXY_AUTH_REASONS.has(reason) ? reason : null;
 }
 
-type AuthHintKind = "required" | "failed" | "trusted-proxy";
-
-type PairingHint = {
-  kind:
-    | "pairing-required"
-    | "scope-upgrade-pending"
-    | "role-upgrade-pending"
-    | "metadata-upgrade-pending";
-  requestId: string | null;
-};
-
-export function resolvePairingHint(
-  lastError: string | null,
-  lastErrorCode?: string | null,
-): PairingHint | null {
+export function resolvePairingHint(lastError: string | null, lastErrorCode?: string | null) {
   if (!lastError) {
     return null;
   }
@@ -105,7 +88,7 @@ export function resolveAuthHintKind(params: {
   lastErrorAuthReason?: string | null;
   hasToken: boolean;
   hasPassword: boolean;
-}): AuthHintKind | null {
+}): "required" | "failed" | "trusted-proxy" | null {
   if (params.connected || !params.lastError) {
     return null;
   }

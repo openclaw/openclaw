@@ -13,6 +13,7 @@ import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/cha
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   deliverTextOrMediaReply,
   resolveSendableOutboundReplyParts,
@@ -42,7 +43,7 @@ import {
   type ZaloMessage,
   type ZaloUpdate,
 } from "./api.js";
-import { normalizeZaloAllowEntry, resolveZaloRuntimeGroupPolicy } from "./group-access.js";
+import { resolveZaloRuntimeGroupPolicy, zaloIngressIdentity } from "./group-access.js";
 import type { ZaloRuntimeEnv, ZaloStatusSink } from "./monitor.types.js";
 import {
   prepareHostedZaloMediaUrl,
@@ -142,6 +143,17 @@ function logVerbose(core: ZaloCoreRuntime, runtime: ZaloRuntimeEnv, message: str
   if (core.logging.shouldLogVerbose()) {
     runtime.log?.(`[zalo] ${message}`);
   }
+}
+
+function withZaloRouteFallback(handle: typeof tryHandleHostedZaloMediaRequest) {
+  return async (req: Parameters<typeof handle>[0], res: Parameters<typeof handle>[1]) => {
+    const handled = await handle(req, res);
+    if (!handled && !res.headersSent) {
+      res.statusCode = 404;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("Not Found");
+    }
+  };
 }
 
 async function processUpdate(params: ZaloUpdateProcessingParams): Promise<void> {
@@ -257,12 +269,7 @@ async function authorizeZaloMessage(
     await core.channel.inbound.ingress.resolveStable({
       channelId: "zalo",
       accountId: account.accountId,
-      identity: {
-        key: "zalo-user-id",
-        normalize: normalizeZaloAllowEntry,
-        sensitivity: "pii",
-        entryIdPrefix: "zalo-entry",
-      },
+      identity: zaloIngressIdentity,
       cfg: config,
       readStoreAllowFrom: async () => await pairing.readAllowFromStore(),
       subject: { stableId: senderId },
@@ -562,6 +569,7 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
                       webhookUrl,
                       webhookPath,
                       maxBytes: mediaMaxBytes,
+                      mediaAccess: resolveOutboundMediaAccessForConfig(config),
                       proxyUrl,
                     })
                   : mediaUrl;
@@ -706,14 +714,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
         log: runtime.log,
         reuseExistingSameOwner: true,
         throwOnFailure: true,
-        handler: async (req, res) => {
-          const handled = await tryHandleHostedZaloMediaRequest(req, res);
-          if (!handled && !res.headersSent) {
-            res.statusCode = 404;
-            res.setHeader("Content-Type", "text/plain; charset=utf-8");
-            res.end("Not Found");
-          }
-        },
+        handler: withZaloRouteFallback(tryHandleHostedZaloMediaRequest),
       });
       stopHandlers.push(unregisterHostedMediaRoute);
     }
@@ -774,14 +775,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
             accountId: account.accountId,
             log: runtime.log,
             throwOnFailure: true,
-            handler: async (req, res) => {
-              const handled = await handleZaloWebhookRequest(req, res);
-              if (!handled && !res.headersSent) {
-                res.statusCode = 404;
-                res.setHeader("Content-Type", "text/plain; charset=utf-8");
-                res.end("Not Found");
-              }
-            },
+            handler: withZaloRouteFallback(handleZaloWebhookRequest),
           },
         },
       );
