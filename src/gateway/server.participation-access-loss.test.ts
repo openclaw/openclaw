@@ -50,7 +50,11 @@ vi.mock("./server-methods/chat-inject.js", async (importOriginal) => {
     ...actual,
     injectGatewayAssistantMessage: async (
       ...args: Parameters<typeof actual.injectGatewayAssistantMessage>
-    ) => await settles(() => gated("inject", () => actual.injectGatewayAssistantMessage(...args))),
+    ) =>
+      // Only the host-authored notice is literal; other injects pass through unobserved.
+      args[1].literal
+        ? await settles(() => gated("inject", () => actual.injectGatewayAssistantMessage(...args)))
+        : await actual.injectGatewayAssistantMessage(...args),
   };
 });
 // A notice that the conversation's reset retired ends at its lease instead of the inject.
@@ -354,13 +358,16 @@ it.for([
         } finally {
           release();
         }
-        await until(() => noticeGate.reached, "access-loss notice waiting");
-        await fixture.sender.request(
-          "sessions.reset",
-          { agentId: "main", key: sessionKey },
-          { signal },
-        );
-        notice.resolve();
+        try {
+          await until(() => noticeGate.reached, "access-loss notice waiting");
+          await fixture.sender.request(
+            "sessions.reset",
+            { agentId: "main", key: sessionKey },
+            { signal },
+          );
+        } finally {
+          notice.resolve();
+        }
         await until(() => noticeGate.settled, "access-loss notice settled");
 
         // Reset keeps the transcript id; the notice describes the conversation it retired.
