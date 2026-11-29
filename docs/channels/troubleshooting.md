@@ -165,6 +165,12 @@ override immediately, or leave the healthy gateway running. After the full
 unclean-boot window drains, the same process rechecks the breaker and resumes
 deferred channel auto-start.
 
+While auto-start is suppressed, unclaimed Gateway HTTP paths, including the
+suppressed channels' webhook paths, return `503 Service Unavailable` with
+`Retry-After` instead of `404`, so providers with a `5xx` retry policy, such as
+Twilio's `#rp=5xx` connection override, can redeliver instead of dropping the
+request.
+
 ## Related
 
 - [Pairing](/channels/pairing)

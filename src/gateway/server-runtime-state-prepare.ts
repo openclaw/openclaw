@@ -569,6 +569,7 @@ export async function prepareGatewayKernelState(params: {
     getPluginRouteRegistry: () => pluginRuntime.registry,
     isRequestRuntimeReady: () => startupState.dispatchReady,
     isStartupPluginRuntimeReady: () => startupState.sidecarsReady,
+    isChannelAutostartSuppressed: () => channelManager.getAutostartSuppression() !== null,
     getGatewayRequestContext: resolvePluginGatewayContext,
     deps,
     log,
