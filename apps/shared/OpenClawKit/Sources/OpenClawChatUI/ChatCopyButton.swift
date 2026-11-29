@@ -43,7 +43,7 @@ struct ChatCopyButton: View {
     let text: String
     let label: LocalizedStringKey
     var revealed = true
-    var symbolSize: CGFloat? = nil
+    var symbolSize: CGFloat?
 
     @Environment(\.font) private var inheritedFont
 
