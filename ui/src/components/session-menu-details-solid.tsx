@@ -60,7 +60,7 @@ export function useSessionMenuDetails(
     searchGeneration();
     return "";
   });
-  const owners = createMemo(() => {
+  const choices = createMemo(() => {
     const state = ownerSnapshot();
     const options = [...state.owners];
     const currentOwner = readState().currentOwner;
@@ -72,18 +72,36 @@ export function useSessionMenuDetails(
     ) {
       options.push({ ...currentOwner, type: "human", id });
     }
+    const rows = options.map((owner) => ({
+      owner,
+      name: owner === state.self ? t("sessionsView.assignToMe") : (owner.label ?? owner.id),
+      detail: "",
+    }));
+    // Resolve collisions before filtering so searching for one person keeps their qualifier.
+    const groups = Map.groupBy(
+      rows.filter(({ owner }) => owner.type === "human"),
+      ({ name }) => foldSearchCase(name).normalize("NFC"),
+    );
+    for (const group of groups.values()) {
+      if (group.length < 2) {
+        continue;
+      }
+      for (const [login, matches] of Map.groupBy(group, ({ owner }) =>
+        owner.githubLogin?.toLowerCase(),
+      )) {
+        for (const row of matches) {
+          row.detail = login && matches.length === 1 ? `@${row.owner.githubLogin}` : row.owner.id;
+        }
+      }
+    }
+    return rows;
+  });
+  const owners = createMemo(() => {
     const terms = foldSearchCase(query().trim().toLocaleLowerCase()).normalize("NFC").split(/\s+/u);
-    return options.filter((owner) =>
+    return choices().filter(({ owner, name, detail }) =>
       terms.every((term) =>
         foldSearchCase(
-          [
-            owner.label,
-            owner.id,
-            owner.type,
-            owner === state.self ? t("sessionsView.assignToMe") : "",
-          ]
-            .join(" ")
-            .toLocaleLowerCase(),
+          [owner.label, owner.id, owner.type, name, detail].join(" ").toLocaleLowerCase(),
         )
           .normalize("NFC")
           .includes(term),
@@ -113,14 +131,12 @@ export function useSessionMenuDetails(
     const options = owners();
     return [
       ownerSearchEntry,
-      ...options.map((owner): MenuEntry => {
+      ...options.map(({ owner, name, detail }): MenuEntry => {
         const checked =
           owner.type === current?.type && owner.id === (current?.identity?.id ?? current?.id);
-        const label =
-          owner === ownerSnapshot().self ? t("sessionsView.assignToMe") : (owner.label ?? owner.id);
         return {
           id: `assign-owner:${owner.type}:${encodeURIComponent(owner.id)}`,
-          label,
+          label: detail ? `${name} · ${detail}` : name,
           class: "session-menu__item",
           type: "radio",
           checked,
@@ -131,7 +147,12 @@ export function useSessionMenuDetails(
               <SessionOwnerAvatar owner={owner} />
             </span>
           ),
-          content: <span class="session-menu__text">{label}</span>,
+          content: (
+            <span class="session-menu__text">
+              {name}
+              {detail && <span class="session-menu__description">{detail}</span>}
+            </span>
+          ),
           details: checked ? (
             <span class="session-menu__check" aria-hidden="true">
               <Icon name="check" />

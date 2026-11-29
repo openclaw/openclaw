@@ -32,7 +32,9 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
     const self = sessionSelfOwner(connection.snapshot?.selfUser);
     // Keep a same-connection directory during refresh, never a previous Gateway's result.
     const directory = profiles?.read();
-    const owners: SessionOwnerOption[] = (directory?.result?.profiles ?? [])
+    const owners: (SessionOwnerOption & { githubLogin?: string })[] = (
+      directory?.result?.profiles ?? []
+    )
       .filter((profile) => !profile.mergedInto && profile.id !== self?.id)
       .map((profile) => ({
         type: "human",
@@ -42,6 +44,7 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
           userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login) ||
           profile.id,
         avatarUrl: profileAvatarUrl(profile),
+        githubLogin: profile.githubIdentity?.login,
       }));
     const identityOwner = identities?.read();
     for (const agent of agents?.read().agentsList?.agents ?? []) {
@@ -66,7 +69,6 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
     return {
       self,
       owners: [...new Map(owners.map((owner) => [owner.type + ":" + owner.id, owner])).values()],
-      directory: directory?.result,
       searchGeneration: connection.epoch + searchGeneration(),
       connected: Boolean(connection.snapshot && connection.capture()),
       loading: Boolean(directory?.loading),

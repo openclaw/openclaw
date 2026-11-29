@@ -216,6 +216,42 @@ describe("session menu", () => {
     await waitForFast(() => expect(menuItemLabels(menu)).not.toContain("Assign to…"));
   });
 
+  it("distinguishes equal owner names before and after filtering without changing the assignment target", async () => {
+    const { profiles } = sessionOwnerProfiles("Alex", "Ren");
+    profiles[0]!.githubIdentity = {
+      login: "alex-river",
+      profileUrl: "https://github.com/alex-river",
+      avatarUrl: "/avatar",
+    };
+    const { context } = createSessionOwnerMenuHarness(() => ({ profiles }));
+    const { menu, onAction } = await actionMenu({
+      context,
+      currentOwner: {
+        type: "human",
+        id: "current-profile",
+        label: "Alex",
+      },
+    });
+    await waitForOwners(menu, [
+      "Me",
+      "Research",
+      "Alex · @alex-river",
+      "Ren",
+      "Alex · current-profile",
+    ]);
+    const panel = await openSubmenu(menu, "Assign to…");
+    expect(menuItem(panel, "Alex · current-profile").disabled).toBe(true);
+    const input = panel.querySelector("input")!;
+    input.value = "alex-river";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    await waitForFast(() => expectLabels(panel, ["Alex · @alex-river"]));
+    menuItem(panel, "Alex · @alex-river").click();
+    expect(onAction).toHaveBeenCalledExactlyOnceWith({
+      kind: "assign-owner",
+      owner: { type: "human", id: "profile-alex" },
+    });
+  });
+
   it("filters owner names typed in another Unicode form", async () => {
     const owner = createSessionOwnerMenuHarness(() => sessionOwnerProfiles("Jose\u0301", "Zoë"));
     const menu = await mountMenu({ context: owner.context });
