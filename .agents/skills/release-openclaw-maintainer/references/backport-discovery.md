@@ -35,6 +35,10 @@ For product hotfixes:
 - **Beta:** allow a broader P2 set when fixes are reasonably small, portable,
   and low risk.
 
+These thresholds choose which `needed` fixes are picked. They never limit
+which hotfixes are reviewed: every eligible ledger hotfix still needs a recorded
+decision under the [full ledger review](hotfix-ledger-management.md#full-ledger-review).
+
 Assess actual impact, dependency closure, and maintenance risk, not just labels.
 These are selection defaults, not permission to expand frozen intake, bypass
 approval, or weaken validation. Record exceptions and rationale in the ledger.
