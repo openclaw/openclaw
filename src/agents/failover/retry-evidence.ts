@@ -13,6 +13,7 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
+import { claudeCliResetSeconds } from "./claude-cli-reset.js";
 import {
   INCOMPLETE_ASSISTANT_STREAM_RE,
   MALFORMED_SSE_MESSAGE_RE,
@@ -100,9 +101,16 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
   return defined.length > 0 ? Math.max(...defined) : undefined;
 }
 
-/** Explicit retry time in error text: prose hints and serialized google.rpc.RetryInfo. */
+/**
+ * Explicit retry time in error text: prose hints, serialized google.rpc.RetryInfo and
+ * Claude CLI wall-clock resets ("resets Dec 4 at 2am (Europe/Warsaw)").
+ */
 function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
-  return maxDefined(parseGoogleRetryDelaySeconds(message), proseRetrySeconds(message, nowMs));
+  return maxDefined(
+    parseGoogleRetryDelaySeconds(message),
+    proseRetrySeconds(message, nowMs),
+    claudeCliResetSeconds(message, nowMs),
+  );
 }
 
 /**
