@@ -301,7 +301,7 @@ describe("chat Details presentation", () => {
       // A cold lazy import must not accidentally satisfy the initial hold assertion.
       await import("./chat-details-session.tsx");
       await page.viewport(1700, 900);
-      const { update, open, conversation, trigger, panel } = await fixture(
+      const { update, conversation, trigger, panel } = await fixture(
         props(),
         1320,
         false,
@@ -320,7 +320,7 @@ describe("chat Details presentation", () => {
       if (release === "transcript paint") {
         update({ contentPending: false });
       } else {
-        open(trigger);
+        trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
       }
       flush();
       const fade = panel

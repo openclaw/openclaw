@@ -11,12 +11,14 @@ import {
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuHandle } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import type { MobileDetailsBindings } from "../chat-details-mobile-host-content.tsx";
+import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
@@ -144,10 +146,38 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const cachedReady = () =>
     props.chat?.cachedDetails?.subagents !== undefined &&
     props.chat.cachedDetails.automations !== undefined;
+  const knownDetails = createMemo(() => {
+    if (!desktop()) {
+      return false;
+    }
+    if (props.chat?.environment?.placement) {
+      return true;
+    }
+    const session = resolveDetailsSession(props.chat);
+    const people = new Set<string>();
+    for (const person of [
+      session?.owner?.actor,
+      session?.createdActor,
+      ...(session?.expandedParticipants ?? session?.participants ?? []),
+    ]) {
+      if (person?.identity) {
+        people.add(sessionParticipantIdentityKey(person.identity));
+      }
+      if (people.size > 1) {
+        return true;
+      }
+    }
+    return false;
+  });
   const [sessionOpened] = createSignal<boolean>(
     (previous) =>
       previous ||
-      (opened() && (!props.contentPending || cachedReady() || intent() === "open" || !desktop())),
+      (opened() &&
+        (!props.contentPending ||
+          cachedReady() ||
+          knownDetails() ||
+          intent() === "open" ||
+          !desktop())),
   );
   const docked = () => opened() && canDock();
   const surface = document.createElement("div");
@@ -361,7 +391,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   };
   const toggle = (event: MouseEvent) => {
     panel.toggleAttribute("data-instant", event.detail === 0);
-    if (opened()) {
+    if (opened() && sessionOpened()) {
       close(false, true);
       return;
     }
