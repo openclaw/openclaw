@@ -417,14 +417,17 @@ describe("ollama setup", () => {
     ]);
   });
 
-  it("accepts cloud model kimi-k2.5:cloud in non-interactive mode without pulling", async () => {
-    const modelId = "kimi-k2.5:cloud";
-
+  it.each([
+    { modelId: "kimi-k3:cloud", input: ["text", "image"] },
+    { modelId: "uncatalogued:cloud", input: ["text"] },
+  ])("saves input for $modelId without pulling or inspecting it", async ({ modelId, input }) => {
     const { fetchMock, configure } = startNonInteractive({ tags: [] });
     const result = await configure({ customModelId: modelId });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(result.models?.providers?.ollama?.models?.map((model) => model.id)).toContain(modelId);
+    expect(result.models?.providers?.ollama?.models).toContainEqual(
+      expect.objectContaining({ id: modelId, input }),
+    );
     expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
   });
 

@@ -841,7 +841,6 @@ struct ChatAttachmentTile: View {
             OpenClawChatPickerAttachmentMetadata.glyph(
                 mimeType: self.tile.mimeType,
                 fileName: self.tile.fileName)
-                .font(.system(size: 16))
                 .foregroundStyle(OpenClawChatTheme.muted)
                 .frame(width: metrics.fileIconSize, height: metrics.fileIconSize)
         }

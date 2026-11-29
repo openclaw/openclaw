@@ -103,6 +103,9 @@ export function planCronJobMutation(
           ? undefined
           : decodePluginCommandSchedule(options.pluginCommand);
       const key = normalizeOptionalString(mutation.input.declarationKey);
+      if (mutation.input.activationPending && key) {
+        throw new TypeError("A script copy cannot replace an existing declaration.");
+      }
       const matches = key
         ? previous.jobs.filter((job) => {
             if (
@@ -298,6 +301,9 @@ export function planCronJobMutation(
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
       });
+      if (options.watchedCommandExited) {
+        nextJob.state.oneShotEnded = true;
+      }
     }
     if (previousJob?.pluginCommand !== undefined) {
       // Disable preserves the original envelope, requester authority, and attempt count.

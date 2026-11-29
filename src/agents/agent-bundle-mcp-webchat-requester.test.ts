@@ -147,6 +147,7 @@ it("creates separate personal OAuth links for two people in the same Webchat ses
     await withTurn(profileId, async ({ turn }) => {
       const requester = readWebchatMcpRequester(turn)!;
       expect(requester?.requesterSenderId).toBe(profileId);
+      expect(requester?.initiatingProfile).toEqual({ id: profileId });
       expect(turn.senderId).toBeUndefined();
       const acquisition = await manager.acquire({
         sessionId: turn.sessionId,
@@ -260,6 +261,7 @@ it("settles an admitted personal write even if someone else steers before its re
     const pending = view.callTool("calendar", "write", {});
     expect(callTool).toHaveBeenCalledOnce();
     steerAsGrace(turn.replyOperation);
+    expect(owner.initiatingProfile).toEqual({ id: "ada-profile" });
     const receipt = { content: [{ type: "text", text: "write committed" }] } as const;
     respond.resolve({ content: [...receipt.content] });
     await expect(pending).resolves.toEqual(receipt);

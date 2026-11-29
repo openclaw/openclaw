@@ -19,6 +19,7 @@ import {
   saveAuthProfileStore as saveStore,
 } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./auth-profiles/types.js";
+import { getStoredRateLimitResetAt } from "./auth-profiles/usage-state.js";
 import {
   isProfileInCooldown,
   markAuthProfileFailure as markFailure,
@@ -122,6 +123,29 @@ describe("provider-driven rate-limit cooldowns", () => {
     return loadStore(agentDir);
   };
 
+  it("keeps a longer local timeout out of the provider reset after a 429", async () => {
+    const timeoutUntil = Date.now() + 5 * 60_000;
+    const auth = fixture({
+      [profileId]: { cooldownReason: "timeout", cooldownUntil: timeoutUntil, cooldownModel: model },
+    });
+    const recordRetry = (retryAfterMs: number) =>
+      markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
+    await recordRetry(90_000);
+    await recordRetry(90_000);
+    const saved = reload(auth.agentDir);
+    expect(saved.usageStats?.[profileId]).toMatchObject({
+      cooldownUntil: timeoutUntil,
+      cooldownReason: "rate_limit",
+      lastRateLimitAt: expect.any(Number),
+    });
+    expect(getStoredRateLimitResetAt(saved, [profileId], model)).toBeUndefined();
+
+    await recordRetry(10 * 60_000);
+    expect(getStoredRateLimitResetAt(reload(auth.agentDir), [profileId], model)).toBeGreaterThan(
+      timeoutUntil,
+    );
+  });
+
   it("cools a rate-limited model down for exactly the provider's retry window", async () => {
     const auth = fixture();
     const before = Date.now();
@@ -152,8 +176,8 @@ describe("provider-driven rate-limit cooldowns", () => {
 
   it("follows the latest provider deadline without escalating repeated failures", async () => {
     const auth = fixture();
-    const fail = (retryAfterMs: number) =>
-      markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
+    const fail = (retryAfterMs: number, modelId = model) =>
+      markFailure({ ...auth, profileId, reason: "rate_limit", modelId, retryAfterMs });
     for (let attempt = 0; attempt < 6; attempt += 1) {
       await fail(60_000);
     }
@@ -168,6 +192,10 @@ describe("provider-driven rate-limit cooldowns", () => {
     // A shorter answer for another concurrent request cannot reopen the window early.
     await fail(1_000);
     expect(reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil).toBe(extended);
+    await fail(1_000, "sibling");
+    const shared = reload(auth.agentDir);
+    expect(getStoredRateLimitResetAt(shared, [profileId], model)).toBe(extended);
+    expect(getStoredRateLimitResetAt(shared, [profileId], "sibling")).toBeUndefined();
   });
 
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {

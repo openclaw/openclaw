@@ -6,7 +6,6 @@ import {
   validateCronStatusParams,
   validateCronUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -16,7 +15,10 @@ import {
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import {
+  resolveCronOperatorExecutionRevision,
+  resolveCronScriptCopyEditRevision,
+} from "../../cron/service/jobs-tool-policy.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -56,10 +58,14 @@ import {
   canHumanManageCronJob,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
-import { captureCronUpdatedInferenceBinding } from "./cron-inference-account.js";
+import {
+  captureCronUpdatedInferenceBinding,
+  resolveCronReminderAccountEdit,
+} from "./cron-inference-account.js";
 import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
+  captureCronPromptInference,
   normalizeCronUpdateRequest,
 } from "./cron-input-validation.js";
 import {
@@ -164,19 +170,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    // Released clients encode account selection and key recovery as model-only agentTurn patches.
-    // Authorize the original request, but persist only the binding for a system event.
-    const accountOnly =
-      currentJob.payload.kind === "systemEvent" &&
-      patch.payload?.kind === "agentTurn" &&
-      typeof patch.payload.model === "string" &&
-      Object.keys(patch).length === 1 &&
-      Object.keys(patch.payload).length === 2 &&
-      Boolean(currentJob.inferenceBinding || splitTrailingAuthProfile(patch.payload.model).profile);
+    const { accountOnly, convertsUnboundReminder } = resolveCronReminderAccountEdit(
+      currentJob,
+      patch,
+    );
     const definitionPatch = accountOnly ? {} : patch;
     const expectedRevision =
       p.expectedConfigRevision ??
-      (accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
+      (accountOnly || convertsUnboundReminder
+        ? resolveCronJobConfigRevision(currentJob)
+        : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, currentJob, patch);
@@ -293,11 +296,13 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     try {
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = resolveCronCreatorAuthorityCapture(creatorScope);
+      capture = currentJob.requiresOperatorSource
+        ? undefined
+        : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       const nextJob = await validateUpdate(currentJob);
-      const nextSourceRevision = resolveCronOperatorExecutionRevision(nextJob);
+      operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sealed = currentJob.operatorSource;
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||
@@ -306,18 +311,21 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
-      if (
-        creatorScope ||
-        // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-        // The capture owner still validates the live direct-device authority.
-        (!sealed && patch.enabled === true && client?.internal?.authenticatedControlUi === true) ||
-        (sourceBound &&
-          (requiresStreamExec ||
-            patch.enabled === true ||
-            sealed?.executionRevision !== nextSourceRevision ||
-            accountOnly))
-      ) {
-        operatorSourceExecutionRevision = nextSourceRevision;
+      const captureSource = currentJob.requiresOperatorSource
+        ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+          resolveCronOperatorExecutionRevision(currentJob)
+        : creatorScope ||
+          // Explicit UI enable also reauthorizes historical jobs that predate source capture.
+          // The capture owner still validates the live direct-device authority.
+          (!sealed &&
+            patch.enabled === true &&
+            client?.internal?.authenticatedControlUi === true) ||
+          (sourceBound &&
+            (requiresStreamExec ||
+              patch.enabled === true ||
+              sealed?.executionRevision !== operatorSourceExecutionRevision ||
+              accountOnly));
+      if (captureSource) {
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -341,13 +349,14 @@ export const cronHandlers: GatewayRequestHandlers = {
           "This automation’s runtime owns its account; a host account cannot replace it.",
         );
       }
-      inference = runtimeAuthority
-        ? undefined
-        : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, {
-            client,
-            context,
-            signal,
-          });
+      if (!runtimeAuthority) {
+        const caller = { client, context, signal };
+        inference = convertsUnboundReminder
+          ? await captureCronPromptInference(nextJob, cfg, caller, {
+              editingScope: creatorScope,
+            })
+          : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
+      }
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();
@@ -497,10 +506,9 @@ export const cronHandlers: GatewayRequestHandlers = {
                 updateOptions.execPolicy = execPolicy;
                 // Approval resumes in the resolver's async context. Keep the
                 // admitted requester's provenance; commitGuard still checks liveness.
-                updateOptions.toolsAllowProvenance = resolveCronRequesterProvenanceForJob(
-                  lockedJob,
-                  callerScope,
-                );
+                updateOptions.toolsAllowProvenance = currentJob.requiresOperatorSource
+                  ? undefined
+                  : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
               }
             },
             updateOptions,

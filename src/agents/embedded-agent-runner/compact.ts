@@ -1,4 +1,5 @@
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import type { InternalSessionEntry } from "../../config/sessions.js";
 import { projectExecutionSessionEntry } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { isAbortError } from "../../infra/abort-signal.js";
@@ -28,6 +29,7 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
+import { buildCliSessionForkRunParams } from "../cli-session-store.js";
 import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
 import { DEFAULT_PROVIDER } from "../defaults.js";
 import { coerceToFailoverError, hasModelFallbackStop } from "../failover-error.js";
@@ -72,7 +74,7 @@ export async function compactNativeCliSession(params: {
   replyOperation?: ReplyOperation;
   runtime: string | undefined;
   compactParams: CompactEmbeddedAgentSessionParams;
-  runControlOperation?: (run: () => Promise<void>) => Promise<void>;
+  runControlOperation?: (run: (entry?: InternalSessionEntry) => Promise<void>) => Promise<void>;
 }): Promise<EmbeddedAgentCompactResult | undefined> {
   const runtime = normalizeOptionalAgentRuntimeId(params.runtime);
   if (!runtime || params.compactParams.trigger !== "manual") {
@@ -158,7 +160,9 @@ export async function compactNativeCliSession(params: {
   );
   let compactedMeta: EmbeddedAgentMeta | undefined;
   try {
-    const runControlOperation = async () => {
+    const runControlOperation = async (entry?: InternalSessionEntry) => {
+      const target = params.compactParams.sessionTarget;
+      const forkOnResume = cliSessionBinding?.forkNextResume === true;
       const skillsSnapshot = await hydratePersistedCompactionSkillsSnapshot(
         params.compactParams,
         sessionAgentId,
@@ -182,6 +186,18 @@ export async function compactNativeCliSession(params: {
         timeoutMs: resolveCompactionTimeoutMs(params.compactParams.config),
         runId,
         cliSessionId,
+        forkCliSessionOnResume: forkOnResume,
+        ...(forkOnResume && target?.storePath && target.sessionKey
+          ? buildCliSessionForkRunParams({
+              agentId: sessionAgentId,
+              provider: runtime,
+              sessionKey: target.sessionKey,
+              storePath: target.storePath,
+              expectedSession: entry,
+              expectedCliSessionId: cliSessionId,
+              abortSignal: params.compactParams.abortSignal,
+            })
+          : {}),
         ...(cliSessionBinding ? { cliSessionBinding } : {}),
         ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
         ...(params.compactParams.sessionEntry
@@ -338,6 +354,7 @@ export async function compactEmbeddedAgentSessionDirect(
       resolveSessionControllerOperationForSignal(paramsInput.abortSignal) ??
       getCurrentSessionControllerOwner(),
     runtime: runtimeSelection.selectedHarnessRuntime,
+    runControlOperation: (run) => run(entry),
     compactParams: {
       ...requestedParams,
       agentDir: requestedAgentDir,
