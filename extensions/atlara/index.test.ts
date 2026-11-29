@@ -7,6 +7,7 @@ import {
   resolveProviderPluginChoice,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveAgentModelPrimaryValue } from "openclaw/plugin-sdk/provider-onboard";
+import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
 import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { expect, it, vi } from "vitest";
 import { runSingleProviderCatalog } from "../test-support/provider-model-test-helpers.js";
@@ -193,5 +194,20 @@ it("lists the workspace's models and keeps uncatalogued IDs out of default picke
     }
   } finally {
     guardedFetch.mockRestore();
+  }
+});
+
+it("never sends reasoning_effort, even when thinking is turned up", async () => {
+  for (const id of ["GLM-5.3", "DeepSeek-V4.1-Flash", "moonshotai/kimi-k3.1-pro"]) {
+    const model = await atlaraModel(id);
+    expect(model.compat).toMatchObject({ supportsReasoningEffort: false });
+    for (const reasoning of ["low", "medium", "high", "max"] as const) {
+      const payload = buildOpenAICompletionsParams(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
+        { reasoning, maxTokens: 1024 },
+      );
+      expect(payload).not.toHaveProperty("reasoning_effort");
+    }
   }
 });

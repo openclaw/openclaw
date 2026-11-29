@@ -71,6 +71,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
@@ -94,6 +95,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
@@ -116,6 +118,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
@@ -138,6 +141,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
@@ -161,6 +165,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
@@ -184,6 +189,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
@@ -207,6 +213,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
@@ -230,6 +237,7 @@
             },
             "compat": {
               "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
               "supportsUsageInStreaming": true,
               "supportsStrictMode": false,
               "maxTokensField": "max_tokens"
