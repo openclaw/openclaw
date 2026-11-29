@@ -1045,7 +1045,7 @@ esac
     expect(calls).toEqual([
       "gateway status --json",
       "gateway install --force",
-      "gateway status --probe --json",
+      "gateway status --json",
     ]);
     expect(result.stderr).toContain("Gateway service Node runtime replaced.");
     for (const privateValue of ["incidental-output-canary", "/old/node", "/new/node"]) {

@@ -1318,7 +1318,7 @@ refresh_gateway_service_if_loaded() {
 
   # `gateway install --force` activates the replacement service. A second
   # restart can kill startup migrations and strand their lock until expiry.
-  "$claw" gateway status --probe --json >/dev/null 2>&1 || true
+  "$claw" gateway status --json >/dev/null 2>&1 || true
   emit_json step name gateway-service status ok
 }
 
