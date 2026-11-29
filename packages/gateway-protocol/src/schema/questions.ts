@@ -13,6 +13,9 @@ const QuestionResolutionIdSchema = withSince(
 );
 // UI chip/tag display cap shared by every question input and output shape.
 const QuestionHeaderSchema = Type.String({ maxLength: 12 });
+const QuestionMessageSchema = Type.Optional(
+  withSince("2026.11", Type.String({ minLength: 1, maxLength: 65536 })),
+);
 const QuestionSecretStoreAllowedHostsSchema = Type.Array(
   Type.String({ minLength: 1, maxLength: 253 }),
   { maxItems: 128, uniqueItems: true },
@@ -114,6 +117,7 @@ export const QuestionStatusSchema = stringLiteralUnion([
  */
 export const QuestionRecordSchema = closedObject({
   id: NonEmptyString,
+  message: QuestionMessageSchema,
   questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 3 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -127,6 +131,7 @@ export const QuestionRecordSchema = closedObject({
 
 export const QuestionRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
+  message: QuestionMessageSchema,
   questions: Type.Array(QuestionRequestQuestionSchema, { minItems: 1, maxItems: 3 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),

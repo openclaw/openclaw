@@ -313,6 +313,7 @@ export function createQuestionHandlers(
           // The manager awaits returned promises while its public callback type stays void.
           const managerRequest = {
             ...(request.id ? { id: request.id } : {}),
+            message: request.message,
             questions,
             ...(requestedSession?.ok
               ? { agentId: requestedSession.agentId }

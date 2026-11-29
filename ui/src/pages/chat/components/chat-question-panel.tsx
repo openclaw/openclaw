@@ -25,6 +25,7 @@ import {
   questionPreservesWhitespace,
 } from "./chat-question-answer-controls.ts";
 import { QuestionFreeText, QuestionOptions } from "./chat-question-answer-controls.tsx";
+import { QuestionMessage } from "./chat-question-message.tsx";
 import { ChatQuestionResource } from "./chat-question-resource.tsx";
 import type {
   QuestionPanelProps,
@@ -182,8 +183,9 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     if (disabled() || event.isComposing || event.keyCode === 229) {
       return;
     }
-    // Links and file pickers retain native activation instead of submitting answers.
+    // Message disclosures, links and file pickers retain their native keyboard behavior.
     if (
+      (event.target instanceof Element && event.target.closest(".chat-question-message")) ||
       event.target instanceof HTMLAnchorElement ||
       (event.target instanceof HTMLInputElement && event.target.type === "file")
     ) {
@@ -401,7 +403,8 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   </div>
                 )}
               </div>
-              {!model().nonBlocking && (
+              <QuestionMessage message={model().message} />
+              {!model().nonBlocking && item().question !== model().message && (
                 <div class="chat-question-panel__heading">
                   <span class="chat-question-panel__prompt">{item().question}</span>
                 </div>

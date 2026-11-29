@@ -542,6 +542,25 @@ it("batches ordinary questions by three and isolates secret input from Gateway r
   );
 });
 
+it.each([false, true])(
+  "includes the server message in the registered form (empty: %s)",
+  async (empty) => {
+    const message = "Move **quarterly-draft.txt** to the trash?";
+    const gateway = createGateway((questions) => ({ [questions[0]!.questionId]: ["Allow"] }));
+    const fields = empty
+      ? {}
+      : { consent: string({ title: "Allow this tool?", enum: ["Allow", "Deny"] }) };
+    const params = executionParams(gateway.call);
+    const input = compile(fields, Object.keys(fields), baseOptions, message);
+    await expect(runStructuredInput({ input, ...params })).resolves.toMatchObject({
+      status: "answered",
+    });
+    expect(gateway.requested).toMatchObject([
+      { message, questions: [{ questionId: empty ? "confirm" : "consent" }] },
+    ]);
+  },
+);
+
 it("delivers a visible unsupported outcome without creating a Gateway record", async () => {
   const params = executionParams(vi.fn<AgentHarnessQuestionGatewayCall>());
   const input = { kind: "unsupported", message: "Unsupported field" } as const;

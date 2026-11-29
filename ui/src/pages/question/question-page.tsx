@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, createSignal, Errored, For, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Loading, onSettled, Show } from "solid-js";
 import "../../styles/approval.css";
 import "../../styles/chat/question-card.css";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -26,7 +26,7 @@ import { projectSource } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { ChatQuestionCard } from "../chat/components/chat-question-card-view.tsx";
 import { createGatewayQuestionPanelProps } from "../chat/components/chat-question-card.ts";
-import { terminalAnswer } from "../chat/components/chat-question-summary.tsx";
+import { ChatQuestionSummary } from "../chat/components/chat-question-summary.tsx";
 
 registerEnglishCatalog(registerChatQuestionsEnglish);
 
@@ -45,24 +45,6 @@ class QuestionReadError extends Error {
 type QuestionPageProps = { questionId: string };
 
 const questionIdHandlers = new WeakMap<HTMLElement, () => void>();
-
-function QuestionSummary(props: { prompt: QuestionPrompt }) {
-  return (
-    <div class="chat-question-summary" aria-label={t("chat.questions.summaryLabel")}>
-      <For each={props.prompt.questions} keyed={(question) => question.questionId}>
-        {(question) => (
-          <div class="chat-question-summary__item">
-            <div class="chat-question-summary__prompt">{question().question}</div>
-            <div class="chat-question-summary__line">
-              <strong>{question().header}:</strong>
-              <span>{terminalAnswer(props.prompt, question())}</span>
-            </div>
-          </div>
-        )}
-      </For>
-    </div>
-  );
-}
 
 function QuestionPageContent(
   props: QuestionPageProps,
@@ -342,7 +324,7 @@ function QuestionPageContent(
                         >
                           {questionStatusLabel(prompt())}
                         </h1>
-                        <QuestionSummary prompt={prompt()} />
+                        <ChatQuestionSummary prompt={prompt()} />
                       </div>
                     }
                   >
