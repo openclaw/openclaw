@@ -72,19 +72,6 @@ export function AgentTools(
       focus: ({ id, group }) => group?.reveal(id),
     },
   );
-  const resolveJump = (anchorId: string) => {
-    const group = groupForAnchor(anchorId);
-    if (!group) {
-      return undefined;
-    }
-    return (event: Event) => {
-      event.preventDefault();
-      group.reveal(anchorId);
-      const nextUrl = new URL(window.location.href);
-      nextUrl.hash = anchorId;
-      window.history.replaceState(null, "", nextUrl);
-    };
-  };
   const config = createMemo(() => resolveAgentConfig(params.configForm, params.agentId));
   const agentTools = () => config().entry?.tools ?? {};
   const globalTools = () => config().globalTools ?? {};
@@ -578,7 +565,7 @@ export function AgentTools(
           <ToolRuntime
             preview={preview()}
             sessionKey={params.runtimeSessionKey}
-            resolveJump={resolveJump}
+            resolveJump={(id) => groupForAnchor(id)?.reveal}
           />
         )}
       </EffectiveBoundary>
