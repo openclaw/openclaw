@@ -37,6 +37,8 @@ The Gateway owns the watched command's process tree, including cleanup after fai
 
 Changing an `at` or `on-exit` job to an `every` or `cron` schedule clears its inherited `deleteAfterRun` setting. An explicit `deleteAfterRun` value in the same update takes precedence.
 
+In the Control UI, **Hourly → Between hours** selects scheduled hours, including the last one. For example, 08:00–22:00 schedules a run at 22:00 and still lets you use **Run now** at 23:00. To limit manual runs as well, enable **Only run during set hours** below the schedule. This separate window closes at its end time and can use a different time zone from the schedule.
+
 ### Heartbeat task migration
 
 Run `openclaw doctor --fix` to convert supported heartbeat configuration,
