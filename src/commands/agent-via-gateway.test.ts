@@ -327,12 +327,12 @@ afterEach(() => {
   }
 });
 
-it("rejects blank --to selectors before local or Gateway dispatch", async () => {
-  mockGatewaySuccessReply();
+it.each(["", "   "])("rejects blank --to %j before local or Gateway dispatch", async (to) => {
   for (const local of [false, true]) {
-    for (const value of ["", "   "]) {
-      await expect(runText({ local, to: value })).rejects.toThrow("--to must not be blank");
-    }
+    await expect(runText({ local, to })).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: "--to must not be blank",
+    });
   }
   expectUncalled(callGateway, agentCommand);
 });
@@ -942,7 +942,7 @@ it("preserves error identity and uncertainty for an accepted timeout", async () 
   expect(hint).toContain("--local");
   expect(hint).toContain("timed out");
   expect(hint).toContain(`accepted run ${runId}`);
-  expect(hint).toContain("--timeout <seconds>");
+  expect(hint).not.toContain("--timeout");
 });
 
 it("does not promote arbitrary thrown object fields into Gateway provenance", async () => {

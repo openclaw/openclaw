@@ -13,7 +13,7 @@
 // in `cli-output-stream-limits.ts` owns every discount, including the fixed
 // allowance forwarded subagent message records are charged. Forwarded traffic is
 // charged here exactly as any other line is, so a flood of discarded child
-// records still stops the parse at the frame odometer.
+// records remains bounded by the character or discarded-JSON frame odometer.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   CliBackendConfig,
@@ -75,12 +75,10 @@ export function createCliStreamJsonTurnBudget(limits: CliStreamJsonTurnLimits) {
      * classification is already known.
      *
      * Non-Claude lines count toward the line budget immediately. Claude lines
-     * are NOT counted here: a line recognized as a partial-message delta
-     * (content_block_delta text/thinking/tool-input) is discarded as soon as
-     * it's assembled and stays exempt from the line odometer, but that
-     * classification needs the decoded record, which isn't available yet at
-     * this call site. Call `chargeLine()` once that's known, for every
-     * non-partial-message Claude line.
+     * are NOT counted here: only frames leaving more than 1 KiB of raw JSON
+     * uncharged count toward that odometer. The decoded record is needed to
+     * classify that discount. Call `chargeLine()` only when the accounting
+     * owner returns `countsFrame`; full-price records spend characters only.
      */
     observeLine(claudeStreamJson: boolean): boolean {
       observedLines += 1;
@@ -96,7 +94,7 @@ export function createCliStreamJsonTurnBudget(limits: CliStreamJsonTurnLimits) {
     },
     /**
      * Charges one line toward the cumulative line budget. Used only for a
-     * Claude line once partial-message exemption is known (see `observeLine`);
+     * Claude line once its discarded-JSON charge is known (see `observeLine`);
      * non-Claude lines never call this.
      */
     chargeLine(): boolean {
@@ -202,6 +200,7 @@ export function createClaudePostBudgetWatcher(params: {
     parsed: CliBackendParsedJsonlEvent | readonly CliBackendParsedJsonlEvent[],
   ) => void;
   onResultRecord: (record: Record<string, unknown>) => void;
+  onNonTerminalRecord?: (record: Record<string, unknown>) => void;
   tracker: ReturnType<typeof createToolUseTracker>;
   onToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onToolResult?: (delta: CliToolResultDelta) => void;
@@ -286,12 +285,12 @@ export function createClaudePostBudgetWatcher(params: {
       // — including for the record that spent the budget, which arrives here as
       // a line rather than as the already-normalized object.
       normalizeClaudeCliStreamJsonRecord(record);
+      const terminal = record.type === "result" && record.openclaw_interim_result !== true;
+      if (!terminal) {
+        params.onNonTerminalRecord?.(record);
+      }
       projectProgress(record);
-      if (
-        !params.hasTerminalResult() &&
-        record.type === "result" &&
-        record.openclaw_interim_result !== true
-      ) {
+      if (!params.hasTerminalResult() && terminal) {
         params.onResultRecord(record);
       }
     }

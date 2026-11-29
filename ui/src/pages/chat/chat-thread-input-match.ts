@@ -28,6 +28,7 @@ export function sameChatItemsStructuralInput(
     previous.runId === next.runId &&
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&
+    previous.projectAutomations === next.projectAutomations &&
     previous.messages === next.messages &&
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
@@ -69,6 +70,7 @@ export function sameChatItemsStructuralInput(
     previous.replyLocalPerson === next.replyLocalPerson &&
     previous.searchOpen === next.searchOpen &&
     previous.searchQuery === next.searchQuery &&
+    previous.skillCommands === next.skillCommands &&
     previous.messageRecovery?.messages === next.messageRecovery?.messages &&
     previous.messageRecovery?.revision === next.messageRecovery?.revision &&
     previous.messageRecovery?.displayFacts === next.messageRecovery?.displayFacts &&

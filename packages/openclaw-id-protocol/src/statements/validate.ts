@@ -295,6 +295,18 @@ const V1_BODIES: Record<StatementType, Check> = {
         peer_keys: list(irohKey, 1),
         invite_id: nullable(randomId),
       }),
+      set_member_recovery_kit: object({
+        op: oneOf(["set_member_recovery_kit"]),
+        account_id: nonEmptyText,
+        device_pub: nullable(ed25519Key),
+      }),
+      add_member_device: object({
+        op: oneOf(["add_member_device"]),
+        account_id: nonEmptyText,
+        peer_key: irohKey,
+        device_pub: ed25519Key,
+        label: text,
+      }),
       add_node: object({
         op: oneOf(["add_node"]),
         peer_key: irohKey,
@@ -336,6 +348,7 @@ const V1_BODIES: Record<StatementType, Check> = {
     issued_at: seconds,
   }),
   InviteRedemption: object({
+    label: text,
     claw_id: clawId,
     invite_id: randomId,
     account_id: nonEmptyText,
@@ -350,6 +363,11 @@ const V1_BODIES: Record<StatementType, Check> = {
     new_root_pub: ed25519Key,
     binding_seq: positive,
     issued_at: seconds,
+  }),
+  // Added to v1-draft in place (pre-release); see docs/versioning.md, "Claw unlink".
+  ClawUnlink: object({
+    claw_id: clawId,
+    binding_seq: positive,
   }),
 };
 

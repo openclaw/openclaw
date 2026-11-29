@@ -258,6 +258,7 @@ function overflowLineBudget(parser: Parser): number {
   const ordinaryRecord = JSON.stringify({
     type: "system",
     subtype: "status",
+    padding: "x".repeat(2048),
     parent_tool_use_id: null,
     session_id: SESSION_ID,
   });
@@ -634,7 +635,7 @@ function scenarioSubagentFrameBound(): void {
   let lines = 0;
   const cap = 4 * CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines;
   while (parser.getErrorText() === null && lines < cap) {
-    const chunk = `${subagentFrame(lines, 480)}\n`;
+    const chunk = `${subagentFrame(lines, 2048)}\n`;
     streamed += chunk.length;
     lines += 1;
     parser.push(chunk);

@@ -85,14 +85,14 @@ function terminalResultLine(result: string) {
 }
 
 /**
- * An ordinary parent record: not a partial-message delta and not one of the
- * control frames that share their per-frame callbacks, both of which are exempt
- * from the line odometer. So it is exactly what the line budget counts.
+ * A parent status envelope with more than 1 KiB of discarded JSON. Main's
+ * accounting charges it a fixed allowance and counts it toward the frame cap.
  */
 function parentStatusLine() {
   return JSON.stringify({
     type: "system",
     subtype: "status",
+    padding: "x".repeat(2048),
     parent_tool_use_id: null,
     session_id: "budget-session",
   });
@@ -130,7 +130,7 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
     const { parser, assistantDeltas } = createRecordingParser();
 
     parser.push(
-      `${subagentLine("subagent chatter")}\n`.repeat(
+      `${subagentLine("s".repeat(2048))}\n`.repeat(
         CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1,
       ),
     );
@@ -259,13 +259,36 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
     expect(parser.getOutput()).toMatchObject({ text: "parent answer" });
   });
 
-  it("counts actual blank Claude frames as ordinary lines", () => {
-    // Main's accounting: a blank frame is not a partial-message delta.
+  it("keeps the parent's current-call usage after assembly stops", () => {
+    const contextTokens: number[] = [];
+    const parser = createCliJsonlStreamingParser({
+      backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+      providerId: "claude-cli",
+      onContextTokens: (tokens) => contextTokens.push(tokens),
+    });
+    exhaustLineBudget(parser);
+    parser.push(`${parentStreamEventLine({
+      type: "message_start",
+      message: { id: "last-call", usage: { input_tokens: 11, output_tokens: 7 } },
+    })}\n`);
+    parser.push(`${parentStreamEventLine({
+      type: "message_delta",
+      usage: { output_tokens: 8 },
+    })}\n`);
+    parser.push(`${terminalResultLine("finished")}\n`);
+    parser.finish();
+    expect(contextTokens).toEqual([18, 19]);
+    expect(parser.getOutput()?.usage).toMatchObject({ input: 11, output: 8 });
+  });
+
+  it("charges blank Claude frames only against the character budget", () => {
+    // Blank frames leave no discarded JSON outside their character charge.
     const { parser } = createRecordingParser();
 
     parser.push("\n".repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1));
-
-    expect(parser.getErrorText()).toContain("JSONL output exceeded 20000 lines");
+    expect(parser.getErrorText()).toBeNull();
+    parser.push(`${" ".repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars - 1)}\n`);
+    expect(parser.getErrorText()).toContain("JSONL output exceeded 8388608 characters");
   });
 });
 
@@ -458,13 +481,13 @@ describe("native compaction lifecycle past a spent budget", () => {
     // and is charged there; the charge failing must not discard the phase.
     const { parser, compactions } = createCompactionParser();
 
-    parser.push(`${parentStatusLine()}\n`.repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines));
+    parser.push(`${" ".repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars - 1)}\n`);
     expect(parser.getErrorText()).toBeNull();
 
     parser.push(`${compactionStartLine}\n`);
 
     expect(compactions).toEqual([{ phase: "start" }]);
-    expect(parser.getErrorText()).toContain("JSONL output exceeded 20000 lines");
+    expect(parser.getErrorText()).toContain("JSONL output exceeded 8388608 characters");
   });
 
   it("does not invent a compaction from an unrecognized post-budget record", () => {
@@ -520,7 +543,7 @@ describe("echoed binary normalization past a spent budget", () => {
     const { parser, toolResults } = createRecordingParser();
 
     parser.push(`${parentToolUseLine("toolu_image_spender", "Read")}\n`);
-    parser.push(`${parentStatusLine()}\n`.repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines - 1));
+    parser.push(`${parentStatusLine()}\n`.repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines));
     expect(parser.getErrorText()).toBeNull();
 
     parser.push(`${parentImageToolResultLine("toolu_image_spender", ECHOED)}\n`);
@@ -554,15 +577,12 @@ describe("child attribution is read from the top level, not from the raw line", 
     // text from the reply and under-charge the line that produced it.
     expect(assistantDeltas.join("")).toBe("assembled");
 
-    parser.push(
-      `${parentTextLineWithNestedSubagentId("x")}\n`.repeat(
-        CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1,
-      ),
-    );
+    const line = `${parentTextLineWithNestedSubagentId("x")}\n`;
+    parser.push(line.repeat(Math.floor(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars / line.length) + 1));
     parser.push(`${terminalResultLine("recovered")}\n`);
     parser.finish();
 
-    expect(parser.getOutputTruncationText()).toContain("JSONL output exceeded 20000 lines");
+    expect(parser.getOutputTruncationText()).toContain("JSONL output exceeded 8388608 characters");
   });
 });
 

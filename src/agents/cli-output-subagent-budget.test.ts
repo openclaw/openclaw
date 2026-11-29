@@ -92,11 +92,13 @@ describe("Claude subagent output budget", () => {
     expect(parser.getErrorText()).toMatch(/exceeded 8388608 characters/);
   });
 
-  it("still bounds a subagent flood by frames", () => {
-    const { parser, errorBeforeResult } = runTurn(AGENT_CALL, 20_001, 1);
-    expect(errorBeforeResult).toMatch(/exceeded 20000 lines/);
+  it("still bounds a subagent flood by its fixed per-record charge", () => {
+    const { parser, errorBeforeResult } = runTurn(
+      AGENT_CALL, Math.floor((8 * 1024 * 1024) / 65) + 1, 1,
+    );
+    expect(errorBeforeResult).toMatch(/exceeded 8388608 characters/);
     expect(parser.getErrorText()).toBeNull();
-    expect(parser.getOutputTruncationText()).toMatch(/exceeded 20000 lines/);
+    expect(parser.getOutputTruncationText()).toMatch(/exceeded 8388608 characters/);
     expect(parser.getOutput()?.text).toBe("completed");
   });
 });

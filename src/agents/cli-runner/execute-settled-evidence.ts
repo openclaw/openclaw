@@ -28,7 +28,6 @@
  * count cap.
  */
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { normalizeTextForComparison } from "../embedded-agent-helpers/messaging-dedupe.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -56,12 +55,10 @@ function measureSend(send: MessagingToolSend): number {
  * can deliver the same answer twice. The digest set this module keeps for its
  * own de-duplication is private and reaches no consumer.
  *
- * A 64-character digest of the comparison form of the dropped text, carried on
- * the reduced send itself, keeps route-scoped exact-repeat suppression at a
- * fixed cost. It is deliberately only exact-repeat: the global substring rule
- * in `isMessagingToolDuplicate` cannot be evaluated against a digest, which is
- * why this is route-scoped evidence on the target rather than a replacement
- * for the text in the run's global sent-text set.
+ * A 64-character digest of the trimmed dropped text, carried on the reduced
+ * send itself, keeps route-scoped exact-repeat suppression at a fixed cost.
+ * Main compares ordinary replies by exact trimmed text: lowercasing or removing
+ * emoji here would silently suppress distinct replies only under memory pressure.
  */
 function withComparisonDigest(
   reduced: MessagingToolSend,
@@ -70,7 +67,7 @@ function withComparisonDigest(
   if (reduced.text !== undefined || original.text === undefined) {
     return reduced;
   }
-  const normalized = normalizeTextForComparison(original.text);
+  const normalized = original.text.trim();
   if (!normalized) {
     return reduced;
   }

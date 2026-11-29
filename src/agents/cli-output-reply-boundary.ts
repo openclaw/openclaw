@@ -81,6 +81,10 @@ export function createClaudeReplyBoundary() {
     markToolUseWithoutMessage(): void {
       sawToolUseSinceText = true;
     },
+    /** Whether a new message has not emitted its first text yet. */
+    messageBoundaryPending(): boolean {
+      return pendingMessageSeparator;
+    },
     /** Whether a message or tool boundary is still waiting for the next text. */
     boundaryPending(): boolean {
       return pendingMessageSeparator || sawToolUseSinceText;

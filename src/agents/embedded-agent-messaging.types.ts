@@ -17,7 +17,7 @@ export type MessagingToolSend = {
    * reply by comparing this send's exported `text`; a producer that drops the
    * body to stay inside its retention budget keeps route-scoped exact-repeat
    * suppression working by exporting this digest in its place. Digest of
-   * `normalizeTextForComparison(text)`.
+   * `text.trim()`; case, emoji and internal whitespace remain significant.
    */
   textComparisonDigest?: string;
   /** Current-source progress (`false`) or completed reply (`true`). */

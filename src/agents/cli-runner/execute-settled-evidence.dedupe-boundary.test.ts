@@ -23,7 +23,7 @@ const SENDS = 5;
 const sendBody = (index: number): string => `${index}:${"x".repeat(SEND_CHARS)}`;
 
 /** Sequentially settled sends to one route, exactly as the CLI emits them. */
-function settleSequentialSends() {
+function settleSequentialSends(lastBody?: string) {
   const context = buildPreparedCliRunContext({
     runId: "settled-evidence-dedupe",
     sessionKey: "agent:main:slack:channel:c1",
@@ -39,7 +39,12 @@ function settleSequentialSends() {
       toolCallId: `send-${index}`,
       name: "mcp__openclaw__message",
       kind: "mcp_tool_use",
-      args: { action: "send", channel: "slack", target: "c1", content: sendBody(index) },
+      args: {
+        action: "send",
+        channel: "slack",
+        target: "c1",
+        content: index === SENDS - 1 && lastBody !== undefined ? lastBody : sendBody(index),
+      },
     });
     handlers.emitParsedToolResult({
       toolCallId: `send-${index}`,
@@ -85,6 +90,23 @@ describe("settled CLI delivery evidence at the reply-dedupe boundary", () => {
     // which is the duplicate delivery this evidence exists to prevent.
     const withoutDigests = targets.map(({ textComparisonDigest: _dropped, ...rest }) => rest);
     expect(filter(withoutDigests)).toHaveLength(1);
+  });
+
+  it("does not normalize a dropped body's case or emoji into a false duplicate", () => {
+    const body = `Approved ✅ ${"x".repeat(SEND_CHARS)}`;
+    const evidence = settleSequentialSends(body);
+    expect(evidence.messagingToolSentTexts).not.toContain(body);
+    const targets = evidence.messagingToolSentTargets ?? [];
+    expect(targets.some((target) => target.textComparisonDigest)).toBe(true);
+    const filter = (text: string) => filterMessagingToolReplyPayload({
+      payload: { text },
+      messageProvider: "slack",
+      originatingTo: "channel:c1",
+      messagingToolSentTargets: targets,
+      sentTexts: evidence.messagingToolSentTexts ?? [],
+    });
+    expect(filter(` ${body} `)).toEqual([]);
+    expect(filter(body.replace("Approved ✅", "approved ❌"))).toHaveLength(1);
   });
 
   it("still delivers a different reply on the same route", () => {
