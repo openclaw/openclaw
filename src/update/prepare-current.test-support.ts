@@ -54,6 +54,26 @@ export function registerAlreadyCurrentUpdateTests() {
         exitCode: 0,
       },
       {
+        name: "a switch to a bundled plugin after removing its install record",
+        result: pluginResult({
+          changed: true,
+          reloadTargets: collectPluginReloadTargets(
+            { example: { source: "git", gitCommit: "a" } },
+            {},
+          ),
+          sync: {
+            changed: true,
+            switchedToBundled: ["example"],
+            switchedToNpm: [],
+            warnings: [],
+            errors: [],
+          },
+        }),
+        changed: true,
+        detail: undefined,
+        exitCode: 0,
+      },
+      {
         // The existing updater's warning result is a note, not a failed step.
         name: "a warning note",
         result: pluginResult({
