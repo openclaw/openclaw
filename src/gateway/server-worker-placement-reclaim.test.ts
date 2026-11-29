@@ -6,7 +6,11 @@ import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
@@ -196,7 +200,9 @@ async function scenario(
   if (pendingMove) {
     context.chatRunState.getOrCreate(name + "-running").buffer = "partial before queued Move Stop";
     if (activeController) {
-      // chat.send arms its stopped-reply fallback when the agent run starts.
+      // chat.send arms its stopped-reply fallback when the agent run starts; the save reads the
+      // session through the Gateway config, as the admitted chat did.
+      context.getRuntimeConfig = () => ({ session: { store: storePath } });
       armTestProducer(context as never, name + "-running", activeController);
     }
   }
@@ -398,14 +404,22 @@ async function scenario(
     expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
   }
   cleanupAdmission(oldRunId, oldResult);
+  // The stopped run retires once its producer's partial save settles; a message sent after that
+  // is admitted against the session as the save left it.
+  await activeController?.adapter.abortedPartialSave;
   const freshRunId = name + "-explicit-after-stop";
-  const fresh = await admit(freshRunId);
+  const fresh = await admitWorkerStopChat({
+    context,
+    storePath,
+    entry: loadSessionEntry({ ...REQUEST, storePath }) ?? entry,
+    ...REQUEST,
+    runId: freshRunId,
+  });
   const freshResult = await fresh.promise;
   expect(freshResult.ok).toBe(true);
   cleanupAdmission(freshRunId, freshResult);
   if (pendingMove) {
     expect(await moving).toMatchObject({ ok: false });
-    await activeController?.adapter.abortedPartialSave;
     expectPartial(
       (await loadTranscriptEvents({ storePath, ...REQUEST })).filter(
         (event) =>
@@ -545,6 +559,7 @@ it.each(["missing", "local"] as const)(
     const releaseControllerClaim = await claimRpcSourceForTest(controller);
     expect(admitted.value.activeRunAbort.markExecutionStarted()).toBe(true);
     context.chatRunState.getOrCreate(runId).buffer = "partial before queued dispatch Stop";
+    context.getRuntimeConfig = () => ({ session: { store: storePath } });
     armTestProducer(context as never, runId, controller);
     const aborted = createDeferred();
     controller.input.abortSignal.addEventListener("abort", () => {
