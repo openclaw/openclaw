@@ -265,6 +265,36 @@ it("removes access at once when the stopped producer does not finish, and posts 
   );
 });
 
+it("deletes a session on the first call while its reply is streaming", async ({ signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Deleted while streaming");
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-deleted");
+      await until(() => replies.held("hold-deleted"), "streaming run");
+
+      // Delete stops the reply; the stopped run then saves its partial and usage. That
+      // save must not make delete refuse its own session as "changed before deletion".
+      await expect(
+        fixture.sender.request(
+          "sessions.delete",
+          { agentId: "main", key: sessionKey, deleteTranscript: true },
+          { signal },
+        ),
+      ).resolves.toMatchObject({ ok: true, deleted: true });
+      expect(aborted(fixture, "hold-deleted")).toBeDefined();
+      const list = await fixture.sender.request<{ sessions: Array<{ key: string }> }>(
+        "sessions.list",
+        { agentId: "main" },
+        { signal },
+      );
+      expect(list.sessions.map((session) => session.key)).not.toContain(sessionKey);
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
 it("never runs a message accepted just before a downgrade with the old access", async ({
   signal,
 }) => {
