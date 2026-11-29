@@ -3,7 +3,6 @@ import type {
   DeveloperPlan,
   DeveloperProfile,
 } from "../../../../src/shared/dictation-developer-types.ts";
-import { createDeveloperPlan } from "../../../../src/shared/dictation-developer.ts";
 import { applyDictationPlan } from "../../../../src/shared/dictation-refinement.ts";
 import {
   DEFAULT_DEVELOPER_DICTATION_SETTINGS,
@@ -14,6 +13,7 @@ import {
 import { t } from "../../i18n/index.ts";
 import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictation.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import type { ExperimentalDictationReview } from "../../plugins/experimental-dictation-review.tsx";
 import type { ComposerDictationReviewCapture } from "./composer-dictation-session.ts";
 
 registerChatDictationEnglish();
@@ -55,6 +55,7 @@ export class ComposerDeveloperSyntax extends EventTarget {
       readSettings(): unknown;
       saveSettings(value: DeveloperDictationSettings): void;
       captureTarget(): DeveloperDictationTarget | undefined;
+      reviewPlugin: ExperimentalDictationReview;
       cancelCapture(): void;
       copy(text: string): Promise<void>;
     },
@@ -216,7 +217,7 @@ export class ComposerDeveloperSyntax extends EventTarget {
       mode: "dictation" as const,
       rawTranscript: review.raw,
     };
-    const plan = createDeveloperPlan({
+    const plan = this.options.reviewPlugin.prepare({
       ...request,
       mode: review.original ? "prose" : review.profile ? review.settings.mode : "literal",
       locale: review.profile ? review.settings.locale : "unsupported",

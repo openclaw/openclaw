@@ -5,6 +5,7 @@ import { loadSettings, patchSettings } from "../../app/settings.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { readComposerEditor, selectComposerInput } from "../../lib/composer-input.ts";
+import { experimentalDictationReview } from "../../plugins/experimental-dictation-review.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { installNativeTextEditing } from "../../test-helpers/native-text-editing.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -523,6 +524,7 @@ it("retires an uncertain editor write and never retries or restores its captured
   });
   const owner = new ComposerDeveloperSyntax({
     readSettings: () => enabled,
+    reviewPlugin: experimentalDictationReview,
     saveSettings: vi.fn(),
     cancelCapture: vi.fn(),
     captureTarget: () => ({ isCurrent: () => true, insert }),
