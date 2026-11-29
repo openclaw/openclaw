@@ -305,7 +305,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           }
         : undefined;
     const detailsProgress = this.detailsProgressCardPresentation;
-    const cached = captureChatDetailsSnapshot(state);
+    const cached =
+      !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
+        ? captureChatDetailsSnapshot(state)
+        : undefined;
     const conversationMain =
       (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel

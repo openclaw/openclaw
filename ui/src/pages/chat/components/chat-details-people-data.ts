@@ -5,7 +5,13 @@ import type { ChatDetailsProps } from "./chat-details-types.ts";
 export function resolveDetailsSession(details: ChatDetailsProps | undefined) {
   const selected = details?.selectedSession;
   const cached = !details?.sessionFactsReady && details?.cachedDetails?.session;
-  return selected && cached ? { ...selected, ...cached } : selected;
+  return selected && cached
+    ? {
+        ...selected,
+        createdActor: selected.createdActor ?? cached.createdActor,
+        participantCount: selected.participantCount ?? cached.participantCount,
+      }
+    : selected;
 }
 
 export function hasDesktopDetailsPeople(

@@ -83,11 +83,20 @@ suite.define(() => {
           sessionKey,
           featureMethods: ["progressCard.get", "progressCard.put"],
           heldMethods: ["progressCard.put"],
+          sessions: [
+            {
+              key: sessionKey,
+              kind: "direct",
+              label: "Final layout review",
+              createdActor: { type: "human", id: "ada", label: "Ada" },
+            },
+          ],
           methodResponses: { "progressCard.get": { card } },
           historyMessages: [{ role: "assistant", content: "The checklist is ready." }],
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         const details = await openChatDetails(page);
+        await details.locator('[data-details-group="people"]').waitFor();
         const options = details.getByRole("button", { name: "Task progress options" });
         await options.press("Enter");
         await page
@@ -125,6 +134,14 @@ suite.define(() => {
       async ({ page }) => {
         await installMockGateway(page, {
           sessionKey,
+          sessions: [
+            {
+              key: sessionKey,
+              kind: "direct",
+              label: "Split view layout review",
+              worktree: { id: "layout", repoRoot: "/workspace/review", branch: "layout-review" },
+            },
+          ],
           historyMessages: [
             {
               role: "assistant",

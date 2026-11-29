@@ -47,7 +47,7 @@ export type ChatDetailsEnvironmentProps = {
 export type ChatDetailsEnvironmentDesktopProps = ChatDetailsEnvironmentProps & {
   observing?: boolean;
   work?: ChatPullRequestsProps;
-  /** Forward the native header's placement facts/actions; mobile has its own destination. */
+  /** The native header supplies the machine menu only when it has an action or a machine to show. */
   placement?: ChatPanePlacementProps;
 };
 
