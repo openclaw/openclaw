@@ -366,8 +366,6 @@ async function compareCurrentSources(
       signal: params.signal,
       acquisition: { mode: "maintenance-owner" },
       purpose: "original-state",
-      // The comparison images live in disposable staging, removed when the comparison fails.
-      discardsIncompleteCapture: true,
       preserveSourceArtifacts: true,
       integrityCheck: "quick",
       additionalPaths: [...resources].filter(([, kind]) => kind === "sqlite").map(([file]) => file),

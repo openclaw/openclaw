@@ -8,8 +8,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configIo from "../config/io.js";
 import * as databaseBackup from "../snapshot/database-backup.js";
-import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import * as physicalStore from "./database-engine/physical-store.js";
 import * as fileDescriptor from "./file-descriptor.js";
 import * as fileGeneration from "./sqlite-file-generation.js";
 import * as sqliteIntegrity from "./sqlite-integrity.js";
@@ -19,10 +17,7 @@ import * as snapshotSource from "./sqlite-snapshot-source.js";
 import * as sqliteSnapshot from "./sqlite-snapshot.js";
 import * as walCheckpoint from "./sqlite-wal-checkpoint.js";
 import { discoverUpdateStateSchemaInspectionInProcess } from "./update-candidate-state.js";
-import {
-  createUpdateDatabaseBackup,
-  createUpdateDatabaseBackupInProcess,
-} from "./update-database-backup.js";
+import { createUpdateDatabaseBackupInProcess } from "./update-database-backup.js";
 import {
   readUpdatePhysicalDatabaseGenerations,
   readUpdatePhysicalDatabaseObservation,
@@ -40,28 +35,6 @@ function writePostgresAnchor(file: string, namespace = "store_schema") {
     namespace,
   );
 }
-
-const postgresExport: Awaited<ReturnType<typeof databaseBackup.capturePostgresBackup>> = {
-  schemaVersion: 2,
-  snapshotId: "test-export",
-  createdAt: "2026-01-01T00:00:00.000Z",
-  profile: "exact",
-  source: {
-    engine: "postgres",
-    storeId,
-    owner: "test",
-    namespace: "store_schema",
-    schemaVersion: 0,
-  },
-  exportSchemaVersion: 0,
-  activeFragments: [],
-  verification: { tables: {}, allocations: {} },
-  artifacts: {
-    "database.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
-    "anchor.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
-  },
-  sanitizedDifferences: [],
-};
 
 async function fixture() {
   const root = fs.realpathSync(dirs.make("update-backup-engine-"));
@@ -608,7 +581,27 @@ it.each(["automatic", "original", "stopped"] as const)(
     vi.spyOn(databaseBackup, "capturePostgresBackup").mockImplementation(async (params) => {
       expect(params).toMatchObject({ sourcePath: postgres, profile: "exact" });
       events.push("capture");
-      return postgresExport;
+      return {
+        schemaVersion: 2,
+        snapshotId: "test-export",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        profile: "exact",
+        source: {
+          engine: "postgres",
+          storeId,
+          owner: "test",
+          namespace: "store_schema",
+          schemaVersion: 0,
+        },
+        exportSchemaVersion: 0,
+        activeFragments: [],
+        verification: { tables: {}, allocations: {} },
+        artifacts: {
+          "database.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
+          "anchor.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
+        },
+        sanitizedDifferences: [],
+      };
     });
     const integrity = vi.spyOn(sqliteIntegrity, "assertSqliteIntegrity");
     const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
@@ -655,104 +648,6 @@ it.each(["automatic", "original", "stopped"] as const)(
     expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
   },
 );
-
-it.each(["intact", "corrupt"] as const)(
-  "classifies offline original-state sources from their capture, not a source probe (%s anchor)",
-  async (anchor) => {
-    const f = await fixture();
-    const postgres = path.join(f.root, "z-postgres.sqlite");
-    writePostgresAnchor(postgres);
-    if (anchor === "corrupt") {
-      // The unclassified original gets the SQLite capture check; its failure is reported.
-      const bytes = fs.readFileSync(postgres);
-      bytes.fill(0xa5, 4096 + 8, 4096 + 64);
-      fs.writeFileSync(postgres, bytes);
-    }
-    const exports = vi
-      .spyOn(databaseBackup, "capturePostgresBackup")
-      .mockResolvedValue(postgresExport);
-    const probes = vi.spyOn(physicalStore, "readBackupEngine"); // each copies the whole source
-    const originals = [f.shared, postgres];
-    const before = originals.map((file) => fs.readFileSync(file));
-    const capture = f.capture({
-      additionalPaths: [postgres],
-      postgresOffline: true,
-      originalState: true,
-      discardsIncompleteCapture: true,
-      originalCaptureSourcePaths: originals,
-    });
-    if (anchor === "corrupt") {
-      await expect(capture).rejects.toThrow(/integrity|malformed|corrupt/iu);
-      expect(exports).not.toHaveBeenCalled();
-    } else {
-      const backup = await capture;
-      // The verified SQLite image classified the anchor: it is exported, not a SQLite original.
-      expect(exports.mock.calls.map(([params]) => params.sourcePath)).toEqual([postgres]);
-      expect(backup.originalCaptureSourcePaths).toEqual([f.shared]);
-      expect(backup.databases.find((entry) => entry.path === postgres)).toMatchObject({
-        engine: "postgres",
-        storeId,
-        exportDirectory: expect.stringMatching(/\.postgres$/u),
-      });
-      expect(Object.values(backup.sourceGenerations).filter((value) => value !== null)).toEqual([]);
-    }
-    expect(probes.mock.calls.filter(([file]) => originals.includes(file))).toEqual([]);
-    expect(originals.map((file) => fs.readFileSync(file))).toEqual(before);
-    expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
-  },
-);
-
-it("refuses an invalid anchor before writing any payload when the caller keeps incomplete captures", async () => {
-  const f = await fixture();
-  // Sorts after the shared database, so it would be copied only after that payload.
-  const postgres = path.join(f.root, "z-postgres.sqlite");
-  writePostgresAnchor(postgres, "invalid.schema");
-  const originals = [f.shared, postgres];
-  const before = originals.map((file) => fs.readFileSync(file));
-  // An updater's self-acquired PostgreSQL custody retains incomplete original captures.
-  await expect(
-    f.capture({
-      additionalPaths: [postgres],
-      postgresOffline: true,
-      originalState: true,
-      originalCaptureSourcePaths: originals,
-    }),
-  ).rejects.toThrow("Invalid PostgreSQL anchor");
-  expect(fs.readdirSync(f.directory)).toEqual([]);
-  expect(originals.map((file) => fs.readFileSync(file))).toEqual(before);
-  expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
-});
-
-it("settles a SQLite-only maintenance capture without rereading the owner's effect admission", async () => {
-  const f = await fixture();
-  const effects: string[] = [];
-  const scope = createOpenClawDatabaseMaintenanceScope({
-    schemaMaintenance: true,
-    // Only a PostgreSQL export runs under effect admission; SQLite copies are reads.
-    assertOwnerCurrent: (access) => {
-      if (access !== "read") {
-        effects.push("effect");
-      }
-    },
-    assertDatabaseAccess: () => {},
-  });
-  try {
-    const backup = await scope.run(() =>
-      createUpdateDatabaseBackup({
-        backupRoot: path.join(f.root, "sqlite-only"),
-        stateDir: path.dirname(path.dirname(f.shared)),
-        config: {},
-        env: {},
-        acquisition: { mode: "maintenance-owner" },
-        purpose: "original-state",
-      }),
-    );
-    expect(backup.databases.map((entry) => entry.path)).toContain(f.shared);
-  } finally {
-    await scope.close();
-  }
-  expect(effects).toEqual(["effect"]);
-});
 
 it("preserves the generic missing generation without acquiring or classifying an image", async () => {
   const f = await fixture();

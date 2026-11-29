@@ -15,6 +15,7 @@ import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import * as physicalStore from "./database-engine/physical-store.js";
 import * as durability from "./directory-durability.js";
 import { listDirectoryTreeStrict } from "./directory-walk.js";
 import * as diskSpace from "./disk-space.js";
@@ -374,6 +375,31 @@ it.each(["original-custody", "rollback", "ordinary", "maintenance"] as const)(
     }
   },
 );
+
+it("classifies maintenance-owned sources once for the backup worker", async () => {
+  const f = await fixture(true);
+  const worker = vi.spyOn(inspection, "runUpdateStateInspectionWorker");
+  await using scope = maintenanceScope();
+  await scope.run(() =>
+    createUpdateDatabaseBackup({
+      ...f.input,
+      backupRoot: path.join(f.root, "maintenance-owned"),
+      acquisition: { mode: "maintenance-owner" },
+    }),
+  );
+  const [engines] = worker.mock.calls.flatMap(([{ input }]) =>
+    input.mode === "database-backup" ? [input.sourceEngines] : [],
+  );
+  const classified = [f.shared];
+  const sqlite = { engine: "sqlite" } as const;
+  const sourceEngines = Object.fromEntries(classified.map((file) => [file, sqlite]));
+  expect(engines).toEqual(sourceEngines);
+
+  // Each engine probe copies the whole source; the worker must not repeat the parent's.
+  const probes = vi.spyOn(physicalStore, "readBackupEngine");
+  await f.capture({ originalCaptureSourcePaths: classified, sourceEngines });
+  expect(probes.mock.calls.filter(([file]) => classified.includes(file))).toEqual([]);
+});
 
 it("keeps the verified digest when a snapshot is replaced before backup metadata is recorded", async () => {
   const f = await fixture();
@@ -803,29 +829,6 @@ it.each(["large", "live-reads-admitted"] as const)(
       expect(isolatedSizes).toHaveBeenCalled();
       expect(worker).toHaveBeenCalledTimes(2);
     }
-  },
-);
-
-it.each([true, false])(
-  "lets the backup worker classify originals from their capture only when Doctor discards incomplete captures (%s)",
-  async (discards) => {
-    const f = await originalCaptureFixture();
-    const worker = vi.spyOn(inspection, "runUpdateStateInspectionWorker");
-    await using scope = maintenanceScope();
-    await scope.run(() =>
-      f.captureOriginal(
-        `discard-${discards}`,
-        { mode: "maintenance-owner" },
-        discards ? { discardIncompleteOnFailure: { assertCurrent: () => {} } } : {},
-      ),
-    );
-    const [request] = worker.mock.calls.flatMap(([{ input }]) =>
-      input.mode === "database-backup" ? [input] : [],
-    );
-    // The worker classifies custody originals from their images only with this flag.
-    expect(request).toMatchObject({ originalState: true, postgresOffline: true });
-    expect(request?.discardsIncompleteCapture).toBe(discards);
-    expect(request?.originalCaptureSourcePaths).toContain(f.shared);
   },
 );
 

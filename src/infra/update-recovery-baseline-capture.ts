@@ -357,7 +357,6 @@ export function captureUpdateRecoveryBaseline(params: {
         timeoutMs: params.timeoutMs,
         acquisition: params.acquisition,
         purpose: "original-state",
-        discardsIncompleteCapture: params.discardIncompleteOnFailure !== undefined,
         integrityCheck: params.fullIntegrityCheck ? "full" : "quick",
         preserveSourceArtifacts: true,
         additionalPaths: [...forcedSqlite],
