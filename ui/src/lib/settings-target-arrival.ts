@@ -4,6 +4,14 @@ import { listen } from "./reactive/listener.ts";
 import { resolveScrollBehavior } from "./scroll-behavior.ts";
 import { SETTINGS_ROW_SELECTOR } from "./settings-row-classes.ts";
 
+/** Only the desktop task-progress command requests keyboard editing on arrival. */
+export function isTaskProgressSettingsShortcut(location: Pick<Location, "hash" | "search">) {
+  return (
+    location.hash === "#local.chatShowTaskProgress" &&
+    new URLSearchParams(location.search).get("from") === "task-progress"
+  );
+}
+
 /** Marks the setting a link brought the reader to. */
 const SETTINGS_ARRIVAL_ATTRIBUTE = "data-settings-arrival";
 const ARRIVAL_WASH = "var(--accent-subtle)";
@@ -181,7 +189,7 @@ function arriveAtSettingsTarget(target: HTMLElement, finish: () => void): (() =>
       };
     }
     timer = setTimeout(finish, ARRIVAL_MS);
-    // Focus lands on the row, never inside its control: no key press can change the value.
+    // Ordinary setting links focus the row, so a key press cannot edit its value.
     // A row that is a control itself, such as a disclosure's summary, already takes focus
     // and names itself.
     if (target.tabIndex < 0) {
@@ -192,7 +200,13 @@ function arriveAtSettingsTarget(target: HTMLElement, finish: () => void): (() =>
       }
       target.tabIndex = -1;
     }
-    target.focus({ preventScroll: true });
+    // The desktop progress menu opens its switch for immediate keyboard use.
+    const focusTarget =
+      target.id === "local.chatShowTaskProgress" &&
+      isTaskProgressSettingsShortcut(target.ownerDocument.location)
+        ? target.querySelector<HTMLInputElement>('input[role="switch"]')
+        : null;
+    (focusTarget ?? target).focus({ preventScroll: true });
   };
   // A fading mark is wasted while the row is still moving, so it waits for the scroll to end.
   let settledFrames = 0;
