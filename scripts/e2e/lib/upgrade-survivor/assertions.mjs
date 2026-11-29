@@ -1203,13 +1203,13 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   const targetStorePath = path.join(agentSessionsDir, "sessions.json");
   const { source, store } = readMigratedSessionStore(stateDir, targetStorePath);
   sessionSourceFixture.assertLegacySessionSourceDisposition(legacyStorePath, source);
-  sessionSourceFixture.assertLegacySpawnPolicy(store);
   const main = store["agent:main:main"];
   const direct = store["agent:main:+15551234567"];
   const group = store["agent:main:slack:channel:cupgrade"];
   assert(main?.sessionId === LEGACY_SESSION_MAIN_ID, "main legacy session row missing");
   assert(direct?.sessionId === LEGACY_SESSION_DIRECT_ID, "direct legacy session row missing");
   assert(group?.sessionId === LEGACY_SESSION_GROUP_ID, "channel legacy session row missing");
+  sessionSourceFixture.assertLegacySpawnPolicy(store);
   if (getScenario() === "acpx-openclaw-tools-bridge") {
     assertStrict.deepEqual(
       readSavedAcpMetadata(stateDir, group),

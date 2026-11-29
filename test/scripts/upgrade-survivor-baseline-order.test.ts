@@ -281,13 +281,13 @@ if (process.argv[2] === "startup") {
     assert.deepEqual(issues, []);
     return entries.map(({ entry }) => entry);
   });
-  assert.equal(rows.length, volume ? 15 : 3);
+  assert.equal(rows.length, volume ? 16 : 4);
   assert.equal(new Set(rows.map(row => row.sessionId)).size, rows.length);
   for (const row of rows) {
     assert.equal(row.modelProvider, "openai");
     assert.equal(row.model, "gpt-5.5");
   }
-  for (const id of ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session"]) {
+  for (const id of ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session", "upgrade-policy-child"]) {
     const row = rows.find(row => row.sessionId === id);
     assert.ok(row, "missing original session " + id);
     assert.equal(JSON.parse(fs.readFileSync(row.sessionFile, "utf8")).id, id);
@@ -363,7 +363,7 @@ ${phases}
   });
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({
-    rows: scenario === "sqlite-volume" ? 15 : 3,
+    rows: scenario === "sqlite-volume" ? 16 : 4,
     volume: scenario === "sqlite-volume",
   });
 });
