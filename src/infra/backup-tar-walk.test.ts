@@ -254,6 +254,26 @@ it
   },
 );
 
+it("refuses a long archive path with a newline that node-tar cannot read back", async () => {
+  const source = await writeSource(tempDirs.make("backup-newline-"), "payload");
+  const longName = `${"x".repeat(120)}\n.diff`;
+  const chunks: Buffer[] = [];
+  await expect(
+    collectArchive(source, chunks, {
+      onEntry: (_source, header) => {
+        header.path = longName;
+      },
+    }),
+  ).rejects.toThrow("Backup cannot store a long path containing a newline");
+  expect(chunks).toEqual([]);
+  await collectArchive(source, chunks, {
+    onEntry: (_source, header) => {
+      header.path = "short\nname";
+    },
+  });
+  expect(chunks.length).toBeGreaterThan(0);
+});
+
 it("refuses a required root removed during a descendant open", async () => {
   const temp = tempDirs.make("backup-root-removal-");
   const root = path.join(temp, "source");

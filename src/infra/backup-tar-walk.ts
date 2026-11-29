@@ -115,6 +115,13 @@ export async function* walkBackupTar(params: {
       }
       const block = Buffer.alloc(512);
       if (new params.tar.Header(header).encode(block)) {
+        // node-tar reads PAX records split on newlines, so verify and restore would misname these.
+        const unreadable = [header.path, header.linkpath].find((name) => name?.includes("\n"));
+        if (unreadable) {
+          throw new Error(
+            `Backup cannot store a long path containing a newline: ${JSON.stringify(unreadable)}. Rename it and retry.`,
+          );
+        }
         yield new params.tar.Pax(header).encode();
       }
       yield block;
