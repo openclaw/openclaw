@@ -60,6 +60,7 @@ export type TranscriptReportCommit = {
   committed: boolean;
   projectionNeedsReconcile: boolean;
   cliHistoryChanged?: boolean;
+  assistantUpdate?: { messageId: string; messageSeq?: number; lifecycleRevision?: string };
   abortedPartial?: AbortedSessionTranscriptPartialResult;
   sessionEntryChanged?: boolean;
   entry?: InternalSessionEntry;

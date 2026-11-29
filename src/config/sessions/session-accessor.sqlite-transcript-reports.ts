@@ -11,7 +11,10 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import {
+  attachSessionTranscriptRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
@@ -406,8 +409,12 @@ export async function appendSessionTranscriptReport(
       throw new Error("Assistant report requires prepared transcript storage bytes");
     }
     const input = { ...report, message: preparedMessage.persistedMessage, preparedMessage };
+    const publicationScope = {
+      ...scope,
+      env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
+    };
     return withReportWorker(
-      scope,
+      publicationScope,
       "append",
       async (operation, _assertCurrent, publish) => {
         const result = await operation.execute({ type: "assistant", input });
@@ -415,6 +422,13 @@ export async function appendSessionTranscriptReport(
           return result;
         }
         publish(result.value);
+        if (result.value.assistantUpdate) {
+          await publishTranscriptUpdate(publicationScope, {
+            ...result.value.assistantUpdate,
+            message: input.message,
+            runId: readSessionTranscriptRunId(input.message),
+          });
+        }
         return ok(undefined);
       },
       options?.sessionEntryCurrent,

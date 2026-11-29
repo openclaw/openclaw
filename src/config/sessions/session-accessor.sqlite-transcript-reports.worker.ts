@@ -40,6 +40,7 @@ import { readTranscriptContextVersionInTransaction } from "./session-accessor.sq
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
 import { requestSessionEntryCurrentAdmission } from "./session-entry-current-admission.worker.js";
 import type { SessionEntryCurrentSource } from "./session-entry-current.types.js";
+import { assistantReportUpdate } from "./session-transcript-report-policy.js";
 import { SessionTranscriptWriterClaimReboundError } from "./transcript-write-context.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -153,6 +154,7 @@ export function bindSqliteWorkerBackend(
             },
           };
           let abortedPartial: AbortedSessionTranscriptPartialResult | undefined;
+          let assistantAppend: ReturnType<typeof appendSelectedTranscriptReportInTransaction>;
           if (command.type === "abortedPartial") {
             abortedPartial = appendAbortedSessionTranscriptPartialInTransaction(
               database,
@@ -168,7 +170,7 @@ export function bindSqliteWorkerBackend(
               responseId: command.input.message.responseId,
             });
             if (!facts.suppressed) {
-              appendSelectedTranscriptReportInTransaction(
+              assistantAppend = appendSelectedTranscriptReportInTransaction(
                 database,
                 resolved,
                 facts.appendParentId,
@@ -231,6 +233,7 @@ export function bindSqliteWorkerBackend(
           return ok({
             committed: true,
             projectionNeedsReconcile,
+            assistantUpdate: assistantReportUpdate(assistantAppend, entry?.lifecycleRevision),
             cliHistoryChanged,
             ...((cliHistoryChanged ||
               (abortedPartial && !abortedPartial.skipped && abortedPartial.append.appended)) && {
