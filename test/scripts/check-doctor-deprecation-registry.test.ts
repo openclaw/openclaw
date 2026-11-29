@@ -3,6 +3,7 @@ import {
   findExpiredDeprecatedDoctorRecords,
   main,
 } from "../../scripts/check-doctor-deprecation-registry.js";
+import type * as DeprecationCompat from "../../src/commands/doctor/shared/deprecation-compat.js";
 import { createCapturedIo } from "../helpers/captured-io.js";
 
 // The live registry may hold no deprecated records; the guard's output is checked
@@ -14,7 +15,8 @@ const { deadlineRecord } = vi.hoisted(() => ({
     removeAfter: "2026-07-26",
   } as const,
 }));
-vi.mock("../../src/commands/doctor/shared/deprecation-compat.js", () => ({
+vi.mock("../../src/commands/doctor/shared/deprecation-compat.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof DeprecationCompat>()),
   listDoctorDeprecationCompatRecords: () => [
     deadlineRecord,
     { ...deadlineRecord, code: "doctor-test-pending", status: "removal-pending" },
