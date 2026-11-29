@@ -332,6 +332,7 @@ this.harness = {
   activeRunId() { return activeReply?.runId ?? null; },
   replyText() { return elements.replyText.textContent; },
   replyError() { return elements.replyError.textContent; },
+  replyState() { return elements.replyState.textContent; },
   readOnly() { return elements.input.readOnly; },
   sendDisabled() { return elements.send.disabled; },
   thinking() { return !elements.replyThinking.hidden; },
@@ -658,6 +659,33 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   assert.equal(harness.sendDisabled(), true);
   harness.event("next-key", "final");
   expectState(harness, { readOnly: false, sendDisabled: false, draft: "A prepared follow-up" });
+});
+
+test("a reconnected reply accepts only its own complete final, once", async () => {
+  const harness = readyHarness("answer");
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Follow-up");
+  const snapshot = { message: { role: "assistant", content: "Complete reply" } };
+  harness.event("reply", "delta", snapshot);
+  harness.event("other", "final", snapshot);
+  harness.event("reply", "final", { ...snapshot, sessionKey: "elsewhere" });
+  harness.event("reply", "final", { ...snapshot, agentId: "another" });
+  harness.event("reply", "final", { ...snapshot, gatewayGeneration: 0 });
+  harness.event("reply", "final", { deltaText: " suffix" });
+  expectState(harness, { replyState: "Interrupted", replyText: "Partial", sendDisabled: false });
+
+  harness.event("reply", "final", snapshot);
+  harness.event("reply", "final", { message: { content: "Duplicate" } });
+  expectState(harness, {
+    replyText: "Complete reply",
+    replyState: "",
+    replyError: "",
+    draft: "Follow-up",
+  });
 });
 
 test("a buffered matching final wins over terminal history recovery", async () => {

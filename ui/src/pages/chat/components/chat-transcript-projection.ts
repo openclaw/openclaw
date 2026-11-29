@@ -248,7 +248,10 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
     toggleExpansionState(expandedToolCards, id, expanded);
-  const noSearchMatches = searchFiltering && !props.loading && transcriptItems.length === 0;
+  const showingSearchResults = searchFiltering && !props.loading;
+  // A retained stream can be highlighted, but it isn't a saved history row to return to.
+  const noSearchHistoryRows =
+    showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
   const hasTypingActors = (props.typingActors?.length ?? 0) > 0;
   // An empty page is not an empty conversation. Keep the transcript mounted
   // while older history exists so the reader can request the next page.
@@ -504,7 +507,7 @@ export function projectChatTranscript(
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     showToolCalls: props.showToolCalls,
-    search: search.open ? { query: search.query.trim(), empty: noSearchMatches } : null,
+    search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
   });
   const contentRows: PlacedContentRow[] = [];
   const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
@@ -695,7 +698,7 @@ export function projectChatTranscript(
               : message,
         },
     isEmpty,
-    noSearchMatches,
+    noSearchMatches: showingSearchResults && transcriptItems.length === 0,
     isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,
