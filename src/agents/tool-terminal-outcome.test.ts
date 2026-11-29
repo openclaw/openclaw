@@ -32,6 +32,35 @@ const steeringModel: Model = {
 };
 
 describe("tool terminal outcome observer", () => {
+  // write: later work succeeded; exec: a Code Mode cell that caught a failed nested call completed.
+  it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
+    const observe = createToolTerminalObserver(`run-recovered-${next}`);
+    observe({
+      toolName: "read",
+      outcome: "failure",
+      failure: { error: "File not found" },
+      executionStarted: true,
+    });
+    expect(observe({ toolName: next, outcome: "success" }).lastToolError).toBeUndefined();
+  });
+
+  it.each([
+    ["exec", { command: "cat state.json" }, "SYSTEM_RUN_DENIED: approval required"],
+    ["browser", { action: "act" }, "click target not found"],
+  ] as const)("keeps a failed %s without a read-only fact after read", (tool, args, error) => {
+    const observe = createToolTerminalObserver(`run-kept-${tool}`);
+    observe({
+      toolName: tool,
+      outcome: "failure",
+      failure: { error },
+      arguments: args,
+      executionStarted: true,
+    });
+    expect(observe({ toolName: "read", outcome: "success" }).lastToolError).toMatchObject({
+      error,
+    });
+  });
+
   afterEach(() => resetAdjustedParamsByToolCallIdForTests());
 
   it.each([

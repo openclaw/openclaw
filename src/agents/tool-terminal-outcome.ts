@@ -9,7 +9,7 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
 import { createToolErrorState } from "./tool-error-state.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
-import { buildToolMutationState } from "./tool-mutation.js";
+import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
@@ -79,7 +79,10 @@ export function createToolTerminalObserver(
         executionStarted,
         mutatingAction,
       };
-      lastToolError = errors.recordFailure(failure).lastToolError;
+      lastToolError = errors.recordFailure(
+        failure,
+        executionStarted && !mutatingAction && isReplaySafeToolCall(observation.toolName, {}),
+      ).lastToolError;
     } else if (
       observation.toolName === "message" &&
       projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed"
@@ -87,7 +90,7 @@ export function createToolTerminalObserver(
       // A handled omission does not recover an earlier failed delivery.
       lastToolError = errors.read().lastToolError;
     } else {
-      lastToolError = errors.recordSuccess(observation.toolName).lastToolError;
+      lastToolError = errors.recordSuccess(observation.toolName, executionStarted).lastToolError;
     }
 
     return {

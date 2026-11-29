@@ -5,24 +5,28 @@ type ToolTerminalState = {
   lastToolError?: ToolErrorSummary;
 };
 
-/** Track the run's last tool failure until the same tool succeeds. */
+/** Track the run's last tool failure until successful execution recovers it. */
 export function createToolErrorState() {
   let lastToolError: ToolErrorSummary | undefined;
+  let recoverOnOtherSuccess = false;
   const terminalState = (): ToolTerminalState => (lastToolError ? { lastToolError } : {});
 
   return {
     read: terminalState,
-    recordFailure(failure: ToolErrorSummary) {
+    recordFailure(failure: ToolErrorSummary, canRecoverOnOtherSuccess = false) {
       lastToolError = failure;
+      recoverOnOtherSuccess = canRecoverOnOtherSuccess;
       return terminalState();
     },
-    recordSuccess(toolName: string) {
+    recordSuccess(toolName: string, executionStarted = true) {
       if (
         lastToolError &&
-        normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
-          normalizeLowercaseStringOrEmpty(toolName)
+        ((recoverOnOtherSuccess && executionStarted) ||
+          normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
+            normalizeLowercaseStringOrEmpty(toolName))
       ) {
         lastToolError = undefined;
+        recoverOnOtherSuccess = false;
       }
       return terminalState();
     },
