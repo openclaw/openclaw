@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
-import { inspectImmutableInstall } from "../infra/update-immutable-install.js";
+import { installationRoot } from "../infra/update-immutable-install.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
   collectRegisteredEmbeddingProviderIds,
@@ -234,12 +234,11 @@ export async function prepareGatewayPluginBootstrap(params: {
       : new Set<string>();
 
   const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-  let installOwner = await readInstallOwner(installRoot);
-  if (!installOwner && installRoot) {
+  // Advertisement uses only packaging markers and layout shape, never adoption records.
+  let externallyManaged = Boolean(await readInstallOwner(installRoot));
+  if (!externallyManaged && installRoot) {
     try {
-      installOwner =
-        (await inspectImmutableInstall(installRoot, { allowExternalOwner: true }))?.installOwner ??
-        null;
+      externallyManaged = Boolean(await installationRoot(installRoot));
     } catch (error) {
       params.log.warn(
         `Gateway update ownership inspection failed: ${formatErrorMessageWithCode(error)}`,
@@ -247,7 +246,7 @@ export async function prepareGatewayPluginBootstrap(params: {
     }
   }
   const baseMethods = listGatewayMethods().filter(
-    (method) => method !== "update.run" || !installOwner,
+    (method) => method !== "update.run" || !externallyManaged,
   );
   // Core requests need a live local registry without displacing another Gateway's plugins.
   const emptyPluginRegistry = createEmptyPluginRegistry();
