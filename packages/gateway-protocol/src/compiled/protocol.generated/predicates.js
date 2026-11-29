@@ -1154,7 +1154,7 @@ var External = [
     /(^id$|^adopt$)/u,
     /(^id$)/u,
     /(^jobId$)/u,
-    /(^name$|^declarationKey$|^displayName$|^owner$|^agentId$|^sessionKey$|^description$|^enabled$|^deleteAfterRun$|^schedule$|^pacing$|^activeHours$|^idleOnly$|^cyberAccessProgram$|^trigger$|^sessionTarget$|^wakeMode$|^payload$|^delivery$|^failureAlert$)/u,
+    /(^name$|^activationPending$|^declarationKey$|^displayName$|^owner$|^agentId$|^sessionKey$|^description$|^enabled$|^deleteAfterRun$|^schedule$|^pacing$|^activeHours$|^idleOnly$|^cyberAccessProgram$|^trigger$|^sessionTarget$|^wakeMode$|^payload$|^delivery$|^failureAlert$)/u,
     /\S/u,
     /(^agentId$|^sessionKey$|^accountId$)/u,
     /(^kind$|^source$|^options$)/u,
@@ -10874,6 +10874,9 @@ var External = [
       (unique_1038, unique_1039) => External[531].test(unique_1038) || check_2(value[unique_1038]),
     ) &&
     check_6(value.name) &&
+    (value.activationPending === void 0 ||
+      !("activationPending" in value) ||
+      check_332(value.activationPending)) &&
     (value.declarationKey === void 0 ||
       !("declarationKey" in value) ||
       check_1628(value.declarationKey)) &&

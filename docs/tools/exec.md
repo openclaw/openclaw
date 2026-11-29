@@ -395,7 +395,7 @@ Run noninteractive work that survives a Gateway restart on a supported Linux hos
 { "tool": "exec", "command": "npm run build", "background": true, "durable": true }
 ```
 
-Use `process poll` for on-demand status and bounded waits when no automatic completion wake is available. Avoid rapid status loops; pass a timeout (at most 30000 ms) while waiting for a result the current task needs. If the running result says the command's exit wakes this conversation, end the turn instead of waiting; the exit starts the next turn. New output while it is still running does not wake the session.
+Use `process poll` for on-demand status and bounded waits when no automatic completion wake is available. Avoid rapid status loops; pass a timeout (at most 30000 ms) while waiting for a result the current task needs. If only waiting remains and the exit wakes this conversation, end the turn instead of polling. New output while it is still running does not wake the session.
 
 Send keys (tmux-style):
 

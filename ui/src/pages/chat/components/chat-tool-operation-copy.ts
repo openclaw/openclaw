@@ -5,6 +5,7 @@ import {
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import type { IconName } from "../../../components/icon-data.ts";
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
@@ -17,7 +18,7 @@ const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
 const operationIcons = new Map<string, IconName>([
-  ["automations", "calendarClock"],
+  [AUTOMATIONS_TOOL_NAME, "calendarClock"],
   ["openclaw", "settings"],
   ["structured_output", "braces"],
   ["dispatch_action", "zap"],
@@ -171,8 +172,10 @@ const operationIcons = new Map<string, IconName>([
   ["qa_restart_unsafe_probe", "bug"],
   ["decision_evaluate", "scale"],
   ["sessions_create", "messageSquarePlus"],
-  ["sessions_history", "messageSquare"],
-  ["conversations_turn", "messageSquare"],
+  ["sessions_list", "messageCircle"],
+  ["sessions_history", "messageCircle"],
+  ["conversations_list", "messageCircle"],
+  ["conversations_turn", "messageCircle"],
   ["github_identity_status", "github"],
   ["session_project", "folder"],
   ["sessions_yield", "clock"],
@@ -191,6 +194,18 @@ const operationIcons = new Map<string, IconName>([
 
 export function catalogToolIcon(name: string): IconName | undefined {
   return operationIcons.get(name.trim().toLowerCase());
+}
+
+/** A prepared history row may keep the tool's identity but no recorded action. */
+export function preparedAutomationLabel(
+  name: string | undefined,
+  title: string,
+): string | undefined {
+  const normalizedTitle = title.trim().toLowerCase();
+  return name?.trim().toLowerCase() === AUTOMATIONS_TOOL_NAME &&
+    (!normalizedTitle || normalizedTitle === AUTOMATIONS_TOOL_NAME)
+    ? t("chat.toolCards.operationLabels.automations.default.action")
+    : undefined;
 }
 
 function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
@@ -315,7 +330,11 @@ export function catalogToolOperation(
 ): { label: string; showOutcome?: true } | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
-  const args = asNullableRecord(call.args);
+  const args = asNullableRecord(
+    name === AUTOMATIONS_TOOL_NAME && typeof call.args === "string"
+      ? safeParseJsonRecord(call.args)
+      : call.args,
+  );
   const mediaGenerator =
     name === "image_generate" || name === "music_generate" || name === "video_generate";
   if (name === "toolsearch" || name === "tool_search") {

@@ -7,11 +7,13 @@ import {
   openStartDialog,
   pluginButton,
   pluginStateText,
+  runCheckText,
   scribeTile,
 } from "./scribe-dialog.js";
 import {
   plural,
   renderScribeRunHistory,
+  resultSummary,
   runsSummary,
   statusChip,
   when,
@@ -152,7 +154,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
   if (status === "failing" && job?.state.lastError) {
     parts.push(job.state.lastError);
   } else if (result?.summary && status !== "starting") {
-    parts.push(result.summary);
+    parts.push(resultSummary(snapshot));
   }
   parts.forEach((part, i) => {
     if (i) {
@@ -171,7 +173,7 @@ function detectionMeta(snapshot: ScribeSnapshot, detection: ScribeDetection, age
   const readiness = neededPluginState(scribe, detection);
   if (snapshot.status === "done" && snapshot.result) {
     meta.append(
-      el("span", t("knowledge.scribes.doneSummary", { summary: snapshot.result.summary })),
+      el("span", t("knowledge.scribes.doneSummary", { summary: resultSummary(snapshot) })),
     );
   } else if (scribe.plugin && readiness) {
     meta.append(el("span", pluginStateText(scribe.plugin, readiness)));
@@ -213,7 +215,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const agentId = ui.viewedAgent();
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
-    loadScribes(host, agentId),
+    loadScribes(host, agentId, ui.feature),
     // A detail only needs detection for its plugin; the list shows every scribe's facts.
     selected && !selected.plugin
       ? Promise.resolve({})
@@ -224,7 +226,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await loadScribes(host, agentId);
+      snapshots = await loadScribes(host, agentId, ui.feature);
     }
   }
   const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);
@@ -572,6 +574,9 @@ function detail(
 
   const statusValue = el("span", undefined, "scribe-status");
   statusValue.append(statusChip(status));
+  if (job && (snapshot.result?.state === "done" || snapshot.result?.state === "on")) {
+    statusValue.append(el("span", ` · ${resultSummary(snapshot)}`));
+  }
   const summary = runsSummary(runs);
   if (summary) {
     statusValue.append(el("span", ` · ${summary}`));
@@ -677,6 +682,10 @@ function detail(
       tokens?.user === undefined ? "" : tokens.user ? "user token configured" : "no user token",
     ].filter(Boolean);
     value.append(el("span", [pluginStateText(scribe.plugin, readiness), ...tokenText].join(" · ")));
+    const checks = runCheckText(scribe.plugin);
+    if (checks) {
+      value.append(el("small", checks, "knowledge-muted"));
+    }
     if (readiness !== "ready") {
       value.append(
         pluginButton(host.basePath, scribe.plugin, readiness, "knowledge-quiet knowledge-small"),
