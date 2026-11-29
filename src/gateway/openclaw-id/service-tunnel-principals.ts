@@ -16,16 +16,42 @@ import {
   setOpenClawIdTunnelPrincipalResolver,
 } from "./tunnel-principal.js";
 
+const LINK_REFUSALS = new Set(["binding_superseded", "keys_missing", "key_mismatch"]);
+
 /** Publishes local device authority independently of relay or Discovery availability. */
 export function createTunnelPrincipalPublisher(params: {
   authority: () => Promise<OpenClawIdAuthority>;
   current: () => OpenClawIdAuthority | undefined;
   enabled: () => boolean;
-  /** True while remote access serves the claw origin: tunnel up, keys accepted, binding current. */
-  serving: () => boolean;
+  /** The service's current status; links need remote access on. */
+  status: () => OpenClawIdStatus;
   warn: (message: string) => void;
 }) {
+  // Known from Discovery or the key file: stays until a publication succeeds again.
+  let linkRefused = false;
+  const serving = () => {
+    const status = params.status();
+    return (
+      !linkRefused &&
+      status.state === "on" &&
+      status.tunnel.state !== "stopped" &&
+      status.tunnel.state !== "unavailable"
+    );
+  };
   return {
+    /**
+     * Records a publication outcome for the link origin and returns it. A superseded binding or
+     * a refused Gateway key withholds the claw origin until a later publication succeeds; other
+     * failures leave the last known state.
+     */
+    observePublication(outcome: PublishOutcome): PublishOutcome {
+      if (outcome.state === "published") {
+        linkRefused = false;
+      } else if (outcome.state === "failed" && LINK_REFUSALS.has(outcome.code)) {
+        linkRefused = true;
+      }
+      return outcome;
+    },
     publish(): void {
       if (!params.enabled()) {
         return;
@@ -77,9 +103,7 @@ export function createTunnelPrincipalPublisher(params: {
         params.enabled() ? clawOriginOfRecord(params.current()?.current()) : undefined,
       );
       setOpenClawIdLinkOriginResolver(() =>
-        params.enabled() && params.serving()
-          ? clawOriginOfRecord(params.current()?.current())
-          : undefined,
+        params.enabled() && serving() ? clawOriginOfRecord(params.current()?.current()) : undefined,
       );
       setOpenClawIdOwnerAccountResolver(() =>
         params.enabled()
@@ -98,20 +122,4 @@ export function createTunnelPrincipalPublisher(params: {
       setOpenClawIdOwnerAccountResolver(undefined);
     },
   };
-}
-
-/**
- * True while remote access serves the claw's own origin: the tunnel can run, its keys are
- * accepted, and Discovery has not replaced this claw's binding with a newer one.
- */
-export function servesClawOrigin(
-  status: OpenClawIdStatus,
-  lastPublish: PublishOutcome | undefined,
-): boolean {
-  return (
-    status.state === "on" &&
-    status.tunnel.state !== "stopped" &&
-    status.tunnel.state !== "unavailable" &&
-    !(lastPublish?.state === "failed" && lastPublish.code === "binding_superseded")
-  );
 }

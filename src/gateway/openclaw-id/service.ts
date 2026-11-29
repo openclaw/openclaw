@@ -42,7 +42,7 @@ import { createServiceRebindOwner } from "./service-rebind-owner.js";
 import { appliedConfigKey, resolveSettings, sameSettings } from "./service-settings.js";
 import { openClawIdTunnelStatus, type OpenClawIdStatus } from "./service-status.js";
 import { createTokenBindingPublisher } from "./service-token-bindings.js";
-import { createTunnelPrincipalPublisher, servesClawOrigin } from "./service-tunnel-principals.js";
+import { createTunnelPrincipalPublisher } from "./service-tunnel-principals.js";
 import { createServiceUnlink } from "./service-unlink.js";
 import {
   isOpenClawIdTunnelPrincipalAdmitted,
@@ -371,7 +371,7 @@ export function createOpenClawIdService(params: {
       const { reason: code, message } = key.refused;
       lastPublish = { state: "failed", code, message, retryable: false };
       peopleChanged();
-      return lastPublish;
+      return localPrincipals.observePublication(lastPublish);
     }
     const { signer } = key;
     const code = rebindPublication.code(enrollmentCode);
@@ -393,7 +393,7 @@ export function createOpenClawIdService(params: {
         signer,
         enrollmentCode: code,
       }));
-    lastPublish = outcome;
+    lastPublish = localPrincipals.observePublication(outcome);
     peopleChanged();
     ownerAttention.observePublication(outcome);
     // Mirror progress for this claw only: one unlinked meanwhile is gone from the record.
@@ -527,7 +527,7 @@ export function createOpenClawIdService(params: {
     authority: getAuthority,
     current: () => authority,
     enabled,
-    serving: () => servesClawOrigin(status, lastPublish),
+    status: () => status,
     warn: (message) => params.log.warn(message),
   });
 

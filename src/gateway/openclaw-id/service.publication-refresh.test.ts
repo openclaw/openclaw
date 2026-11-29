@@ -261,9 +261,19 @@ describe("service publication refresh scheduling", () => {
     expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
     expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
 
+    // A later transient failure does not forget the known supersession.
+    vi.mocked(fetch).mockRejectedValue(new Error("Discovery unreachable"));
+    await expect(service.publish()).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
     vi.mocked(fetch).mockImplementation(answer);
     await expect(service.publish()).resolves.toMatchObject({ state: "published" });
     expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    // A Gateway key refused after start withholds the claw origin too.
+    rmSync(path.join(stateDir, "openclaw-id", "gateway.key"));
+    await expect(service.publish()).resolves.toMatchObject({ code: "keys_missing" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
     enabled = false;
     await service.reconcileRuntimePolicy();
     expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
