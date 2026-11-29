@@ -66,14 +66,16 @@ background job with its own session when it delivers elsewhere.
 
 ### One owner
 
-The outbound send owner writes the transcript entry for every confirmed visible
+The outbound delivery settlement writes the history entry for every confirmed visible
 send: automation results, failure alerts, `message`-tool sends, and subagent
-announcements. It skips the write only when the send is the reply of a turn that
-runs in the same conversation, because that turn already wrote it. That skip is
-the reason delivery mirrors became transcript-only in
-[#99470](https://github.com/openclaw/openclaw/issues/99470): without it, replay
-showed every answer twice. Cron keeps only generation custody and diagnostics;
-the shared writer also owns internal-channel payload and media publication.
+announcements. It skips a second write only when the producer and resolved
+destination have the same canonical session store key. A delivery address or
+routing hint never proves that two sessions are the same chat.
+That skip prevents the duplicate replies described in
+[#99470](https://github.com/openclaw/openclaw/issues/99470).
+A same-session reply succeeds without another row. Other skipped writes report a diagnostic.
+Cron keeps only generation custody and diagnostics.
+The shared writer also owns internal-channel payload and media publication.
 Recovery retains a small adapter (`src/infra/outbound/delivery-queue-transcript.ts`) because its receipts prove only normalized,
 single-text output, not arbitrary delivered content.
 
@@ -89,10 +91,11 @@ recovery consume their source-turn and terminal-receipt identities. They do not
 add model-visible conversation content. Dispatch's final-reply bookkeeping also
 remains transcript-only for UI display when the runtime did not persist a final.
 
-Destination lookup uses the carried route, then the producer's matching delivery
-context, then an exact current local binding, and finally the plugin resolver.
+Destination lookup uses the carried route, then a caller-pinned session whose
+delivery address matches, then an exact current local binding, and finally the
+plugin resolver. The producer's delivery hint does not select the destination.
 The local query includes account, address, and thread before detecting ambiguous
-owners; conversation-reference lookups and deduplicated listings cannot answer
+owners. Conversation-reference lookups and deduplicated listings cannot answer
 that question. It uses existing tables and indexes.
 
 ## Considered options
@@ -139,6 +142,9 @@ that question. It uses existing tables and indexes.
 - **Repeated assistant turns.** Canonical results survive replay even when their
   text matches the previous assistant message. Transcript-only delivery mirrors
   remain excluded. See [#169369](https://github.com/openclaw/openclaw/pull/169369).
+- **Native action settlement.** A plugin action can send through durable delivery
+  and also return a native receipt. The two recording adapters can add duplicate
+  destination rows. Consolidating them must preserve receipt-only plugin handlers.
 - **Recovery.** A recovered send enters history only for a single accepted,
   normalized-text payload. Multi-payload batches and media, presentation, or
   native batches are skipped with a warning because the queue cannot confirm

@@ -803,7 +803,9 @@ it("links up to four pull requests by state without opening or dragging the sess
   expect(link.href).toBe("https://github.com/example/project/pull/13");
   expect(link.target).toBe("_blank");
   expect(link.rel).toBe("noreferrer");
-  expect(link.title).toBe("Fix session retries");
+  expect(link.getAttribute("aria-description")).toBe("Fix session retries");
+  expect(tile.hasAttribute("title")).toBe(false);
+  expect(tile.querySelector("[title]")).toBeNull();
   expect(link.closest("button")).toBeNull();
   expect(pullRequests.slice(1).every((entry) => entry.tagName === "SPAN")).toBe(true);
 
