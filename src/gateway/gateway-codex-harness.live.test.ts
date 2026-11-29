@@ -63,7 +63,7 @@ import { requireSuccessfulNativeCommandCompactionEvidence } from "./gateway-code
 import {
   runNativeChildTakeoverProbe,
   verifyManagedCodexDelegation,
-} from "./gateway-codex-harness.delegation.live-helpers.js";
+} from "./gateway-codex-harness.delegation.live.test-support.js";
 import {
   buildCodexHarnessLargeOutputCommand,
   CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES,
