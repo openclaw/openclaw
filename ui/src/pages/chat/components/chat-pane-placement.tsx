@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
+import { isCloudWorkerPlacementState } from "../../../../../packages/gateway-protocol/src/schema/session-placement-state.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationPlacementStartupStatus } from "../../../app/session-placement-startup.ts";
 import { resolveCloudWorkerStopAction } from "../../../components/cloud-worker-stop.ts";
@@ -14,7 +15,7 @@ import { registerSessionMachineEnglish } from "../../../i18n/locales/en-session-
 import { formatBytes } from "../../../lib/agents/display.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { resolveChatPaneWorkerPresentation, showsChatMachineMenu } from "../chat-pane-placement.ts";
+import { resolveChatPaneWorkerPresentation } from "../chat-pane-placement.ts";
 
 registerEnglishCatalog(registerSessionMachineEnglish);
 
@@ -106,7 +107,7 @@ export function createChatMachinePresentation(props: ChatPanePlacementProps) {
     const machineIcon: IconName =
       runner?.kind === "device" || placementState === "local" ? "monitor" : "cloud";
     return {
-      showPlacementMenu: showsChatMachineMenu(session),
+      showPlacementMenu: isCloudWorkerPlacementState(placementState) || dispatchRequired,
       machineName:
         props.machineName ||
         environmentId ||
