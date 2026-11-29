@@ -215,7 +215,7 @@ not repeat the same update command. Replace the package manually:
    which fails to start until npm finishes. On a slow install the unit can reach
    systemd's start limit, and a plain `restart` is then refused;
    `reset-failed` clears that. Expect the Gateway to be unavailable for part of
-   the install: in test runs about 9 to 10 seconds with a fast install and up to
+   the install: in test runs about 10 seconds with a fast install and up to
    about 2 minutes with a 4-minute install. If the install is interrupted, run
    the same commands again.
 
