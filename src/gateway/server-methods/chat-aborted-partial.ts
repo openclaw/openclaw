@@ -200,16 +200,17 @@ export function armAbortedPartialFallback(params: {
             abortOrigin,
             session: await session,
           });
+          const { persistAbortedPartial } = await import("./chat-transcript-persistence.js");
+          warning = await persistAbortedPartial({ context, snapshot, producerSettled: true });
+        } catch (error) {
+          // A failed save never turns a clean Stop into a source failure.
+          context.logGateway.warn(
+            `chat.abort deferred transcript append failed: ${formatErrorMessage(error)}`,
+          );
+          warning = ABORTED_PARTIAL_PERSISTENCE_WARNING;
+        }
+        if (warning) {
           try {
-            const { persistAbortedPartial } = await import("./chat-transcript-persistence.js");
-            warning = await persistAbortedPartial({ context, snapshot, producerSettled: true });
-          } catch (error) {
-            context.logGateway.warn(
-              `chat.abort deferred transcript append failed: ${formatErrorMessage(error)}`,
-            );
-            warning = ABORTED_PARTIAL_PERSISTENCE_WARNING;
-          }
-          if (warning) {
             broadcastChatError({
               terminalEntry: undefined,
               context,
@@ -219,12 +220,11 @@ export function armAbortedPartialFallback(params: {
               errorMessage: warning,
               stopReason: "aborted-partial-persistence-failed",
             });
+          } catch (error) {
+            context.logGateway.warn(
+              `chat.abort persistence warning delivery failed: ${formatErrorMessage(error)}`,
+            );
           }
-        } catch (error) {
-          // A failed save never turns a clean Stop into a source failure.
-          context.logGateway.warn(
-            `chat.abort persistence warning delivery failed: ${formatErrorMessage(error)}`,
-          );
         }
         return warning;
       });
