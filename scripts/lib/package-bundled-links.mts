@@ -5,7 +5,7 @@ import path from "node:path";
 import { list as listTar } from "tar/raw";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
 import { resolveNpmRunner } from "../npm-runner.mts";
-import { collectNpmPackInventory, DEFAULT_PACKAGE_PACK_TIMEOUT_MS } from "./npm-pack-inventory.mts";
+import { collectNpmPackInventory } from "./npm-pack-inventory.mts";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
   hasInstalledPackageAncestor,
@@ -13,6 +13,7 @@ import {
   installedPackagePath,
   validateBundledPackageName,
 } from "./package-installed-dependencies.mts";
+import { DEFAULT_PACKAGE_PACK_TIMEOUT_MS } from "./packed-openclaw-tarballs.mts";
 import { isRecord } from "./record-shared.mjs";
 
 const PNPM_STORE = "node_modules/.pnpm";

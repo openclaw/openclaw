@@ -18,7 +18,6 @@ import { DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV } from "./lib/bundled-plugin-build
 import { toErrorObject } from "./lib/error-format.mts";
 import { terminateManagedChild } from "./lib/managed-child-process.mts";
 import { resolveNpmJsonEntries } from "./lib/npm-json-output.mts";
-import { DEFAULT_PACKAGE_PACK_TIMEOUT_MS } from "./lib/npm-pack-inventory.mts";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import {
   LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
@@ -26,6 +25,7 @@ import {
 } from "./lib/package-lifecycle-marker.mjs";
 import {
   cleanPackedOpenClawTarballs,
+  DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
   newestOpenClawTarball,
   validatePackedTarballOutputName,
 } from "./lib/packed-openclaw-tarballs.mts";
