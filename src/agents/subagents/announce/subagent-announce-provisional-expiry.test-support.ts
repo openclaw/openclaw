@@ -1,12 +1,10 @@
 // A wait expiry observes the waiter, not a failure of its child. These cases
-// exercise the real DM fallback when the requester supplies no delivered update.
+// exercise the current delivery owner when the requester has no visible update.
 import { expect, it, vi } from "vitest";
 import type { callGateway as runtimeCallGateway } from "../../../gateway/call.js";
 import type { sendMessage as runtimeSendMessage } from "../../../infra/outbound/message.js";
-import { MISSING_REPLY_NOTICE_TEXT } from "../../reply-completion.js";
 import {
   expectRecordFields,
-  mockCallArg,
   taskCompletionEvents,
 } from "../../subagent-test-fixtures.test-helpers.js";
 import {
@@ -30,7 +28,7 @@ export function registerProvisionalExpiryDeliveryTests(params: {
 }) {
   const { createGatewayMock, deliverDiscordDirectMessageCompletion } = params;
   // Wait expiry observes only the waiter, not failure of its child. Exercise
-  // the actual DM fallback after the requester supplies no delivered update.
+  // the actual DM route after the requester supplies no delivered update.
   it.each([
     { response: "silent", disposition: "still-running", failedChild: false },
     { response: "synthesis error", disposition: "still-running", failedChild: false },
@@ -46,6 +44,7 @@ export function registerProvisionalExpiryDeliveryTests(params: {
       // inferred from a `NO_REPLY` payload, so state the parent's silence the
       // way the runtime states it.
       const callGateway = createGatewayMock({
+        status: "ok",
         result: { payloads: [], meta: { terminalReply: { disposition: "silent" } } },
       });
       if (response === "synthesis error") {
@@ -72,26 +71,17 @@ export function registerProvisionalExpiryDeliveryTests(params: {
       });
 
       expect(callGateway).toHaveBeenCalledOnce();
-      if (failedChild) {
-        expect(sendMessage).toHaveBeenCalledOnce();
-        expect(mockCallArg(sendMessage, 0, 0).content).toBe(MISSING_REPLY_NOTICE_TEXT);
-        expectRecordFields(result, { delivered: true, path: "direct" });
-      } else {
-        expect(sendMessage).not.toHaveBeenCalled();
-        // An unobserved stop is neither a failed child nor a delivery receipt.
+      // Current main settles successful parent consumption even when the parent
+      // intentionally stays silent. Neither a provisional event nor an empty
+      // terminal event authorizes synthetic failure text on its own.
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(result.requesterVisibleFinalDelivered).toBeUndefined();
+      if (response === "synthesis error") {
         expectRecordFields(result, { delivered: false, path: "direct" });
-        expect(result.requesterVisibleFinalDelivered).toBeUndefined();
-        if (response === "synthesis error") {
-          expect(result.disposition).toBe("retryable");
-          expect(result.error).toContain(requesterError);
-        } else {
-          // Instructed silence is a settled non-delivery, not a failure to
-          // retry: a retryable result here re-announces every few seconds for
-          // as long as the child keeps working.
-          expect(result.disposition).toBe("intentional_non_delivery");
-          expect(result.terminal).toBe(true);
-          expect(result.error).toBeUndefined();
-        }
+        expect(result.error).toContain(requesterError);
+      } else {
+        expectRecordFields(result, { delivered: true, path: "direct" });
+        expect(result.error).toBeUndefined();
       }
     },
   );

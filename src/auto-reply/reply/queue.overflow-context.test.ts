@@ -38,11 +38,7 @@ describe("followup queue overflow summary context", () => {
     expect(
       q.calls.map((run) => [run.prompt, run.run.senderName, run.currentInboundContext]),
     ).toEqual([
-      [
-        "[Queue overflow] Dropped 1 message due to cap.\nSummary:\n- @bot when is the deploy?",
-        "Ada",
-        requestContext,
-      ],
+      ["@bot when is the deploy?", "Ada", requestContext],
       ["#102 Grace: lunch?", "Grace", { text: "Request #102 Grace" }],
       ["#103 Linus: lunch?", "Linus", { text: "Request #103 Linus" }],
     ]);
@@ -113,7 +109,7 @@ describe("followup queue overflow summary context", () => {
       endActive();
     },
   );
-  it("keeps framing on elided summaries of room events with required replies", async () => {
+  it("keeps framing on overflowed room events with required replies", async () => {
     const q = createQueueCase({ mode: "followup", cap: 1 }, 3);
     for (const messageId of ["201", "202", "203"]) {
       q.add({
@@ -126,20 +122,12 @@ describe("followup queue overflow summary context", () => {
       });
     }
     await q.drain();
-    // #201's summary line is elided when #202 overflows; its retry source must keep the framing.
+    // Room events drain individually, so each overflowed one runs as itself with its framing.
     expect(
       q.calls.map((run) => [run.prompt, run.currentInboundEventKind, run.currentInboundContext]),
     ).toEqual([
-      [
-        "[Queue overflow] Dropped 1 message due to cap.\nSummary:\n- #201 Grace: ambient",
-        "room_event",
-        { text: "[OpenClaw room event] #201" },
-      ],
-      [
-        "[Queue overflow] Dropped 1 message due to cap.\nSummary:\n- #202 Grace: ambient",
-        "room_event",
-        { text: "[OpenClaw room event] #202" },
-      ],
+      ["#201 Grace: ambient", "room_event", { text: "[OpenClaw room event] #201" }],
+      ["#202 Grace: ambient", "room_event", { text: "[OpenClaw room event] #202" }],
       ["#203 Grace: ambient", "room_event", { text: "[OpenClaw room event] #203" }],
     ]);
   });

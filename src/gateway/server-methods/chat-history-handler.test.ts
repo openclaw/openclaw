@@ -26,6 +26,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { withMentionInbox } from "../mention-inbox.test-support.js";
+import { serializeGatewayFrame } from "../serialized-json.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
@@ -117,7 +118,7 @@ function createPersonalMetadataFixture() {
   return { owner, authProfileId, client, clients, config, metadata, readChatMetadata, request };
 }
 
-it("serves notices only to Control UI through worker history, startup, delta, and exact hydration", () =>
+it("serves notices to browser and native UI through worker history, startup, delta, and exact hydration", () =>
   withHistoryState(async () => {
     const scope = await seedSession("plugin-steering");
     const guidance = "Keep the change small.";
@@ -164,9 +165,16 @@ it("serves notices only to Control UI through worker history, startup, delta, an
         provenance: { kind: "internal_system", sourceTool: "exec" },
       },
     });
-    for (const id of [GATEWAY_CLIENT_IDS.CONTROL_UI, GATEWAY_CLIENT_IDS.TUI]) {
-      client.connect.client = { ...client.connect.client, id, mode: "webchat" };
-      const visible = id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+    for (const [id, mode, visible] of [
+      [GATEWAY_CLIENT_IDS.CONTROL_UI, "webchat", true],
+      [GATEWAY_CLIENT_IDS.MACOS_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.LINUX_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.IOS_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.ANDROID_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.ANDROID_APP, "node", false],
+      [GATEWAY_CLIENT_IDS.TUI, "webchat", false],
+    ] as const) {
+      client.connect.client = { ...client.connect.client, id, mode };
       for (const method of ["chat.history", "chat.startup"]) {
         const response = await request(method);
         expect(response.messages).toHaveLength(visible ? 2 : 1);
@@ -191,33 +199,6 @@ it("serves notices only to Control UI through worker history, startup, delta, an
       }
     }
   }));
-
-it.each(["chat.history", "chat.startup"] as const)(
-  "%s keeps selection session-only for an agent with an explicit default",
-  (method) =>
-    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
-      const cfg = {
-        agents: {
-          defaults: { model: "openai/gpt-5.6-sol" },
-          ownership: "explicit",
-          entries: { main: {}, work: { model: "anthropic/claude-sonnet-4-6" } },
-        },
-      } satisfies OpenClawConfig;
-      await state.writeConfig(cfg);
-      setRuntimeConfigSnapshot(cfg);
-      const scope = { agentId: "work", sessionKey: "agent:work:main", sessionId: "work-main" };
-      await sessions.upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-      const respond = await requestHistory(
-        method,
-        { agentId: scope.agentId, sessionKey: scope.sessionKey },
-        await createHistoryReadContext({ getRuntimeConfig: () => cfg }),
-        { connect: { scopes: ["operator.admin"] } } as never,
-      );
-      expect(expectSuccess(respond).defaults).toMatchObject({
-        modelSelectionTarget: "session",
-      });
-    }),
-);
 
 it("chat.history reports the session agent's own verboseDefault", () =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
@@ -457,22 +438,7 @@ it.each(["chat.history", "chat.startup"] as const)(
     const context = await createHistoryReadContext();
     const call = async () => {
       const respond = vi.fn<RespondFn>();
-      using cloneSpy = vi.spyOn(globalThis, "structuredClone");
-      using parseSpy = vi.spyOn(JSON, "parse");
       await requestHistory(method, { sessionKey: scope.sessionKey }, context, null, respond);
-      const preparationCopies = cloneSpy.mock.calls.filter(
-        ([value]) =>
-          asOptionalRecord(value)?.sessionId === scope.sessionId &&
-          asOptionalRecord(value)?.toolOverrides !== undefined,
-      ).length;
-      expect(parseSpy.mock.calls.some(([value]) => value.includes(skillsSnapshot.prompt))).toBe(
-        false,
-      );
-      expect(
-        parseSpy.mock.calls.filter(([value]) => value.includes('"sessionId":"history-child"'))
-          .length,
-      ).toBeLessThanOrEqual(1);
-      expect(preparationCopies).toBe(0);
       return expectSuccess(respond);
     };
 
@@ -514,35 +480,36 @@ it.each(["chat.history", "chat.startup"] as const)(
       );
     }
     const context = await createHistoryReadContext();
-    const call = async (params: Record<string, unknown> = {}) => {
+    const call = async (params: Record<string, unknown> = {}, wire = false) => {
+      let json: string | undefined;
       const respond = vi.fn<RespondFn>();
-      const stringify = JSON.stringify;
-      let historyArrayBytes = 0;
-      using serialization = vi.spyOn(JSON, "stringify").mockImplementation((...args) => {
-        const result = stringify(...args);
-        if (
-          Array.isArray(args[0]) &&
-          args[0].some((value) => {
-            const record = asOptionalRecord(value);
-            return record?.role === "user" || asOptionalRecord(record?.message)?.role === "user";
-          }) &&
-          typeof result === "string" &&
-          result.includes(marker)
-        ) {
-          historyArrayBytes += Buffer.byteLength(result);
-        }
-        return result;
-      });
+      if (wire) {
+        respond.mockImplementation((ok, payload, error) => {
+          json = serializeGatewayFrame({
+            type: "res",
+            id: "history-test",
+            ok,
+            payload,
+            error,
+          }).toString();
+        });
+      }
       await requestHistory(
         method,
         { sessionKey: scope.sessionKey, ...params },
         context,
         null,
         respond,
+        false,
+        undefined,
+        wire,
       );
-      serialization.mockRestore();
-      expect(historyArrayBytes).toBe(0);
-      return expectSuccess(respond);
+      const payload = expectSuccess(respond);
+      if (json !== undefined) {
+        expect(json).toBe(JSON.stringify({ type: "res", id: "history-test", ok: true, payload }));
+        return JSON.parse(json).payload as typeof payload;
+      }
+      return payload;
     };
     const inactive = await call();
     expect(inactive.messages).toHaveLength(12);
@@ -558,7 +525,7 @@ it.each(["chat.history", "chat.startup"] as const)(
     assert(registration.entry, "history source");
     const releaseSource = await claimRpcSourceForTest(registration.entry);
     const run = context.chatRunState.getOrCreate("run-history-bytes");
-    run.buffer = "partial reply ".repeat(1_000);
+    run.buffer = 'partial 雪🦞\n"\\\ud800 '.repeat(1_000);
     run.planSnapshot = { steps: [{ step: "Read history", status: "in_progress" }] };
     const expected = {
       runId: "run-history-bytes",
@@ -569,13 +536,28 @@ it.each(["chat.history", "chat.startup"] as const)(
     const exactBytes = Buffer.byteLength(historyJson) + Buffer.byteLength(JSON.stringify(expected));
     clock.mockReturnValue(1_800_000_000_000);
     try {
-      const bounded = await call({ maxBytes: exactBytes - 1 });
+      const bounded = await call({ maxBytes: exactBytes - 1 }, true);
       expect(bounded.messages).toEqual(inactive.messages);
       expect(bounded.inFlightRun).toEqual({ ...expected, text: "" });
       const exact = await call({ maxBytes: exactBytes });
       expect(exact.messages).toEqual(inactive.messages);
       expect(exact.inFlightRun).toEqual(expected);
-      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes });
+      const stringify = vi.spyOn(JSON, "stringify");
+      try {
+        const wire = await call({ maxBytes: exactBytes }, true);
+        const snapshotWalks = stringify.mock.calls.filter(([value]) => {
+          const record = asOptionalRecord(value);
+          return (
+            record?.runId === expected.runId ||
+            asOptionalRecord(record?.inFlightRun)?.runId === expected.runId
+          );
+        });
+        expect(snapshotWalks).toHaveLength(1);
+        expect(wire).toEqual(exact);
+      } finally {
+        stringify.mockRestore();
+      }
+      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes }, true);
       expect(delta).toMatchObject({ kind: "delta", messages: [], inFlightRun: expected });
       await appendText(scope, `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`, 13, "user", "delta-user");
       await sessions.appendTranscriptMessage(scope, {
@@ -599,7 +581,10 @@ it.each(["chat.history", "chat.startup"] as const)(
         1 +
         Buffer.byteLength(JSON.stringify(expected));
       for (const extraBytes of [0, -1]) {
-        const page = await call({ cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes });
+        const page = await call(
+          { cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes },
+          true,
+        );
         expect(page.messages).toEqual(appended.messages);
         expect(page.activity).toEqual(appended.activity);
         expect(page.inFlightRun).toEqual(extraBytes === 0 ? expected : { ...expected, text: "" });

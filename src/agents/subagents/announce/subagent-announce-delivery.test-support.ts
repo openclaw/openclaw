@@ -2,7 +2,6 @@ export * from "./subagent-announce-delivery.js";
 
 import { expect, it, vi } from "vitest";
 import type { sendMessage as runtimeSendMessage } from "../../../infra/outbound/message.js";
-import { hasAnnounceSendEvidence } from "./subagent-announce-delivery-retry.js";
 import { setSubagentAnnounceDeliveryDepsForTest } from "./subagent-announce-overrides.test-support.js";
 
 export function createSendMessageMock() {
@@ -17,7 +16,6 @@ export function createSendMessageMock() {
 
 export const testing = {
   setDepsForTest: setSubagentAnnounceDeliveryDepsForTest,
-  hasAnnounceSendEvidence,
 };
 
 type RunDescendantWake = typeof import("./subagent-announce-descendant-wake.js").runDescendantWake;

@@ -383,6 +383,10 @@ export async function readSubagentRunAnnounceResult(
 export async function readSubagentRunFinalAnswer(
   child: SubagentRunRecord,
 ): Promise<string | undefined> {
+  return (await readSubagentRunFinalAnswerEvidence(child))?.text;
+}
+
+export async function readSubagentRunFinalAnswerEvidence(child: SubagentRunRecord) {
   return await readSubagentRunFinalAnswerUsing(child, {
     findTranscriptEvent,
     findSessionTranscriptArchiveEventReadOnly,
@@ -444,7 +448,7 @@ export function filterCurrentDirectChildCompletionRows<
     requesterAgentId?: string;
   },
 >(
-  children: T[],
+  children: readonly T[],
   params: {
     requesterSessionKey: string;
     requesterAgentId?: string;
@@ -471,7 +475,7 @@ export function filterCurrentDirectChildCompletionRows<
 }
 
 export function selectCurrentRequesterCompletionRows(params: {
-  rows: SubagentRunRecord[];
+  rows: readonly SubagentRunRecord[];
   requesterSessionKey: string;
   requesterAgentId?: string;
   frozenBatch: boolean;
