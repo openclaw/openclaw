@@ -145,27 +145,30 @@ function seedLegacySessionMetadata(stateDir) {
     model: "gpt-5.5",
     updatedAt: baseUpdatedAt + offset,
   });
-  const sessions = {
-    "agent:main:main": {
-      ...entry(LEGACY_SESSION_MAIN_ID, 0),
-      skillsSnapshot: {
-        prompt: "legacy prompt survives as metadata",
-        resolvedSkills: [
-          {
-            name: "legacy-heavy-skill-cache",
-            filePath: "/tmp/openclaw-old-package/skills/legacy-heavy-skill-cache/SKILL.md",
-          },
-        ],
+  const sessions = sessionSourceFixture.seedLegacySpawnPolicy(
+    {
+      "agent:main:main": {
+        ...entry(LEGACY_SESSION_MAIN_ID, 0),
+        skillsSnapshot: {
+          prompt: "legacy prompt survives as metadata",
+          resolvedSkills: [
+            {
+              name: "legacy-heavy-skill-cache",
+              filePath: "/tmp/openclaw-old-package/skills/legacy-heavy-skill-cache/SKILL.md",
+            },
+          ],
+        },
+      },
+      "agent:main:+15551234567": entry(LEGACY_SESSION_DIRECT_ID, 100),
+      "agent:main:slack:channel:cupgrade": {
+        ...entry(LEGACY_SESSION_GROUP_ID, 200),
+        lastChannel: "slack",
+        lastTo: "CUPGRADE",
+        ...(getScenario() === "acpx-openclaw-tools-bridge" ? { acp: LEGACY_ACP_META } : {}),
       },
     },
-    "agent:main:+15551234567": entry(LEGACY_SESSION_DIRECT_ID, 100),
-    "agent:main:slack:channel:cupgrade": {
-      ...entry(LEGACY_SESSION_GROUP_ID, 200),
-      lastChannel: "slack",
-      lastTo: "CUPGRADE",
-      ...(getScenario() === "acpx-openclaw-tools-bridge" ? { acp: LEGACY_ACP_META } : {}),
-    },
-  };
+    entry("upgrade-policy-child", 300),
+  );
   writeJson(path.join(legacySessionsDir, "sessions.json"), sessions);
   for (const { sessionId, sessionFile } of Object.values(sessions)) {
     write(sessionFile, `${JSON.stringify({ type: "session", id: sessionId })}\n`);
@@ -1200,6 +1203,7 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   const targetStorePath = path.join(agentSessionsDir, "sessions.json");
   const { source, store } = readMigratedSessionStore(stateDir, targetStorePath);
   sessionSourceFixture.assertLegacySessionSourceDisposition(legacyStorePath, source);
+  sessionSourceFixture.assertLegacySpawnPolicy(store);
   const main = store["agent:main:main"];
   const direct = store["agent:main:+15551234567"];
   const group = store["agent:main:slack:channel:cupgrade"];
