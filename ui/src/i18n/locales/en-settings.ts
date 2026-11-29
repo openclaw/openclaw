@@ -659,6 +659,8 @@ const enSettings = {
     plugin: "Plugin: {id}",
     optional: "Optional",
     inPreview: "Included in preview",
+    blockedGlobally: "Blocked by global settings",
+    allowedGlobally: "Allowed by global settings",
     disabledByOverride: "Disabled by agent override.",
     enabledByProfile: "Enabled by the current profile.",
     enabledByOverride: "Enabled by agent override.",

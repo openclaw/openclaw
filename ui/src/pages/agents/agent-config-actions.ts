@@ -93,14 +93,14 @@ export function createAgentConfigActions(params: {
           { profile: profile || undefined, ...(clearAllow ? { allow: undefined } : {}) },
           Boolean(profile || clearAllow),
         ),
-      onOverridesChange: (agentId: string, alsoAllow: string[], deny: string[]) =>
+      onOverridesChange: (agentId: string, alsoAllow: string[] | undefined, deny: string[]) =>
         tools(
           agentId,
           {
-            alsoAllow: alsoAllow.length ? alsoAllow : undefined,
+            alsoAllow,
             deny: deny.length ? deny : undefined,
           },
-          alsoAllow.length > 0 || deny.length > 0,
+          alsoAllow !== undefined || deny.length > 0,
         ),
     },
     skills: {
