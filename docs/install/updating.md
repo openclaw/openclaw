@@ -191,9 +191,12 @@ not repeat the same update command. Replace the package manually:
    ```
 
 2. Create a verified backup as the service account, preserving the unit's home,
-   state, config and profile selectors:
+   state, config and profile selectors. Start it from a directory that account
+   can read, such as its home; from root's home the backup fails with
+   `spawn ... EACCES`:
 
    ```bash
+   cd /var/lib/openclaw
    sudo -u openclaw env HOME=/var/lib/openclaw OPENCLAW_STATE_DIR=/var/lib/openclaw/.openclaw \
      openclaw backup create --verify --output /var/lib/openclaw
    ```
