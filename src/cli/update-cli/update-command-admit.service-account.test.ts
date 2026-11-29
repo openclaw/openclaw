@@ -81,7 +81,7 @@ vi.mock("../../daemon/systemd-exec.js", async (importOriginal) => ({
       args[0] !== "show"
         ? ""
         : args.includes("Environment")
-          ? "LANG=C OPENCLAW_UPDATE_HELD_UNIT=openclaw-gateway.service\n"
+          ? "LANG=C HELD_UNIT=openclaw-gateway.service\n"
           : `Restart=${native.restart}\nRestartForceExitStatus=${native.forced}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`;
     const held =
       native.holdActive &&
@@ -288,7 +288,7 @@ describe("candidate admission for a system unit run by another account", () => {
       path.join(root, "dist", "build-info.json"),
       expect.stringMatching(/^[0-9a-f]{64}$/u),
     ]);
-    expect(run).toContain("--setenv=OPENCLAW_UPDATE_HELD_UNIT=openclaw-gateway.service");
+    expect(run).toContain("--setenv=HELD_UNIT=openclaw-gateway.service");
     // systemd expands these in transient command lines; the waiter source must not use them.
     expect(run.some((argument) => /[$%]/u.test(argument))).toBe(false);
     expect(snapshotUpdateFixtureFiles(home)).toEqual(before);

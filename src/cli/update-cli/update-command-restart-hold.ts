@@ -182,7 +182,7 @@ export async function holdServiceRestartForShippedUpdater(params: {
         "systemd-run",
         [
           `--unit=${hold}`,
-          `--setenv=OPENCLAW_UPDATE_HELD_UNIT=${unitName}`,
+          `--setenv=HELD_UNIT=${unitName}`,
           "--collect",
           "--quiet",
           `--description=Hold ${unitName} until OpenClaw update ${params.runId} exits`,
@@ -252,7 +252,7 @@ export async function holdServiceRestartForShippedUpdater(params: {
 }
 
 /** Only root can create the run's transient unit, so an active one marks a held run. */
-export async function isServiceRestartHeld(runId: string | undefined): Promise<boolean> {
+async function isServiceRestartHeld(runId: string | undefined): Promise<boolean> {
   if (process.platform !== "linux" || !runId || !RUN_ID.test(runId)) {
     return false;
   }
@@ -277,7 +277,7 @@ export async function stopHeldServiceUnit(
     undefined,
     5_000,
   );
-  const unit = /(?:^|\s)OPENCLAW_UPDATE_HELD_UNIT=(\S+)/u.exec(shown.stdout)?.[1];
+  const unit = /(?:^|\s)HELD_UNIT=(\S+)/u.exec(shown.stdout)?.[1];
   if (shown.code !== 0 || !unit || !UNIT_NAME.test(unit)) {
     return "stop-failed";
   }
