@@ -17,6 +17,14 @@ const ANCHOR_STDERR_CAPTURE_BYTES = 512;
  * the close is the diagnosis — so it must not preempt the pre-ready missing-receipt
  * line. Only errno-level close faults are treated this way; anything else stays news.
  *
+ * Identity loss is FIRST-WINS, so any control-write sink that charges a raw transport
+ * fault verbatim replaces the richer no-receipt diagnosis `finishPosixAuthority` builds
+ * a moment later. The `lineage-closed` notification is only one such sink: the
+ * startup-error-ack and cancellation writes reject the same way when the anchor peer is
+ * already gone. On this layout the `stdin-end` write (which a CLI-backed transport issues
+ * first, on shutdown) records into `controlError` instead of losing identity, and the
+ * no-receipt line applies this predicate to that error before `ready`.
+ *
  * Kept here rather than in the relay host so its capped source stays within budget.
  */
 export function isTransportCloseError(error: unknown): boolean {

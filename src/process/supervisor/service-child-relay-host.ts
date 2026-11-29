@@ -390,9 +390,13 @@ export async function createServiceChildRelayAdapter(
     }
     // Built lazily: the liveness probe is only meaningful (and only cheap) on the
     // no-receipt failure path, never on a confirmed close.
+    // Before `ready`, a transport-close control error (a failed `stdin-end` write, or the
+    // socket's own EPIPE) is the close itself, not news: keep the full diagnosis instead.
     const missingReceiptError = () =>
       childError?.message ??
-      controlError?.message ??
+      (state === "starting" && isTransportCloseError(controlError)
+        ? undefined
+        : controlError?.message) ??
       preReady.describe(state, childExited, childError, controlError, anchorPid, commandPid);
     retirement.reconcile();
     if (state === "closed" || state === "identity-lost") {
@@ -545,9 +549,11 @@ export async function createServiceChildRelayAdapter(
         loseIdentity(message.error);
       }
       startupErrorAckDelivery = sendControlMessage({ type: "startup-error-ack" });
-      void startupErrorAckDelivery.catch((error: unknown) =>
-        loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message),
-      );
+      void startupErrorAckDelivery.catch((error: unknown) => {
+        if (!isTransportCloseError(error)) {
+          loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message);
+        }
+      });
     }
   };
 
@@ -704,7 +710,7 @@ export async function createServiceChildRelayAdapter(
       signal: normalized,
     }).catch((error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
-      if (state === "active") {
+      if (state === "active" && !isTransportCloseError(error)) {
         loseIdentity(toErrorObject(error, "service child cancellation failed").message);
       }
     });
