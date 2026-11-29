@@ -179,6 +179,20 @@ async function runPredecessorStop(
     if (request.method === "system.info") {
       return { pid: answering.pid, processInstanceId: answering.bootId };
     }
+    // An idle resident: the drain is ready at its first observation.
+    if (request.method === "gateway.suspend.prepare") {
+      return {
+        status: "ready",
+        suspensionId: "predecessor-suspension",
+        expiresAtMs: Date.now() + 120_000,
+        activeCount: 0,
+        blockers: [],
+        writeCustody: [],
+      };
+    }
+    if (request.method === "gateway.suspend.resume") {
+      return { ok: true, status: "running", resumed: true };
+    }
     throw new Error(`Unexpected Gateway method: ${request.method}`);
   });
   const warn = vi.fn<(message: string) => void>();
