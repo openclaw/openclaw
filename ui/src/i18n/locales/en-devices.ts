@@ -141,10 +141,12 @@ const enDevices = {
     },
     execApprovals: {
       title: "Command approvals",
-      subtitlePrefix: "Choose which device’s command approvals to edit.",
+      subtitlePrefix:
+        "Host rules can restrict commands, but can’t relax stricter Gateway settings.",
       loadHint: "Load command approvals to edit allowlists.",
       loadFailed: "Couldn’t load approvals. Try again.",
-      saved: "Saved",
+      saved: "Host rules saved",
+      savedWithDefault: "Host rules saved. Gateway default: {value}.",
       usesDefaults: "Uses defaults",
       fieldValue: "{field}: {value}",
       onePattern: "1 pattern",
@@ -161,7 +163,7 @@ const enDevices = {
       gateway: "Computer running OpenClaw",
       selectNode: "Select device",
       noNodes: "No devices support command approvals yet.",
-      defaults: "Defaults",
+      defaults: "Host defaults",
       security: "Security",
       useDefaultValue: "Use default ({value})",
       ask: "Ask",
