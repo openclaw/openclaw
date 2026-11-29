@@ -76,6 +76,8 @@ const fixture = vi.hoisted(() => ({
   terminal: vi.fn(),
   writeFile: vi.fn(),
   stopService: vi.fn(),
+  held: vi.fn<(runId: string | undefined) => Promise<"not-held" | "stopped" | "stop-failed">>(),
+  writeDoctorResult: vi.fn(),
   createCapture:
     vi.fn<typeof import("./update-doctor-result.js").createUpdateDoctorDatabaseWriteCapture>(),
   recordStep: vi.fn(),
@@ -156,7 +158,11 @@ vi.mock("./update-doctor-result.js", () => ({
   createUpdateDoctorDatabaseWriteCapture: fixture.createCapture,
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV: "OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH",
   recordUpdateDoctorConfigWriteRefusal: vi.fn(),
-  writeUpdatePostInstallDoctorResult: vi.fn(),
+  writeUpdatePostInstallDoctorResult: fixture.writeDoctorResult,
+}));
+// mock-isolation: The hold's systemd answer has its own admission tests; here it only selects the branch.
+vi.mock("../cli/update-cli/update-command-restart-hold.js", () => ({
+  stopHeldServiceUnit: fixture.held,
 }));
 vi.mock("./update-requester-authority.js", () => ({
   createManagedUpdateRequesterAuthority: vi.fn(),
@@ -225,6 +231,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   fixture.stopService.mockReset().mockResolvedValue({ stopped: false });
+  fixture.held.mockReset().mockResolvedValue("not-held");
   stdout.length = 0;
   stderr.length = 0;
   loggingState.forceConsoleToStderr = false;
@@ -320,6 +327,25 @@ it("installs the one-shot database role before delegated Doctor maintenance", as
   expect(doctor).toHaveBeenCalledOnce();
   expect(process.exitCode, stderr.join("")).toBe(originalExitCode);
 });
+
+it.each(["stopped", "stop-failed"] as const)(
+  "stops a held system service before Doctor, and fails when it cannot (%s)",
+  async (held) => {
+    fixture.held.mockResolvedValue(held);
+    const doctor = vi.fn(() => expect(fixture.held).toHaveBeenCalledWith("synthetic-run"));
+    await runDoctorWorker(doctor, {});
+
+    expect(doctor).toHaveBeenCalledTimes(held === "stopped" ? 1 : 0);
+    expect(process.exitCode, stderr.join("")).toBe(held === "stopped" ? originalExitCode : 1);
+    if (held === "stop-failed") {
+      expect(fixture.stopService).not.toHaveBeenCalled();
+      expect(fixture.writeDoctorResult).toHaveBeenCalledExactlyOnceWith({
+        resultPath: "/synthetic/doctor.json",
+        result: { status: "error" },
+      });
+    }
+  },
+);
 
 it.each(["database", "native"] as const)(
   "retains PostgreSQL services when the %s owner drain rejects",

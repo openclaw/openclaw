@@ -432,6 +432,18 @@ async function runDelegatedDoctor(input: DecodedUpdateDoctorInput): Promise<void
         process.exitCode = 1;
         return;
       }
+      // A held system unit stops before the updater verifies the new package. Doctor below
+      // still runs on this caller's own state, which the installed updater checks.
+      const { stopHeldServiceUnit } =
+        await import("../cli/update-cli/update-command-restart-hold.js");
+      if ((await stopHeldServiceUnit(input.runId)) === "stop-failed") {
+        await writeUpdatePostInstallDoctorResult({ resultPath, result: { status: "error" } });
+        process.stderr.write(
+          "The held Gateway service could not be stopped before verification.\n",
+        );
+        process.exitCode = 1;
+        return;
+      }
       const { runDoctorHealthFlow } = await import("../flows/doctor-health.js");
       assertCurrent();
       remaining();

@@ -126,18 +126,27 @@ async function inspectUpdateAdmission(
     const serviceAccount = await inspectSystemServiceAccountForAdmission({
       env: process.env,
       root,
+      context,
+      nodeEngine:
+        isRecord(manifest.engines) && typeof manifest.engines.node === "string"
+          ? manifest.engines.node
+          : undefined,
     });
     if (serviceAccount) {
+      const { status, message } = serviceAccount;
+      const held = status === "held";
       return {
         protocol: UPDATE_ADMISSION_PROTOCOL,
-        verdict: "refuse",
-        reasons: [{ code: "service-account-mismatch", ...serviceAccount }],
-        warnings: [],
+        verdict: held ? "admit" : "refuse",
+        reasons: held
+          ? []
+          : [{ code: "service-account-mismatch", message, nextAction: serviceAccount.nextAction }],
+        warnings: held ? [{ code: "service-restart-held", message }] : [],
         facts: {
           candidateVersion,
           installedVersion,
           checks: [
-            { name: "managed-service-account", status: "refuse", detail: serviceAccount.message },
+            { name: "managed-service-account", status: held ? "warn" : "refuse", detail: message },
           ],
         },
       };
