@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configIo from "../config/io.js";
 import * as databaseBackup from "../snapshot/database-backup.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import * as physicalStore from "./database-engine/physical-store.js";
 import * as fileDescriptor from "./file-descriptor.js";
 import * as fileGeneration from "./sqlite-file-generation.js";
@@ -18,7 +19,10 @@ import * as snapshotSource from "./sqlite-snapshot-source.js";
 import * as sqliteSnapshot from "./sqlite-snapshot.js";
 import * as walCheckpoint from "./sqlite-wal-checkpoint.js";
 import { discoverUpdateStateSchemaInspectionInProcess } from "./update-candidate-state.js";
-import { createUpdateDatabaseBackupInProcess } from "./update-database-backup.js";
+import {
+  createUpdateDatabaseBackup,
+  createUpdateDatabaseBackupInProcess,
+} from "./update-database-backup.js";
 import {
   readUpdatePhysicalDatabaseGenerations,
   readUpdatePhysicalDatabaseObservation,
@@ -717,6 +721,37 @@ it("refuses an invalid anchor before writing any payload when the caller keeps i
   expect(fs.readdirSync(f.directory)).toEqual([]);
   expect(originals.map((file) => fs.readFileSync(file))).toEqual(before);
   expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
+});
+
+it("settles a SQLite-only maintenance capture without rereading the owner's effect admission", async () => {
+  const f = await fixture();
+  const effects: string[] = [];
+  const scope = createOpenClawDatabaseMaintenanceScope({
+    schemaMaintenance: true,
+    // Only a PostgreSQL export runs under effect admission; SQLite copies are reads.
+    assertOwnerCurrent: (access) => {
+      if (access !== "read") {
+        effects.push("effect");
+      }
+    },
+    assertDatabaseAccess: () => {},
+  });
+  try {
+    const backup = await scope.run(() =>
+      createUpdateDatabaseBackup({
+        backupRoot: path.join(f.root, "sqlite-only"),
+        stateDir: path.dirname(path.dirname(f.shared)),
+        config: {},
+        env: {},
+        acquisition: { mode: "maintenance-owner" },
+        purpose: "original-state",
+      }),
+    );
+    expect(backup.databases.map((entry) => entry.path)).toContain(f.shared);
+  } finally {
+    await scope.close();
+  }
+  expect(effects).toEqual(["effect"]);
 });
 
 it("preserves the generic missing generation without acquiring or classifying an image", async () => {

@@ -695,8 +695,12 @@ export async function createUpdateDatabaseBackup({
       const databases = custody
         ? await readUpdateStateDatabaseSizesInProcess(files, signal)
         : await readUpdateStateDatabaseSizes(files, worker);
-      if (custody) {
-        // A PostgreSQL anchor among the custody sources exports under this admission.
+      // A PostgreSQL export runs under effect admission; SQLite-only copies need none. The
+      // engines are read from the capture images, so predict the export from configuration.
+      if (
+        custody &&
+        Object.values(resolveDatabaseFamilyEngines(input.config)).includes("postgres")
+      ) {
         scope!.assertAdmission();
       }
       const backup = parseUpdateStateInspectionWorker(
@@ -714,8 +718,7 @@ export async function createUpdateDatabaseBackup({
         }),
         UpdateDatabaseBackupSchema,
       );
-      if (custody) {
-        // A PostgreSQL anchor among the custody sources exports under this admission.
+      if (custody && backup.databases.some((database) => database.exportDirectory)) {
         scope!.assertAdmission();
       }
       rehearsal?.assertCurrent();
