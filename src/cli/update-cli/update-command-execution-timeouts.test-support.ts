@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { executeMutableUpdate } from "./update-command-execution.js";
 import {
   bindExecutionGuards,
@@ -6,8 +7,45 @@ import {
   mocks,
   successfulUpdate,
 } from "./update-command-execution.test-support.js";
+import * as schema from "./update-command-schema.js";
 
 export function registerExecutionTimeoutTests() {
+  it.each([
+    { remaining: 95_000, refused: true },
+    { remaining: 900_000, refused: false },
+    { remaining: undefined, refused: false },
+  ])(
+    "preserves the serving Windows Gateway before a package switch ($remaining ms)",
+    async ({ remaining, refused }) => {
+      const params = executionParams("package");
+      vi.spyOn(schema, "captureUpdateActivationSchemas").mockResolvedValue({
+        previousSchemaVersions: undefined,
+        schemaVersions: undefined,
+        pendingMigrations: [],
+      });
+      mocks.runPackageUpdate.mockImplementation(async ({ beforeActivate }) => {
+        mockProcessPlatform("win32");
+        await beforeActivate();
+        return successfulUpdate;
+      });
+      const execution = await executeMutableUpdate(
+        await bindExecutionGuards({
+          ...params,
+          timeoutMs: remaining,
+          retainedRuntimeDurationMs: 147_000,
+          shouldRestart: false,
+        }),
+      );
+      expect(execution?.mutationStarted, JSON.stringify(execution?.result)).toBe(!refused);
+      expect(mocks.serviceStopped).toBe(!refused);
+      if (refused) {
+        expect(execution?.result.reason, JSON.stringify(execution?.result)).toBe(
+          "insufficient-activation-budget",
+        );
+        expect(mocks.maybeRestartService).not.toHaveBeenCalled();
+      }
+    },
+  );
   it.each(
     (["package", "git"] as const).flatMap((kind) =>
       [undefined, 30_000].map((timeoutMs) => ({ kind, timeoutMs })),

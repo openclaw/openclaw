@@ -10,6 +10,7 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { assertReadableGitMetadata } from "./schema-preflight.js";
 import { normalizeTag, readPackageVersion, UpdatePreMutationError } from "./shared.js";
+import { assertWindowsPackageActivationBudget } from "./update-command-activation.js";
 import {
   admitUpdateCandidateDatabaseMetadata,
   assertUpdateCandidateExecutor,
@@ -488,6 +489,15 @@ export async function executeMutableUpdate(
     await originalRun?.captureOriginal?.();
     assertExecutionCurrent();
     const activationTimeoutMs = params.opts.run?.deadline?.remainingMs() ?? params.timeoutMs;
+    if (
+      process.platform === "win32" &&
+      params.updateInstallKind === "package" &&
+      preManagedServiceStop?.running &&
+      !servicePrepared &&
+      activationTimeoutMs !== undefined
+    ) {
+      assertWindowsPackageActivationBudget(activationTimeoutMs, params.retainedRuntimeDurationMs);
+    }
     await parkForegroundUpdateForActivation(params, assertExecutionCurrent);
     await prepareMutableUpdate(env, activationTimeoutMs);
     assertExecutionCurrent();
