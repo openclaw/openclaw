@@ -1,5 +1,6 @@
 import {
   pathForAgentPanel,
+  pathForInstalledSkill,
   pathForPluginCatalogEntry,
   pathForPluginSettings,
   pathForRoute,
@@ -27,7 +28,9 @@ export function pageDestination(item: CommandPaletteItem, basePath: string) {
       ? pathForPluginCatalogEntry(item.catalogId, basePath)
       : item.pluginId && routeId === "plugin-settings"
         ? pathForPluginSettings(item.pluginId, basePath)
-        : undefined;
+        : item.skillKey
+          ? pathForInstalledSkill(item.skillKey, "discovery", basePath)
+          : undefined;
   const { search, hash } = item;
   return {
     routeId,
