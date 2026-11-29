@@ -69,20 +69,39 @@ export async function inspectSystemServiceAccountForAdmission(params: {
   };
 }
 
-/** Root runs this path: its real path and every ancestor must be root-owned and not group/other-writable. */
+/**
+ * Root runs this path. Every directory and link the kernel traverses to reach it, including
+ * directories only passed through by a symlink, must be root-owned; directories and the final
+ * file must not be group- or other-writable.
+ */
 async function isRootProtected(file: string): Promise<boolean> {
-  let current = await fs.realpath(file).catch(() => undefined);
-  while (current) {
-    const stat = await fs.lstat(current).catch(() => undefined);
-    if (!stat || stat.uid !== 0 || (stat.mode & 0o022) !== 0) {
+  const rootDir = await fs.lstat(path.sep).catch(() => undefined);
+  if (!rootDir || rootDir.uid !== 0 || (rootDir.mode & 0o022) !== 0) {
+    return false;
+  }
+  let pending = path.resolve(file).split(path.sep).filter(Boolean);
+  let current = path.sep;
+  for (let links = 0; pending.length > 0;) {
+    const next = path.join(current, pending.shift() ?? "");
+    const stat = await fs.lstat(next).catch(() => undefined);
+    if (!stat || stat.uid !== 0) {
       return false;
     }
-    if (current === path.dirname(current)) {
-      return true;
+    if (stat.isSymbolicLink()) {
+      const target = await fs.readlink(next).catch(() => undefined);
+      if (target === undefined || ++links > 40) {
+        return false;
+      }
+      // `current` holds no links, so the target resolves lexically against it.
+      pending = [...path.resolve(current, target).split(path.sep).filter(Boolean), ...pending];
+      current = path.sep;
+    } else if ((stat.mode & 0o022) !== 0) {
+      return false;
+    } else {
+      current = next;
     }
-    current = path.dirname(current);
   }
-  return false;
+  return true;
 }
 
 /** Match the selected system unit to this installation without opening either account's state. */

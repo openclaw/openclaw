@@ -307,6 +307,21 @@ describe("candidate admission for a system unit run by another account", () => {
       },
     },
     {
+      // A link chain through a directory the service account owns can be swapped later.
+      name: "npm beside Node links through a service-account directory",
+      setup: () => {
+        const npm = path.join(path.dirname(serviceNode), "npm");
+        fs.renameSync(npm, path.join(path.dirname(serviceNode), "npm-cli.js"));
+        fs.mkdirSync(path.join(home, "tools"));
+        unprotected.set(path.join(home, "tools"), { uid: 1000 });
+        fs.symlinkSync(
+          path.join(path.dirname(serviceNode), "npm-cli.js"),
+          path.join(home, "tools", "npm"),
+        );
+        fs.symlinkSync(path.join(home, "tools", "npm"), npm);
+      },
+    },
+    {
       name: "npm is not beside Node",
       setup: () => fs.rmSync(path.join(path.dirname(serviceNode), "npm")),
     },
