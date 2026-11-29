@@ -37,6 +37,44 @@ function runPluginAction(channel: string, input: PluginActionInput) {
 
 describe("runMessageAction plugin dispatch", () => {
   beforeEach(resetMessageActionRunnerMocks);
+
+  it.each([
+    ["send", "foreign"],
+    ["send", undefined],
+    ["poll", undefined],
+    ["sticker", undefined],
+  ] as const)(
+    "refuses a foreign Telegram sender for %s (explicit: %s)",
+    async (action, accountId) => {
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      setTestPlugin(
+        {
+          ...createChannelTestPluginBase({
+            id: "telegram",
+            config: {
+              ...createAlwaysConfiguredPluginConfig(),
+              listAccountIds: () => ["foreign"],
+              defaultAccountId: () => "foreign",
+            },
+          }),
+          actions: {
+            describeMessageTool: () => ({ actions: ["send", "poll", "sticker"] }),
+            handleAction,
+          },
+        },
+        "telegram",
+        "bundled",
+      );
+      await expect(
+        runPluginAction("telegram", {
+          action,
+          params: { target: "123", accountId, message: "canary" },
+          blockedTelegramAccounts: new Set(["foreign"]),
+        }),
+      ).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+      expect(handleAction).not.toHaveBeenCalled();
+    },
+  );
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const runHubAction = (input: PluginActionInput) =>

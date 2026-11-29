@@ -18,11 +18,13 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import { resolveFirstBoundAccountId } from "../../routing/bound-account-read.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import type { MessageActionInput } from "./message-action-contracts.js";
+import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   normalizeMessageActionInput,
   resolveImplicitMessageActionTarget,
@@ -274,6 +276,20 @@ export async function prepareMessageRoute(params: {
     (channelPlugin.outbound?.deliveryMode !== "gateway" || input.gatewayOwnedDelivery === true)
   ) {
     accountId = resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
+  }
+  if (
+    channel === "telegram" &&
+    input.blockedTelegramAccounts?.size &&
+    (action === "send" || action === "poll" || action === "sticker")
+  ) {
+    accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
+    if (input.blockedTelegramAccounts.has(normalizeAccountId(accountId))) {
+      throw new MessageActionDeniedError(
+        `This scheduled run cannot post as Telegram account "${accountId}" because it is bound to another agent. Choose this agent's bot or a shared account.`,
+        "message_account_mismatch",
+        "message-account:scheduled-telegram",
+      );
+    }
   }
   if (accountId) {
     actionParams.accountId = accountId;

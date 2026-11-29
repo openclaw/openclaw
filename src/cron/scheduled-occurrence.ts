@@ -17,6 +17,7 @@ import type { CronParentUnavailable } from "./types.js";
 
 export type ScheduledExecutionContext = ScheduledExecutionFacts &
   Readonly<{
+    blockedTelegramAccounts?: ReadonlySet<string>;
     /** Throws when the parent incarnation or the admitted run is no longer current. */
     assertCurrent: () => void;
     /** Owner-only effects retain the same occurrence and run lifetime fence. */

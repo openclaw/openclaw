@@ -32,6 +32,7 @@ export function bindScheduledExecutionContext(
  * effect so a reset or removed parent, or a settled run, refuses the write.
  */
 export type ScheduledToolTargets = Readonly<{
+  blockedTelegramAccounts?: ReadonlySet<string>;
   boardSessionKey: string;
   assertCurrent: () => void;
   /**
@@ -75,6 +76,7 @@ export function readScheduledToolTargets(
   const { memory } = context.resources;
   return {
     boardSessionKey: context.resources.boardSessionKey,
+    blockedTelegramAccounts: context.blockedTelegramAccounts,
     assertCurrent: context.assertCurrent,
     ...(ownerRecheck ? { assertOwnerCurrent: ownerRecheck } : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),

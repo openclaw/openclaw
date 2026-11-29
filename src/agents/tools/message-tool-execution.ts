@@ -15,8 +15,7 @@ import {
   composeSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import * as messageActionTurnCapability from "../../gateway/message-action-turn-capability.js";
-import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
+import * as turnCapability from "../../gateway/message-action-turn-capability.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import {
   resolveMessageBroadcastAccountPlan,
@@ -257,7 +256,8 @@ function* createMessageToolSteps(
         hasChannelTurnContext,
         gatewayTurnCapability,
       } = turnAuthority.beginInvocation(action);
-      const messageActionAuthorization: MessageActionAuthorization = trustedTurnContext ?? {};
+      const messageActionAuthorization: turnCapability.MessageActionAuthorization =
+        trustedTurnContext ?? {};
       const requestedAccountId = readToolStringParam(params, "accountId");
       const effectiveCurrentChannel = await resolveEffectiveCurrentChannelContextForRequest(
         options,
@@ -576,9 +576,8 @@ function* createMessageToolSteps(
                         })
                       : undefined,
                   defaultAccountId: accountId ?? undefined,
-                  ...messageActionTurnCapability.selectMessageActionRequesterIdentity(
-                    trustedTurnContext,
-                  ),
+                  blockedTelegramAccounts: options?.scheduledToolTargets?.blockedTelegramAccounts,
+                  ...turnCapability.selectMessageActionRequesterIdentity(trustedTurnContext),
                   messageActionAuthorization,
                   assertDirectAdapterHandoff: assertActionCurrent,
                   onPlatformSendDispatch: messageActionAuthorization.scheduled

@@ -73,6 +73,7 @@ export type MessageActionInput = Pick<
   /** @internal Selected model of the calling run, for model tokens in responsePrefix. */
   responsePrefixContext?: ResponsePrefixContext;
   defaultAccountId?: string;
+  blockedTelegramAccounts?: ReadonlySet<string>;
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;
