@@ -314,6 +314,7 @@
     "!dist/extensions/node_modules/**",
     "!dist/extensions/*/node_modules/**",
     "!dist/extensions/arcee/**",
+    "!dist/extensions/atlara/**",
     "!dist/extensions/baseten/**",
     "!dist/extensions/brave/**",
     "!dist/extensions/byteplus/**",

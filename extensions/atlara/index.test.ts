@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import type { Model } from "openclaw/plugin-sdk/llm";
+import { streamSimple } from "openclaw/plugin-sdk/llm";
+import {
+  createRuntimeEnv,
+  registerSingleProviderPlugin,
+  resolveProviderPluginChoice,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { resolveAgentModelPrimaryValue } from "openclaw/plugin-sdk/provider-onboard";
+import { expect, it, vi } from "vitest";
+import plugin from "./index.js";
+
+async function atlaraModel(id = "GLM-5.3"): Promise<Model<"openai-completions">> {
+  const provider = await registerSingleProviderPlugin(plugin);
+  const catalog = await provider.staticCatalog?.run({} as never);
+  assert(catalog && "provider" in catalog, "Missing static Atlara catalog");
+  const model = catalog.provider.models.find((entry) => entry.id === id);
+  assert(model, `${id} must be discoverable before credentials are configured`);
+  return {
+    ...model,
+    provider: "atlara",
+    api: "openai-completions",
+    baseUrl: catalog.provider.baseUrl,
+    input: model.input.filter((input) => input === "text" || input === "image"),
+  };
+}
+
+it("onboards an existing API-key profile without losing other provider configuration", async () => {
+  const provider = await registerSingleProviderPlugin(plugin);
+  const method = resolveProviderPluginChoice({
+    providers: [provider],
+    choice: "atlara-api-key",
+  })?.method;
+  assert(method?.runNonInteractive, "Missing Atlara API-key onboarding");
+  const config = {
+    models: {
+      mode: "replace" as const,
+      providers: { existing: { baseUrl: "https://example.com/v1", models: [] } },
+    },
+  };
+  const resolveApiKey = vi.fn(async () => ({ key: "synthetic-key", source: "profile" as const }));
+  const result = await method.runNonInteractive({
+    authChoice: "atlara-api-key",
+    opts: { atlaraApiKey: "synthetic-key" },
+    config,
+    baseConfig: config,
+    runtime: createRuntimeEnv(),
+    resolveApiKey,
+    toApiKeyCredential: () => null,
+  });
+  expect(resolveApiKey).toHaveBeenCalledWith({
+    provider: "atlara",
+    flagValue: "synthetic-key",
+    flagName: "--atlara-api-key",
+    envVar: "ATLARA_API_KEY",
+  });
+  expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe("atlara/GLM-5.3");
+  expect(result?.models?.mode).toBe("replace");
+  expect(result?.models?.providers?.existing).toEqual(config.models.providers.existing);
+  expect(result?.models?.providers?.atlara).toMatchObject({
+    api: "openai-completions",
+    baseUrl: "https://api.atlara.ai/v1",
+  });
+  expect(result?.models?.providers?.atlara?.models?.map((model) => model.id)).toContain(
+    "DeepSeek-V4.1-Flash",
+  );
+});
+
+it("publishes the curated open models in the static catalog without credentials", async () => {
+  const provider = await registerSingleProviderPlugin(plugin);
+  const catalog = await provider.staticCatalog?.run({} as never);
+  assert(catalog && "provider" in catalog, "Missing static Atlara catalog");
+  expect(catalog.provider.models.map((model) => model.id)).toEqual([
+    "GLM-5.3",
+    "DeepSeek-V4.1-Flash",
+    "deepseek/deepseek-v4-pro",
+    "NVIDIA-Nemotron-3-Ultra-550B-A55B",
+    "qwen3.5:122b",
+    "moonshotai/kimi-k3.1-pro",
+    "gemma4:26b",
+    "meta-llama/llama-4-maverick",
+  ]);
+  expect(catalog.provider.models[0]).toMatchObject({
+    contextWindow: 1_000_000,
+    cost: { input: 0.624, output: 2.6 },
+  });
+});
+
+it("routes a streaming tool call to the Atlara endpoint with bearer auth and parses usage", async () => {
+  const model = await atlaraModel();
+  let request: Request | undefined;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    request = new Request(input, init);
+    const chunk = {
+      id: "chatcmpl-fixture",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "GLM-5.3",
+    };
+    const frames = [
+      {
+        ...chunk,
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_fixture",
+                  type: "function",
+                  function: { name: "lookup", arguments: "{}" },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      },
+      {
+        ...chunk,
+        choices: [],
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+      },
+    ];
+    return new Response(
+      frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") + "data: [DONE]\n\n",
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  });
+  try {
+    const result = await streamSimple(
+      model,
+      {
+        messages: [{ role: "user", content: "Look it up", timestamp: 1 }],
+        tools: [
+          {
+            name: "lookup",
+            description: "Look up a value",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+      { apiKey: "synthetic-atlara-key", maxTokens: 128 },
+    ).result();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    assert(request);
+    expect(request.url).toBe("https://api.atlara.ai/v1/chat/completions");
+    expect(request.headers.get("authorization")).toBe("Bearer synthetic-atlara-key");
+    expect(await request.json()).toMatchObject({
+      model: "GLM-5.3",
+      stream: true,
+      max_tokens: 128,
+      stream_options: { include_usage: true },
+      tools: [{ type: "function", function: { name: "lookup" } }],
+    });
+    expect(result.stopReason).toBe("toolUse");
+    expect(result.content).toContainEqual({
+      type: "toolCall",
+      id: "call_fixture",
+      name: "lookup",
+      arguments: {},
+    });
+    expect(result.usage).toMatchObject({ input: 100, output: 20, totalTokens: 120 });
+  } finally {
+    fetchMock.mockRestore();
+  }
+});

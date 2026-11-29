@@ -216,7 +216,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Official external packages
 
-104 plugins
+105 plugins
 
 - **[abliteration](/plugins/reference/abliteration)** (`@openclaw/abliteration-provider`) - npm or ClawHub: `@openclaw/abliteration-provider`. OpenClaw Abliteration provider plugin.
 
@@ -229,6 +229,8 @@ Each entry lists the package, distribution route, and description.
 - **[anthropic-vertex](/plugins/reference/anthropic-vertex)** (`@openclaw/anthropic-vertex-provider`) - npm or ClawHub: `@openclaw/anthropic-vertex-provider`. OpenClaw Anthropic Vertex provider plugin for Claude models on Google Vertex AI.
 
 - **[arcee](/plugins/reference/arcee)** (`@openclaw/arcee-provider`) - npm or ClawHub: `@openclaw/arcee-provider`. Adds Arcee model provider support to OpenClaw.
+
+- **[atlara](/plugins/reference/atlara)** (`@openclaw/atlara-provider`) - npm or ClawHub: `@openclaw/atlara-provider`. Adds Atlara model provider support to OpenClaw.
 
 - **[baseten](/plugins/reference/baseten)** (`@openclaw/baseten-provider`) - npm or ClawHub: `@openclaw/baseten-provider`. OpenClaw Baseten provider plugin.
 
