@@ -1,5 +1,6 @@
 /** Mailbox identity, source reservations and native producer admission. */
 import { randomUUID } from "node:crypto";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
 import {
   resolveExplicitSessionStorePathForScope,
@@ -198,6 +199,9 @@ export function submitSessionControllerTask(
     signal?: AbortSignal;
     target?: SessionTarget;
     projectSessionActive?: false;
+    /** The person who started this work; Stop authorizes other requesters against it. */
+    initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+    requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
     start(claim: SessionControllerMailboxClaim): void;
@@ -208,6 +212,8 @@ export function submitSessionControllerTask(
     target: params.target,
     adapter: {
       signal: params.signal,
+      initiatingPersonalOperator: params.initiatingPersonalOperator,
+      requester: params.requester,
       projectSessionActive: params.projectSessionActive,
       cancel: params.onCancelled,
       onSettled: params.onSettled,

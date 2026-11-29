@@ -31,6 +31,7 @@ import { resolveSessionAgentIds } from "../agent-scope.js";
 import { readCompactionTranscriptBytes } from "../compaction-transcript-bytes.js";
 import { maybeCompactAgentHarnessSession } from "../harness/compaction.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import { isAgentRunDirectAbortReason } from "../run-termination.js";
 import { buildCompactionFailureResult } from "./compact-reasons.js";
 import { enqueueCompactionInLanes } from "./compact.foreground-work.js";
 import type {
@@ -59,19 +60,30 @@ export function createQueuedCompactionAbortedResult(): EmbeddedAgentCompactResul
   return { ok: false, compacted: false, reason: "compaction aborted" };
 }
 
+/**
+ * Owns the result of an aborted compaction. The compactor reports an abort either by throwing or
+ * as its own failed result. A session Stop of a manual compaction is the user's choice and reads as
+ * not compacted; every other abort, and any compaction inside a run, stays a failure.
+ */
 export async function withQueuedCompactionCancellationResult(
-  params: Pick<CompactEmbeddedAgentSessionParams, "abortSignal">,
+  params: Pick<CompactEmbeddedAgentSessionParams, "abortSignal" | "trigger">,
   run: () => Promise<EmbeddedAgentCompactResult>,
 ): Promise<EmbeddedAgentCompactResult> {
+  const signal = params.abortSignal;
+  let result: EmbeddedAgentCompactResult;
   try {
-    return await run();
+    result = await run();
   } catch (error) {
-    const signal = params.abortSignal;
     if (!signal?.aborted || (!isAbortError(error) && error !== signal.reason)) {
       throw error;
     }
-    return createQueuedCompactionAbortedResult();
+    result = createQueuedCompactionAbortedResult();
   }
+  return params.trigger === "manual" &&
+    !result.compacted &&
+    isAgentRunDirectAbortReason(signal?.reason)
+    ? { ok: true, compacted: false, reason: "Stopped before compaction finished." }
+    : result;
 }
 
 export function projectQueuedCompactionSessionTarget(
