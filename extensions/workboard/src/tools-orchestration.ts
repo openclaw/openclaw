@@ -241,7 +241,7 @@ export function createWorkboardOrchestrationTools(params: {
     {
       name: "workboard_board_delete",
       label: "Workboard Board Delete",
-      description: "Delete an empty non-default Workboard board metadata record.",
+      description: "Delete a Workboard board that has no active or archived cards.",
       parameters: toolSchemas.board_delete,
       execute: async (_toolCallId, rawParams) =>
         jsonResult(await store.deleteBoard(asNonArrayRecord(rawParams).id)),
