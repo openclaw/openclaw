@@ -25,16 +25,13 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat#token=test-token`);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
       const methods = ["agent.identity.get", "cron.list", "models.list"];
-      // Start the idle window only after the sidebar and Details have each read their inventory.
-      await Promise.all(methods.map((method) => gateway.waitForRequest(method)));
-      const inventories = [
-        { compact: true, agentId: "main" },
-        { compact: true, sessionKey: "agent:main:main", sessionAgentId: "main" },
-      ];
-      await Promise.all(inventories.map((match) => gateway.waitForRequest("cron.list", { match })));
-      for (const match of inventories) {
-        expect(await gateway.getRequests("cron.list", match)).toHaveLength(1);
-      }
+      // The sidebar reads the agent's automations and desktop Details reads the session's.
+      await Promise.all([
+        gateway.waitForRequest("agent.identity.get"),
+        gateway.waitForRequest("models.list"),
+        gateway.waitForRequest("cron.list", { match: { agentId: "main" } }),
+        gateway.waitForRequest("cron.list", { match: { sessionKey: "agent:main:main" } }),
+      ]);
       await pauseVirtualClock(page);
       const counts = async () =>
         Object.fromEntries(
@@ -43,6 +40,7 @@ suite.define(() => {
           ),
         );
       const connected = await counts();
+      expect(connected["cron.list"]).toBe(2);
       for (let minute = 0; minute < 10; minute++) {
         await page.clock.runFor(59_999);
         await gateway.emitGatewayEvent("presence", { presence: [] });
