@@ -69,9 +69,14 @@ describe("memory-wiki plugin", () => {
 
     plugin.register(api);
 
-    for (const [registered] of registerTool.mock.calls) {
+    for (const [registered, options] of registerTool.mock.calls) {
       const factory = typeof registered === "function" ? registered : registered.create;
       expect(factory({})).toBeNull();
+      if (options?.name === "wiki_ingest") {
+        expect(options.optional).toBe(true);
+        expect(factory({ agentId: "support" })).toBeNull();
+        continue;
+      }
       for (const agentId of ["support", "marketing"]) {
         const tool = factory({ agentId });
         expect(tool).toMatchObject({

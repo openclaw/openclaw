@@ -40,6 +40,7 @@ import {
   refreshMemoryWikiImportedSources,
   waitForMemoryWikiImportedSourceSyncs,
 } from "./src/source-sync.js";
+import { createWikiIngestTool } from "./src/tool-ingest.js";
 import {
   createWikiApplyTool,
   createWikiGetTool,
@@ -196,6 +197,19 @@ export default definePluginEntry({
       resolveSourceSyncSignal: () => sourceSyncAbortController?.signal,
       refreshSources,
     });
+    api.registerTool(
+      {
+        contextVersion: 2,
+        create(ctx) {
+          if (!ctx.agentId || config.vault.scope !== "agent") {
+            return null;
+          }
+          const resolved = resolveToolContext(ctx.agentId);
+          return resolved ? createWikiIngestTool(resolved.config, ctx, resolved.signal) : null;
+        },
+      },
+      { name: "wiki_ingest", optional: true },
+    );
     for (const [name, createTool] of [
       ["wiki_status", createWikiStatusTool],
       ["wiki_lint", createWikiLintTool],

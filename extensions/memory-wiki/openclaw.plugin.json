@@ -22,7 +22,7 @@
   ],
   "catalog": { "featured": true, "order": 30, "sidebar": true },
   "contracts": {
-    "tools": ["wiki_apply", "wiki_get", "wiki_lint", "wiki_search", "wiki_status"]
+    "tools": ["wiki_apply", "wiki_get", "wiki_ingest", "wiki_lint", "wiki_search", "wiki_status"]
   },
   "skills": ["./skills"],
   "uiHints": {
@@ -105,6 +105,7 @@
       "properties": ["render"]
     }
   ],
+  "toolMetadata": { "wiki_ingest": { "optional": true } },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -244,6 +245,10 @@
           "maxConcurrentJobs": {
             "type": "number",
             "minimum": 1
+          },
+          "agentMarkdownDirectories": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
           },
           "allowUrlIngest": {
             "type": "boolean"
