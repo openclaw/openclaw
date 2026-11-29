@@ -198,15 +198,41 @@ not repeat the same update command. Replace the package manually:
      openclaw backup create --verify --output /var/lib/openclaw
    ```
 
-3. Replace the package with its owning package manager, then restart and inspect
-   the existing unit. For npm (omit `--allow-scripts=openclaw` on npm 11.15 and earlier):
+3. Replace the package with its owning package manager, then clear the unit's
+   failed state, restart it and inspect it. For npm:
 
    ```bash
-   sudo npm install -g openclaw@latest --allow-scripts=openclaw
+   sudo npm install -g --allow-scripts=openclaw openclaw@2026.12.1
+   sudo systemctl reset-failed openclaw-gateway.service
    sudo systemctl restart openclaw-gateway.service
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
+
+   Replace `2026.12.1` with the exact version the refused update was installing,
+   shown in its line `Update safety checks ran in the candidate updater (<version>)`,
+   rather than a dist-tag such as `latest`. Replace `openclaw-gateway.service`
+   with the unit named in the refusal's `Gateway service <unit> runs as <account>`.
+
+   - `--allow-scripts=openclaw` is required: without it npm 12 exits 0 but leaves
+     the install incomplete. npm 11.15 warns that the option is unknown and
+     installs normally.
+   - While npm replaces the package, the running Gateway can notice the change and
+     restart into the partly written package, which fails to start until npm
+     finishes. On a slow install the unit can reach systemd's start limit, and a
+     plain `restart` is then refused; `reset-failed` clears that.
+   - The Gateway may be unavailable for part of the install. In test runs this
+     lasted about 9 seconds with a fast install and up to about 2 minutes with a
+     4-minute install, and no failed start in the partly written package reached
+     config, database, migration or plugin work.
+   - If the install is interrupted, run the same install and restart commands
+     again.
+   - If `sudo` reports `npm: command not found`, Node is installed outside sudo's
+     `secure_path`. Add the Node directory to `PATH` for that command, for example
+     `sudo env PATH=/opt/node/bin:/usr/bin:/bin npm install -g ...`. Calling npm by
+     its full path alone is not enough, because npm finds `node` through `PATH`.
+     Do this only with a Node installation that root owns, including its
+     directories: otherwise root runs a program another account can replace.
 
 Substitute the actual account, paths, package manager, and unit name. Retain the
 verified backup until the updated service is healthy.
