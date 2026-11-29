@@ -157,4 +157,15 @@ it("reads a healthy agent database once per repair unless the startup trace asks
     ),
   ).toBe(true);
   expect(reads()).toEqual([2, 2]);
+  // An update driver enables the trace for section timing and drops the pending lines.
+  checks.mockClear();
+  scans.mockClear();
+  stderr.mockClear();
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  await repair();
+  expect(stderr.mock.calls.some(([chunk]) => String(chunk).includes("doctor.pending."))).toBe(
+    false,
+  );
+  // Update runs leave the agent database plan to the update owner; the label scan runs once.
+  expect(reads()[1]).toBe(1);
 }, 300_000);
