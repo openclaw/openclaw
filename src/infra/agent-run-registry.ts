@@ -145,6 +145,7 @@ export function registerAgentRunContext(
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
+  existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
   for (const key of [
     "isControlUiVisible",
     "projectSessionActive",

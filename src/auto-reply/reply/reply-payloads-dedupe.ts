@@ -2,10 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import {
-  isMessagingToolDuplicate,
-  normalizeTextForComparison,
-} from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import { normalizeTextForComparison } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -249,10 +246,7 @@ function isMessagingToolReplyDuplicate(
 ): boolean {
   if (!payload.btw?.question.trim()) {
     const text = payload.text?.trim();
-    return (
-      Boolean(matchingRoute && text && sentTexts.some((sentText) => sentText.trim() === text)) ||
-      isMessagingToolDuplicate(payload.text ?? "", sentTexts)
-    );
+    return Boolean(matchingRoute && text && sentTexts.some((sentText) => sentText.trim() === text));
   }
   // A repeated answer alone cannot prove that a different side question was delivered.
   const rendered = normalizeTextForComparison(formatBtwTextForExternalDelivery(payload) ?? "");
