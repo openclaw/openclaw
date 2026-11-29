@@ -1,6 +1,8 @@
 import type { UsersSelfResult } from "@openclaw/gateway-protocol";
 import type {
   WorkboardBoardSummary,
+  WorkboardSessionsBoard,
+  WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardRevision,
   WorkboardSessionsBoardView,
@@ -331,11 +333,11 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     move: (sessionKey: string, columnId: string) => {
       const row = snapshot?.sessions.find((session) => session.key === sessionKey);
       if (!row) {
-        return;
+        return undefined;
       }
       return write(
         async (id, receipt) => {
-          const result = await host.request<WorkboardSessionsBoardRead>(
+          const { placement } = await host.request<WorkboardSessionsBoardMoveResult>(
             "workboard.sessionsBoard.move",
             {
               boardId: id,
@@ -343,33 +345,60 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
               columnId,
             },
           );
-          if (!current(id, receipt) || !snapshot) {
+          if (
+            !current(id, receipt) ||
+            !snapshot ||
+            placement?.key !== row.key ||
+            placement.sessionId !== row.sessionId
+          ) {
             return;
           }
-          // The move returns an unfiltered first page. Only accept placement for the
-          // same visible session; the following scoped read owns membership and facts.
-          const placed = result.sessions.find(
-            (entry) => entry.key === row.key && entry.sessionId === row.sessionId,
-          );
-          if (placed) {
-            snapshot = {
-              ...snapshot,
-              sessions: snapshot.sessions.map((entry) =>
-                entry.key === placed.key && entry.sessionId === placed.sessionId
-                  ? {
-                      ...entry,
-                      columnId: placed.columnId,
-                      source: placed.source,
-                      reason: placed.reason,
-                    }
-                  : entry,
-              ),
-            };
-          }
+          // Only apply the confirmed placement; the scoped read owns membership and facts.
+          snapshot = {
+            ...snapshot,
+            sessions: snapshot.sessions.map((entry) =>
+              entry.key === placement.key && entry.sessionId === placement.sessionId
+                ? { ...entry, ...placement }
+                : entry,
+            ),
+          };
         },
         { key: row.key, sessionId: row.sessionId, columnId },
       );
     },
+    hide: (sessionKey: string) =>
+      write(async (id, receipt) => {
+        const previous = snapshot;
+        if (!previous) {
+          return;
+        }
+        const scope = previous.board.sessions.scope ?? {};
+        const nextScope = {
+          ...scope,
+          hiddenSessionKeys: [...new Set([...(scope.hiddenSessionKeys ?? []), sessionKey])],
+        };
+        // Hiding takes effect at once; the read that follows the write reconciles the board.
+        snapshot = {
+          ...previous,
+          board: { ...previous.board, sessions: { ...previous.board.sessions, scope: nextScope } },
+          sessions: previous.sessions.filter((row) => row.key !== sessionKey),
+        };
+        notify();
+        try {
+          const { board } = await host.request<{ board: WorkboardSessionsBoard }>(
+            "workboard.sessionsBoard.update",
+            { boardId: id, patch: { scopeChanges: { hideSessionKey: sessionKey } } },
+          );
+          if (current(id, receipt) && snapshot) {
+            snapshot = { ...snapshot, board };
+          }
+        } catch (cause) {
+          if (current(id, receipt) && snapshot !== previous) {
+            snapshot = previous;
+          }
+          throw cause;
+        }
+      }),
     drag(sessionKey?: string, columnId?: string) {
       draggedKey = sessionKey;
       dropColumn = columnId;

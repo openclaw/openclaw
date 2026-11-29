@@ -180,6 +180,7 @@ export function projectChatTranscript(
     activeRunIds: activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined,
     runWorking: Boolean(props.runWorking),
     searchActive: searchFiltering,
+    showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
     session: props.transcriptMetadata ?? activeSession,
   };
@@ -501,6 +502,7 @@ export function projectChatTranscript(
   transcript.entryAnimations.project(chatItems);
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
+    showToolCalls: props.showToolCalls,
     search: search.open ? { query: search.query.trim(), empty: searchFiltering && isEmpty } : null,
   });
   const contentRows: PlacedContentRow[] = [];

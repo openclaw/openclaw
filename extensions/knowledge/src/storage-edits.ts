@@ -17,7 +17,7 @@ import { prepareEvidenceRevision } from "./evidence-reconciliation.js";
 import { parseYaml } from "./files.js";
 import { hashMatches } from "./hash-fence.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
-import { linkTargets, mergeRedirects } from "./merge.js";
+import { changeAliases, linkTargets, mergeRedirects } from "./merge.js";
 import { approvedRecall, Envelope, type LoadedRecord, type Recall } from "./model.js";
 import {
   AnnotateInput,
@@ -465,10 +465,11 @@ export class StorageEdits extends StoragePublication {
       !input.reason.trim() ||
       (!Object.keys(annotations).length &&
         !input.addEvidence?.length &&
-        input.entities === undefined)
+        input.entities === undefined &&
+        input.aliases === undefined)
     ) {
       throw new Error(
-        "Invalid annotation input. Pass entities and addEvidence as top-level fields beside annotations, not inside it.",
+        "Invalid annotation input. Pass entities, aliases and addEvidence as top-level fields beside annotations, not inside it.",
       );
     }
     access.assertCurrent();
@@ -503,7 +504,8 @@ export class StorageEdits extends StoragePublication {
         previous.lifecycle !== "active" &&
         (Object.keys(annotations).some((k) => k !== "record_class") ||
           input.addEvidence?.length ||
-          input.entities !== undefined)
+          input.entities !== undefined ||
+          input.aliases !== undefined)
       ) {
         throw new Error("Only fixture classification may annotate historical records.");
       }
@@ -535,6 +537,17 @@ export class StorageEdits extends StoragePublication {
           metadata.entities = input.entities;
         } else {
           delete metadata.entities;
+        }
+      }
+      const aliases = input.aliases && changeAliases(previous, input.aliases, data.records);
+      if (input.aliases && !aliases && !Object.keys(annotations).length && !input.addEvidence) {
+        throw new Error("Aliases unchanged. No publication accepted.");
+      }
+      if (aliases) {
+        if (aliases.length) {
+          metadata.aliases = aliases;
+        } else {
+          delete metadata.aliases;
         }
       }
       const extra = [...(input.addEvidence ?? []), ...annotationEvidence(metadata)];
@@ -574,6 +587,13 @@ export class StorageEdits extends StoragePublication {
         doc.set("entities", doc.createNode(input.entities));
       } else if (input.entities) {
         doc.delete("entities");
+      }
+      if (aliases) {
+        if (metadata.aliases) {
+          doc.set("aliases", doc.createNode(metadata.aliases));
+        } else {
+          doc.delete("aliases");
+        }
       }
       doc.set("annotation_change", {
         reason: input.reason,
