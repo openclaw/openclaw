@@ -36,6 +36,8 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
   - `pluginId`: plugin owner when `source="plugin"`
   - `optional`: whether a plugin tool is optional
 
+  A tool provided by a plugin can stay in a built-in section, such as Memory. Its `pluginId` identifies the plugin that provides it; the section does not determine ownership.
+
   Plugin discovery yields between registrations so other Gateway requests can
   progress while the catalog loads. An individual synchronous plugin callback
   still blocks for its own duration.

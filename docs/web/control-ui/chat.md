@@ -12,7 +12,7 @@ sidebarTitle: "Chat"
 
 How the chat pane behaves: session controls, the composer, and how the transcript renders.
 
-Session sharing distinguishes owners, members, and viewers. A read-only session does not grant permission to send messages. Starting suggested tasks requires admin access; reconnect first if the Gateway is disconnected. Public sharing asks **Make this session public?** before publishing. Review the conversation and images for private information: disabling public access cannot recall downloaded copies.
+Session sharing distinguishes owners, members, and viewers. A read-only session does not grant permission to send messages. Public sharing asks **Make this session public?** before publishing. Review the conversation and images for private information: disabling public access cannot recall downloaded copies.
 
 ## Goals, questions, and recovery
 
@@ -567,7 +567,7 @@ In Chat and New session, the model picker reopens on **Favorites** if that was t
 
 Provider lists with fewer than ten choices show every option, including models outside the recommendations. Larger lists without recommendations initially show up to nine choices, keeping the current model and **Default** first when available. Choose **All models** to browse the rest, or search the complete catalog directly.
 
-Model search in Chat, New session, and the command palette composer puts available recommended models first when the search text matches equally well. Searching for a specific model still finds it even if it is not recommended.
+In Chat, New session, and the command palette composer, an exact model name, ID, or `provider/model` reference beats a partial match. When the text matches equally well, selectable favorites come first, followed by selectable catalog recommendations. A dated snapshot follows ordinary matches when its provider also offers the undated ID. Other ties keep the existing catalog order.
 
 On desktop, hover a model row to reveal its favorite star in the trailing column. On the selected row, the star replaces the check while hovered. Arrow-key navigation does not reveal stars. Favorites become available in the provider rail immediately, without closing the picker; model order within each provider stays stable until reopening. Removing the last favorite removes **Favorites** and returns to the selected model’s provider without changing the model. To reorder models in **Favorites**, drag a model row, or focus the row and press **Alt+Up Arrow** or **Alt+Down Arrow**. The new order is saved with your favorites for that agent.
 
@@ -579,17 +579,9 @@ When authentication status is available, each provider heading in the chat model
 
 ## Suggested tasks
 
-Suggested task cards offer **Start in a new session** and **Start in a new
-worktree**. Both start the task in the background and keep your current
-conversation and draft open. The card disappears after the task starts; select
-the new session in the sidebar when you want to follow its progress.
-**Start in this session** runs the task in the current conversation.
-
-Before starting a worktree, OpenClaw checks that the suggested folder is a Git
-repository with a commit. If it is not, the card keeps the prompt and lets you
-select a registered project or enter the correct repository path. Select
-**Start in a new worktree** again to continue; no child session is started for
-an invalid source folder.
+Discuss follow-up work in Chat, then use **New session** when you want to start a
+separate conversation. The Control UI does not display agent-generated task cards.
+The TUI supports task suggestions separately.
 
 ## Mobile composer
 

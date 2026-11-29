@@ -12,6 +12,7 @@ type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 /** Own the message anchor across projection capture, measurement, and restoration. */
 export class TranscriptPrependAnchor {
   messageKeys: TranscriptMessageKeys = new Set();
+  syncBeforeCapture: (() => void) | null = null;
   private committedMessageRows: ReadonlyMap<string, string> = new Map();
   private searchProjection: TranscriptSearchProjection = null;
   private searchReturn: ChatTranscriptPrependAnchor | "end" | null = null;
@@ -21,7 +22,11 @@ export class TranscriptPrependAnchor {
   private source?: TranscriptProjectionSource;
   private firstSourceMessage: unknown;
   private pending:
-    | (ChatTranscriptPrependAnchor & { measured: boolean; prepended: boolean })
+    | (ChatTranscriptPrependAnchor & {
+        measured: boolean;
+        prepended: boolean;
+        movesWithReader: boolean;
+      })
     | null = null;
 
   constructor(
@@ -98,7 +103,8 @@ export class TranscriptPrependAnchor {
       if (position === "end") {
         this.searchPlacement = "end";
       } else if (position && this.messageKeys.has(position.messageKey)) {
-        this.pending = { ...position, measured: false, prepended: false };
+        // The saved target belongs to the restored projection, not the empty viewport.
+        this.pending = { ...position, measured: false, prepended: false, movesWithReader: false };
         this.searchPlacement = "reader";
       }
     }
@@ -146,6 +152,10 @@ export class TranscriptPrependAnchor {
     // original reader target rather than recapturing an already shifted bubble.
     const retained =
       this.pending && this.messageKeys.has(this.pending.messageKey) ? this.pending : null;
+    if (!retained && element) {
+      // The DOM can include wheel travel that the offset observer has not delivered yet.
+      this.syncBeforeCapture?.();
+    }
     const anchor =
       retained ??
       captureTranscriptPrependAnchor(element, this.messageKeys, this.messageElements.values());
@@ -154,6 +164,7 @@ export class TranscriptPrependAnchor {
         ...anchor,
         measured: false,
         prepended: this.hasPrepend || retained?.prepended === true,
+        movesWithReader: retained?.movesWithReader ?? true,
       };
       return true;
     }
@@ -201,7 +212,7 @@ export class TranscriptPrependAnchor {
 
   /** Carry the viewport target with native reader movement, not layout growth. */
   moveWithReader(delta: number): void {
-    if (this.pending) {
+    if (this.pending?.movesWithReader) {
       this.pending.top -= delta;
     }
   }
