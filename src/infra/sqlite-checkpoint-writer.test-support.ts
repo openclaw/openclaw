@@ -53,7 +53,7 @@ export async function startSqliteCheckpointWriter(
       }),
     ]);
   await message();
-  let crashed = false;
+  let exited = false;
   return {
     async commit() {
       const reply = message();
@@ -62,14 +62,15 @@ export async function startSqliteCheckpointWriter(
     },
     /** SIGKILL leaves the WAL and its index on disk with no holder. */
     async crash() {
-      crashed = true;
+      exited = true;
       child.kill("SIGKILL");
       await closed;
     },
     async stop() {
-      if (crashed) {
+      if (exited) {
         return;
       }
+      exited = true;
       child.send("stop");
       const [code] = await closed;
       if (code !== 0) {

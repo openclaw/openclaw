@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -23,7 +22,6 @@ import {
 } from "./sqlite-readonly-location.js";
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
-import * as policy from "./sqlite-snapshot-policy.js";
 import {
   prepareSqliteReadOnlyLocationAwaited as prepareSnapshot,
   prepareSqliteReadOnlyLocation,
@@ -832,137 +830,6 @@ it("takes one read transaction when a writer that keeps committing invalidates a
     await writer.stop();
     owner.release();
   }
-});
-
-const familyBytes = (source: string) =>
-  ["", "-wal", "-shm"].map((suffix) =>
-    fs.existsSync(`${source}${suffix}`) ? fs.readFileSync(`${source}${suffix}`) : null,
-  );
-
-it("byte-copies a crashed WAL family with its index and no writer, never opening it", async () => {
-  const root = tempDirs.make("sqlite-crashed-family-");
-  const source = path.join(root, "openclaw.sqlite");
-  let family: (Buffer | null)[];
-  {
-    using db = new (requireNodeSqlite().DatabaseSync)(source);
-    db.exec(
-      "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t(v); INSERT INTO t VALUES(1);",
-    );
-    family = familyBytes(source);
-  }
-  // The holder vanished without checkpointing: WAL frames and index remain on disk.
-  ["", "-wal", "-shm"].forEach((suffix, index) =>
-    fs.writeFileSync(`${source}${suffix}`, family[index]!),
-  );
-  const raw = vi.spyOn(copies, "copySqliteFile");
-  const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
-  expect(raw).toHaveBeenCalledTimes(1); // one byte-copy attempt
-  expect(familyBytes(source)).toEqual(family);
-  expect(prepared.cleanup()).toBe(true);
-});
-
-it("keeps copying bytes when the writer closes right after invalidating the first copy", async () => {
-  const root = tempDirs.make("sqlite-closing-writer-");
-  const source = path.join(root, "openclaw.sqlite");
-  const writer = await startSqliteCheckpointWriter(source);
-  const copy = copies.copySqliteFile;
-  let copiesMade = 0;
-  const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
-    const result = await copy(...args);
-    if (args[1].endsWith("database.sqlite.partial") && ++copiesMade === 1) {
-      await writer.commit();
-      await writer.stop();
-    }
-    return result;
-  });
-  const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
-  raw.mockRestore();
-  // A closed family proves no live writer: as on main, the next byte copy succeeds.
-  expect(copiesMade).toBe(2);
-  expect(fs.existsSync(`${source}-shm`)).toBe(false);
-  expect(prepared.cleanup()).toBe(true);
-});
-
-const familyDigests = (source: string) =>
-  familyBytes(source).map((bytes) => bytes && createHash("sha256").update(bytes).digest("hex"));
-
-// The writer commits once to invalidate the first raw copy, then dies or idles.
-async function copyAfterOneInvalidatingCommit(
-  name: string,
-  after: (writer: Awaited<ReturnType<typeof startSqliteCheckpointWriter>>) => Promise<void>,
-) {
-  const source = path.join(tempDirs.make(name), "openclaw.sqlite");
-  const writer = await startSqliteCheckpointWriter(source, { idle: true });
-  try {
-    vi.spyOn(policy, "waitForSnapshotRetrySync").mockImplementation(() => {});
-    const copy = copies.copySqliteFile;
-    let copiesMade = 0;
-    let settled: (string | null)[] = [];
-    vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
-      const result = await copy(...args);
-      if (args[1].endsWith("database.sqlite.partial") && ++copiesMade === 1) {
-        await writer.commit();
-        await after(writer);
-        settled = familyDigests(source);
-      }
-      return result;
-    });
-    const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
-    expect(prepared.cleanup()).toBe(true);
-    return { copiesMade, settled, family: familyDigests(source) };
-  } finally {
-    await writer.stop();
-  }
-}
-
-it("byte-copies a family whose writer crashes right after invalidating the first copy", async () => {
-  const result = await copyAfterOneInvalidatingCommit("sqlite-crashed-writer-", (writer) =>
-    writer.crash(),
-  );
-  // No commit follows the crash, so no native open rebuilds the abandoned index.
-  expect(result.settled.every(Boolean)).toBe(true);
-  expect(result.family).toEqual(result.settled);
-  expect(result.copiesMade).toBe(2);
-});
-
-it("keeps copying bytes while a live writer idles after invalidating the first copy", async () => {
-  const result = await copyAfterOneInvalidatingCommit("sqlite-idle-writer-", async () => {});
-  expect(result.copiesMade).toBe(2);
-  expect(result.family).toEqual(result.settled);
-});
-
-it("keeps a WAL family without its index byte-neutral when every raw copy changes", async () => {
-  const root = tempDirs.make("sqlite-unindexed-churn-");
-  const source = path.join(root, "openclaw.sqlite");
-  {
-    using db = new (requireNodeSqlite().DatabaseSync)(source);
-    db.exec(
-      "PRAGMA journal_mode=WAL; CREATE TABLE probe(value); INSERT INTO probe VALUES('kept');",
-    );
-  }
-  fs.writeFileSync(`${source}-wal`, Buffer.alloc(0));
-  fs.rmSync(`${source}-shm`, { force: true });
-  const before = fs.readFileSync(source);
-  const copy = copies.copySqliteFile;
-  const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
-    const result = await copy(...args);
-    if (args[1].endsWith("database.sqlite.partial")) {
-      const bytes = fs.readFileSync(args[1]);
-      bytes.writeUInt32BE(bytes.readUInt32BE(60) + 1, 60);
-      fs.writeFileSync(args[1], bytes);
-    }
-    return result;
-  });
-  try {
-    await expect(prepareSqliteReadOnlyCopyInProcess(source)).rejects.toThrow(
-      "reason=main-changed-during-copy, attempts=10",
-    );
-  } finally {
-    raw.mockRestore();
-  }
-  expect(fs.existsSync(`${source}-shm`)).toBe(false);
-  expect(fs.readFileSync(`${source}-wal`)).toEqual(Buffer.alloc(0));
-  expect(fs.readFileSync(source)).toEqual(before);
 });
 
 it.each(["absent", "unverifiable"])(

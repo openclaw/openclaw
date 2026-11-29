@@ -35,10 +35,24 @@ const flipByte = (file: string, offset: number) => {
   fs.writeFileSync(file, bytes);
 };
 
-const observe = (source: string, wait: (step: number) => void) =>
-  stopWhileWalCommits(source, () => true, wait)(undefined);
+// A virtual clock: each poll advances it 100 ms; the first copy "took" copyMs.
+function observe(source: string, wait: (step: number) => void, copyMs = 1000) {
+  let clock = 0;
+  const poll = (step: number) => {
+    clock += 100;
+    wait(step);
+  };
+  const stop = stopWhileWalCommits(
+    source,
+    () => true,
+    poll,
+    () => clock,
+  );
+  clock = copyMs;
+  return stop(undefined);
+}
 
-it("stops retrying when a commit lands within the retry bound", () => {
+it("stops retrying when a commit lands before the bound", () => {
   const source = abandonedFamily();
   const wait = vi.fn((step: number) => {
     if (step === 3) {
@@ -49,12 +63,14 @@ it("stops retrying when a commit lands within the retry bound", () => {
   expect(wait).toHaveBeenCalledTimes(4);
 });
 
-it("waits out the whole bound without reading a commit into an untouched family", () => {
+it.each([1000, 3000])("watches an untouched family as long as a %i ms copy took", (copyMs) => {
   const source = abandonedFamily();
   const before = ["", "-wal", "-shm"].map((suffix) => fs.readFileSync(`${source}${suffix}`));
   const wait = vi.fn();
-  expect(observe(source, wait)).toBe(false);
-  expect(wait).toHaveBeenCalledTimes(MAX_SNAPSHOT_ATTEMPTS - 1);
+  expect(observe(source, wait, copyMs)).toBe(false);
+  expect(wait).toHaveBeenCalledTimes(copyMs / 100);
+  // Polls back off like copy retries and settle at the longest retry delay.
+  expect(wait).toHaveBeenLastCalledWith(MAX_SNAPSHOT_ATTEMPTS - 2);
   expect(["", "-wal", "-shm"].map((suffix) => fs.readFileSync(`${source}${suffix}`))).toEqual(
     before,
   );
@@ -90,7 +106,14 @@ it("never counts a torn index header as evidence", () => {
 it("observes only the first qualifying failure and keeps retrying on unreadable families", () => {
   const source = abandonedFamily();
   const wait = vi.fn(() => commitAndVanish(source));
-  const stop = stopWhileWalCommits(source, (error: string) => error === "live", wait);
+  let clock = 0;
+  const stop = stopWhileWalCommits(
+    source,
+    (error: string) => error === "live",
+    wait,
+    () => clock,
+  );
+  clock = 1000;
   expect(stop("idle")).toBe(false); // does not qualify: no observation spent
   expect(wait).not.toHaveBeenCalled();
   expect(stop("live")).toBe(true);
