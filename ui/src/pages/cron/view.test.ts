@@ -196,6 +196,11 @@ describe("cron view editor", () => {
     );
   });
 
+  it("omits the empty Conditions section on a script copy", async () => {
+    const copy = await renderEditor({ payloadKind: "script", payloadLocked: true });
+    expect(copy.textContent).not.toContain("Conditions");
+  });
+
   it("keeps an existing trigger clearable when the operator disabled triggers", async () => {
     const onFormChange = vi.fn();
     const status = { enabled: true, triggersEnabled: false, jobs: 0 };

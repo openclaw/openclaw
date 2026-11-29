@@ -176,6 +176,8 @@ export function Advanced(
   const hasAdvancedError = createMemo(() =>
     ADVANCED_FIELDS.some((field) => Boolean(props.fieldErrors[field])),
   );
+  const showTriggerRows = () =>
+    props.form.payloadKind === "script" ? props.form.triggerEnabled : props.status !== null;
   return (
     <details
       class="cron-advanced"
@@ -321,17 +323,21 @@ export function Advanced(
             <DurationRow {...props} kind="stagger" />
           </Show>
         </SettingsSection>
-        <SettingsSection title={t("cron.form.advancedConditions")}>
-          {props.isAgentTurn ? (
-            <ToggleRow
-              {...props}
-              field="payloadSkipIfScratchEmpty"
-              label={t("cron.form.skipIfScratchEmpty")}
-              help={t("cron.form.skipIfScratchEmptyHelp")}
-            />
-          ) : undefined}
-          <TriggerRows {...props} />
-        </SettingsSection>
+        <Show when={props.isAgentTurn || showTriggerRows()}>
+          <SettingsSection title={t("cron.form.advancedConditions")}>
+            {props.isAgentTurn ? (
+              <ToggleRow
+                {...props}
+                field="payloadSkipIfScratchEmpty"
+                label={t("cron.form.skipIfScratchEmpty")}
+                help={t("cron.form.skipIfScratchEmptyHelp")}
+              />
+            ) : undefined}
+            <Show when={showTriggerRows()}>
+              <TriggerRows {...props} />
+            </Show>
+          </SettingsSection>
+        </Show>
         <SettingsSection title={t("cron.form.advancedResults")}>
           <DeliveryRows {...props} channelOptions={channelOptions()} />
         </SettingsSection>
@@ -346,10 +352,9 @@ export function Advanced(
 }
 function TriggerRows(props: CronProps) {
   const scriptPayload = () => props.form.payloadKind === "script";
-  const visible = () => (scriptPayload() ? props.form.triggerEnabled : props.status !== null);
   return (
     <>
-      {!visible() ? undefined : props.status?.triggersEnabled !== true || scriptPayload() ? (
+      {props.status?.triggersEnabled !== true || scriptPayload() ? (
         <SettingsRow
           title={t("cron.form.conditionTrigger")}
           description={
