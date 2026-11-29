@@ -6861,6 +6861,7 @@ jobs:
   published-driver-update:
     permissions:
       contents: read
+      actions: read
     needs: [preflight, build-artifacts]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build-artifacts.outputs.published_driver_artifact_id != '' && needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == github.sha }}
     uses: ./.github/workflows/ci-published-driver-update.yml

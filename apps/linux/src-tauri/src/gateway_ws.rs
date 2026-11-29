@@ -119,6 +119,8 @@ pub(crate) struct GatewayAgentSummary {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentsListResult {
     pub default_id: String,
+    #[serde(default)]
+    pub selection_required: bool,
     pub main_key: String,
     pub scope: String,
     pub agents: Vec<GatewayAgentSummary>,
