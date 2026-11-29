@@ -102,11 +102,7 @@ const session = await vi.importActual<typeof import("./session.js")>("./session.
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
 );
-installRequesterCronAuthorityTestHooks(() => ({
-  type: "human",
-  source: "profile",
-  id: ensureProfileForEmail("scheduled-operator@example.test").id,
-}));
+installRequesterCronAuthorityTestHooks("scheduled-operator@example.test");
 
 const toolConstructionPlan = {
   includeBaseCodingTools: false,
