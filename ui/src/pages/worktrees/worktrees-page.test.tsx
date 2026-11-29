@@ -372,8 +372,8 @@ describe("WorktreesPage lifecycle", () => {
       repoRoot: "/other",
       repoFingerprint: "fedcba9876543210",
     });
-    const first = deferred<void>();
-    const second = deferred<void>();
+    const first = deferred();
+    const second = deferred();
     const stale = deferred<{ worktrees: WorktreeRecord[] }>();
     const list = vi
       .fn()
