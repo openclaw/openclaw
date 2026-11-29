@@ -116,7 +116,8 @@ export function createCustodyStop(
 ) {
   return (connId: string, exact: boolean) =>
     invokeChatAbortHandler({
-      handler: (request) => handleChatAbortRequestWithLifecycle(request, { lifecycleStop: true }),
+      handler: (request) =>
+        handleChatAbortRequestWithLifecycle(request, { cascadeDescendants: true }),
       context: bound.context,
       request: {
         sessionKey: original.sessionKey,

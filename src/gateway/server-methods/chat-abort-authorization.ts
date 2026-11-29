@@ -399,6 +399,7 @@ function selectAuthorizedRpcSourceRuns(
     hasUnauthorizedRuns: false,
     hasUnauthorizedProtectedRuns: false,
     hasProtectedRuns: false,
+    hasHiddenRuns: false,
   };
   for (const { runId, entry } of entries) {
     const { adapter } = entry;
@@ -415,6 +416,7 @@ function selectAuthorizedRpcSourceRuns(
     ) {
       // Lifecycle cleanup still checks ownership of hidden and preserved work.
       authorization.hasProtectedRuns = true;
+      authorization.hasHiddenRuns ||= adapter.controlUiVisible === false;
       authorization.hasUnauthorizedProtectedRuns ||= !requesterCanAbort;
     } else if (requesterCanAbort) {
       authorizedByRunId.set(runId, { runId, ...identity, entry });

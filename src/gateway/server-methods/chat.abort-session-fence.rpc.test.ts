@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -9,8 +10,14 @@ import {
   type WorkerInferenceTerminalFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { closeGatewayTestWebSocket } from "../../../test/helpers/gateway-websocket.js";
+import {
+  clearTestEmbeddedRun,
+  createEmbeddedRunHandle,
+  registerTestEmbeddedRun,
+} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -134,8 +141,57 @@ it("fences exact local runs without granting cancellation authority or stopping 
     );
     expect(selected.input.abortSignal.aborted).toBe(true);
     expect(sibling.input.abortSignal.aborted).toBe(false);
-    expect(await f.abort({})).toMatchObject([true, { aborted: true, runIds: ["sibling"] }]);
+    expect((await f.abort({})).slice(0, 2)).toMatchObject([
+      true,
+      { aborted: true, runIds: ["sibling"] },
+    ]);
     expect(sibling.input.abortSignal.aborted).toBe(true);
+  }));
+
+it("does not let an invited send member's run-less Stop stop work they do not own", () =>
+  withAbortFixture(async (f) => {
+    const cfg = rolePolicyConfig();
+    const invited = expectDefined(cfg.gateway?.roles?.definitions.invited, "invited role");
+    invited.sessions.maxInvitedAccess = "send";
+    invited.scopes = ["operator.sessions.read", "operator.read", "operator.sessions.write"];
+    setRuntimeConfigSnapshot(cfg);
+    f.context.getRuntimeConfig = () => cfg;
+    const member = roleClient("invited", "abort-member");
+    member.connId = "abort-member";
+    member.connect.scopes = [...invited.scopes];
+    member.internal = { authenticatedOperator: true };
+    const shared = { agentId: "main", sessionKey: "agent:main:abort-shared" };
+    await upsertSessionEntryCore(shared, {
+      sessionId: "shared-session",
+      updatedAt: 1,
+      visibility: "read-only",
+      permissionMode: "workspace",
+      createdActor: {
+        type: "human",
+        source: "profile",
+        id: expectDefined(f.owner.authenticatedUserProfile, "owner profile").profileId,
+      },
+    });
+    addSessionMember(shared, {
+      identityId: expectDefined(member.authenticatedUserProfile, "member profile").profileId,
+      addedBy: "creator",
+      access: "send",
+    });
+    // A controller-less run (for example an OpenAI-compatible HTTP request) has no owner
+    // identity. A session manager's whole-session Stop stops it; a participant stops only
+    // their own runs, so their run-less chat.abort must leave it running.
+    const recoveredAbort = vi.fn();
+    const recovered = createEmbeddedRunHandle({ runId: "recovered-run", abort: recoveredAbort });
+    registerTestEmbeddedRun("shared-session", recovered, shared.sessionKey);
+    try {
+      const [, payload] = await chatRpc(f.context, member, "chat.abort", {
+        sessionKey: shared.sessionKey,
+      });
+      expect(recoveredAbort).not.toHaveBeenCalled();
+      expect(asOptionalRecord(payload)?.aborted ?? false).toBe(false);
+    } finally {
+      clearTestEmbeddedRun("shared-session", recovered, shared.sessionKey);
+    }
   }));
 
 async function withWorkerTransport(

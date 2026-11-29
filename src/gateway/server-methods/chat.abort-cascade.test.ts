@@ -71,7 +71,7 @@ function stop(
 }
 
 const cascade: Parameters<typeof invokeChatAbortHandler>[0]["handler"] = (options) =>
-  handleChatAbortRequestWithLifecycle(options, { lifecycleStop: true });
+  handleChatAbortRequestWithLifecycle(options, { cascadeDescendants: true });
 
 function mainRun(owner?: NonNullable<Parameters<typeof createActiveRun>[1]>["owner"]) {
   return createActiveRun(mainIdentity.sessionKey, { ...mainIdentity, owner });
@@ -520,6 +520,7 @@ describe("descendant cascade ownership", () => {
     "mixed queued",
     "hidden",
     "preserved",
+    "own preserved side run",
     "unrepresented worker",
     "represented worker",
     "hidden worker",
@@ -535,7 +536,14 @@ describe("descendant cascade ownership", () => {
     const childKey = "agent:main:subagent:cascade-ownership";
     const storePath = await writeSession(sessionKey, "main-session");
     await writeSession(childKey, "cascade-queued");
-    const canCascade = ["owned", "orphan", "represented worker", "late descendant"].includes(kind);
+    const ownSideRun = kind === "own preserved side run";
+    const canCascade = [
+      "owned",
+      "orphan",
+      "represented worker",
+      "late descendant",
+      "own preserved side run",
+    ].includes(kind);
     const hasOwnedActive = kind !== "orphan" && !allForeign;
     const runIdentity = { storeScope: storePath, sessionId: "main-session", agentId: "main" };
     const mine = createActiveRun(sessionKey, {
@@ -545,9 +553,11 @@ describe("descendant cascade ownership", () => {
     const foreign = createActiveRun(sessionKey, {
       ...runIdentity,
       queued: kind === "mixed queued",
-      owner: { connId: "conn-foreign", deviceId: "dev-foreign" },
+      owner: ownSideRun
+        ? { connId: "conn-owner", deviceId: "dev-owner" }
+        : { connId: "conn-foreign", deviceId: "dev-foreign" },
       controlUiVisible: hidden ? false : undefined,
-      turnKind: kind === "preserved" ? "btw" : undefined,
+      turnKind: kind === "preserved" || ownSideRun ? "btw" : undefined,
     });
     const context = createChatAbortContext({ getRuntimeConfig: () => cfg });
     if (hasOwnedActive) {
@@ -559,7 +569,7 @@ describe("descendant cascade ownership", () => {
         }
       });
     }
-    if (allForeign || mixedOwner || hidden || kind === "preserved") {
+    if (allForeign || mixedOwner || hidden || kind === "preserved" || ownSideRun) {
       rpcSourceTesting.set("run-foreign", foreign);
     }
     const cancelInferenceForSession = vi.fn(() => ["worker-run"]);
@@ -628,7 +638,7 @@ describe("descendant cascade ownership", () => {
       request: {
         sessionKey,
         agentId: "main",
-        preserveSideRuns: kind === "preserved",
+        preserveSideRuns: kind === "preserved" || ownSideRun,
         ...(late ? { runId: "run-mine" } : {}),
       },
       client: {

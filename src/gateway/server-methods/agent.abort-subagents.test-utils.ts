@@ -28,6 +28,7 @@ import {
   handleChatAbortRequest,
   handleChatAbortRequestWithLifecycle,
 } from "./chat-abort-handler.js";
+import { handleChatAbortRpc } from "./chat-abort-rpc.js";
 
 const mocks = getAgentTestMocks();
 
@@ -222,7 +223,7 @@ export function registerAgentAbortSubagentTests() {
             client,
             isWebchatConnect: () => false,
           },
-          cascade ? { lifecycleStop: true } : {},
+          cascade ? { cascadeDescendants: true } : {},
         );
 
         await Promise.race([abortObserved.promise, abort]);
@@ -356,7 +357,7 @@ export function registerAgentAbortSubagentTests() {
 
         const respond = vi.fn();
         // The registered chat.abort handler, as every Gateway client calls it.
-        abort = handleChatAbortRequest({
+        abort = handleChatAbortRpc({
           params: { sessionKey: "agent:main:main", ...(scope === "exact run" ? { runId } : {}) },
           respond: respond as never,
           context,

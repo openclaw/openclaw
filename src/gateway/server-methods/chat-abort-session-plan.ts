@@ -126,12 +126,13 @@ export function prepareChatSessionAbort(
     hasUnauthorizedRuns: hasUnauthorizedActiveRuns,
     hasUnauthorizedProtectedRuns: hasUnauthorizedProtectedActiveRuns,
     hasProtectedRuns: hasProtectedActiveRuns,
+    hasHiddenRuns: hasHiddenActiveRuns,
   } = resolveAuthorizedRunsForSessionKeys({
     ...ownerScope,
     sessionIds: [params.sessionId],
   });
   const hasAuthorizedGatewayRuns = authorizedRuns.length > 0 || queuedPlan.authorized.length > 0;
-  const isLifecycleAbort = Boolean(params.lifecycleStop);
+  const isLifecycleAbort = Boolean(params.cascadeDescendants);
   const hasWorkerRun = Boolean(
     (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
   );
@@ -148,8 +149,8 @@ export function prepareChatSessionAbort(
   const hasUnauthorizedProtectedOwner =
     hasUnauthorizedProtectedActiveRuns || queuedPlan.hasUnauthorizedProtectedRuns;
   const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
-  const canRunLifecycleCleanup =
-    !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
+  const mayStopDescendants = !params.requester.participationOnly && !hasUnauthorizedOwner;
+  const canRunLifecycleCleanup = mayStopDescendants && !hasProtectedLifecycleRuns;
   // Keep ordinary chat.abort's admin worker behavior; only the injected broad
   // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
   const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
@@ -443,6 +444,13 @@ export function prepareChatSessionAbort(
     (hasWorkerRun && (!selectedRunId || !workerCancellation?.runIds.includes(selectedRunId)));
   return {
     canCascade: canRunLifecycleCleanup && !hasUnauthorizedLifecycleOwner,
+    // A preserved side run cannot spawn subagents (side questions run without OpenClaw
+    // tools), so it keeps itself without keeping the session's children alive.
+    canStopDescendants:
+      mayStopDescendants &&
+      !hasHiddenActiveRuns &&
+      !queuedPlan.hasHiddenRuns &&
+      !hasUnauthorizedLifecycleOwner,
     hasOtherWork,
     acceptsRequest,
     commands,

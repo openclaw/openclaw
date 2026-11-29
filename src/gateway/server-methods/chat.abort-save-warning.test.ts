@@ -132,7 +132,8 @@ it.each([false, true])(
     const respond = vi.fn();
     try {
       const pending = invokeChatAbortHandler({
-        handler: (options) => handleChatAbortRequestWithLifecycle(options, { lifecycleStop: true }),
+        handler: (options) =>
+          handleChatAbortRequestWithLifecycle(options, { cascadeDescendants: true }),
         context,
         request: { sessionKey: scope.sessionKey },
         client: { connect: { scopes: ["operator.admin"] } },

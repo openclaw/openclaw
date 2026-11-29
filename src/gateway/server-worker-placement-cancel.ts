@@ -27,6 +27,9 @@ export async function cancelGatewayWorkerSessionWork(
     agentId: request.agentId,
     // The revalidated session lifecycle owns every run on this resource, just as
     // archive/delete do; these internal flags do not elevate the RPC caller.
+    // Reclaiming a worker placement keeps the session and its subagents, which are separate
+    // sessions that may run elsewhere, so this stops only this resource's runs. No descendant
+    // cancellation runs here, so none can be left incomplete.
     requester: { isAdmin: true },
     includeProtectedRuns: true,
     abortOrigin: "rpc",

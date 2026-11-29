@@ -40,8 +40,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     })),
   // Cancellation must not wait for unrelated chat history and send workflows to load.
   "chat-abort": () =>
-    import("./chat-abort-handler.js").then((module) => ({
-      "chat.abort": module.handleChatAbortRequest,
+    import("./chat-abort-rpc.js").then((module) => ({
+      "chat.abort": module.handleChatAbortRpc,
     })),
   commands: () => import("./commands.js").then((module) => module.commandsHandlers),
   computer: () => import("./computer.js").then((module) => module.computerHandlers),
