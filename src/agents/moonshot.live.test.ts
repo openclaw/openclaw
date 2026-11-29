@@ -1,6 +1,7 @@
 // Live smoke test for Moonshot OpenAI-compatible completions behavior.
 import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { buildMoonshotProvider, MOONSHOT_DEFAULT_MODEL_ID } from "../../extensions/moonshot/api.js";
 import {
   createSingleUserPromptMessage,
   extractNonEmptyAssistantText,
@@ -9,8 +10,7 @@ import {
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY ?? "";
-const MOONSHOT_BASE_URL = process.env.MOONSHOT_BASE_URL?.trim() || "https://api.moonshot.ai/v1";
-const MOONSHOT_MODEL = process.env.MOONSHOT_MODEL?.trim() || "kimi-k2.5";
+const MOONSHOT_MODEL = process.env.MOONSHOT_MODEL?.trim() || MOONSHOT_DEFAULT_MODEL_ID;
 const LIVE = isLiveTestEnabled(["MOONSHOT_LIVE_TEST"]);
 
 const describeLive = LIVE && MOONSHOT_KEY ? describe : describe.skip;
@@ -27,15 +27,18 @@ function forceMoonshotInstantMode(payload: unknown): void {
 
 describeLive("moonshot live", () => {
   it("returns assistant text", async () => {
+    const provider = buildMoonshotProvider();
+    const catalogModel = provider.models.find((entry) => entry.id === MOONSHOT_MODEL);
     const model: Model<"openai-completions"> = makeProviderModelFixture({
       id: MOONSHOT_MODEL,
-      name: `Moonshot ${MOONSHOT_MODEL}`,
+      name: catalogModel?.name ?? `Moonshot ${MOONSHOT_MODEL}`,
       api: "openai-completions",
       provider: "moonshot",
-      baseUrl: MOONSHOT_BASE_URL,
+      baseUrl: process.env.MOONSHOT_BASE_URL?.trim() || provider.baseUrl,
+      reasoning: catalogModel?.reasoning ?? false,
       input: ["text", "image"],
-      contextWindow: 256000,
-      maxTokens: 8192,
+      contextWindow: catalogModel?.contextWindow ?? 256000,
+      maxTokens: catalogModel?.maxTokens ?? 8192,
     });
 
     let lastContent: unknown = null;
@@ -49,9 +52,7 @@ describeLive("moonshot live", () => {
         {
           apiKey: MOONSHOT_KEY,
           maxTokens: 64,
-          onPayload: (payload) => {
-            forceMoonshotInstantMode(payload);
-          },
+          onPayload: catalogModel?.compat?.thinkingRequired ? undefined : forceMoonshotInstantMode,
         },
       );
 
