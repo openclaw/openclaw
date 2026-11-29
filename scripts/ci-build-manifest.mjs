@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import path, { matchesGlob } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1801,6 +1802,54 @@ if (
   }
 }
 const nodeTestNonDistShards = nodeTestShards.filter((shard) => !shard.requires_dist);
+if (
+  isCanonicalRepository &&
+  compactReleaseMatrixRows &&
+  splitRuntimeJobs &&
+  testRuntimeMode === "dual-all" &&
+  releaseScope === "full"
+) {
+  // FRV #4846, #4847 and #4851 started these long rows after the first wave.
+  // Swap only the measured workloads, without changing their physical job envelopes.
+  const measuredRows = [
+    ["large-38", "831d539ff86926b0fdfcf4c5969eb12672fcd641a4314e53900c4706175763c4"],
+    ["large-1", "f0852ebfa14cf74e7a119328abf44ff8ffb0f122a656dcfd98423c988b18d7aa"],
+    ["large-4", "6504f0bc7080026c22fba30150cee1cde1e1b592030d9f5c508313a495893b75"],
+    ["small-13", "550531da5fd92563403d3f0248c96678912973f41eae3ca4a78a4807351e91c8"],
+  ];
+  const pairs = ["node", "bun"].flatMap((runtime) => {
+    const indices = measuredRows.map(([name, expected]) => {
+      const index = nodeTestNonDistShards.findIndex(
+        (row) => row.check_name === `checks-node-compact-${name} (${runtime})`,
+      );
+      const row = nodeTestNonDistShards[index];
+      const groups = packedNodeTestRows.find((entry) => entry.row === row)?.groups;
+      // A new timing generation can describe the same workload; its key is not a selector.
+      const workload = groups?.map(({ timing_key: _timingKey, ...group }) => group);
+      return workload &&
+        row.plan_concurrency === 1 &&
+        createHash("sha256").update(JSON.stringify(workload)).digest("hex") === expected
+        ? index
+        : -1;
+    });
+    return [indices.slice(0, 2), indices.slice(2)];
+  });
+  if (
+    pairs.every(
+      ([late, early]) =>
+        early >= 0 &&
+        early < late &&
+        nodeTestNonDistShards[early].runner_label === nodeTestNonDistShards[late].runner_label,
+    )
+  ) {
+    for (const [late, early] of pairs) {
+      [nodeTestNonDistShards[early], nodeTestNonDistShards[late]] = [
+        nodeTestNonDistShards[late],
+        nodeTestNonDistShards[early],
+      ];
+    }
+  }
+}
 // Bound the final matrix: precise plans and appended plugin rows can bypass compact caps.
 if (compactPlanMode && nodeTestNonDistShards.length > nodeMatrixLimit) {
   throw new Error(
