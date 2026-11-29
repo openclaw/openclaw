@@ -7,7 +7,10 @@ import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
-vi.mock("../agents/tools/gateway.js", () => ({ callGatewayTool: vi.fn() }));
+vi.mock("../agents/tools/gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/tools/gateway.js")>()),
+  callGatewayTool: vi.fn(),
+}));
 const mockCallGateway = vi.mocked(callGatewayTool);
 
 function configuredMcpTool(
