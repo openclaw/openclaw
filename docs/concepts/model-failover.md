@@ -485,7 +485,9 @@ Overloaded and rate-limit errors allow one same-provider auth-profile rotation b
 
 Confirmed pre-execution tool rejections do not by themselves make an attempt
 replay-unsafe. Non-replay-safe operations that started, or may have started,
-still block replay.
+still block replay. A completed Code Mode `exec` can qualify after file or skill
+reads when every host call has a completed read receipt. A suspended cell, a
+store write, or an action without that evidence still blocks fallback.
 
 ## Model fallback
 

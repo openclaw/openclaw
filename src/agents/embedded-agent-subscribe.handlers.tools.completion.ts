@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord, asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { getInternalToolResultProvenance } from "../../packages/agent-core/src/internal-hooks.js";
 import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
@@ -57,12 +58,10 @@ import {
   buildCommandItemId,
   buildCommandItemTitle,
   buildToolCallSummary,
-  buildToolStartKey,
   emitAgentEventCallbackBestEffort,
   emitToolActivityEvent,
   finalizeToolActivity,
   isExecToolName,
-  toolStartData,
 } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { ToolHandlerContext } from "./embedded-agent-subscribe.handlers.types.js";
 import {
@@ -90,6 +89,7 @@ import {
 import { resolveFileMutationToolName } from "./tool-mutation-names.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import { successfulToolUsage } from "./tool-usage.js";
 import { cancelAskUserPromptDelivery } from "./tools/ask-user-tool.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
@@ -160,6 +160,16 @@ export async function prepareToolExecutionEnd(
     initialCallSummary?.ownerKey,
     structuredReplaySafe,
   );
+  if (
+    !observerIsError &&
+    ctx.params.codeModeExecToolNames?.has(toolName) &&
+    startData?.codeModeReadResult &&
+    typeof result === "object" &&
+    result !== null &&
+    getInternalToolResultProvenance(result) === startData.codeModeReadResult
+  ) {
+    callSummary.replaySafe = true;
+  }
   // A racing observer can consume the active wrapper boundary. Settled and
   // custom producers use their terminal fact, while policy blocks override it.
   const executionStarted =
