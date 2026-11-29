@@ -93,7 +93,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     },
   };
   const mobileActivated = createMemo<boolean>(
-    (previous) => previous === true || Boolean(props.mobileHost?.open || props.mobileHost?.exiting),
+    (previous) => previous === true || Boolean(props.mobileHost),
   );
   const mobileVisible = () => Boolean(props.mobileHost?.open && !props.mobileHost.suspended);
   // Direction of the latest in-sheet navigation: 1 pushes deeper, -1 pops back.

@@ -6,6 +6,7 @@ import { createShellOwner } from "../app/app-host-solid.test-support.ts";
 import { i18n } from "../i18n/index.ts";
 import { profileDirectory } from "../lib/profile-directory.ts";
 import type { ApplicationContextProvider } from "../test-helpers/application-context.ts";
+import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import {
   containers,
   mountMenu,
@@ -593,7 +594,7 @@ describe("session menu", () => {
   });
 
   it("closes the session menu before its mobile navigation drawer on Escape", async () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("matchMedia", (media: string) => createMediaQueryList(media, true));
     const shell = createShellOwner();
     document.body.append(shell.element);
     shell.connect();

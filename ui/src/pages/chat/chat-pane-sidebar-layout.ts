@@ -48,15 +48,6 @@ export function presentMobileSidebarLayout(
   layout: SidebarLayout,
   mobile: ChatMobileHost,
 ): SidebarLayout {
-  if (
-    !layout.columns.length &&
-    !mobile.open &&
-    !mobile.exiting &&
-    !layout.expanded &&
-    !layout.open
-  ) {
-    return layout;
-  }
   const next = ensureSidebarConversation(layout);
   const conversation = next.columns[0]!.panels.find((panel) => panel.slot === "conversation")!;
   const shown =

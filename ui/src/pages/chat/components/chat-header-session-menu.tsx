@@ -41,8 +41,6 @@ const Content = lazy(() => import("./chat-header-session-menu-content.tsx"), {
   export: "ChatHeaderSessionMenuContent",
 });
 
-export type { HeaderMenuQuickAction } from "./chat-quick-action.tsx";
-
 export type CompactMenuView = CompactSessionMenuView | "sharing" | "view" | "versions";
 /** Desktop conversation versions; mobile lists them in Details instead. */
 export type HeaderMenuVersions = {

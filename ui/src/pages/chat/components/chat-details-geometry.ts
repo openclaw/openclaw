@@ -60,7 +60,7 @@ export function measureChatDetailsFrame({
     mobile ? (pane ?? frame) : conversationVisible ? frame : (pane ?? host)
   )?.getBoundingClientRect();
   if (!bounds) {
-    return;
+    return undefined;
   }
   const dockingWidth = measureChatDetailsDockingWidth(bounds, isDesktop, pane, frame);
   if (isDesktop && frame) {
