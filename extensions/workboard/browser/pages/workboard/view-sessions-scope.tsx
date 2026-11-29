@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { ProjectsListResult, SessionsGroupsListResult } from "@openclaw/gateway-protocol";
 import type { WorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
-import { createMemo, For, Show, untrack } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
@@ -145,13 +145,13 @@ export function SessionsScopeEditor(props: {
   const activeClient = createMemo(() => props.client);
   const choices = createMemo(() => {
     const client = activeClient();
-    return (async function* () {
+    return (async function* (): AsyncGenerator<{
+      groups: string[];
+      projects: ProjectsListResult["projects"];
+      failed: boolean;
+    }> {
       // Render the editable draft before either list arrives; reconnect starts a new read.
-      yield {
-        groups: [] as string[],
-        projects: [] as ProjectsListResult["projects"],
-        failed: false,
-      };
+      yield { groups: [], projects: [], failed: false };
       if (!client) {
         return;
       }
@@ -244,12 +244,14 @@ export function SessionsScopeEditor(props: {
   return (
     <details
       class="workboard-sessions-scope"
-      ref={(element) => {
-        // Only the initial request opens the section; afterwards the user owns it.
-        if (untrack(() => props.open)) {
-          element.open = true;
-        }
-      }}
+      ref={[
+        // Read the opening intent only at mount; the element owns subsequent toggles.
+        props.open
+          ? (element) => {
+              element.open = true;
+            }
+          : undefined,
+      ]}
       onToggle={(event) => {
         // The section sits at the end of a scrolling form; bring the opened fields into view.
         if (event.currentTarget.open) {
