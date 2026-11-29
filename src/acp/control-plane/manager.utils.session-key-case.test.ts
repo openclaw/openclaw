@@ -20,7 +20,7 @@ it.each([
     for (const [sessionKey, sessionId] of [
       [upper, "upper-session"],
       [lower, "lower-session"],
-    ]) {
+    ] as const) {
       await sessionAccessor.replaceSessionEntry(
         { sessionKey, storePath },
         { sessionId, updatedAt: Date.now() },
