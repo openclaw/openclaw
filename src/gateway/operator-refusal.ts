@@ -1,6 +1,8 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
 
+const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
+
 /**
  * The one owner of refusal text for operator work. A refusal says what was not done, whose
  * access stopped it and why, and the one next step that can help that person.
@@ -56,6 +58,18 @@ const refusalCauses = {
     why: "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours.",
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  },
+  "automation-script-source-required": {
+    why: "This copy needs the permissions of the person who made it.",
+    nextStep: makeNewScriptCopy,
+  },
+  "automation-script-sign-in-ended": {
+    why: "The sign-in used to make this copy is no longer valid.",
+    nextStep: makeNewScriptCopy,
+  },
+  "automation-script-source-unsupported": {
+    why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
+    nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",

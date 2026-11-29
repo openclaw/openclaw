@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { isGatewayClientRequestError } from "openclaw/plugin-sdk/gateway-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { writeGatewayRestartIntentSync } from "openclaw/plugin-sdk/qa-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -8,6 +9,7 @@ import { isRecord as isPlainObject } from "openclaw/plugin-sdk/string-coerce-run
 import { QaSuiteInfraError } from "./errors.js";
 import { discardIgnoredResponseBody } from "./ignored-response-body.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
+import { waitForLiveQaGatewayConfigApplied } from "./live-transports/shared/live-gateway-config.runtime.js";
 import { waitForQaHttpReady } from "./suite-http-readiness.js";
 import { applyQaMergePatch } from "./suite-merge-patch.js";
 import type { QaConfigSnapshot, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
@@ -194,19 +196,46 @@ async function runConfigMutation(params: {
     }
     restartTargetPid = targetPid;
   }
-  const result = await params.env.gateway.call(
-    params.action,
-    {
-      raw: params.raw,
-      baseHash: snapshot.hash,
-      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      ...(params.deliveryContext ? { deliveryContext: params.deliveryContext } : {}),
-      ...(params.note ? { note: params.note } : {}),
-      restartDelayMs,
-      ...(params.replacePaths?.length ? { replacePaths: params.replacePaths } : {}),
-    },
-    { timeoutMs },
-  );
+  const result = await params.env.gateway
+    .call(
+      params.action,
+      {
+        raw: params.raw,
+        baseHash: snapshot.hash,
+        ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+        ...(params.deliveryContext ? { deliveryContext: params.deliveryContext } : {}),
+        ...(params.note ? { note: params.note } : {}),
+        restartDelayMs,
+        ...(params.replacePaths?.length ? { replacePaths: params.replacePaths } : {}),
+      },
+      { timeoutMs },
+    )
+    .catch(async (error: unknown) => {
+      const cause = error instanceof Error ? error.cause : undefined;
+      const details =
+        isGatewayClientRequestError(cause) && cause.gatewayCode === "UNAVAILABLE"
+          ? cause.details
+          : undefined;
+      if (
+        !isPlainObject(details) ||
+        !isPlainObject(details.application) ||
+        details.application.status !== "deferred" ||
+        !isPlainObject(details.persistedConfig) ||
+        typeof details.persistedConfig.hash !== "string" ||
+        !details.persistedConfig.hash ||
+        params.skipRestartDeferral
+      ) {
+        throw error;
+      }
+      // The write already committed. Observe that revision, never replay the mutation.
+      const { hash } = details.persistedConfig;
+      await waitForLiveQaGatewayConfigApplied({
+        expectedHash: hash,
+        gateway: params.env.gateway,
+        timeoutMs,
+      });
+      return { ok: true, hash };
+    });
   if (params.skipRestartDeferral === true) {
     if (
       !writeGatewayRestartIntentSync({
