@@ -525,7 +525,6 @@ async function handleTranscriptUpdateBroadcast(
         ? await sessionEventPublicationRows(projection).withReadyRows(
             () => [query],
             (read) => read.selectEntries(query)[0],
-            { metadataOnly: true },
           )
         : undefined;
     const entry = fallbackTarget?.entry;
