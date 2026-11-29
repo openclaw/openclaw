@@ -362,6 +362,14 @@ suite.define(() => {
       expect(await page.getByRole("switch", { name: "Automatic updates" }).isDisabled()).toBe(true);
       expect(await page.getByRole("switch", { name: "Check for updates" }).isDisabled()).toBe(true);
       expect(await page.getByRole("button", { name: "Update Gateway…" }).isDisabled()).toBe(true);
+      expect(await page.getByText("Update schedule", { exact: true }).count()).toBe(1);
+      expect(
+        await page
+          .getByText("Updates are managed by the app or host that runs this Gateway.", {
+            exact: true,
+          })
+          .count(),
+      ).toBe(0);
       expect(await gateway.getRequests("config.schema")).toHaveLength(0);
     });
   });

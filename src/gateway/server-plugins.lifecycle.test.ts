@@ -144,11 +144,19 @@ describe("gateway plugin instance bindings", () => {
       const { server, port } = await startServer({ sidecarStartup: "start" });
       await server.startupSettled;
       await maintenance.settled;
-      const checkHandshake = async () => {
+      const checkHandshake = async (scopes = ["operator.admin"]) => {
         const socket = new WebSocket(`ws://127.0.0.1:${port}`);
         try {
-          const response = await connectReq(socket);
+          const response = await connectReq(socket, { scopes });
           expect(response.ok).toBe(true);
+          if (!scopes.includes("operator.admin")) {
+            expect(response.payload).toMatchObject({
+              auth: { scopes: expect.arrayContaining(["operator.read"]) },
+            });
+            expect(response.payload).toMatchObject({
+              auth: { scopes: expect.not.arrayContaining(["operator.admin"]) },
+            });
+          }
           expect(response.payload).toMatchObject({
             features: {
               methods: expect.arrayContaining([INSTANCE_BINDING_PROBE_METHOD, "update.status"]),
@@ -166,9 +174,11 @@ describe("gateway plugin instance bindings", () => {
         }
       };
       await checkHandshake();
+      await checkHandshake(["operator.read"]);
       const socket = await connectAdmin(port);
       expect((await reloadPlugin(socket)).ok).toBe(true);
       await checkHandshake();
+      await checkHandshake(["operator.read"]);
     },
   );
 
