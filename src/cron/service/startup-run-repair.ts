@@ -69,6 +69,9 @@ export function markInterruptedStartupRun(params: {
 
   // An uncertain started one-shot is never replayed; a distinct replacement keeps its slot.
   if (job.schedule.kind === "at" && replacementAtMs === undefined) {
+    if (job.enabled) {
+      job.state.oneShotEnded = true;
+    }
     job.enabled = false;
   }
 
@@ -154,6 +157,7 @@ export function restoreFinalizedStartupRun(params: {
     job,
     {
       ...entry,
+      errorReason: entry.errorReason,
       completionStatus,
       // Recovery uses the finished run's fact, never the job's possibly edited route.
       deliveryState: {
@@ -198,6 +202,7 @@ export function restoreFinalizedStartupRun(params: {
       job,
       {
         status: entry.status,
+        completionStatus,
         endedAt,
         triggerEval: params.triggerEval,
       },

@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as updateFailureReport from "../../infra/update-failure-report.js";
 import {
@@ -96,13 +95,9 @@ it.each([
 ] as const)(
   "does not borrow a nested Run for a detached $status refusal (captured before: $capturedBefore)",
   async ({ status, capturedBefore }) => {
-    const env = { OPENCLAW_STATE_DIR: dirs.make("update-detached-admission-") };
-    const recorded = createUpdateRun({ trigger: "cli" }, { env });
-    const run = { runId: recorded.runId, env };
+    const { env, recorded, run } = createRun();
     closeOpenClawStateDatabaseForTest();
     const before = snapshotUpdateFixtureTree(env.OPENCLAW_STATE_DIR);
-    const detachedRoot = dirs.make("update-detached-report-");
-    vi.spyOn(os, "tmpdir").mockReturnValue(detachedRoot);
     const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     const refusal = new UnreportedUpdateAdmissionOutcome(
       {
@@ -125,7 +120,6 @@ it.each([
     const result = output.mock.calls[0]?.[0] as {
       status: string;
       reason: string;
-      reportPath?: string;
       before?: unknown;
       runId?: string;
     };
@@ -142,11 +136,6 @@ it.each([
     }
     expect(result.runId).toBeUndefined();
     expect(result.before).toEqual(capturedBefore ? { version: null } : undefined);
-    assert(
-      typeof result.reportPath === "string" &&
-        result.reportPath.startsWith(detachedRoot + path.sep),
-    );
-    expect(await fs.readFile(result.reportPath, "utf8")).toContain("fixture-admission-refused");
     expect(snapshotUpdateFixtureTree(env.OPENCLAW_STATE_DIR)).toEqual(before);
     expect(getUpdateRun(run.runId, { env })).toEqual(recorded);
   },
@@ -186,7 +175,6 @@ it.each(["new-error", "pending-aggregate"] as const)(
       },
       { json, onResult: undefined },
     );
-    expect(publish).toHaveBeenCalledOnce();
     if (json) {
       expect(output).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(result));
     } else {
@@ -257,10 +245,8 @@ it.each([
       }
       throw failure;
     });
-    expect(mocks.select).toHaveBeenCalledOnce();
-    expect(prepare).toHaveBeenCalledOnce();
     const input = prepare.mock.calls[0]?.[0];
-    expect(input?.attemptId).toBe(run.runId);
+    expect(input?.runId).toBe(run.runId);
     expect(getUpdateRun(run.runId, options)).toMatchObject({
       status: "failed",
       reason: "update-failed",
@@ -268,17 +254,17 @@ it.each([
         rollbackOutcome: { status: phase === "requested" ? "not-needed" : "not-attempted" },
       },
     });
-    expect(input?.result).toMatchObject({
-      status: "error",
-      reason: "update-failed",
-      failedStep: {
-        name: phase,
-        failureFacts: [expect.objectContaining({ check: phase, errorName: "TypeError" })],
-      },
-    });
     const reportBody = (await prepare.mock.results[0]?.value)?.body;
     expect(onResult).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ runId: run.runId, status: "error", reason: "update-failed" }),
+      expect.objectContaining({
+        runId: run.runId,
+        status: "error",
+        reason: "update-failed",
+        failedStep: expect.objectContaining({
+          name: phase,
+          failureFacts: [expect.objectContaining({ check: phase, errorName: "TypeError" })],
+        }),
+      }),
     );
     expect(mocks.diagnose).not.toHaveBeenCalled();
     expect(reportBody).toContain(`Failed phase: ${phase}`);

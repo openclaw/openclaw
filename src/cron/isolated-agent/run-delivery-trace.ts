@@ -8,6 +8,7 @@ import type {
   SourceDeliveryVisibleDelivery,
 } from "../../infra/outbound/source-delivery-plan.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, type CronDeliveryPlan } from "../delivery-plan.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import {
@@ -143,6 +144,7 @@ export function buildCronDeliveryTrace(params: {
   sourceDeliveryOutcome: SourceDeliveryOutcome;
   fallbackUsed: boolean;
   delivered?: boolean;
+  receipts?: CronDeliveryTrace["receipts"];
 }): CronDeliveryTrace {
   // Trace both intended and resolved targets so run logs can explain fallback
   // delivery without leaking provider-specific raw routing internals.
@@ -166,6 +168,7 @@ export function buildCronDeliveryTrace(params: {
     intended,
     ...(resolved ? { resolved } : {}),
     ...(messageToolSentTo.length > 0 ? { messageToolSentTo } : {}),
+    ...(params.receipts?.length ? { receipts: params.receipts } : {}),
     fallbackUsed: params.fallbackUsed,
     delivered: params.delivered,
   };
@@ -245,7 +248,10 @@ export async function resolveCronDeliveryContext(params: {
   job: CronStoredJob;
   agentId: string;
 }) {
-  const deliveryPlan = resolveCronDeliveryPlan(params.job);
+  const deliveryPlan = resolveCronDeliveryPlan(
+    params.job,
+    resolveCronDeliveryDefaultsScope(params.cfg.cron, params.job, params.agentId),
+  );
   const {
     buildDeliveryFormatPrompt,
     resolveDeliveryTarget,
@@ -346,6 +352,9 @@ export function finalizeCronPromptForResolvedTools(params: {
       promptWithDeliveryGuidance =
         `${params.prompt}\n\nYour response will be delivered automatically. Write only the exact user-facing message to send; do not narrate the automatic delivery itself or say things like "Sent the user...", "I sent...", or "I asked them...". If the task explicitly calls for messaging a specific external recipient, note who/where it should go instead of sending it yourself.`.trim();
     }
+  } else if (sourceDelivery.reason === "cron_none") {
+    promptWithDeliveryGuidance =
+      `${params.prompt}\n\nYour final reply is not sent to anyone.${messageToolAvailable ? " Use the message tool to reach a person." : ""}`.trim();
   }
   // The message-tool contract waits for the final tool surface: a runtime without
   // `message` must not be told how to format sends it cannot make.

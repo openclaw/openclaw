@@ -11,15 +11,12 @@ import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { withBeforeAgentReplyObserver } from "../plugins/before-agent-reply.js";
-import {
-  readClaimingHookAdmission,
-  type ClaimingHookAdmission,
-} from "../plugins/hook-claim-admission.js";
-import type { PluginHookAgentContext } from "../plugins/hook-types.js";
+import { readClaimingHookAdmission } from "../plugins/hook-claim-admission.js";
 import type { HookRunner } from "../plugins/hooks.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
@@ -36,13 +33,6 @@ import { CliAuthProfilePreparationError } from "./cli-runner/auth-profile-prepar
 import { cliBackendLog } from "./cli-runner/log.js";
 import { FailoverError } from "./failover-error.js";
 
-type BeforeAgentReplyResult =
-  | undefined
-  | {
-      handled?: boolean;
-      reply?: { text?: string };
-    };
-
 const {
   hasHooksMock,
   replyMock,
@@ -51,19 +41,13 @@ const {
   prepareMock,
   closeSessionMock,
   closeLoopbackMock,
-  retireKeyMock,
   retireMock,
   authStoreMock,
   authFailureMock,
   authSuccessMock,
 } = vi.hoisted(() => ({
   hasHooksMock: vi.fn<(hookName: string) => boolean>(() => false),
-  replyMock: vi.fn<
-    (
-      event: unknown,
-      ctx: PluginHookAgentContext & ClaimingHookAdmission,
-    ) => Promise<BeforeAgentReplyResult>
-  >(async () => undefined),
+  replyMock: vi.fn<HookRunner["runBeforeAgentReply"]>(async () => undefined),
   beforeRunMock: vi.fn<HookRunner["runBeforeAgentRun"]>(async () => undefined),
   executeMock: vi.fn<(_context: unknown, _cliSessionIdToUse?: string) => Promise<CliOutput>>(
     async () => ({ text: "" }),
@@ -71,7 +55,6 @@ const {
   prepareMock: vi.fn(),
   closeSessionMock: vi.fn(),
   closeLoopbackMock: vi.fn(),
-  retireKeyMock: vi.fn(),
   retireMock: vi.fn(),
   authStoreMock: vi.fn(),
   authFailureMock: vi.fn(),
@@ -105,8 +88,8 @@ vi.mock("../gateway/mcp-http.js", () => ({
   closeMcpLoopbackServer: closeLoopbackMock,
 }));
 
-vi.mock("./agent-bundle-mcp-tools.js", () => ({
-  retireSessionMcpRuntimeForSessionKey: retireKeyMock,
+vi.mock("./agent-bundle-mcp-tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent-bundle-mcp-tools.js")>()),
   retireSessionMcpRuntime: retireMock,
 }));
 
@@ -145,9 +128,7 @@ async function captureRejectedClaudeRun(
   } catch (caught) {
     error = caught;
   } finally {
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
+    await waitForDiagnosticEventsDrained();
     unsubscribe();
   }
   return { error, events };
@@ -172,6 +153,7 @@ async function makeStubContext(params: Parameters<ProductionRunCliAgent>[0]) {
     authEpochVersion: 0,
     backendResolved: {},
     preparedBackend: { backend: { sessionMode: "none" } },
+    executionTarget: { kind: "process" },
     reusableCliSession: { mode: "none" },
   };
 }
@@ -200,7 +182,6 @@ beforeEach(() => {
   prepareMock.mockImplementation(async (params) => await makeStubContext(params));
   closeSessionMock.mockReset();
   closeLoopbackMock.mockReset();
-  retireKeyMock.mockReset().mockResolvedValue(true);
   retireMock.mockReset().mockResolvedValue(true);
   authStoreMock.mockReset();
   authFailureMock.mockReset().mockResolvedValue(undefined);
@@ -360,8 +341,8 @@ describe("runCliAgent before_agent_reply seam", () => {
         } else {
           expect((await operation).payloads).toEqual([{ text: "hook result" }]);
           expect(effect).toHaveBeenCalledOnce();
-          expect(heldRequest).toThrow("no longer active");
-          expect(heldClaim).toThrow("no longer active");
+          expect(heldRequest).toThrow("The guarded request ended.");
+          expect(heldClaim).toThrow("The guarded request ended.");
         }
         expect(prepareMock).not.toHaveBeenCalled();
         expect(executeMock).not.toHaveBeenCalled();
@@ -394,9 +375,7 @@ describe("runCliAgent before_agent_reply seam", () => {
         model: "sonnet-4.6",
         runId,
       });
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await waitForDiagnosticEventsDrained();
     } finally {
       unsubscribe();
     }
@@ -541,6 +520,29 @@ describe("runCliAgent before_agent_reply seam", () => {
     expect(authFailureMock).not.toHaveBeenCalled();
     expect(authSuccessMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["claude-cli", "cron", true, "Not logged in · Please run /login", true],
+    ["claude-cli", "user", true, "Not logged in · Please run /login", false],
+    ["claude-cli", "cron", undefined, "Not logged in · Please run /login", false],
+    ["codex-cli", "cron", true, "Not logged in · Please run /login", false],
+    ["claude-cli", "cron", true, "API key is invalid", true],
+    ["claude-cli", "cron", true, "the external service is not logged in", false],
+  ] as const)(
+    "adds Gateway login guidance only for native-only scheduled Claude failures (%s, %s, %s, %s)",
+    async (provider, trigger, nativeAuthOnly, message, hasHint) => {
+      const error = new Error(message);
+      executeMock.mockRejectedValueOnce(error);
+
+      await expect(runCliAgent({ provider, trigger, nativeAuthOnly })).rejects.toMatchObject({
+        message: hasHint
+          ? `${message}. Log in to Claude on the Gateway host with \`claude /login\` as the OS user running the Gateway, then retry this job.`
+          : message,
+        ...(hasHint ? { reason: "auth", status: 401 } : {}),
+      });
+      expect(error.message).toBe(message);
+    },
+  );
 
   it("does not settle selected-profile health for a pre-provider timeout", async () => {
     const error = new FailoverError("pre-provider timeout", {
@@ -696,10 +698,9 @@ describe("runCliAgent before_agent_reply seam", () => {
     expect(replyMock.mock.calls[0]?.[1]).toMatchObject({
       sessionKey: "agent:main:cron:scheduled",
     });
-    expect(result.meta.agentMeta?.sessionId).toBe("");
-    expect(result.meta.agentMeta?.clearCliSessionBinding).toBe(true);
     expect(result.payloads).toEqual([]);
     expect(result.meta).toMatchObject({
+      agentMeta: { sessionId: "", clearCliSessionBinding: true },
       finalAssistantRawText: "",
       finalAssistantVisibleText: "",
       terminalReply: { disposition: "silent" },
@@ -784,7 +785,6 @@ describe("runCliAgent before_agent_reply seam", () => {
       workspaceDir: runParams.workspaceDir,
       cfg: unopenedMcpConfig,
     };
-    retireKeyMock.mockImplementation(mcpTools.retireSessionMcpRuntimeForSessionKey);
     retireMock.mockImplementation(mcpTools.retireSessionMcpRuntime);
     executeMock.mockResolvedValue({ text: "real reply" });
 
@@ -810,7 +810,6 @@ describe("runCliAgent before_agent_reply seam", () => {
         successorRuntime,
       );
       expect(mcpTools.peekSessionMcpRuntime({ sessionKey })).toBe(successorRuntime);
-      expect(retireKeyMock).not.toHaveBeenCalled();
       expect(closeLoopbackMock).not.toHaveBeenCalled();
     } finally {
       await mcpTools.retireSessionMcpRuntime({ sessionId: originalSessionId, reason: "test-end" });

@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createAgentHarnessCompletionScopeForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
 import {
   codexCatalogResidentHomeKey,
@@ -46,10 +47,8 @@ export function registerSharedClientLifetimeTests(
       vi.useFakeTimers();
       const harness = createClientHarness({ autoEmitExit: false });
       const stdinClosed = once(harness.process.stdin, "close");
-      let finishStart!: (client: CodexAppServerClient) => void;
-      const starting = new Promise<CodexAppServerClient>((resolve) => {
-        finishStart = resolve;
-      });
+      const { promise: starting, resolve: finishStart } =
+        Promise.withResolvers<CodexAppServerClient>();
       const startSpy = vi.spyOn(CodexAppServerClient, "start").mockReturnValue(starting);
       const acquire =
         kind === "shared"
@@ -235,7 +234,10 @@ export function registerSharedClientLifetimeTests(
     await monitor.registerParent({
       parentThreadId: "parent-thread",
       requesterSessionKey: "agent:main:main",
-      completionScope: { requesterSessionKey: "agent:main:main", requesterAgentId: "main" },
+      completionScope: createAgentHarnessCompletionScopeForTest({
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+      }),
       agentId: "main",
     });
 

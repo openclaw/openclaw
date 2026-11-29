@@ -105,22 +105,31 @@ function resolveSlackMessageText(message: {
   );
 }
 
-export async function resolveSlackThreadStarter(params: {
+type SlackThreadStarterKey = {
   channelId: string;
   threadTs: string;
-  client: SlackWebClient;
   workspaceScope: { accountId: string; teamId: string };
-  refresh?: boolean;
-}): Promise<SlackThreadStarter | null> {
-  const cacheKey = JSON.stringify([
+};
+
+function threadStarterKey(params: SlackThreadStarterKey): string {
+  return JSON.stringify([
     params.workspaceScope.accountId,
     params.workspaceScope.teamId,
     params.channelId,
     params.threadTs,
   ]);
+}
+
+export function invalidateSlackThreadStarter(params: SlackThreadStarterKey): void {
+  threadStarterCache.delete(threadStarterKey(params));
+}
+
+export async function resolveSlackThreadStarter(
+  params: SlackThreadStarterKey & { client: SlackWebClient; refresh?: boolean },
+): Promise<SlackThreadStarter | null> {
   try {
     const { value } = await threadStarterCache.read(
-      cacheKey,
+      threadStarterKey(params),
       async () => {
         const response = await params.client.conversations.replies({
           channel: params.channelId,
@@ -238,8 +247,7 @@ export async function resolveSlackThreadHistory(params: {
         retained.splice(0, retained.length - maxMessages);
       }
 
-      const next = response.response_metadata?.next_cursor;
-      cursor = typeof next === "string" && next.trim().length > 0 ? next.trim() : undefined;
+      cursor = normalizeOptionalString(response.response_metadata?.next_cursor);
       if (response.has_more && !cursor) {
         params.onOmission?.("Slack returned an incomplete thread page without a cursor");
         return [];
@@ -320,5 +328,6 @@ export async function resolveSlackChannelHistory(params: {
       break;
     }
   }
-  return messages.slice(0, params.limit).toReversed();
+  // oxlint-disable-next-line unicorn/no-array-reverse -- slice creates a private array.
+  return messages.slice(0, params.limit).reverse();
 }

@@ -51,6 +51,9 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/x-tar": ".tar",
   "application/x-7z-compressed": ".7z",
   "application/vnd.rar": ".rar",
+  "application/java-archive": ".jar",
+  "application/vnd.android.package-archive": ".apk",
+  "application/x-xpinstall": ".xpi",
   "application/msword": ".doc",
   "application/vnd.ms-excel": ".xls",
   "application/vnd.ms-powerpoint": ".ppt",
@@ -175,12 +178,12 @@ export function normalizeMimeType(mime?: string | null): string | undefined {
   return Object.hasOwn(MIME_SYNONYMS, cleaned) ? MIME_SYNONYMS[cleaned] : cleaned;
 }
 
-/** Returns the bounded buffer prefix used for dependency MIME sniffing. */
-export function sliceMimeSniffBuffer(buffer: Buffer): Buffer {
-  if (buffer.byteLength <= FILE_TYPE_SNIFF_MAX_BYTES) {
-    return buffer;
-  }
-  return buffer.subarray(0, FILE_TYPE_SNIFF_MAX_BYTES);
+export const HEADERLESS_CSV_MIME_TYPE = "text/csv; header=absent";
+
+export function isHeaderlessCsvMime(mime: string): boolean {
+  return /^\s*text\/csv\s*(?:;(?!\s*header\s*=)(?:[^";]|"(?:[^"\\]|\\.)*")*)*;\s*header\s*=\s*(?:absent|"\\?a\\?b\\?s\\?e\\?n\\?t")\s*(?:;|$)/i.test(
+    mime,
+  );
 }
 
 async function sniffMime(buffer?: Buffer): Promise<string | undefined> {
@@ -189,7 +192,11 @@ async function sniffMime(buffer?: Buffer): Promise<string | undefined> {
   }
   try {
     const { fileTypeFromBuffer } = await import("file-type");
-    const type = await fileTypeFromBuffer(sliceMimeSniffBuffer(buffer));
+    const type = await fileTypeFromBuffer(
+      buffer.byteLength <= FILE_TYPE_SNIFF_MAX_BYTES
+        ? buffer
+        : buffer.subarray(0, FILE_TYPE_SNIFF_MAX_BYTES),
+    );
     if (type?.mime) {
       return normalizeMimeType(type.mime);
     }

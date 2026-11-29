@@ -1,6 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { jsonResponse, requestBodyText, requestUrl } from "openclaw/plugin-sdk/test-env";
+import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureOllamaModelPulled, promptAndConfigureOllama } from "./setup.js";
 import { checkOllamaCloudAuth } from "./setup.runtime.js";
@@ -89,28 +90,6 @@ describe("ollama setup", () => {
     expect(result.config.models?.providers?.ollama?.baseUrl).toBe(
       "http://host.docker.internal:11434",
     );
-  });
-
-  it("puts hybrid cloud model suggestions after the local default when signed in", async () => {
-    const { result } = await configureInteractive(
-      {
-        tags: ["llama3:8b"],
-        meResponse: jsonResponse({ user: "signed-in" }),
-      },
-      { select: vi.fn().mockResolvedValueOnce("cloud-local") },
-    );
-    const modelIds = result.config.models?.providers?.ollama?.models?.map((m) => m.id);
-
-    expect(modelIds).toEqual([
-      "gemma4",
-      "minimax-m2.7:cloud",
-      "minimax-m3:cloud",
-      "kimi-k3:cloud",
-      "glm-5.2:cloud",
-      "llama3:8b",
-    ]);
-    expect(result.config.models?.providers?.ollama?.baseUrl).toBe("http://127.0.0.1:11434");
-    expect(result.config.models?.providers?.ollama?.apiKey).toBe("ollama-local");
   });
 
   it("reports the configured host when the retry is still unreachable", async () => {
@@ -438,14 +417,17 @@ describe("ollama setup", () => {
     ]);
   });
 
-  it("accepts cloud model kimi-k2.5:cloud in non-interactive mode without pulling", async () => {
-    const modelId = "kimi-k2.5:cloud";
-
+  it.each([
+    { modelId: "kimi-k3:cloud", input: ["text", "image"] },
+    { modelId: "uncatalogued:cloud", input: ["text"] },
+  ])("saves input for $modelId without pulling or inspecting it", async ({ modelId, input }) => {
     const { fetchMock, configure } = startNonInteractive({ tags: [] });
     const result = await configure({ customModelId: modelId });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(result.models?.providers?.ollama?.models?.map((model) => model.id)).toContain(modelId);
+    expect(result.models?.providers?.ollama?.models).toContainEqual(
+      expect.objectContaining({ id: modelId, input }),
+    );
     expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
   });
 
@@ -475,25 +457,10 @@ describe("checkOllamaCloudAuth", () => {
   });
 
   it("bounds oversized 401 body and cancels the stream", async () => {
-    const chunk = new Uint8Array(1024 * 1024);
-    let readCount = 0;
-    let canceled = false;
-    const oversizedBody = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (readCount >= 64) {
-          controller.close();
-          return;
-        }
-        readCount += 1;
-        controller.enqueue(chunk);
-      },
-      cancel() {
-        canceled = true;
-      },
-    });
+    const oversized = oversizedJsonResponse({ chunkCount: 64, chunkSize: 1024 * 1024 });
 
     fetchWithSsrFGuardMock.mockResolvedValueOnce({
-      response: new Response(oversizedBody, {
+      response: new Response(oversized.response.body, {
         status: 401,
         headers: { "Content-Type": "application/json" },
       }),
@@ -506,8 +473,8 @@ describe("checkOllamaCloudAuth", () => {
       signinUrl: undefined,
     });
 
-    expect(readCount).toBeLessThan(64);
-    expect(canceled).toBe(true);
+    expect(oversized.getReadCount()).toBeLessThan(64);
+    expect(oversized.wasCanceled()).toBe(true);
   });
 });
 

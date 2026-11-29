@@ -1,5 +1,6 @@
 import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
 import { withSandboxRuntimeStatusesInWorker } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
@@ -10,6 +11,7 @@ import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingr
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
+import { replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
   resolveReplyPersonalToolTargets,
@@ -35,14 +37,6 @@ const queuedAdmissionOwnerState = resolveGlobalSingleton(
   }),
 );
 
-function hasExclusiveTurnAdmission(
-  lifecycle: FollowupRun["turnAdoptionLifecycle"],
-): lifecycle is NonNullable<FollowupRun["turnAdoptionLifecycle"]> & {
-  admission: "exclusive";
-} {
-  return lifecycle?.admission === "exclusive";
-}
-
 function resolveTurnAdoptionLifecycleDeliveryKey(
   lifecycle: FollowupRun["turnAdoptionLifecycle"],
 ): string {
@@ -52,7 +46,7 @@ function resolveTurnAdoptionLifecycleDeliveryKey(
   const explicitOwnerKey = lifecycle.ownerKey ?? "";
   // Closed admission marker — never infer exclusive from onAbandoned presence.
   // Cancel-only owners share collect identity via ownerKey alone.
-  if (!hasExclusiveTurnAdmission(lifecycle)) {
+  if (lifecycle.admission !== "exclusive") {
     return explicitOwnerKey;
   }
   let admissionOwnerKey = queuedAdmissionOwnerState.keys.get(lifecycle);
@@ -78,7 +72,9 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
       operatorAuthority: run.operatorAuthority,
     }),
     resolveReplyOperatorAuthorityKey(run.operatorAuthority),
+    stableStringify(run.operatorAuthority?.participationCeiling ?? null),
     execution.senderId ?? "",
+    execution.mcpRequesterProfileId ?? "",
     JSON.stringify(execution.channelContext ?? null),
     stableStringify(execution.conversationToolPolicy ?? null),
     execution.senderE164 ?? "",
@@ -96,10 +92,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
   ]);
 }
 
-/** Storage grouping is policy-independent; drain prepares current screen/theme authority. */
-export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
-  const execution = run.run;
-  const provenance = execution.inputProvenance;
+export function resolveFollowupReplyDeliveryKey(run: FollowupRun): string {
   return JSON.stringify([
     channelRouteDedupeKey({
       channel: run.originatingChannel,
@@ -107,13 +100,22 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
       accountId: run.originatingAccountId,
       threadId: run.originatingThreadId,
     }),
+    resolveFollowupReplyAnchor(run) ?? "",
+    run.originatingReplyToMode ?? "",
+    normalizeChatType(run.originatingChatType) ?? "",
+  ]);
+}
+
+/** Storage grouping is policy-independent; drain prepares current screen/theme authority. */
+export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
+  const execution = run.run;
+  const provenance = execution.inputProvenance;
+  return JSON.stringify([
+    resolveFollowupReplyDeliveryKey(run),
     hasPreparedCurrentTurnImages(run),
     // Approved sources skip the write hook; never carry unstaged input past it.
     Boolean(run.userTurnTranscriptRecorder?.getPendingInputMessage?.()),
     run.originatingChatId ?? "",
-    resolveFollowupReplyAnchor(run) ?? "",
-    run.originatingReplyToMode ?? "",
-    normalizeChatType(run.originatingChatType) ?? "",
     resolveFollowupAuthorizationKey(run),
     run.turnAdoptionLifecycle?.ownerKey ?? "",
     normalizeOptionalString(execution.runtimePolicySessionKey ?? execution.sessionKey) ?? "",
@@ -155,8 +157,6 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
       run.toolsAllow ? (readToolAllowlistIntersection(run.toolsAllow) ?? null) : null,
     ),
     run.disableTools === true,
-    run.forceRestartSafeTools === true,
-    run.forceCodeModeTools === true,
     execution.extraSystemPrompt ?? "",
     execution.extraSystemPromptStatic ?? "",
     execution.sourceReplyDeliveryMode ?? "",
@@ -182,7 +182,6 @@ export async function prepareNextDeliveryGroup(
   const assertCurrent = () => {
     assertDrainCurrent();
     for (const item of items) {
-      item.operatorAuthority?.assertCurrent();
       if (isFollowupRunAborted(item)) {
         throw new FollowupRunDeferredError("Queued delivery source changed during preparation");
       }
@@ -234,6 +233,16 @@ export async function prepareNextDeliveryGroup(
   });
 }
 
+export function resolveFollowupSourceMessageId(run: FollowupRun): string | undefined {
+  const origin = normalizeMessageChannel(run.originatingChannel);
+  const kind = run.run.inputProvenance?.kind;
+  return origin &&
+    origin === normalizeMessageChannel(run.run.messageProvider) &&
+    (kind === undefined || kind === "external_user")
+    ? run.messageId
+    : undefined;
+}
+
 export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
   if (run.originatingReplyToMode === "off") {
     return undefined;
@@ -253,37 +262,11 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
 }
 
-type FollowupRuntimeMetadata = Pick<
-  FollowupRun,
-  | "sourceTurnId"
-  | "createChannelCronAuthority"
-  | "readAdmissionConfig"
-  | "operatorAuthority"
-  | "personalBootstrapEligible"
-  | "currentInboundEventKind"
-  | "currentInboundAudio"
-  | "currentInboundContext"
-  | "explicitSkillSelections"
-  | "channelAdmissionEvidence"
-  | "gatewayLocalUserIngress"
-  | "toolsAllow"
-  | "disableTools"
-  | "forceRestartSafeTools"
-  | "forceCodeModeTools"
-  | "abortSignal"
-  | "queueAbortSignal"
-  | "deliveryCorrelations"
-  | "turnAdoptionLifecycle"
-  | "replyOperationRunStates"
-  | "queuedFollowupReplyDisposition"
-  | "runObservers"
->;
-
 function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
   const contexts = items.flatMap((item, index) =>
     item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
   );
-  if (contexts.length <= 1) {
+  if (items.length <= 1) {
     return contexts[0]?.context;
   }
   const renderField = (field: "text" | "resumableText") => {
@@ -304,10 +287,14 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
   return {
     text,
     ...(resumableText ? { resumableText } : {}),
-    fragments: contexts.flatMap(
-      ({ context }) =>
-        context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }],
-    ),
+    fragments: contexts.flatMap(({ context, index }) => {
+      const fragments: RuntimeContextFragment[] = [
+        { kind: "runtime-instruction", text: `Queued #${index + 1} context:` },
+      ];
+      return fragments.concat(
+        context.fragments ?? [{ kind: "conversation-data", text: context.text }],
+      );
+    }),
     promptJoiner: "\n\n",
     ...(injectedGoalContexts.length > 0 ? { injectedGoalContexts } : {}),
   };
@@ -351,10 +338,7 @@ function collectReplyDisposition(
   };
 }
 
-export function collectRuntimeMetadata(
-  items: FollowupRun[],
-  abortSignal?: AbortSignal,
-): FollowupRuntimeMetadata {
+export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: AbortSignal) {
   const currentTurnSource = items.find(
     (item) =>
       item.currentInboundEventKind === "room_event" ||
@@ -370,6 +354,10 @@ export function collectRuntimeMetadata(
       : [],
   );
   const deliveryCorrelations = items.flatMap((item) => item.deliveryCorrelations ?? []);
+  const callbackCustodies = items.flatMap((item) => {
+    const custody = item[replyCallbackCustody];
+    return custody ? [custody] : [];
+  });
   const explicitSkillSelections = [
     ...new Map(
       items
@@ -399,11 +387,22 @@ export function collectRuntimeMetadata(
     ),
     toolsAllow: authoritySource?.toolsAllow,
     disableTools: authoritySource?.disableTools,
-    forceRestartSafeTools: authoritySource?.forceRestartSafeTools,
-    forceCodeModeTools: authoritySource?.forceCodeModeTools,
     abortSignal,
     queueAbortSignal: items.find((item) => item.queueAbortSignal)?.queueAbortSignal,
     deliveryCorrelations: deliveryCorrelations.length > 0 ? deliveryCorrelations : undefined,
+    [replyCallbackCustody]:
+      callbackCustodies.length > 0
+        ? {
+            retain: () => {
+              using holds = new DisposableStack();
+              for (const custody of callbackCustodies) {
+                holds.defer(custody.retain());
+              }
+              const retained = holds.move();
+              return () => retained.dispose();
+            },
+          }
+        : undefined,
     turnAdoptionLifecycle: items.length === 1 ? items[0]?.turnAdoptionLifecycle : undefined,
     replyOperationRunStates: items.flatMap((item) => item.replyOperationRunStates ?? []),
     queuedFollowupReplyDisposition: collectReplyDisposition(items),
@@ -412,7 +411,9 @@ export function collectRuntimeMetadata(
         ? authoritySource?.runObservers
         : {
             ...authoritySource?.runObservers,
-            onAgentRunTerminalOutcome: (outcome) => {
+            onAgentRunTerminalOutcome: (
+              outcome: Parameters<(typeof terminalObservers)[number]>[0],
+            ) => {
               const failures: unknown[] = [];
               for (const observer of terminalObservers) {
                 try {
@@ -439,48 +440,5 @@ export function getFollowupOriginRouting(source: FollowupRun) {
     originatingReplyToId: source.originatingReplyToId,
     originatingReplyToMode: source.originatingReplyToMode,
     originatingChatType: source.originatingChatType,
-  };
-}
-
-export function createOverflowSummaryRetrySource(source: InternalFollowupRun): InternalFollowupRun {
-  return {
-    controllerInput: source.controllerInput,
-    prompt: source.prompt,
-    sourceTurnId: source.sourceTurnId,
-    createChannelCronAuthority: source.createChannelCronAuthority,
-    readAdmissionConfig: source.readAdmissionConfig,
-    admissionSessionId: source.admissionSessionId,
-    operatorAuthority: source.operatorAuthority,
-    personalBootstrapEligible: source.personalBootstrapEligible,
-    queueAbortSignal: source.queueAbortSignal,
-    transcriptPrompt: source.transcriptPrompt,
-    userTurnTranscriptRecorder: source.userTurnTranscriptRecorder,
-    explicitSkillSelections: source.explicitSkillSelections,
-    toolsAllow: source.toolsAllow,
-    disableTools: source.disableTools,
-    forceRestartSafeTools: source.forceRestartSafeTools,
-    forceCodeModeTools: source.forceCodeModeTools,
-    currentTurnImagesPrepared: source.currentTurnImagesPrepared,
-    images: source.images,
-    imageOrder: source.imageOrder,
-    mediaImageLayout: source.mediaImageLayout,
-    media: source.media,
-    channelAdmissionEvidence: source.channelAdmissionEvidence,
-    gatewayLocalUserIngress: source.gatewayLocalUserIngress,
-    messageId: source.messageId,
-    summaryLine: source.summaryLine,
-    enqueuedAt: source.enqueuedAt,
-    ...getFollowupOriginRouting(source),
-    abortSignal: source.abortSignal,
-    deliveryCorrelations: source.deliveryCorrelations,
-    onQueueDisposition: source.onQueueDisposition,
-    turnAdoptionLifecycle: source.turnAdoptionLifecycle,
-    replyOperationRunStates: source.replyOperationRunStates,
-    queuedFollowupReplyDisposition: source.queuedFollowupReplyDisposition,
-    runObservers: source.runObservers,
-    ...(source.currentInboundEventKind === "room_event"
-      ? { currentInboundEventKind: "room_event" }
-      : {}),
-    run: source.run,
   };
 }

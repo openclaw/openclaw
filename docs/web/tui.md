@@ -86,10 +86,14 @@ openclaw tui --local
 
 - Model picker: list the selected agent's published models and set the session override. Unavailable choices stay visible with their reason. Selecting one shows guidance without changing the session. Choices with unknown availability remain selectable. Gateways predating published catalogs retain their existing selection behavior.
 - Agent picker: choose a different agent.
-- Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
+- Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. You can dismiss it while the list loads without stopping a running reply. Use `/session <key>` to jump to an older known session.
 - Settings (`/settings`): toggle tool output expansion and thinking visibility. This panel does not control delivery.
 
 Esc or Ctrl+C closes a picker. In the session picker, the first press clears a nonempty filter. Press again to close it.
+
+Picker searches and [`openclaw resume`](/cli/resume) match canonically equivalent
+Unicode text, so composed and decomposed names can find the same entries.
+Session keys and selected model or agent values retain their original spelling.
 
 The model picker opens immediately, showing a checking state if no models are known yet.
 In Gateway mode, it reuses the selected agent's last known list while refreshing in the
@@ -171,6 +175,8 @@ Session controls:
 - `/usage <off|tokens|full|cost|reset>` (`cost` shows session, today, and 30-day costs). `reset`/`inherit`/`clear`/`default` clears the session override.
 - `/goal <objective> | /goal [status] | /goal start <objective> | /goal edit <objective> | /goal pause|resume|complete|block|clear`
 - `/btw <side question>` (alias: `/side`) asks without changing future session context.
+  Multiline questions follow the same ephemeral path in local mode; neither the
+  question nor its answer is added to the main session transcript.
 - `/elevated <on|off|ask|full>` (alias: `/elev`)
 - `/activation <mention|always>`
 - `/queue <steer|followup|collect|interrupt> [debounce:<duration>] [cap:<n>] [drop:<summarize|old|new>]`
@@ -196,6 +202,8 @@ When the current session is reset, the TUI reports it after refreshing the trans
 Local mode only:
 
 - `/auth [provider]` opens the provider auth/login flow inside the TUI.
+  After sign-in, the TUI resumes and uses the saved credentials for subsequent
+  messages without changing the selected model. Canceling sign-in returns to the TUI.
 
 Local mode implements the same queue modes inside the embedded runtime. A
 mid-run prompt follows the session's `/queue` policy: `steer` injects when the

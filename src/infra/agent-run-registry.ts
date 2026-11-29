@@ -22,6 +22,7 @@ import {
   getAgentRunContextOwnerStatus,
   getAgentRunLifecycleGeneration,
   readAgentRunIndexVersion,
+  storeRunContext,
 } from "./agent-run-registry-state.js";
 import type {
   AgentRunContext,
@@ -32,12 +33,11 @@ import type {
   ProjectedAgentRunState,
 } from "./agent-run-registry.types.js";
 import { clearAgentRunUsage, resetAgentRunUsageForTest } from "./agent-run-usage.js";
+import { isOperatorAuthorityUnavailable } from "./operator-authority-error.js";
 
-export type { AgentRunDelegatedAuthority } from "./agent-run-authority.types.js";
-export { getAgentRunContextOwnerStatus } from "./agent-run-registry-state.js";
+export type { AgentRunDelegatedAuthority, ProjectedAgentRunIndex };
 export { listAgentRunsForSession } from "./agent-run-registry-state.js";
-export { getAgentRunLifecycleGeneration, readAgentRunIndexVersion };
-export type { ProjectedAgentRunIndex } from "./agent-run-registry.types.js";
+export { getAgentRunContextOwnerStatus, getAgentRunLifecycleGeneration, readAgentRunIndexVersion };
 
 const delegatedAuthorityFailures = new WeakMap<AgentRunDelegatedAuthority, { cause: unknown }>();
 
@@ -98,19 +98,6 @@ export function registerAgentRunSequenceResetHandler(handler: (runId: string) =>
   getAgentRunRegistryState().sequenceResetHandler = handler;
 }
 
-function storeRunContext(runId: string, context: AgentRunContext, predecessor?: AgentRunContext) {
-  // Scheduler leases and observed activity never transfer to a fresh registration.
-  context.capacityWaits = undefined;
-  context.executionActivity = undefined;
-  context.localModelWait = undefined;
-  context.eventState = { seq: 0 };
-  context.modelCallSequence = { value: 0 };
-  context.acceptedUserReply = undefined;
-  context.registeredAt ??= Date.now();
-  getAgentRunRegistryState().contexts.set(runId, context);
-  recordAgentEventRouting(runId, context, predecessor);
-}
-
 /** Registers or merges per-run context used by later agent event emissions. */
 export function registerAgentRunContext(
   runId: string,
@@ -154,6 +141,7 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
@@ -429,6 +417,9 @@ function readActiveAgentRunDelegatedAuthority(
       ? authority
       : undefined;
   } catch (error) {
+    if (isOperatorAuthorityUnavailable(error)) {
+      throw error;
+    }
     if (!delegatedAuthorityFailures.has(authority)) {
       delegatedAuthorityFailures.set(authority, { cause: error });
     }
@@ -466,7 +457,9 @@ export function captureAgentRunDelegatedSourceAssertion(
   }
   return {
     assertBinding: () => assertActive(() => {}),
-    assertCurrent: composeSessionSourceAssertion([source], assertActive),
+    assertCurrent: composeSessionSourceAssertion([source], assertActive, {
+      synchronousCheck: true,
+    }),
   };
 }
 
@@ -494,7 +487,7 @@ export function claimAgentRunApprovalAuthority(
   const state = getAgentRunRegistryState();
   const context = state.contexts.get(parent.operationalRunInstance.runId);
   if (!context?.delegatedAuthority || !validateAgentRunDelegatedAuthority(parent)) {
-    throw new Error("agent run approval authority is no longer active");
+    throw new Error("The approval scope ended. Start a new turn to retry.");
   }
   const leases = (context.approvalLeases ??= new AgentRunApprovalLeases((authority, reason) =>
     notifyDelegatedAuthorityClosed(state, authority, reason),
@@ -605,6 +598,31 @@ export function resolveProjectedAgentRunProgressState(
     params,
     params.index ?? buildProjectedAgentRunIndex(),
   );
+}
+
+// Both the snapshot and its prepared queries are weak: cold rows never pin old run indexes.
+const preparedProgressStates = new WeakMap<
+  ProjectedAgentRunIndex,
+  WeakMap<object, ProjectedAgentRunState | null>
+>();
+
+/** Bind an immutable query once; each owner-published run index supplies its progress fact. */
+export function prepareProjectedAgentRunProgressState(
+  query: Readonly<Parameters<typeof resolveAgentRunProjectionProgressState>[0]>,
+) {
+  return (index: ProjectedAgentRunIndex): ProjectedAgentRunState | undefined => {
+    let facts = preparedProgressStates.get(index);
+    if (!facts) {
+      facts = new WeakMap();
+      preparedProgressStates.set(index, facts);
+    }
+    let progress = facts.get(query);
+    if (progress === undefined) {
+      progress = resolveAgentRunProjectionProgressState(query, index) ?? null;
+      facts.set(query, progress);
+    }
+    return progress ?? undefined;
+  };
 }
 
 /** Clears context state for a run that has ended or been discarded. */

@@ -7,13 +7,14 @@ import type { ApplicationGatewayPhase, ApplicationGatewaySnapshot } from "../../
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { createGatewayHarness } from "../sessions/session-capability.test-support.ts";
 import { createAgentIdentityCapability, fetchAgentIdentity } from "./identity.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(["account", "recovery scope"])(
+it.each(["account", "recovery scope", "read access"])(
   "retires identities when the same client's %s changes",
   async (change) => {
     const pending = createDeferred<AgentIdentityResult>();
@@ -46,7 +47,13 @@ it.each(["account", "recovery scope"])(
         ? { selfUser: { id: "bob", name: "Bob" } }
         : {
             selfUser: undefined,
-            hello: { ...hello, auth: { ...hello.auth!, recoveryScope: "bob-scope" } },
+            hello: {
+              ...hello,
+              auth: {
+                ...hello.auth!,
+                ...(change === "recovery scope" ? { recoveryScope: "bob-scope" } : { scopes: [] }),
+              },
+            },
           }),
     });
     expect(capability.get("main")).toBeNull();
@@ -79,11 +86,12 @@ it("retains settled identity during a blip and retires it for a different client
   snapshot.phase = "connected";
   publish(snapshot);
   expect(capability.get("main")).toEqual(original);
+  const refresh = capability.ensure(["main"]);
   snapshot.client = createTestGatewayClient(request);
   publish(snapshot);
   expect(capability.get("main")).toBeNull();
   refreshed.resolve({ ...original, name: "Old connection" });
-  await capability.ensure([]);
+  await refresh;
   expect(capability.get("main")).toBeNull();
 });
 
@@ -231,26 +239,8 @@ it("rejects stale identities after reconnecting the same client", async () => {
     .mockImplementationOnce(() => oldRequest.promise)
     .mockImplementationOnce(() => currentRequest.promise);
   const client = createTestGatewayClient(request);
-  let snapshot: { client: GatewayBrowserClient | null; phase: ApplicationGatewayPhase } = {
-    client,
-    phase: "connected",
-  };
-  const listeners = new Set<(next: typeof snapshot) => void>();
-  const capability = createAgentIdentityCapability({
-    get snapshot() {
-      return snapshot;
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  });
-  const publish = (connected: boolean) => {
-    snapshot = { client, phase: connected ? "connected" : "reconnecting" };
-    for (const listener of listeners) {
-      listener(snapshot);
-    }
-  };
+  const { gateway, publish } = createGatewayHarness(client);
+  const capability = createAgentIdentityCapability(gateway);
 
   const stale = capability.ensure(["main"]);
   publish(false);
@@ -307,9 +297,9 @@ it.each(["local", "Gateway"])(
   },
 );
 
-it("publishes each fetched snapshot once under overlapping roster and stream updates", async () => {
+it("retains a large roster across overlapping and repeated identity updates", async () => {
   const pending = createDeferred();
-  const ids = Array.from({ length: 24 }, (_, index) => `agent-${index}`);
+  const ids = Array.from({ length: 300 }, (_, index) => `agent-${index}`);
   const request = vi.fn((_method: string, params: unknown) => {
     const { agentId } = params as { agentId: string };
     return pending.promise.then(() => ({ agentId, name: agentId, avatar: "" }));
@@ -327,6 +317,7 @@ it("publishes each fetched snapshot once under overlapping roster and stream upd
   expect(capability.entries()).toHaveLength(ids.length);
   expect(publish).toHaveBeenCalledTimes(1);
   await capability.ensure(ids);
+  expect(request).toHaveBeenCalledTimes(ids.length);
   expect(publish).toHaveBeenCalledTimes(1);
 });
 

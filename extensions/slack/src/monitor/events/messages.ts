@@ -18,6 +18,7 @@ import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-scope.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
+import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
 import { resolveSlackMessageSubtypeHandler } from "./message-subtype-handlers.js";
 import { authorizeAndResolveSlackSystemEventContext } from "./system-event-context.js";
@@ -169,6 +170,20 @@ export function registerSlackMessageEvents(params: {
             // Subtype handlers do not enter the regular message pipeline. Observe any explicit
             // type here so edits and deletes share the same authoritative conversation cache.
             ctx.rememberSlackChannelType(message.channel, message.channel_type, eventScope);
+            if (event.type === "message" && event.subtype === "message_changed") {
+              const editedTs = event.message?.ts ?? event.previous_message?.ts;
+              if (editedTs) {
+                // Use the edited message's own timestamp: editing a reply leaves its root cached.
+                invalidateSlackThreadStarter({
+                  channelId: message.channel,
+                  threadTs: editedTs,
+                  workspaceScope: {
+                    accountId: ctx.accountId,
+                    teamId: eventScope?.teamId ?? ctx.teamId,
+                  },
+                });
+              }
+            }
             assistantChangedInbound = resolveAssistantMessageChangedInbound({
               event: message,
               ctx,

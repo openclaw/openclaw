@@ -3,7 +3,7 @@ import { listen } from "../../lib/reactive/listener.ts";
 import type { TerminalGatewayClient, TerminalSessionInfo } from "./terminal-connection.ts";
 import type { TerminalSessionListOptions } from "./terminal-panel-session-types.ts";
 
-type PickerDependencies = {
+export function createTerminalSessionPicker(deps: {
   client: () => TerminalGatewayClient | null;
   available: () => boolean;
   hosted: () => boolean;
@@ -16,9 +16,7 @@ type PickerDependencies = {
   list: (options?: TerminalSessionListOptions) => Promise<TerminalSessionInfo[] | null>;
   showError: (error: unknown) => void;
   attach: (sessionId: string, agentOwned: boolean) => Promise<void>;
-};
-
-export function createTerminalSessionPicker(deps: PickerDependencies) {
+}) {
   const [open, setOpen] = createSignal(false);
   let acceptedSessions: TerminalSessionInfo[] = [];
   const [request, setRequest] = createSignal<{
@@ -28,7 +26,7 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
   const sessions = createMemo<TerminalSessionInfo[]>(() => request().value);
   const loading = () => isPending(sessions);
   let generation = 0;
-  let discoveredTabCount: number | undefined;
+  let discoveredSessionCount: number | undefined;
   let inlineTrigger: HTMLButtonElement | undefined;
   let hostedTrigger: HTMLButtonElement | undefined;
   const trigger = () => (deps.hosted() ? hostedTrigger : inlineTrigger);
@@ -143,9 +141,10 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
       return hiddenFor(acceptedSessions);
     },
     syncPresentation() {
-      const count = deps.presented() && deps.standalone() ? deps.tabCount() : 0;
-      const changed = count !== discoveredTabCount;
-      discoveredTabCount = count;
+      const count =
+        deps.presented() && (deps.standalone() || open()) ? deps.currentSessionIds().size : 0;
+      const changed = count !== discoveredSessionCount;
+      discoveredSessionCount = count;
       if (changed && count > 0) {
         void load({ preserveError: true });
       }
@@ -203,7 +202,7 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
     },
     reset() {
       generation += 1;
-      discoveredTabCount = undefined;
+      discoveredSessionCount = undefined;
       setOpen(false);
       acceptedSessions = [];
       setRequest({ key: generation, value: acceptedSessions });

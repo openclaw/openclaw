@@ -25,21 +25,34 @@ interface FilterableSelectListTheme extends SelectListTheme {
  * User types to filter, arrows or Ctrl+P/Ctrl+N navigate, and Escape clears or cancels.
  */
 export class FilterableSelectList extends SelectListInput implements Component, Focusable {
-  private selectList: SelectList;
-  private allItems: Array<{ item: FilterableSelectItem; searchText: string }>;
+  private selectList?: SelectList;
+  private allItems: Array<{ item: FilterableSelectItem; searchText: string }> = [];
 
   onSelect?: (item: SelectItem) => void;
   onCancel?: () => void;
 
   constructor(
-    items: FilterableSelectItem[],
     private readonly maxVisible: number,
     private readonly theme: FilterableSelectListTheme,
   ) {
     super();
-    // Each overlay owns fixed rows; search keeps raw fields while display copies stay sanitized.
+    // Input owns terminal key decoding; clearing follows the normal filter refresh.
+    this.input.onEscape = () => {
+      if (this.input.getValue()) {
+        this.input.setValue("");
+      } else {
+        this.onCancel?.();
+      }
+    };
+  }
+
+  setItems(items: FilterableSelectItem[]): void {
+    // Normalize only the search projection; display stays sanitized and values stay exact.
     this.allItems = items.map((item) => ({
-      searchText: [item.label, item.description, item.searchText].filter(Boolean).join(" "),
+      searchText: [item.label, item.description, item.searchText]
+        .filter(Boolean)
+        .join(" ")
+        .normalize("NFC"),
       item: {
         ...item,
         label:
@@ -49,19 +62,13 @@ export class FilterableSelectList extends SelectListInput implements Component, 
         description: sanitizeRenderableLine(item.description ?? ""),
       },
     }));
-    // Input owns terminal key decoding; clearing follows the normal filter refresh.
-    this.input.onEscape = () => {
-      if (this.input.getValue()) {
-        this.input.setValue("");
-      } else {
-        this.onCancel?.();
-      }
-    };
-    this.selectList = this.createSelectList(this.allItems);
+    this.updateFilter();
   }
 
-  private createSelectList(items: typeof this.allItems): SelectList {
-    return new SelectList(
+  private updateFilter(): void {
+    const query = this.input.getValue().normalize("NFC");
+    const items = fuzzyFilter(this.allItems, query, (entry) => entry.searchText);
+    this.selectList = new SelectList(
       items.map((entry) => entry.item),
       this.maxVisible,
       this.theme,
@@ -70,42 +77,41 @@ export class FilterableSelectList extends SelectListInput implements Component, 
 
   override invalidate(): void {
     super.invalidate();
-    this.selectList.invalidate();
+    this.selectList?.invalidate();
   }
 
   render(width: number): string[] {
     const safeWidth = Math.max(0, width);
+    const rows = this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
     return [
       this.renderInput(safeWidth, this.theme.filterLabel("Filter: ")),
       chalk.dim("─".repeat(safeWidth)),
-      ...this.selectList.render(safeWidth).map((line) => truncateToWidth(line, safeWidth, "")),
+      ...rows.map((line) => truncateToWidth(line, safeWidth, "")),
     ];
   }
 
   handleInput(keyData: string): void {
     // Printable keys must reach the filter; arrows and Ctrl keys own navigation.
     if (matchesKey(keyData, "up") || matchesKey(keyData, "ctrl+p")) {
-      this.selectList.handleInput("\x1b[A");
+      this.selectList?.handleInput("\x1b[A");
       return;
     }
 
     if (matchesKey(keyData, "down") || matchesKey(keyData, "ctrl+n")) {
-      this.selectList.handleInput("\x1b[B");
+      this.selectList?.handleInput("\x1b[B");
       return;
     }
 
     if (matchesKey(keyData, "enter")) {
-      const selected = this.selectList.getSelectedItem();
+      const selected = this.selectList?.getSelectedItem();
       if (selected) {
         this.onSelect?.(selected);
       }
       return;
     }
 
-    if (this.updateInput(keyData)) {
-      this.selectList = this.createSelectList(
-        fuzzyFilter(this.allItems, this.input.getValue(), (entry) => entry.searchText),
-      );
+    if (this.updateInput(keyData) && this.selectList) {
+      this.updateFilter();
     }
   }
 }

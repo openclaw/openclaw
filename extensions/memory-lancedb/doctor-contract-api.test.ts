@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as lancedb from "@lancedb/lancedb";
 import { expectDefined } from "@openclaw/normalization-core";
+import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import type {
   PluginDoctorStateMigration,
   PluginDoctorStateMigrationContext,
@@ -140,7 +143,7 @@ describe("MemoryDB agent isolation", () => {
     ).resolves.toMatchObject([{ id: alpha.id, text: "alpha" }]);
     await expect(db.delete("beta", alpha.id)).resolves.toBe(false);
     await expect(db.list("alpha")).resolves.toMatchObject([{ id: alpha.id }]);
-    db.close();
+    await db.close();
     db = new MemoryDB(getDbPath(), 2);
     await expect(db.list("alpha")).resolves.toMatchObject([{ id: alpha.id, text: "alpha" }]);
     await expect(db.list("beta")).resolves.toMatchObject([{ text: "beta" }]);
@@ -148,7 +151,7 @@ describe("MemoryDB agent isolation", () => {
 
   test("rejects search when a persisted table is reopened with a different vector dimension", async () => {
     await db.store("main", entry("fixed-size vector"));
-    db.close();
+    await db.close();
     db = new MemoryDB(getDbPath(), 3);
     await expect(db.search("main", [1, 0, 0], 5, 0)).rejects.toThrow(
       "No vector column found to match with the query vector dimension: 3",
@@ -201,6 +204,47 @@ test("keeps literal $ patterns in home when expanding a tilde dbPath", async () 
   await expect(scopeMigration.detectLegacyState(params)).resolves.toMatchObject({
     preview: [expect.stringContaining(dollarDbPath)],
   });
+});
+
+async function snapshotTree(root: string): Promise<Record<string, string>> {
+  const tree: Record<string, string> = {};
+  for (const { relativePath, dirent } of await listDirectoryTreeStrict(root)) {
+    const entryPath = path.join(root, relativePath);
+    const stat = await fs.lstat(entryPath);
+    tree[relativePath] = dirent.isFile()
+      ? `${stat.size}:${stat.mtimeMs}:${createHash("sha256")
+          .update(await fs.readFile(entryPath))
+          .digest("hex")}`
+      : `dir:${stat.mtimeMs}`;
+  }
+  tree["."] = `dir:${(await fs.lstat(root)).mtimeMs}`;
+  return tree;
+}
+
+// `doctor --lint --all` runs every detector against the user's real store.
+test("detection leaves an explicit dbPath byte-identical", async () => {
+  await createLegacyTable(getDbPath(), [
+    { id: "legacy-envelope", text: "Sender (untrusted metadata): Alex\nI prefer tea" },
+  ]);
+  const before = await snapshotTree(getDbPath());
+  const params = migrationParams();
+  for (const migration of stateMigrations) {
+    await expect(migration.detectLegacyState(params)).resolves.toMatchObject({
+      preview: [expect.stringContaining(getDbPath())],
+    });
+  }
+  expect(await snapshotTree(getDbPath())).toEqual(before);
+});
+
+test("detection does not create a missing dbPath", async () => {
+  for (const dbPath of [getDbPath(), pathToFileURL(getDbPath()).href]) {
+    for (const migration of stateMigrations) {
+      await expect(migration.detectLegacyState(migrationParams(undefined, dbPath))).resolves.toBe(
+        null,
+      );
+    }
+  }
+  await expect(fs.access(getDbPath())).rejects.toThrow();
 });
 
 test("deletes only structurally complete legacy envelope rows", async () => {

@@ -30,8 +30,6 @@ type Props = {
   store?: CustodianSessionStore;
   onStore?: (store: CustodianSessionStore) => void;
 };
-export type OpenClawAssistantPanelContent = SolidBridgeElement<Props>;
-
 function ActiveCustodian(props: {
   store: CustodianSessionStore;
   variant: CustodianSessionStore["activeVariant"];
@@ -88,6 +86,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
             <HomeSession
               sessionKey={props.sessionKey}
               agentId={props.agentId}
+              homeDock={props.destination === "home"}
               workContext={workContext()}
             />
           ) : (
@@ -99,7 +98,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
   {
     properties: {
       active: { default: false, type: Boolean },
-      destination: { default: "custodian" },
+      destination: { default: "custodian", reflect: true },
       sessionKey: { default: "" },
       agentId: { default: "" },
       sessionContext: { default: undefined, attribute: false },
@@ -115,7 +114,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
 
 declare global {
   interface HTMLElementTagNameMap {
-    "openclaw-assistant-panel-content": OpenClawAssistantPanelContent;
+    "openclaw-assistant-panel-content": SolidBridgeElement<Props>;
   }
 }
 
