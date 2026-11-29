@@ -332,6 +332,7 @@ function assertMigratedHeartbeat(fixture, row, receipt) {
     delivery: { mode: "announce", target: "owner" },
   };
   delete expected.declarationKey;
+  delete expected.wakeMode;
   assert.deepEqual(JSON.parse(row.job_json), expected);
   const { enabled: _enabled, state: _state, ...grantDefinition } = expected;
   const revision = `sha256:${createHash("sha256").update(stableJson(grantDefinition)).digest("base64url")}`;
