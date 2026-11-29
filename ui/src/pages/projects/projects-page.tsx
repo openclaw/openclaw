@@ -171,11 +171,18 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           <Icon name="chevronDown" />
         </>
       }
-      disabled={!model.gateway.connected || busy()}
+      disabled={!view().canBrowseFolders}
       items={[
         { id: "browse", label: t("projectsPage.registerBrowse"), icon: <Icon name="folder" /> },
         ...(view().canClone
-          ? [{ id: "clone", label: t("projectsPage.registerClone"), icon: <Icon name="github" /> }]
+          ? [
+              {
+                id: "clone",
+                label: t("projectsPage.registerClone"),
+                icon: <Icon name="github" />,
+                disabled: busy(),
+              },
+            ]
           : []),
       ]}
       onSelect={(item) => {
@@ -333,7 +340,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
             <DialogHeader title={t("projectsPage.browseTitle")} />
             <div class="oc-dialog__body">
               <PlaceBrowser
-                registeringProject={view().operation === "register"}
+                actionsDisabled={busy()}
                 params={{
                   browser: view().browser,
                   id: "projects-place-browser",

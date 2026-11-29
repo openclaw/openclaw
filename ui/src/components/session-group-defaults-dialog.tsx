@@ -230,7 +230,7 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
         return (
           <PlaceBrowser
             params={content()}
-            registeringProject={false}
+            actionsDisabled={false}
             pathRef={(node) => (pathInput = node)}
           />
         );

@@ -46,7 +46,7 @@ it("keeps the focused folder input and retained rows through a failed refresh an
         onApplyFolder: vi.fn(),
       };
     });
-    return <PlaceBrowser params={params()} registeringProject={registeringProject()} />;
+    return <PlaceBrowser params={params()} actionsDisabled={registeringProject()} />;
   });
   await browser.navigate(workspace.path);
   await waitForSolid(() => expect(mounted.getByRole("option").textContent).toContain("packages"));

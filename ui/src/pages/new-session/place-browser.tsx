@@ -17,7 +17,7 @@ export function PlaceBrowser(props: {
     onClose: () => void;
     onApplyFolder: (path: string) => void;
   };
-  registeringProject: boolean;
+  actionsDisabled: boolean;
   pathRef?: (node: HTMLInputElement) => void;
 }) {
   const options = new Map<string, HTMLButtonElement>();
@@ -196,7 +196,7 @@ export function PlaceBrowser(props: {
           <button
             type="button"
             class="new-session-page__browser-register"
-            disabled={props.registeringProject}
+            disabled={props.actionsDisabled}
             ref={nativeListener("click", () => {
               const path = props.params.registerProjectPath;
               if (path) {
@@ -210,7 +210,7 @@ export function PlaceBrowser(props: {
         <button
           type="button"
           class="new-session-page__browser-use"
-          disabled={props.registeringProject || view().usablePath === null}
+          disabled={props.actionsDisabled || view().usablePath === null}
           ref={nativeListener("click", () => {
             const path = props.params.browser.usablePath();
             if (path !== null) {

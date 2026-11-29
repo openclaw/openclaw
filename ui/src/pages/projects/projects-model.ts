@@ -191,8 +191,16 @@ export class ProjectsModel {
     }
   }
 
+  get canBrowseFolders() {
+    return (
+      this.gateway.connected &&
+      this.operatorAccess.canAdmin &&
+      (this.operation === null || this.pendingRename !== null)
+    );
+  }
+
   openBrowser() {
-    if (!this.operatorAccess.canAdmin || this.operation !== null || !this.gateway.connected) {
+    if (!this.canBrowseFolders) {
       return;
     }
     const agents = this.context.agents.state.agentsList;

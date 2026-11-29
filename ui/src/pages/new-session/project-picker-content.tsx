@@ -354,9 +354,7 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       ) : props.params.place.browser.browserOpen ? (
         <PlaceBrowser
           pathRef={(node) => props.focus && (props.focus.path = node)}
-          registeringProject={
-            registration().saving() || props.params.place.browser.browserRegistering
-          }
+          actionsDisabled={registration().saving() || props.params.place.browser.browserRegistering}
           params={{
             browser: props.params.place.browser.browser,
             id: "new-session-place-browser",
