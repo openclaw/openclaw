@@ -526,7 +526,6 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
       heldWhileRunning = fs.readFileSync(dropIn, "utf8");
     }
     if (params.swap) {
-      // The installed updater replaces the package while it still runs.
       fs.writeFileSync(buildInfo, '{"version":"2026.12.2"}');
       await vi.waitFor(() => expect(fs.readFileSync(log, "utf8")).toContain("stop "));
     }
@@ -543,21 +542,24 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
   it.each([
     { name: "the package was replaced", swap: true, active: true },
     { name: "the unit is down", swap: false, active: false },
-  ])("holds while the updater lives, then releases and restarts when $name", async (params) => {
-    const result = await runWaiter(params);
+  ])(
+    "holds while the updater lives, then releases and brings the unit back when $name",
+    async (params) => {
+      const result = await runWaiter(params);
 
-    expect(result.heldWhileRunning).toBe("[Service]\nRestart=no\nRestartForceExitStatus=\n");
-    expect(result.dropInLeft).toBe(false);
-    expect(result.systemctl).toEqual([
-      "daemon-reload",
-      // The old Gateway stops as soon as its package is replaced, not when the updater exits.
-      ...(params.swap ? ["stop openclaw-gateway.service"] : []),
-      "daemon-reload",
-      "is-active --quiet openclaw-gateway.service",
-      "restart openclaw-gateway.service",
-      "is-active openclaw-gateway.service",
-    ]);
-  });
+      expect(result.heldWhileRunning).toBe("[Service]\nRestart=no\nRestartForceExitStatus=\n");
+      expect(result.dropInLeft).toBe(false);
+      expect(result.systemctl).toEqual([
+        "daemon-reload",
+        // The old Gateway stops as soon as its package is replaced, not when the updater exits.
+        ...(params.swap ? ["stop openclaw-gateway.service"] : []),
+        "daemon-reload",
+        "is-active --quiet openclaw-gateway.service",
+        `${params.active ? "restart" : "start"} openclaw-gateway.service`,
+        "is-active openclaw-gateway.service",
+      ]);
+    },
+  );
 
   it("releases without a restart when the updater left the package and serving unit as they were", async () => {
     const result = await runWaiter({ swap: false, active: true });

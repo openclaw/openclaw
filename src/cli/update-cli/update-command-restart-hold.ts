@@ -48,16 +48,18 @@ let ticks = 0, stopped = false;
 const timer = setInterval(() => {
   if (alive()) {
     // The old Gateway must not keep serving the replaced package while the updater verifies it.
-    if (!stopped && digest() !== build) { stopped = true; ctl("stop", unit); console.log("Package replaced; " + unit + " stopped until the updater exits."); }
+    if (!stopped && digest() !== build) { stopped = true; const r = ctl("stop", unit); console.log("Package replaced; stopping " + unit + " until the updater exits: " + (r.status === 0 ? "stopped" : "stop failed " + r.stderr.trim())); }
     if (++ticks === 600) { ticks = 0; console.log("Updater " + pid + " still running; " + unit + " stays held."); }
     return;
   }
   clearInterval(timer);
   fs.rmSync(dropIn, { force: true });
   ctl("daemon-reload");
-  if (ctl("is-active", "--quiet", unit).status === 0 && digest() === build) { console.log("Package unchanged and " + unit + " active; not restarted."); return; }
-  ctl("restart", unit);
-  console.log("Updater exited; " + unit + " is-active: " + ctl("is-active", unit).stdout.trim());
+  const active = ctl("is-active", "--quiet", unit).status === 0;
+  if (active && digest() === build) { console.log("Package unchanged and " + unit + " active; not restarted."); return; }
+  // A stopped unit is started: units that refuse manual stops also refuse restart jobs.
+  const r = ctl(active ? "restart" : "start", unit);
+  console.log("Updater exited; " + (active ? "restart " : "start ") + unit + (r.status === 0 ? "" : " failed: " + r.stderr.trim()) + "; is-active: " + ctl("is-active", unit).stdout.trim());
 }, 1000);`;
 
 type HoldResult = { held: true; message: string } | { held: false; reason: string };
