@@ -393,6 +393,9 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       } else if (binary === "systemctl" && args.includes("is-active")) {
         stdout = running ? "active\n" : "inactive\n";
         code = running ? 0 : 3;
+      } else if (binary === "systemctl" && args.includes("reset-failed")) {
+        // Replacing a unit clears its start-limit counter; it is not a custody-fenced activation.
+        stdout = "";
       } else if (binary === "systemctl" && action) {
         nativeActions.push(action);
         if (action === "restart" || action === "stop") {
