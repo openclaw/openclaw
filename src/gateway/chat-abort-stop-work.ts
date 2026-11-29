@@ -96,9 +96,11 @@ export async function stopWorkStartedBy(
     }
     let group = bySession.get(session.sessionKey);
     if (!group) {
-      group = { agentId: session.agentId, runs: 0, saves: [], conversation: session.conversation };
+      group = { agentId: session.agentId, runs: 0, saves: [] };
       bySession.set(session.sessionKey, group);
     }
+    // Runs in one session share its conversation; keep the first snapshot that resolved it.
+    group.conversation ??= session.conversation;
     group.runs++;
     if (session.deferredSave) {
       group.saves.push(session.deferredSave);

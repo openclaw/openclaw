@@ -57,15 +57,22 @@ vi.mock("./server-methods/chat-inject.js", async (importOriginal) => {
         : await actual.injectGatewayAssistantMessage(...args),
   };
 });
-// A notice that the conversation's reset retired ends at its lease instead of the inject.
+// A notice that the conversation's reset retired ends at its lease instead of the inject. Only a
+// rejected acquire ends it; a granted lease still has to reach the inject, which settles it there.
 vi.mock("../config/sessions/transcript-lease.js", async (importOriginal) => {
   const actual = await importOriginal<typeof TranscriptLease>();
   return {
     ...actual,
-    acquireTranscriptLease: async (...args: Parameters<typeof actual.acquireTranscriptLease>) =>
-      args[2]?.exact === "lifecycle"
-        ? await settles(() => actual.acquireTranscriptLease(...args))
-        : await actual.acquireTranscriptLease(...args),
+    acquireTranscriptLease: async (...args: Parameters<typeof actual.acquireTranscriptLease>) => {
+      try {
+        return await actual.acquireTranscriptLease(...args);
+      } catch (error) {
+        if (args[2]?.exact === "lifecycle") {
+          noticeGate.settled = noticeGate.reached;
+        }
+        throw error;
+      }
+    },
   };
 });
 
