@@ -12,6 +12,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronJob } from "../cron/types.js";
 import { createMockGatewayLifecycleRuntime } from "../gateway/server-lifecycle-runtime.test-support.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { claimAgentRunContext, resetAgentRunRegistryForTest } from "./agent-run-registry.js";
 import {
@@ -21,6 +23,7 @@ import {
 
 describe("listArmedSubagentWaitSessionKeys", () => {
   afterEach(() => {
+    resetPluginRuntimeStateForTest();
     subagentRuns.clear();
     resetAgentRunRegistryForTest();
   });
@@ -88,8 +91,16 @@ describe("listArmedSubagentWaitSessionKeys", () => {
   });
 
   it("leaves a run to detached lifecycle typing when that already owns its signal", () => {
+    setActivePluginRegistry(createTestRegistry([{
+      pluginId: "discord",
+      source: "test",
+      plugin: {
+        ...createChannelTestPluginBase({ id: "discord" }),
+        heartbeat: { sendTypingGuarded: async () => {} },
+      },
+    }]));
     const owned = {
-      requesterOrigin: { channel: "telegram", to: "-100123" },
+      requesterOrigin: { channel: "discord", to: "-100123" },
       completionRequesterSessionId: "parent-session",
       requesterAgentId: "main",
       requesterStorePath: "/tmp/sessions.json",

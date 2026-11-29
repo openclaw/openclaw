@@ -1,3 +1,4 @@
+import { getLoadedChannelPluginById } from "../../../channels/plugins/registry-loaded.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -11,11 +12,11 @@ export function resolveSubagentLifecycleTypingOwner(entry: SubagentRunRecord) {
   const runtime = getGatewayContextResolver(entry)?.()?.lifecycleRuntime;
   const startTyping = runtime?.startTyping;
   if (
-    origin?.channel !== "telegram" ||
+    !origin?.channel ||
     !origin.to ||
+    !getLoadedChannelPluginById(origin.channel)?.heartbeat?.sendTypingGuarded ||
     entry.expectsCompletionMessage !== true ||
     entry.collect ||
-    !entry.completionRequesterSessionId ||
     !entry.requesterAgentId ||
     !entry.requesterStorePath ||
     !runtime ||
@@ -24,7 +25,7 @@ export function resolveSubagentLifecycleTypingOwner(entry: SubagentRunRecord) {
     return undefined;
   }
   return {
-    origin: { ...origin, channel: "telegram" as const, to: origin.to },
+    origin: { ...origin, channel: origin.channel, to: origin.to },
     requesterAgentId: entry.requesterAgentId,
     requesterStorePath: entry.requesterStorePath,
     runtime,

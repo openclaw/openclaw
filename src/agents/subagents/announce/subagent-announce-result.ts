@@ -1,3 +1,4 @@
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { readTerminalSourceReplyDeliveryMirror } from "../../../shared/chat-message-content.js";
@@ -11,7 +12,10 @@ import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+  SUBAGENT_ENDED_REASON_KILLED,
+} from "../registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
@@ -83,7 +87,7 @@ export async function readSubagentRunAnnounceResultUsing(
       isCurrent,
     };
   }
-  return { text: answer, isCurrent };
+  return { text: answer.text, isCurrent };
 }
 
 /**
@@ -94,7 +98,7 @@ export async function readSubagentRunFinalAnswerUsing(
   child: SubagentRunRecord,
   deps: SubagentFinalAnswerDeps,
   assertCurrent?: () => void,
-): Promise<string | undefined> {
+): Promise<{ text: string; completedAt?: number } | undefined> {
   const runId = child.runId;
   const childAgentId = resolveSubagentChildAgentId(child);
   if (!childAgentId) {
@@ -145,12 +149,25 @@ export async function readSubagentRunFinalAnswerUsing(
               ).text,
             ).text,
           ).text;
-    return answer || undefined;
+    return answer
+      ? {
+          text: answer,
+          // An ordinary stop can be a checkpoint or a CLI diagnostic, not the run's final.
+          completedAt:
+            message?.stopReason === "stop" &&
+            asOptionalObjectRecord(message["__openclaw"])?.runTerminal === true
+              ? asFiniteNumber(message.timestamp)
+              : undefined,
+        }
+      : undefined;
   });
 }
 
 function describeSubagentOutcome(child: ChildCompletionRow): string {
   const outcome = child.execution.outcome;
+  if (child.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART) {
+    return outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown";
+  }
   if (child.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
     const error = outcome?.error?.trim();
     return error ? `cancelled: ${error}` : "cancelled";
