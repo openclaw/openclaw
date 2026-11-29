@@ -134,6 +134,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const catalog = catalogKey !== null;
     const roster = this.context.agents.state.agentsList;
     const selectedAgent = roster?.agents.find((agent) => agent.id === currentAgentId);
+    const agentDefaultModel = selectedAgent?.model?.primary;
+    const onProviderSettings = (provider: string) =>
+      navigateToModelProvider(this.context, currentAgentId, provider);
     const onModelSetup = (provider?: string) =>
       navigateToModelProvider(this.context, currentAgentId, provider, { connect: true });
     const { modelSetupRequired, modelUnavailableBanner, requiredReason } = resolveChatModelSetup({
@@ -146,14 +149,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       connected: state.connected,
       agentsLoaded: roster !== null,
       selectedAgentFound: selectedAgent !== undefined,
-      agentModel: selectedAgent?.model?.primary,
+      agentModel: agentDefaultModel,
       modelCatalogState: readChatModelCatalogState(state),
       modelAuthStatusResult: state.modelAuthStatusResult,
       onSetup: onModelSetup,
       onOpenModels: (provider) =>
-        provider
-          ? navigateToModelProvider(this.context, currentAgentId ?? null, provider)
-          : this.context.navigate("model-providers"),
+        provider ? onProviderSettings(provider) : this.context.navigate("model-providers"),
     });
     const placementStartup = this.context.placementStartup.get(state.sessionKey);
     const pendingReason = chatSendPendingReason(state, state.sessionKey, placementStartup !== null);
@@ -238,15 +239,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           state,
           selectedSession,
           cachedSessionStatePending,
-          agentDefaultModel: selectedAgent?.model?.primary,
+          agentDefaultModel,
           modelAccess: mutationAccess.model,
           effortAccess: mutationAccess.effort,
           contextWindowAccess: mutationAccess.contextWindow,
           permissionAccess: mutationAccess.permission,
           canSelectFull: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
           onModelSetup,
-          onProviderSettings: (provider) =>
-            navigateToModelProvider(this.context, currentAgentId, provider),
+          onProviderSettings,
           onModelAccounts: () => this.context.navigate("profile"),
         });
     const messages = catalog ? this.history.catalogMessages : state.chatMessages;
