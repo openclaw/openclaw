@@ -5,7 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { CatalogBar } from "./catalog-target-view.tsx";
+import { CatalogBar } from "./catalog-route-view.tsx";
 import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import type { NewSessionRouteData } from "./location.ts";

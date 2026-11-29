@@ -127,44 +127,6 @@ export function allowsSelectedAgent(
   return !isTarget(data) || (isResolvedTarget(data) && Boolean(selectedAgent));
 }
 
-export async function resolveCreateTarget(
-  snapshot: ApplicationGatewaySnapshot,
-  catalogId: string,
-  agentId?: string,
-): Promise<
-  Pick<NewSessionRouteData, "catalogLabel" | "startTerminal" | "terminalHosts"> | undefined
-> {
-  if (
-    !snapshot.client ||
-    !canCallGatewayMethod(snapshot, "sessions.catalog.list", "operator.read")
-  ) {
-    return undefined;
-  }
-  try {
-    const result = await snapshot.client.request<SessionsCatalogListResult>(
-      "sessions.catalog.list",
-      {
-        ...(agentId ? { agentId } : {}),
-        catalogId,
-        limitPerHost: 1,
-      },
-    );
-    const catalog = result.catalogs.find((candidate) => candidate.id === catalogId);
-    const terminal = catalog?.capabilities.startTerminal;
-    return catalog && terminal === true
-      ? {
-          catalogLabel: catalog.label,
-          startTerminal: true,
-          terminalHosts: catalog.hosts
-            .filter((host) => host.canStartTerminal === true)
-            .map(({ hostId, label }) => ({ hostId, label })),
-        }
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 type CatalogTargetOwner = { agentId: string; client: GatewayBrowserClient };
 type CatalogTargetRead = {
   owner: CatalogTargetOwner;

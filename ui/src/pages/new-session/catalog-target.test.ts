@@ -5,12 +5,8 @@ import {
 } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
-import {
-  CatalogTargetDiscovery,
-  resolveCreateTarget,
-  routeKey,
-  routeKeyFromSearch,
-} from "./catalog-target.ts";
+import { resolveCreateTarget } from "./catalog-route-loader.ts";
+import { CatalogTargetDiscovery, routeKey, routeKeyFromSearch } from "./catalog-target.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 
 it("does not discover or retry CLI targets without a current read grant", async () => {
