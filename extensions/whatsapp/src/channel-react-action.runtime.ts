@@ -1,4 +1,4 @@
-export { readStringOrNumberParam, readStringParam } from "openclaw/plugin-sdk/channel-actions";
+export { readStringParam } from "openclaw/plugin-sdk/channel-actions";
 export type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 
 export { resolveReactionMessageId } from "openclaw/plugin-sdk/channel-actions";

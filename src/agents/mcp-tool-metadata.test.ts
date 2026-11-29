@@ -13,6 +13,24 @@ function catalog(tools: Tool[], classify?: Parameters<typeof normalizeMcpToolCat
 
 const draft2020 = "https://json-schema.org/draft/2020-12/schema";
 
+it("keeps the catalog available when a refreshed input schema exceeds stringify depth", () => {
+  const original = catalog([tool("deep")]).tools[0]!;
+  let nested: object = {};
+  for (let i = 0; i < 10_000; i++) {
+    nested = { properties: { child: nested } };
+  }
+  const inputSchema = { ...nested, type: "object" as const };
+  const refreshed = normalizeMcpToolCatalog(
+    [tool("deep", { inputSchema }), tool("healthy")],
+    createMcpJsonSchemaValidator(),
+    undefined,
+    new Map([[original.name, original.inputSchema]]),
+  );
+
+  expect(refreshed.tools.map((entry) => entry.name)).toEqual(["deep", "healthy"]);
+  expect(refreshed.tools[0]?.inputSchema).toBe(inputSchema);
+});
+
 it.each([undefined, { error: "ambiguous contact" }])(
   "accepts tool errors without requiring the success output schema (%j)",
   (structuredContent) => {
