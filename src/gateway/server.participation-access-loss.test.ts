@@ -140,10 +140,10 @@ it("stops only the removed person's runs in that session, keeps partial output a
         { signal },
       );
       const transcript = JSON.stringify(history.messages);
-      expect(transcript).toContain("partial hold-carol-removed");
-      expect(transcript).toContain(
-        "Stopped 1 run started by Carol: their access to this session changed.",
-      );
+      const partial = "partial hold-carol-removed";
+      const notice = "Stopped 1 run started by Carol: their access to this session changed.";
+      expect(transcript).toContain(partial);
+      expect(transcript.indexOf(notice)).toBeGreaterThan(transcript.indexOf(partial));
 
       expect(aborted(fixture, "hold-carol-kept")).toBeUndefined();
       expect(aborted(fixture, "hold-owner")).toBeUndefined();

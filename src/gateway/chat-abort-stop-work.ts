@@ -18,7 +18,7 @@ import {
   type AbortedPartialSnapshot,
 } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
-import { persistAbortedPartials } from "./server-methods/chat-transcript-persistence.js";
+import { persistAbortedPartial } from "./server-methods/chat-transcript-persistence.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 
@@ -132,8 +132,10 @@ async function stopRun(
     },
   });
   if (aborted) {
+    // The notice follows the partial, even when the reply producer owns the save.
+    const deferredSave = snapshot?.ok ? snapshot.settlement.deferred : undefined;
     await Promise.all([
-      snapshot && persistAbortedPartials({ context, snapshots: [snapshot] }),
+      deferredSave ?? (snapshot && persistAbortedPartial({ context, snapshot })),
       waitForChatAbortTerminalPersistence(active),
     ]);
   }
