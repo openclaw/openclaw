@@ -981,9 +981,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       eagerLifecycleRuntime.markGatewayDraining(drainReason);
     }
     shuttingDown = true;
-    gatewayLog.info(`received ${trigger}; ${isRestart ? "restarting" : "shutting down"}`, {
-      blockers: signal === "SIGUSR2" ? createGatewayActiveWorkSnapshot().counts : undefined,
-    });
+    gatewayLog.info(
+      `received ${trigger}; ${isRestart ? "restarting" : "shutting down"}${signal === "SIGUSR2" ? `; blockers=${JSON.stringify(createGatewayActiveWorkSnapshot().blockers)}` : ""}`,
+    );
     if (isRestart) {
       restartTrace.startGatewayRestartTrace("restart.signal.received", [
         ["signal", signal],
