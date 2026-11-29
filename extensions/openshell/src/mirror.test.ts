@@ -8,6 +8,7 @@ import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  captureMirrorBaseline,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
   replaceDirectoryContents,
   stageDirectoryContents,
@@ -40,6 +41,32 @@ afterEach(async () => {
 });
 
 describe("replaceDirectoryContents", () => {
+  it("keeps an editor save during file publication and reports the complete sandbox copy", async () => {
+    const targetFile = path.join(target, "report");
+    await writeFiles(target, { report: "original" });
+    const baseline = new Map<string, string>();
+    await captureMirrorBaseline(target, { entries: baseline, shadowPaths: [] });
+    await writeFiles(source, { report: "sandbox edit" });
+    const savedFile = path.join(outside, "editor-save");
+    await fs.writeFile(savedFile, "host edit");
+    const copyFile = fs.copyFile;
+    using copy = vi.spyOn(fs, "copyFile");
+    copy.mockImplementationOnce(async (...args) => {
+      await copyFile(...args);
+      await fs.rename(savedFile, targetFile);
+    });
+    const result = replaceDirectoryContents({
+      sourceDir: source,
+      targetDir: target,
+      merge: { baseline, recoveryRoot: outside },
+    });
+    await expect(result).rejects.toThrow(/OpenShell mirror conflict at "report"/);
+    const [recovery] = await fs.readdir(outside);
+    await expect(result).rejects.toThrow(path.join(outside, `${recovery}/sandbox-version`));
+    await expectFiles(outside, { [`${recovery}/sandbox-version`]: "sandbox edit" });
+    await expectFiles(target, { report: "host edit" });
+  });
+
   it("unlinks target hardlinks before replacing host content", async () => {
     await fs.writeFile(path.join(outside, "original.txt"), "host-only");
     await fs.link(path.join(outside, "original.txt"), path.join(target, "a.txt"));

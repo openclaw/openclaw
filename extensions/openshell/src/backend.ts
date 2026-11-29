@@ -45,6 +45,7 @@ import { OpenShellFsBridge } from "./fs-bridge.js";
 import {
   captureMirrorBaseline,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
   replaceDirectoryContents,
   stageDirectoryContents,
@@ -853,7 +854,15 @@ class OpenShellSandboxBackendImpl {
       await this.uploadPathToRemote(
         root.local,
         root.remote,
-        root.owner === "workspace" ? baseline : undefined,
+        root.owner === "workspace" && baseline
+          ? {
+              entries: baseline,
+              shadowPaths: [
+                ...nestedWorkspacePaths(root.remote, roots.slice(index + 1)),
+                MATERIALIZED_SKILLS_REMOTE_PARTS.join("/"),
+              ],
+            }
+          : undefined,
       );
     }
     await this.syncSkillsWorkspaceToRemote();
@@ -904,17 +913,8 @@ class OpenShellSandboxBackendImpl {
           const preservedShadows: PreservedLocalShadow[] = [];
           const failures: unknown[] = [];
           try {
-            for (const shadowedRoot of roots.slice(index + 1)) {
-              if (
-                root.remote === shadowedRoot.remote ||
-                !isOpenShellRemotePathInside(root.remote, shadowedRoot.remote)
-              ) {
-                continue;
-              }
-              const relativeParts = path.posix
-                .relative(root.remote, shadowedRoot.remote)
-                .split("/")
-                .filter(Boolean);
+            for (const shadowPath of nestedWorkspacePaths(root.remote, roots.slice(index + 1))) {
+              const relativeParts = shadowPath.split("/").filter(Boolean);
               await removeDownloadedWorkspacePath(tmpDir, relativeParts);
               await moveLocalShadowAside({
                 workspaceDir: root.local,
@@ -988,7 +988,7 @@ class OpenShellSandboxBackendImpl {
   private async uploadPathToRemote(
     localPath: string,
     remotePath: string,
-    baseline?: Map<string, string>,
+    baseline?: MirrorBaselineCapture,
   ): Promise<void> {
     await withTempWorkspace(
       { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
@@ -1104,6 +1104,15 @@ function parseOpenShellSandboxPhase(stdout: string): string | undefined {
 function resolveRemoteMaterializedSkillsWorkspaceDir(remoteWorkspaceDir: string): string {
   const root = remoteWorkspaceDir.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
   return path.posix.join(root, ...MATERIALIZED_SKILLS_REMOTE_PARTS);
+}
+
+function nestedWorkspacePaths(
+  root: string,
+  laterRoots: ReadonlyArray<{ remote: string }>,
+): string[] {
+  return laterRoots
+    .filter(({ remote }) => remote !== root && isOpenShellRemotePathInside(root, remote))
+    .map(({ remote }) => path.posix.relative(root, remote));
 }
 
 type PreservedLocalShadow = {
