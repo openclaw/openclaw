@@ -17,7 +17,6 @@ import {
 } from "../state/openclaw-state-maintenance-context.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
-import type { BackupEngine } from "./database-engine/types.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessageWithCode } from "./errors.js";
@@ -131,11 +130,8 @@ type BackupInput = {
 type InspectionPlan = z.infer<typeof UpdateStateSchemaInspectionPlanSchema>;
 
 async function loadUpdateDatabaseBackupRuntime() {
-  const [{ discoverBackupDatabasePaths }, { readBackupEngines }] = await Promise.all([
-    import("./backup-sqlite-snapshot.js"),
-    import("./database-engine/physical-store.js"),
-  ]);
-  return { discoverBackupDatabasePaths, readBackupEngines };
+  const { discoverBackupDatabasePaths } = await import("./backup-sqlite-snapshot.js");
+  return { discoverBackupDatabasePaths };
 }
 
 let backupRuntime: ReturnType<typeof loadUpdateDatabaseBackupRuntime> | undefined;
@@ -224,8 +220,6 @@ export async function createUpdateDatabaseBackupInProcess(
     excludedDatabasePaths?: readonly string[];
     /** Source custody prepared by the parent only for manual original-state capture. */
     originalCaptureSourcePaths?: readonly string[];
-    /** Engines the custody-holding parent already classified; each probe copies the source. */
-    sourceEngines?: Readonly<Record<string, BackupEngine>>;
     onProgress?: (progress: UpdateStateInspectionProgress) => void;
   },
 ): Promise<UpdateDatabaseBackup> {
@@ -307,10 +301,16 @@ export async function createUpdateDatabaseBackupInProcess(
           ReturnType<typeof readUpdatePhysicalDatabaseObservation>
         >();
         // Reuse classification from the generation image; only a failed acquisition needs
-        // an engine probe. PostgreSQL access still waits for the inventory custody gate.
+        // an engine probe. Stopped stores and offline custody originals are classified from
+        // their verified capture below instead: each probe copies the whole source. Without
+        // offline custody, an anchor must be refused before capture, so it is probed here.
+        // PostgreSQL access still waits for the inventory custody gate.
+        const fromImage = (file: string) =>
+          stoppedSources.has(file) ||
+          (!!input.postgresOffline && requestedOriginalSources.has(file));
         const engines = new Map(
           inventory.present
-            .filter((file) => !stoppedSources.has(file))
+            .filter((file) => !fromImage(file))
             .map((file) => {
               const observation =
                 !input.stopped && !requestedOriginalSources.has(file)
@@ -324,7 +324,6 @@ export async function createUpdateDatabaseBackupInProcess(
               }
               const engine =
                 observation?.engine ??
-                input.sourceEngines?.[file] ??
                 (preserveSourceArtifacts || requestedOriginalSources.has(file)
                   ? withArtifactPreservingStateReads(() => readBackupEngine(file))
                   : readBackupEngine(file));
@@ -374,7 +373,11 @@ export async function createUpdateDatabaseBackupInProcess(
           }
           const snapshotPath = path.join(directory, relativePath);
           const retainGeneration =
-            !input.stopped && !input.originalState && !originalCaptureSources.has(sourcePath);
+            !input.stopped &&
+            !input.originalState &&
+            !originalCaptureSources.has(sourcePath) &&
+            // Image-classified originals are SQLite captures until their image says otherwise.
+            !(fromImage(sourcePath) && requestedOriginalSources.has(sourcePath));
           const before = retainGeneration
             ? await readGeneration(sourcePath, observations.get(sourcePath))
             : undefined;
@@ -404,13 +407,14 @@ export async function createUpdateDatabaseBackupInProcess(
                 preserveRowIds: true,
                 requireNonEmptySource: true,
                 // Owned FTS indexes are derived; whichever runtime admits this copy rebuilds them.
+                // An unclassified original is checked as SQLite; an anchor is a small SQLite file.
                 integrity:
-                  engines.get(sourcePath)?.engine === "sqlite"
+                  (engines.get(sourcePath)?.engine ?? "sqlite") === "sqlite"
                     ? { check: input.integrityCheck ?? "full", ftsSchemas: AGENT_FTS_SCHEMAS }
                     : undefined,
               });
-          // Checkpointed stopped stores already have a private image; classify that image
-          // instead of copying and comparing the complete source again just for its anchor.
+          // Stopped stores and offline custody originals already have a verified private
+          // image; classify it instead of copying and comparing the source just for its anchor.
           const engine = engines.get(sourcePath) ?? readBackupEngineImage(snapshotPath, sourcePath);
           // Stopped, checkpointed stores are classified from the private image, not above.
           if (input.sourceEngine === "sqlite" && engine.engine !== "sqlite") {
@@ -598,8 +602,7 @@ export async function createUpdateDatabaseBackup({
     }
   }
   const controller = new AbortController();
-  const { discoverBackupDatabasePaths, readBackupEngines } =
-    await prepareUpdateDatabaseBackupRuntime();
+  const { discoverBackupDatabasePaths } = await prepareUpdateDatabaseBackupRuntime();
   const prepared = Object.values(resolveDatabaseFamilyEngines(input.config)).includes("postgres")
     ? await (await import("./backup-database-discovery.js")).preparePostgresBackupDiscovery(input)
     : {
@@ -641,12 +644,6 @@ export async function createUpdateDatabaseBackup({
         acquisition?.mode === "maintenance-owner" &&
         maintenanceOwnerHasSourceCustody(scope, shared) &&
         !openClawStateDatabaseCache.isOpenClawStateDatabaseOpen(shared);
-      // Only maintenance admission classifies here, and its backup worker reuses the
-      // result. Other callers let that worker inspect engines without another source image.
-      const engines = custody
-        ? withArtifactPreservingStateReads(() => readBackupEngines(prepared.paths))
-        : undefined;
-      const postgres = Object.values(engines ?? {}).some(({ engine }) => engine === "postgres");
       const inspectionPlan =
         custody && maintenanceOwnerMayCopySourcesInProcess(scope, shared)
           ? await discoverUpdateStateSchemaInspectionInProcess({
@@ -696,7 +693,8 @@ export async function createUpdateDatabaseBackup({
       const databases = custody
         ? await readUpdateStateDatabaseSizesInProcess(files, signal)
         : await readUpdateStateDatabaseSizes(files, worker);
-      if (postgres) {
+      if (custody) {
+        // A PostgreSQL anchor among the custody sources exports under this admission.
         scope!.assertAdmission();
       }
       const backup = parseUpdateStateInspectionWorker(
@@ -708,14 +706,14 @@ export async function createUpdateDatabaseBackup({
             mode: "database-backup",
             inspectionPlan,
             originalCaptureSourcePaths,
-            sourceEngines: engines,
           },
           ...(custody ? { ioBudget: "deadline" as const } : {}),
           databases,
         }),
         UpdateDatabaseBackupSchema,
       );
-      if (postgres) {
+      if (custody) {
+        // A PostgreSQL anchor among the custody sources exports under this admission.
         scope!.assertAdmission();
       }
       rehearsal?.assertCurrent();

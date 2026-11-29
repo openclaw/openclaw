@@ -12,6 +12,7 @@ import { z } from "zod";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { parseUpdateRecoveryBackupManifest } from "../commands/backup-verify-manifest.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import * as postgresBackup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
@@ -376,29 +377,28 @@ it.each(["original-custody", "rollback", "ordinary", "maintenance"] as const)(
   },
 );
 
-it("classifies maintenance-owned sources once for the backup worker", async () => {
+it("classifies offline custody originals from their verified capture, not a source probe", async () => {
   const f = await fixture(true);
-  const worker = vi.spyOn(inspection, "runUpdateStateInspectionWorker");
-  await using scope = maintenanceScope();
-  await scope.run(() =>
-    createUpdateDatabaseBackup({
-      ...f.input,
-      backupRoot: path.join(f.root, "maintenance-owned"),
-      acquisition: { mode: "maintenance-owner" },
-    }),
+  const anchor = f.external[0]!;
+  const anchorDb = new DatabaseSync(anchor);
+  anchorDb.exec(
+    "CREATE TABLE openclaw_engine_anchor(store_id TEXT, engine TEXT, schema TEXT); INSERT INTO openclaw_engine_anchor VALUES ('6f1c2a4e-8d3b-4c5a-9e7f-1a2b3c4d5e6f','postgres','agent_a');",
   );
-  const [engines] = worker.mock.calls.flatMap(([{ input }]) =>
-    input.mode === "database-backup" ? [input.sourceEngines] : [],
+  anchorDb.close();
+  const exports = vi.spyOn(postgresBackup, "capturePostgresBackup").mockResolvedValue(undefined);
+  const originals = [f.shared, anchor];
+  await expect(f.capture({ originalCaptureSourcePaths: originals })).rejects.toThrow(
+    "PostgreSQL update capture requires exclusive ownership",
   );
-  const classified = [f.shared];
-  const sqlite = { engine: "sqlite" } as const;
-  const sourceEngines = Object.fromEntries(classified.map((file) => [file, sqlite]));
-  expect(engines).toEqual(sourceEngines);
-
-  // Each engine probe copies the whole source; the worker must not repeat the parent's.
-  const probes = vi.spyOn(physicalStore, "readBackupEngine");
-  await f.capture({ originalCaptureSourcePaths: classified, sourceEngines });
-  expect(probes.mock.calls.filter(([file]) => classified.includes(file))).toEqual([]);
+  const probes = vi.spyOn(physicalStore, "readBackupEngine"); // each copies the whole source
+  const options = { originalCaptureSourcePaths: originals, originalState: true };
+  const backup = await f.capture({ ...options, postgresOffline: true });
+  expect(probes.mock.calls.filter(([file]) => originals.includes(file))).toEqual([]);
+  expect(exports.mock.calls.map(([call]) => call.sourcePath)).toEqual([anchor]);
+  const byPath = new Map(backup.databases.map((database) => [database.path, database]));
+  expect(byPath.get(anchor)).toMatchObject({ engine: "postgres", namespace: "agent_a" });
+  expect(backup.originalCaptureSourcePaths).toEqual([f.shared]);
+  await expectSnapshot(byPath.get(f.shared)!);
 });
 
 it("keeps the verified digest when a snapshot is replaced before backup metadata is recorded", async () => {
