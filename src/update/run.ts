@@ -128,7 +128,13 @@ export async function prepareUpdate(params: {
       },
       { env },
     );
-    return { status: "current", version, pluginsChanged: plugins?.changed === true };
+    return {
+      status: "current",
+      version,
+      pluginsChanged: Boolean(
+        plugins?.reloadTargets?.length || plugins?.sync.switchedToBundled.length,
+      ),
+    };
   };
   const fail = async (
     reason: string,

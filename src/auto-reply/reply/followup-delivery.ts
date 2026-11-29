@@ -46,12 +46,19 @@ import {
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
 import { deliverBlockReply } from "./block-reply-delivery.js";
-import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
+import {
+  createFollowupPayloadPreparer,
+  resolveFollowupDeliveryPayloads,
+} from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
+import {
+  resolveFollowupReplyAnchor,
+  resolveFollowupSourceMessageId,
+} from "./queue/delivery-context.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
@@ -70,6 +77,11 @@ import { buildWaitingStatusPayload } from "./waiting-status.js";
 function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
   return {
     cfg: turn.config,
+    // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
+    implicitReplyToId:
+      !turn.queued.originatingReplyToId && resolveFollowupSourceMessageId(turn.queued)
+        ? resolveFollowupReplyAnchor(turn.queued)
+        : undefined,
     messageProvider: turn.queued.run.messageProvider,
     originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
     originatingChannel: turn.queued.originatingChannel,
@@ -138,13 +150,7 @@ export async function resolveFollowupDeliveryDecision(params: {
         turn.queued.queuedFollowupReplyDisposition?.kind === "deliver",
       ));
   const deliveryContext = resolveFollowupPayloadContext(turn);
-  const preparePayloads = (
-    payloads: ReplyPayload[],
-    options: Omit<
-      Parameters<typeof resolveFollowupDeliveryPayloads>[0],
-      "payloads" | keyof typeof deliveryContext
-    > = {},
-  ) => resolveFollowupDeliveryPayloads({ ...deliveryContext, ...options, payloads });
+  const preparePayloads = createFollowupPayloadPreparer(deliveryContext);
   if (execution.outcome.kind === "aborted") {
     // The one recovery run for a stalled turn stalled too: the notice is the last resort.
     // Like the dispatch-owned notice it replaces, it bypasses message-tool-only suppression.
@@ -308,7 +314,10 @@ export async function resolveFollowupDeliveryDecision(params: {
     };
   }
   if (recovery.kind === "diagnostic") {
-    const [payload] = preparePayloads([recovery.payload]);
+    const [payload] = resolveFollowupDeliveryPayloads({
+      ...deliveryContext,
+      payloads: [recovery.payload],
+    });
     return payload
       ? { kind: "deliver" as const, payloads: [payload], resolved: runtimeResolved }
       : { kind: "suppress" as const, reason: "silent" as const };
@@ -637,12 +646,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderUsername: turn.queued.run.senderUsername,
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
-        currentMessageId:
-          sameChannelOrigin &&
-          (turn.queued.run.inputProvenance?.kind === undefined ||
-            turn.queued.run.inputProvenance.kind === "external_user")
-            ? turn.queued.messageId
-            : undefined,
+        currentMessageId: resolveFollowupSourceMessageId(turn.queued),
         cfg: turn.config,
         mirror:
           metadata?.assistantMessageIndex !== undefined ||

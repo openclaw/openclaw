@@ -4,8 +4,6 @@ import { describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { listAgentIds } from "../agents/agent-scope.js";
 import { type AgentsConfig, getRuntimeConfig as getMockedRuntimeConfig } from "../config/config.js";
-import { coreGatewayHandlers } from "./server-methods/core-handlers.js";
-import { prepareGatewayRequestHandler } from "./server-methods/lazy-core-handlers.js";
 import { createGatewayConfigOverrides } from "./test-helpers.config-runtime.js";
 import {
   installGatewayTestHooks,
@@ -15,13 +13,7 @@ import {
 } from "./test-helpers.js";
 import { installConnectedControlUiServerSuite } from "./test-with-server.js";
 
-installGatewayTestHooks({
-  scope: "suite",
-  setup: async () => {
-    // The RPC checks fixture publication, not the cold transform of the agents handler.
-    await prepareGatewayRequestHandler(coreGatewayHandlers["agents.list"]!);
-  },
-});
+installGatewayTestHooks({ scope: "suite" });
 let ws: WebSocket;
 installConnectedControlUiServerSuite((started) => {
   ws = started.ws;
