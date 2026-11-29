@@ -91,7 +91,18 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "plugin?plugin=mcp-relay&id=connected-apps");
         const heading = page.getByRole("heading", { name: "Connected apps", exact: true });
         await heading.waitFor();
-        await page.getByText("No connected apps yet", { exact: true }).waitFor();
+        const empty = page.getByText("No connected apps yet", { exact: true });
+        await empty.waitFor();
+        const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+        const before = await empty.boundingBox();
+        const after = await gateway.deferNext("mcp-relay.grants");
+        await refresh.click();
+        await gateway.waitForRequest("mcp-relay.grants", { after });
+        expect(await empty.boundingBox()).toEqual(before);
+        expect(await refresh.getAttribute("aria-busy")).toBe("true");
+        await gateway.resolveDeferred("mcp-relay.grants");
+        await expect.poll(() => refresh.isEnabled()).toBe(true);
+        expect(await empty.boundingBox()).toEqual(before);
         await page
           .locator(".settings-sidebar")
           .getByRole("link", { name: "Connected apps", exact: true })

@@ -49,7 +49,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
   let consent: Consent | undefined;
   let requestId = context.props.request ?? "";
   let fullAccess = false;
-  let busy = false;
+  let busy: false | "refresh" | "action" = false;
   let error: Message | undefined;
   let notice: Message | undefined;
   let generation = 0;
@@ -99,7 +99,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
   function button(label: string, action: () => void, primary = false) {
     const node = element("button", label, primary ? "btn primary" : "btn");
     node.type = "button";
-    node.disabled = busy || !canUse();
+    node.disabled = Boolean(busy) || !canUse();
     node.addEventListener("click", action);
     return node;
   }
@@ -142,7 +142,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       input.name = groupName;
       input.value = choice.full ? "full" : "read-write";
       input.checked = selectedFull === choice.full;
-      input.disabled = busy;
+      input.disabled = Boolean(busy);
       input.addEventListener("change", () => {
         onChange(choice.full);
       });
@@ -154,20 +154,36 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     return group;
   }
 
-  async function run(failure: (cause: unknown) => Message, action: (id: number) => Promise<void>) {
+  function showPending(feedback: HTMLElement) {
+    feedback.textContent = t("mcpRelay.connectedApps.loading");
+    if (busy === "refresh" && snapshot) {
+      feedback.classList.add("sr-only");
+      const trigger = page.querySelector<HTMLButtonElement>("header button")!;
+      trigger.setAttribute("aria-busy", "true");
+      trigger.ariaLabel = t("mcpRelay.connectedApps.refresh");
+      const label = element("span", trigger.ariaLabel);
+      label.ariaHidden = "true";
+      trigger.classList.add("state-stack");
+      trigger.replaceChildren(label, element("span", undefined, "btn__spinner"));
+    }
+  }
+
+  async function run(
+    failure: (cause: unknown) => Message,
+    action: (id: number) => Promise<void>,
+    kind: "refresh" | "action" = "action",
+  ) {
     if (busy || !current(generation)) {
       return;
     }
     const id = ++generation;
-    busy = true;
+    busy = kind;
     error = undefined;
     notice = undefined;
     if (snapshot) {
       // The existing rows stay valid while the authoritative reply is pending.
       page.querySelector(".mcp-connected-apps__error")?.remove();
-      page.querySelector(".mcp-connected-apps__feedback")!.textContent = t(
-        "mcpRelay.connectedApps.loading",
-      );
+      showPending(page.querySelector(".mcp-connected-apps__feedback")!);
       for (const control of page.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
         "button, input",
       )) {
@@ -223,6 +239,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
           }
         }
       },
+      "refresh",
     );
   }
 
@@ -395,11 +412,14 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     }
     const feedback = element(
       "p",
-      busy ? t("mcpRelay.connectedApps.loading") : notice && t(notice.key, notice.params),
+      notice && t(notice.key, notice.params),
       "mcp-connected-apps__feedback",
     );
     feedback.setAttribute("role", "status");
     page.append(feedback);
+    if (busy) {
+      showPending(feedback);
+    }
     if (!snapshot) {
       return;
     }
@@ -435,7 +455,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       );
       const actions = element("div", undefined, "mcp-connected-apps__actions");
       const allow = button(t("mcpRelay.consent.allow"), () => decide(true), true);
-      allow.disabled = busy || !consent.caller.canPair || !chosenCeiling().length;
+      allow.disabled = Boolean(busy) || !consent.caller.canPair || !chosenCeiling().length;
       actions.append(
         button(t("mcpRelay.consent.deny"), () => decide(false)),
         allow,

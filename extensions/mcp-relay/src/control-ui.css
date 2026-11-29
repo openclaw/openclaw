@@ -136,6 +136,10 @@
   display: none;
 }
 
+.mcp-connected-apps__header .btn__spinner {
+  justify-self: center;
+}
+
 .mcp-connected-apps__dialog {
   max-height: var(--openclaw-modal-height-limit);
   overflow: auto;
