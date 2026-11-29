@@ -517,7 +517,6 @@ describe("doctor gateway runtime checks", () => {
           reason: `secret provider failed: ${privateToken}\nref PRIVATE_REF_ID`,
         },
       ],
-      degradedPlugins: [{ pluginId: "not-this-check" }],
       sqliteWal: createSqliteWalHealth(),
     });
 
@@ -566,7 +565,47 @@ describe("doctor gateway runtime checks", () => {
     expect(finding?.message.length).toBeLessThanOrEqual(700);
     expect(finding?.target?.length).toBeLessThanOrEqual(150);
     expect(finding?.path?.length).toBeLessThanOrEqual(180);
-    expectNoText(findings, privateToken, "PRIVATE_REF_ID", "not-this-check", "\u001b", "\u0007");
+    expectNoText(findings, privateToken, "PRIVATE_REF_ID", "\u001b", "\u0007");
+  });
+
+  it("reports startup migration, child runtime, and plugin availability warnings from status", async () => {
+    mocks.callGateway.mockResolvedValueOnce({
+      degradedSecretOwners: [],
+      startupMigrationWarning:
+        "Startup migrations need attention.\nHeartbeat selection fell back to the default agent.",
+      childRuntime: { execPath: "/opt/node-old/bin/node", available: false },
+      degradedPlugins: [
+        {
+          pluginId: "proof-widget",
+          state: "configured-unavailable",
+          diagnostic: {
+            kind: "plugin-verification",
+            reason: "missing-openclaw-peer-link",
+            detail:
+              'Plugin declares peerDependency "openclaw", but its host peer link is missing or invalid.',
+          },
+        },
+      ],
+    });
+
+    const findings = await collectGatewayHealthFindings({ cfg: localConfig });
+
+    expect(findings).toEqual([
+      findingMatching("gateway-health", "warning", {
+        message: expect.stringMatching(/need attention\.\nHeartbeat selection fell back/),
+        fixHint: expect.stringContaining("openclaw doctor --fix"),
+      }),
+      findingMatching("gateway-health", "warning", {
+        message: expect.stringContaining("(/opt/node-old/bin/node) can no longer start worker"),
+        fixHint: expect.stringContaining("Restart the Gateway"),
+      }),
+      findingMatching("gateway-health", "warning", {
+        source: "proof-widget",
+        message: expect.stringContaining('Plugin "proof-widget" is unavailable'),
+        path: "plugins.entries.proof-widget",
+        fixHint: "Run `openclaw doctor --fix`, then restart the Gateway.",
+      }),
+    ]);
   });
 
   it.each([

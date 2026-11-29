@@ -639,7 +639,7 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     {
       id: GATEWAY_HEALTH_CHECK_ID,
       description:
-        "Authenticated Gateway health and degraded secret owners are structured findings.",
+        "Authenticated Gateway health, degraded secret owners and plugins, startup migration warnings, and an unavailable child runtime are structured findings.",
       defaultEnabled: false,
       async detect(ctx) {
         const { collectGatewayHealthFindings } =

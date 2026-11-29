@@ -36,6 +36,7 @@ import {
   readGatewayRecentCrashesAsync,
 } from "../infra/gateway-boot-lifecycle.js";
 import { formatGatewayCrash, type GatewayCrashRecord } from "../infra/gateway-crash.js";
+import { describePluginAvailabilityFailure } from "../plugins/runtime-degraded-state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   formatSecretDegradationRetryHint,
@@ -274,6 +275,37 @@ export async function collectGatewayHealthFindings(
           "Wait for the service manager to restart the Gateway; for a foreground Gateway, run `openclaw gateway run` again after it exits.",
         ),
       );
+    }
+    if (status.startupMigrationWarning) {
+      findings.push(
+        warning(
+          status.startupMigrationWarning.split("\n").map(formatGatewayHealthDiagnostic).join("\n"),
+          "Run `openclaw doctor --fix` against the same state and config, then restart the Gateway.",
+        ),
+      );
+    }
+    const childRuntimeWarning = status.childRuntime
+      ? formatMissingChildRuntimeWarning(status.childRuntime)
+      : undefined;
+    if (childRuntimeWarning) {
+      findings.push(
+        warning(
+          formatGatewayHealthDiagnostic(childRuntimeWarning),
+          "Restart the Gateway through its service manager; for a foreground Gateway, run `openclaw gateway run` again.",
+        ),
+      );
+    }
+    for (const plugin of status.degradedPlugins ?? []) {
+      const pluginId = formatGatewayHealthDiagnostic(plugin.pluginId);
+      findings.push({
+        checkId: "core/doctor/gateway-health",
+        ...describePluginAvailabilityFailure(
+          pluginId,
+          formatGatewayHealthDiagnostic(plugin.diagnostic.detail),
+        ),
+        path: `plugins.entries.${pluginId}`,
+        fixHint: "Run `openclaw doctor --fix`, then restart the Gateway.",
+      });
     }
     return [...historyFindings, ...findings];
   } catch (error) {
