@@ -14,6 +14,15 @@ function workspaceRootOwnerOrder(owner: OpenShellWorkspaceRoot["owner"]): number
   return owner === "workspace" ? 0 : 1;
 }
 
+export function nestedWorkspacePaths(
+  root: string,
+  laterRoots: readonly { remote: string }[],
+): string[] {
+  return laterRoots
+    .filter(({ remote }) => remote !== root && isOpenShellRemotePathInside(root, remote))
+    .map(({ remote }) => path.posix.relative(root, remote));
+}
+
 export function isOpenShellRemotePathInside(root: string, candidate: string): boolean {
   const relative = path.posix.relative(root, candidate);
   return (

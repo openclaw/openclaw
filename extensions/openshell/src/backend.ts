@@ -43,12 +43,16 @@ import { createOpenShellSshSession, runOpenShellCli, type OpenShellExecContext }
 import { resolveOpenShellPluginConfig, type ResolvedOpenShellPluginConfig } from "./config.js";
 import { OpenShellFsBridge } from "./fs-bridge.js";
 import {
+  captureMirrorBaseline,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  type MirrorBaselineCapture,
+  removeDownloadedWorkspacePath,
   replaceDirectoryContents,
   stageDirectoryContents,
 } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
+  nestedWorkspacePaths,
   orderOpenShellWorkspaceRoots,
   resolveOpenShellWorkspaceRoot,
   type OpenShellWorkspaceRoot,
@@ -59,6 +63,7 @@ type CreateOpenShellSandboxBackendFactoryParams = {
 };
 
 type PendingExec = {
+  baseline?: Map<string, string>;
   cleanup: () => Promise<void>;
   workspaceLease?: OpenShellWorkspaceLease;
 };
@@ -353,8 +358,9 @@ class OpenShellSandboxBackendImpl {
         : undefined;
     try {
       await this.ensureSandboxExists();
-      if (workspaceLease) {
-        await this.syncWorkspaceToRemote();
+      const baseline = workspaceLease ? new Map<string, string>() : undefined;
+      if (baseline) {
+        await this.syncWorkspaceToRemote(baseline);
         this.remoteSeedPending = false;
       }
       const sshSession = await createOpenShellSshSession({
@@ -370,6 +376,7 @@ class OpenShellSandboxBackendImpl {
         return {
           argv: prepared.argv,
           token: {
+            baseline,
             workspaceLease,
             cleanup: async () => {
               try {
@@ -478,7 +485,7 @@ class OpenShellSandboxBackendImpl {
         : undefined);
     try {
       if (this.params.execContext.config.mode === "mirror") {
-        await this.syncWorkspaceFromRemote();
+        await this.syncWorkspaceFromRemote(token?.baseline);
       }
     } finally {
       try {
@@ -834,7 +841,7 @@ class OpenShellSandboxBackendImpl {
     }));
   }
 
-  private async syncWorkspaceToRemote(): Promise<void> {
+  private async syncWorkspaceToRemote(baseline?: Map<string, string>): Promise<void> {
     const roots = this.workspaceUploadRoots();
     for (const [index, root] of roots.entries()) {
       const containingRoot = roots
@@ -845,7 +852,19 @@ class OpenShellSandboxBackendImpl {
         script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
         args: [root.remote, containingRoot?.remote ?? root.remote, containingRoot ? "1" : "0"],
       });
-      await this.uploadPathToRemote(root.local, root.remote);
+      await this.uploadPathToRemote(
+        root.local,
+        root.remote,
+        root.owner === "workspace" && baseline
+          ? {
+              entries: baseline,
+              shadowPaths: [
+                ...nestedWorkspacePaths(root.remote, roots.slice(index + 1)),
+                MATERIALIZED_SKILLS_REMOTE_PARTS.join("/"),
+              ],
+            }
+          : undefined,
+      );
     }
     await this.syncSkillsWorkspaceToRemote();
   }
@@ -874,7 +893,7 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
-  private async syncWorkspaceFromRemote(): Promise<void> {
+  private async syncWorkspaceFromRemote(baseline?: Map<string, string>): Promise<void> {
     const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
       this.params.remoteWorkspaceDir,
     );
@@ -895,17 +914,8 @@ class OpenShellSandboxBackendImpl {
           const preservedShadows: PreservedLocalShadow[] = [];
           const failures: unknown[] = [];
           try {
-            for (const shadowedRoot of roots.slice(index + 1)) {
-              if (
-                root.remote === shadowedRoot.remote ||
-                !isOpenShellRemotePathInside(root.remote, shadowedRoot.remote)
-              ) {
-                continue;
-              }
-              const relativeParts = path.posix
-                .relative(root.remote, shadowedRoot.remote)
-                .split("/")
-                .filter(Boolean);
+            for (const shadowPath of nestedWorkspacePaths(root.remote, roots.slice(index + 1))) {
+              const relativeParts = shadowPath.split("/").filter(Boolean);
               await removeDownloadedWorkspacePath(tmpDir, relativeParts);
               await moveLocalShadowAside({
                 workspaceDir: root.local,
@@ -933,6 +943,7 @@ class OpenShellSandboxBackendImpl {
             await replaceDirectoryContents({
               sourceDir: tmpDir,
               targetDir: root.local,
+              merge: baseline && { baseline, recoveryRoot: path.dirname(tmpDir) },
               // Never sync trusted host hook directories or repository metadata from
               // the remote sandbox.
               excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
@@ -975,7 +986,11 @@ class OpenShellSandboxBackendImpl {
     }
   }
 
-  private async uploadPathToRemote(localPath: string, remotePath: string): Promise<void> {
+  private async uploadPathToRemote(
+    localPath: string,
+    remotePath: string,
+    baseline?: MirrorBaselineCapture,
+  ): Promise<void> {
     await withTempWorkspace(
       { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
       async ({ dir: tmpDir }) => {
@@ -988,6 +1003,9 @@ class OpenShellSandboxBackendImpl {
           targetDir: stagedRoot,
           excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
         });
+        if (baseline) {
+          await captureMirrorBaseline(stagedRoot, baseline);
+        }
         for (const entry of (await fs.readdir(stagedRoot)).toSorted()) {
           await this.uploadFileToRemote(
             path.join(stagedRoot, entry),
@@ -1087,31 +1105,6 @@ function parseOpenShellSandboxPhase(stdout: string): string | undefined {
 function resolveRemoteMaterializedSkillsWorkspaceDir(remoteWorkspaceDir: string): string {
   const root = remoteWorkspaceDir.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
   return path.posix.join(root, ...MATERIALIZED_SKILLS_REMOTE_PARTS);
-}
-
-async function removeDownloadedWorkspacePath(
-  tmpDir: string,
-  parts: readonly string[],
-): Promise<void> {
-  if (parts.length === 0) {
-    for (const entry of await fs.readdir(tmpDir)) {
-      await fs.rm(path.join(tmpDir, entry), { recursive: true, force: true });
-    }
-    return;
-  }
-  let cursor = tmpDir;
-  for (const [index, part] of parts.entries()) {
-    const next = path.join(cursor, part);
-    const stats = await lstatIfExists(next, "ENOENT");
-    if (!stats) {
-      return;
-    }
-    if (index === parts.length - 1 || stats.isSymbolicLink() || !stats.isDirectory()) {
-      await fs.rm(next, { recursive: true, force: true });
-      return;
-    }
-    cursor = next;
-  }
 }
 
 type PreservedLocalShadow = {
