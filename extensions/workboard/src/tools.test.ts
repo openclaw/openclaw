@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isToolResultError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { ToolInputError } from "openclaw/plugin-sdk/code-mode-executor-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
@@ -145,7 +146,11 @@ describe("workboard tools", () => {
         "Sessions board update",
       );
       const move = expectDefined(tools.get("workboard_sessions_board_move"), "Sessions board move");
-      await expect(read.execute("none", {})).rejects.toThrow("No Sessions board exists");
+      await expect(read.execute("none", {})).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof ToolInputError &&
+          error.message.includes("Create one on the Workboard page in Control UI"),
+      );
       const create = expectDefined(tools.get("workboard_board_create"), "Board create");
       const initialScope = {
         includeSessionKeys: [mobile.key],
@@ -222,8 +227,9 @@ describe("workboard tools", () => {
         [update, { scope: { includeArchived: false } }],
         [move, { sessionKey: "agent:main:example", columnId: "working" }],
       ] as const) {
-        await expect(tool.execute("ambiguous", input)).rejects.toThrow(
-          "boardId is required when more than one Sessions board exists",
+        await expect(tool.execute("ambiguous", input)).rejects.toSatisfy(
+          (error: unknown) =>
+            error instanceof ToolInputError && error.message.includes("board ID from its URL"),
         );
       }
       expect(readPayload(await read.execute("explicit", { boardId: "another" }))).toMatchObject({
