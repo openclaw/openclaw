@@ -111,6 +111,47 @@ function withCliHistory(
   });
 }
 
+it("keeps delivered replies and only omits the acknowledgement after a final source send", () =>
+  withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+    const text = "No response requested.";
+    const blocks = (value: string) => [{ type: "text", text: value }];
+    const sourceSend = (id: string, time: number, final?: boolean) => {
+      const input = { action: "send", message: "Delivered answer", final };
+      const call = { type: "tool_use", id, name: "mcp__openclaw__message", input };
+      const content = blocks(
+        "Sent visible reply to the current source conversation via internal-ui.",
+      );
+      const result = { type: "tool_result", tool_use_id: id, content };
+      const ack = native(id + "-ack", "assistant", blocks(text), time + 2, id + "-result");
+      return [
+        native(id, "assistant", [call], time),
+        native(id + "-result", "user", [result], time + 1, id),
+        {
+          ...ack,
+          message: { ...ack.message, model: "claude-sonnet-4-6", stop_reason: "end_turn" },
+        },
+      ];
+    };
+    await append(
+      "assistant",
+      "Delivered answer",
+      timestamp + 1,
+      { model: "delivery-mirror" },
+      "mirror",
+    );
+    await write([
+      ...sourceSend("sent", timestamp),
+      native("human", "user", text, timestamp + 3),
+      native("quoted", "assistant", blocks(text), timestamp + 4, "human"),
+      ...sourceSend("progress", timestamp + 5, false),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({});
+    expect(ids(page)).toEqual(
+      expect.arrayContaining(["mirror", "human", "quoted", "progress-ack"]),
+    );
+    expect(ids(page)).not.toContain("sent-ack");
+  }));
+
 const foundMessage = (content: string) => ({
   ok: true,
   message: expect.objectContaining({ content }),
