@@ -193,7 +193,8 @@ not repeat the same update command. Replace the package manually:
 2. Create a verified backup as the service account, preserving the unit's home,
    state, config and profile selectors. Start it from a directory that account
    can read, such as its home; from root's home the backup fails with
-   `spawn ... EACCES`:
+   `spawn ... EACCES`. Continue only after it prints
+   `Archive verification: passed`:
 
    ```bash
    cd /var/lib/openclaw
@@ -202,24 +203,28 @@ not repeat the same update command. Replace the package manually:
    ```
 
 3. Replace the package with its owning package manager, then clear the unit's
-   failed state, restart it and inspect it. For npm:
+   failed state, restart it and inspect it. Install the exact version the
+   refused update was installing, shown in its line
+   `Update safety checks ran in the candidate updater (<version>)`, not a
+   dist-tag such as `latest`. Use the unit named in the refusal's
+   `Gateway service <unit> runs as <account>`. The example uses version
+   `2026.12.1` and the default unit `openclaw-gateway.service`; replace both. For
+   npm:
 
    ```bash
-   sudo npm install -g --allow-scripts=openclaw openclaw@2026.12.1
-   sudo systemctl reset-failed openclaw-gateway.service
-   sudo systemctl restart openclaw-gateway.service
+   sudo npm install -g --allow-scripts=openclaw openclaw@2026.12.1 &&
+     sudo systemctl reset-failed openclaw-gateway.service &&
+     sudo systemctl restart openclaw-gateway.service
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
 
-   Replace `2026.12.1` with the exact version the refused update was installing,
-   shown in its line `Update safety checks ran in the candidate updater (<version>)`,
-   rather than a dist-tag such as `latest`. Replace `openclaw-gateway.service`
-   with the unit named in the refusal's `Gateway service <unit> runs as <account>`.
+   The unit is reset and restarted only if the install succeeds; if npm fails,
+   the previous Gateway keeps running.
 
-   - `--allow-scripts=openclaw` is required: without it npm 12 exits 0 but leaves
-     the install incomplete. npm 11.15 warns that the option is unknown and
-     installs normally.
+   - npm 12 needs `--allow-scripts=openclaw`: without it npm exits 0 but leaves
+     the install incomplete. npm 11.15 and earlier do not know the option; they
+     warn and install normally, so you can omit it there.
    - While npm replaces the package, the running Gateway can notice the change and
      restart into the partly written package, which fails to start until npm
      finishes. On a slow install the unit can reach systemd's start limit, and a
@@ -230,13 +235,17 @@ not repeat the same update command. Replace the package manually:
      config, database, migration or plugin work.
    - If the install is interrupted, run the same install and restart commands
      again.
-   - If `sudo` reports `npm: command not found`, Node is installed outside sudo's
-     `secure_path`. Start the same install with the Node directory added to `PATH`,
-     for example `sudo env PATH=/opt/node/bin:/usr/bin:/bin npm install -g --allow-scripts=openclaw openclaw@2026.12.1`.
-     Calling npm by its full path alone is not enough, because npm finds `node`
-     through `PATH`.
-     Do this only with a Node installation that root owns, including its
-     directories: otherwise root runs a program another account can replace.
+   - If `sudo npm` reports `command not found`, or the backup reports that `env`
+     cannot find `openclaw`, Node is installed outside sudo's `secure_path`. Add
+     the Node directory to `PATH` in both commands, for example
+     `sudo -u openclaw env PATH=/opt/node/bin:/usr/bin:/bin HOME=/var/lib/openclaw OPENCLAW_STATE_DIR=/var/lib/openclaw/.openclaw openclaw backup create --verify --output /var/lib/openclaw`
+     and
+     `sudo env PATH=/opt/node/bin:/usr/bin:/bin npm install -g --allow-scripts=openclaw openclaw@2026.12.1`.
+     Calling `openclaw` or `npm` by its full path alone is not enough, because
+     both find `node` through `PATH`. Do this only when root owns the Node
+     installation and no other account or group can write to it or to any
+     directory above it; otherwise root runs a program another account can
+     replace.
 
 Substitute the actual account, paths, package manager, and unit name. Retain the
 verified backup until the updated service is healthy.
