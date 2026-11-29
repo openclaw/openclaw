@@ -249,7 +249,7 @@ export function AgentCron(
                         />
                         <a
                           class="btn btn--sm"
-                          href={`${pathForRoute("cron", params.basePath)}?job=${encodeURIComponent(job().id)}`}
+                          href={`${pathForRoute("cron", params.basePath)}?job=${encodeURIComponent(job().id)}&tab=settings`}
                           aria-label={t("agents.cronPanel.editJob", { name: job().name })}
                         >
                           {t("agents.cronPanel.edit")}
