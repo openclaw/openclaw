@@ -25,6 +25,7 @@ import {
   sendServiceChildMessage,
   type ServiceChildAnchorMessage,
 } from "./service-child-protocol.js";
+import { describeMissingReceipt, routeRelayMessage } from "./service-child-relay-diagnostics.js";
 import { createServiceChildHandOff } from "./service-child-relay-hand-off.js";
 import {
   assertServiceChildSpawn,
@@ -51,6 +52,7 @@ export async function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>> {
   const generation = randomUUID();
+  const constructionStartedAt = performance.now();
   using preparation = prepareServiceChildRelay(params);
   const { useWindowsJobAnchor, useLinuxSubreaper, controlFd, lineageFd } = preparation;
 
@@ -344,7 +346,20 @@ export async function createServiceChildRelayAdapter(
     const missingReceiptError =
       childError?.message ??
       controlError?.message ??
-      "anchor channel closed without a matching closing receipt";
+      describeMissingReceipt(
+        state,
+        childExited,
+        child,
+        childError,
+        controlError,
+        control,
+        lineage,
+        useLinuxSubreaper,
+        anchorPid,
+        commandPid,
+        generation,
+        constructionStartedAt,
+      );
     retirement.reconcile();
     if (state === "closed" || state === "identity-lost") {
       return;
@@ -547,31 +562,16 @@ export async function createServiceChildRelayAdapter(
     control.on("error", recordControlError);
   }
 
-  child.on("message", (raw: unknown) => {
-    const message = readServiceChildMessage(raw);
-    if (!message || typeof message !== "object") {
-      if (useWindowsJobAnchor) {
-        loseIdentity("invalid anchor message");
-      }
-      return;
-    }
-    if (useWindowsJobAnchor) {
-      if (!("sequence" in message)) {
-        loseIdentity("invalid anchor message");
-        return;
-      }
-      handleAnchorMessage(message);
-      return;
-    }
-    if (message.generation !== generation) {
-      return;
-    }
-    if (message.type === "relay-error") {
-      if (!retirement.recordSignalError(new Error(message.error))) {
-        loseIdentity(message.error);
-      }
-    }
-  });
+  child.on("message", (raw: unknown) =>
+    routeRelayMessage(
+      raw,
+      useWindowsJobAnchor,
+      generation,
+      handleAnchorMessage,
+      (error) => retirement.recordSignalError(error),
+      loseIdentity,
+    ),
+  );
   child.once("error", (error) => {
     // The direct control pipe may still contain the anchor's authoritative closing receipt.
     childError ??= error;
