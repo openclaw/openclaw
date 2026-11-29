@@ -4756,7 +4756,6 @@
 ["src/gateway/server-startup-plugins.test.ts","../infra/device-pairing-node-desktop-migration.js","1a28c087c10d2386a7b05335b5a63a3508ddde190c4bc994f7d499206d7982d7",1]
 ["src/gateway/server-startup-plugins.test.ts","../plugins/provider-public-artifacts.js","ee8f111c01e02e922b7fb86e5fc4d0f02af0f5c3aa8cffc67602dd7475a0e8d4",1]
 ["src/gateway/server-startup-plugins.test.ts","../plugins/registry.js","54956a4d37b42f5d93db81b89d386af379afcdb45bd56fc7097db27b902c0b87",1]
-["src/gateway/server-startup-plugins.test.ts","./server-methods-list.js","dfb17195de42221893ebe29c4f351367914ec988480c62033c9655e4f6990db9",1]
 ["src/gateway/server-startup-plugins.test.ts","./server-plugin-bootstrap.js","aeb4bc43ace1a02177f6027e639cc80290068aca9a01d6bd9b3ff8f6ff512254",1]
 ["src/gateway/server-startup-post-attach.test.ts","../acp/control-plane/manager.js","13af32ac6421e23a07068d4450cbd87758c3808815a7a67f38fde303388253b5",1]
 ["src/gateway/server-startup-post-attach.test.ts","../acp/control-plane/manager.js","7e38055058d9738d242a7d6d0e66be4544dcd5e95e96cf38f6e52e6c8da4745f",1]
