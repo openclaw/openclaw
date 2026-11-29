@@ -143,26 +143,33 @@ export function projectToolResultDetails(
   return { details: Object.keys(projected).length > 0 ? projected : undefined, truncated };
 }
 
-export function messageHasToolResultShape(message: Record<string, unknown>): boolean {
+export function isToolResultEnvelope(message: Record<string, unknown>): boolean {
   const role = typeof message.role === "string" ? message.role.toLowerCase() : "";
   if (role === "toolresult" || role === "tool_result" || role === "tool" || role === "function") {
     return true;
   }
-  const content = Array.isArray(message.content) ? message.content : [];
-  if (content.some((block) => isToolResultHistoryBlockType(readObjectRecord(block)?.type))) {
-    return true;
-  }
-  const hasToolCallBlock = content.some((block) => {
-    const type = readObjectRecord(block)?.type;
-    return isToolHistoryBlockType(type) && !isToolResultHistoryBlockType(type);
-  });
   const hasToolId =
     typeof message.toolCallId === "string" ||
     typeof message.tool_call_id === "string" ||
     typeof message.toolUseId === "string" ||
     typeof message.tool_use_id === "string";
   const hasToolName = typeof message.toolName === "string" || typeof message.tool_name === "string";
-  return hasToolId && hasToolName && !hasToolCallBlock;
+  if (!hasToolId || !hasToolName) {
+    return false;
+  }
+  const content = Array.isArray(message.content) ? message.content : [];
+  return !content.some((block) => {
+    const type = readObjectRecord(block)?.type;
+    return typeof type === "string" && isToolCallContentType(type.trim());
+  });
+}
+
+export function messageHasToolResultShape(message: Record<string, unknown>): boolean {
+  return (
+    isToolResultEnvelope(message) ||
+    (Array.isArray(message.content) &&
+      message.content.some((block) => isToolResultHistoryBlockType(readObjectRecord(block)?.type)))
+  );
 }
 
 export function extractChatHistoryBlockText(message: unknown): string | undefined {
