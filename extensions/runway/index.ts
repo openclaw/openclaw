@@ -49,8 +49,19 @@ const VEO_31_DURATION_SECONDS = new Set([4, 6, 8]);
 const TEXT_ONLY_MODELS = new Set(["gen4.5", ...VEO_MODELS]);
 const IMAGE_MODELS = new Set(["gen4.5", "gen4_turbo", "gen3a_turbo", ...VEO_MODELS]);
 const VIDEO_MODELS = new Set(["gen4_aleph"]);
-const RUNWAY_TEXT_ASPECT_RATIOS = ["16:9", "9:16"] as const;
+const VEO_IMAGE_SIZES = new Set(["1280:720", "720:1280", "1080:1920", "1920:1080"]);
 const RUNWAY_EDIT_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "3:4", "4:3", "21:9"] as const;
+
+const GENERATE_CAPABILITIES = {
+  maxVideos: 1,
+  maxDurationSeconds: MAX_DURATION_SECONDS,
+  aspectRatios: ["16:9", "9:16"],
+  supportsAspectRatio: true,
+} as const;
+const VEO_CAPABILITIES = {
+  generate: GENERATE_CAPABILITIES,
+  imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
+};
 
 function isRunwayTaskComplete(payload: RunwayTaskDetailResponse): boolean {
   const status = normalizeOptionalString(payload.status);
@@ -134,13 +145,11 @@ function buildCreateBody(
     }
     duration = normalizedDuration ?? 4;
   }
-  const hasReferenceInput =
-    (req.inputImages?.length ?? 0) > 0 || (req.inputVideos?.length ?? 0) > 0;
   const ratio =
     normalizeOptionalString(req.size) ||
     RUNWAY_RATIO_SIZES.get(normalizeOptionalString(req.aspectRatio) ?? "") ||
     "1280:720";
-  if (!hasReferenceInput && ratio !== "1280:720" && ratio !== "720:1280") {
+  if (endpoint === "/v1/text_to_video" && ratio !== "1280:720" && ratio !== "720:1280") {
     throw new Error("Runway text-to-video currently supports only 16:9 or 9:16 output ratios.");
   }
   if (endpoint !== "/v1/video_to_video") {
@@ -151,6 +160,9 @@ function buildCreateBody(
       throw new Error(
         `Runway ${mode} does not support model ${model}. Use one of: ${[...models].join(", ")}.`,
       );
+    }
+    if (imageToVideo && VEO_MODELS.has(model) && !VEO_IMAGE_SIZES.has(ratio)) {
+      throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
     }
     const promptImage = imageToVideo
       ? resolveSourceUri(req.inputImages?.[0], "image/png")
@@ -226,21 +238,17 @@ export default definePluginEntry({
         "veo3",
       ],
       isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "runway", ...ctx }),
+      catalogByModel: Object.fromEntries(
+        Array.from(VEO_MODELS, (model) => [
+          model,
+          { modes: ["generate", "imageToVideo"] as const, capabilities: VEO_CAPABILITIES },
+        ]),
+      ),
+      resolveModelCapabilities: ({ model }) =>
+        VEO_MODELS.has(model) ? VEO_CAPABILITIES : undefined,
       capabilities: {
-        generate: {
-          maxVideos: 1,
-          maxDurationSeconds: MAX_DURATION_SECONDS,
-          aspectRatios: RUNWAY_TEXT_ASPECT_RATIOS,
-          supportsAspectRatio: true,
-        },
-        imageToVideo: {
-          enabled: true,
-          maxVideos: 1,
-          maxInputImages: 1,
-          maxDurationSeconds: MAX_DURATION_SECONDS,
-          aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS,
-          supportsAspectRatio: true,
-        },
+        generate: GENERATE_CAPABILITIES,
+        imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
         videoToVideo: {
           enabled: true,
           maxVideos: 1,
