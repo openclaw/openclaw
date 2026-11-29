@@ -114,7 +114,12 @@ describe("Access page", () => {
     const { container, request } = await mountPage([
       linked({
         rootPub: pendingInvite.pending!.devicePub,
-        existingProfiles: [{ id: "person-mia", displayName: "Mia's existing profile" }],
+        existingProfiles: [
+          { id: "person-1", displayName: "Mia" },
+          { id: "person-mia", displayName: "Mia" },
+          { id: "person-kai", displayName: "Kai" },
+          { id: "person-unnamed", displayName: null },
+        ],
       }),
     ]);
     await vi.waitFor(() =>
@@ -123,7 +128,13 @@ describe("Access page", () => {
     const picker = container.querySelector<HTMLSelectElement>(
       '[aria-label="Existing person on this claw"]',
     )!;
-    expect(picker.options[0]?.textContent).toBe("Create a new person");
+    expect(Array.from(picker.options, (option) => [option.value, option.label])).toEqual([
+      ["", "Create a new person"],
+      ["person-1", "Mia (person-1)"],
+      ["person-mia", "Mia (person-mia)"],
+      ["person-kai", "Kai"],
+      ["person-unnamed", "person-unnamed"],
+    ]);
     picker.value = "person-mia";
     picker.dispatchEvent(new Event("change", { bubbles: true }));
     const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;

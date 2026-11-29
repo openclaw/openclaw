@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { MemberRole } from "@openclaw/openclaw-id-protocol";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { createSignal, For, latest, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, latest, onSettled, Show } from "solid-js";
 import { roleText } from "./i18n.js";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.js";
 import { Avatar } from "./people-avatar.js";
@@ -36,6 +36,21 @@ export function InviteForm(props: {
 }) {
   const [email, setEmail] = createSignal("");
   const [existingProfileId, setExistingProfileId] = createSignal("");
+  const profileOptions = createMemo(() => {
+    const profiles = props.existingProfiles ?? [];
+    const labelCounts = new Map<string, number>();
+    for (const { id, displayName } of profiles) {
+      const label = displayName || id;
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
+    return profiles.map(({ id, displayName }) => ({
+      id,
+      label:
+        displayName && (labelCounts.get(displayName) ?? 0) > 1
+          ? `${displayName} (${id})`
+          : displayName || id,
+    }));
+  });
   const [selected, setRole] = createSignal<MemberRole>();
   const roles = () => definedRoles(props.roles);
   const grantable = () => grantableRoles(props.roles);
@@ -128,10 +143,8 @@ export function InviteForm(props: {
                   onChange={(event) => setExistingProfileId(event.currentTarget.value)}
                 >
                   <option value="">Create a new person</option>
-                  <For each={props.existingProfiles ?? []} keyed={(profile) => profile.id}>
-                    {(profile) => (
-                      <option value={profile().id}>{profile().displayName || profile().id}</option>
-                    )}
+                  <For each={profileOptions()} keyed={(option) => option.id}>
+                    {(option) => <option value={option().id}>{option().label}</option>}
                   </For>
                 </select>
                 <span class="ocid-access__hint">
