@@ -116,7 +116,7 @@ Record camera names, SSH hosts and users, preferred voices and speakers, and dev
 
 Use scheduled automations for recurring checks, reminders, and background work. Keep checklists and check timing in each automation's scratch. Keep it small; do not create a separate state file.
 
-Manage automations with the `automations` tool (alias `cron`). The host `openclaw` CLI is not installed in the sandbox image, so a command that reaches for it through sandboxed exec fails:
+Manage automations with the `automations` tool (alias `cron`). The host `openclaw` CLI is not installed in the sandbox image, so a command that reaches for it through sandboxed exec fails (#207845):
 
 - Find jobs with `action: "list"`; add `includeDisabled: true` to include paused jobs.
 - Inside a scheduled automation run, read this job's checklist with `action: "scratch_get"` and replace it with `action: "scratch_set"`, passing `content` and the `expectedRevision` from that read.

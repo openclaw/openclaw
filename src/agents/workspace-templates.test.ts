@@ -78,6 +78,8 @@ describe("seeded AGENTS.md automation instructions", () => {
     // The tool is denied by the default sandbox policy, so the template has to
     // name the gate that exposes it.
     expect(body).toContain('tools.sandbox.tools.alsoAllow: ["automations"]');
+    // Repo instruction rules require a new template rule to cite its incident.
+    expect(body).toContain("(#207845)");
 
     // The proactive guidance the section exists for is unchanged.
     expect(body).toContain("Things to check");
