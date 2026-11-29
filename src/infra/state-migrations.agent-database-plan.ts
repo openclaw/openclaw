@@ -8,6 +8,7 @@
  * creation by its own code, or copy. A condition it cannot read is undecidable,
  * and only an all-`none` plan lets a caller skip a database.
  */
+import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
@@ -36,8 +37,10 @@ import {
   hasPendingSessionEntryValidity,
 } from "../state/openclaw-agent-db-session-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { SESSION_TRANSCRIPT_ARCHIVES_TABLE } from "../state/openclaw-agent-session-transcript-archive-schema.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
 import { isTruthyEnvValue } from "./env.js";
 import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
@@ -59,6 +62,11 @@ import {
   type PreparedAgentDatabaseMigrationDiscovery,
 } from "./state-migrations.media-persistence-targets.js";
 import { transformMediaArchiveContent } from "./state-migrations.media-persistence-transform.js";
+import {
+  readTranscriptArchiveRecoveryJournal,
+  transcriptArchiveFingerprint,
+  transcriptArchivePathFor,
+} from "./state-migrations.transcript-archive-publication.js";
 import {
   MEDIA_ARCHIVE_VERIFICATION_KEY,
   migrateCanonicalTranscriptArchives,
@@ -143,10 +151,11 @@ const COLD_NAVIGATION_CONDITIONS: ReadonlySet<string> = new Set<AgentDatabaseCon
  * Statistics on a table whose leftmost b-tree path is unrepresentative never settle: SQLite's
  * optimize reanalyzes such a table on every pass and records the same row count again.
  */
-const RUNTIME_REFRESH_CONDITIONS: ReadonlySet<string> = new Set<AgentDatabaseCondition>([
+const RUNTIME_REFRESHES = [
   "planner-statistics",
   "writer-app-version",
-]);
+] as const satisfies readonly AgentDatabaseCondition[];
+const RUNTIME_REFRESH_CONDITIONS: ReadonlySet<string> = new Set(RUNTIME_REFRESHES);
 
 function combineAgentDatabasePending(
   answers: Iterable<DoctorMaintenancePending | undefined>,
@@ -215,6 +224,46 @@ function finish(
     pending: combineAgentDatabasePending(Object.values(conditions)),
     runtimeRefreshesDeferred,
   };
+}
+
+/**
+ * Without reading archive blobs: whether archive verification would find nothing to do. Every
+ * canonical archive's fingerprint, built from its row and its file's metadata the way verification
+ * builds it, is in the stored receipt, which names no other archive, and no recovery is pending.
+ * Collects the canonical archive paths the legacy-file condition excludes.
+ */
+function canonicalArchiveReceiptIsCurrent(
+  database: DatabaseSync,
+  archiveDirectory: string,
+  canonicalArchives: Set<string>,
+): boolean {
+  if (readTranscriptArchiveRecoveryJournal(database) !== undefined) {
+    return false;
+  }
+  const receipt = database // sqlite-allow-raw -- Read-only receipt comparison.
+    .prepare("SELECT app_version FROM schema_meta WHERE meta_key = ?")
+    // SAFETY: schema_meta.app_version is a nullable TEXT column.
+    .get(MEDIA_ARCHIVE_VERIFICATION_KEY) as { app_version: string | null } | undefined;
+  const recorded = new Set(receipt?.app_version ? receipt.app_version.split("\n") : []);
+  const rows = tableExists(database, SESSION_TRANSCRIPT_ARCHIVES_TABLE)
+    ? (database // sqlite-allow-raw -- Archive metadata only; blobs stay unread.
+        .prepare("SELECT archive_name, archive_sha256, encoding FROM session_transcript_archives")
+        // SAFETY: the three selected columns are NOT NULL TEXT in the canonical schema.
+        .all() as Array<{ archive_name: string; archive_sha256: string; encoding: string }>)
+    : [];
+  for (const row of rows) {
+    const archivePath = transcriptArchivePathFor(archiveDirectory, row.archive_name);
+    canonicalArchives.add(path.resolve(archivePath));
+    // Verification records a missing copy's fingerprint yet still reports it on every pass.
+    if (!fs.existsSync(archivePath)) {
+      return false;
+    }
+    const fingerprint = transcriptArchiveFingerprint(archivePath, row.archive_sha256, row.encoding);
+    if (fingerprint === undefined || !recorded.has(fingerprint)) {
+      return false;
+    }
+  }
+  return recorded.size === rows.length;
 }
 
 function readRegisteredAgentDatabases(env: NodeJS.ProcessEnv) {
@@ -369,8 +418,21 @@ async function planAgentDatabaseMaintenance(
     if (!agentDatabaseMediaPassIsNoop(finish(target, conditions, reusableIntegrityProof))) {
       return finish(target, conditions, reusableIntegrityProof);
     }
+    const archiveDirectory = resolveSqliteTranscriptArchiveDirectory({
+      agentId: target.agentId,
+      path: target.path,
+    });
     const canonicalArchives = new Set<string>();
+    // Deferring a refresh must not trade the writing pass for whole-store reads that pass would
+    // repeat: under deferral each expensive condition answers from its cheap proof, and without
+    // one answers work unread, which is the writing pass's route and count before deferral.
+    const deferring =
+      reusableIntegrityProof &&
+      RUNTIME_REFRESHES.some((condition) => conditions[condition] !== "none");
     conditions["transcript-archives"] = await readAsyncCondition(async () => {
+      if (deferring) {
+        return !canonicalArchiveReceiptIsCurrent(database, archiveDirectory, canonicalArchives);
+      }
       const verified = await migrateCanonicalTranscriptArchives({
         agentId: target.agentId,
         pathname: target.path,
@@ -390,11 +452,10 @@ async function planAgentDatabaseMaintenance(
       return finish(target, conditions, reusableIntegrityProof);
     }
     conditions["archive-files"] = readCondition(() =>
-      listTranscriptArchives(
-        resolveSqliteTranscriptArchiveDirectory({ agentId: target.agentId, path: target.path }),
-      ).some(
+      listTranscriptArchives(archiveDirectory).some(
         (archive) =>
-          !canonicalArchives.has(path.resolve(archive)) && transcriptArchiveNeedsMigration(archive),
+          !canonicalArchives.has(path.resolve(archive)) &&
+          (deferring || transcriptArchiveNeedsMigration(archive)),
       ),
     );
     if (conditions["archive-files"] !== "none") {
