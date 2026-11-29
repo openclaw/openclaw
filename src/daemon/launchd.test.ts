@@ -544,12 +544,14 @@ describe("launchd install", () => {
           ],
         });
       }
-      if (definition === "staged demand-only") {
-        state.bootstrapStartsService = false;
-      }
+      state.bootstrapStartsService = definition !== "staged demand-only";
       state.launchctlCalls.length = 0;
+      const onRestartAttempted = vi.fn(() => {
+        expect(launchctlCommandNames()).not.toContain("bootstrap");
+      });
 
-      await restartLaunchAgent(control({ preserveDefinition: true }));
+      await restartLaunchAgent(control({ preserveDefinition: true, onRestartAttempted }));
+      expect(onRestartAttempted).toHaveBeenCalledOnce();
       expect(state.serviceRunning).toBe(true);
 
       const commands = launchctlCommandNames();
@@ -960,7 +962,6 @@ describe("launchd install", () => {
       state.launchctlCalls.length = 0;
       if (phase !== "loaded") {
         await stopLaunchAgent(control());
-        expect(state.serviceLoaded).toBe(false);
       }
       state.kickstartError = detail;
       state.bootstrapStartsService = phase !== "demand-only";

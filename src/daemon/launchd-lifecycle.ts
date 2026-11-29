@@ -297,6 +297,7 @@ async function prepareLaunchAgentActivation(
   const bootstrapAndStart = async (options: {
     skipEnable?: boolean;
     retryPendingTeardown?: boolean;
+    onBootstrapAttempted?: () => void;
   }) => {
     await bootstrapLaunchAgentOrThrow({
       ...bootstrap,
@@ -482,7 +483,10 @@ export async function restartLaunchAgent(
       if (bootout.code === 0) {
         reportMutation("bootout");
       }
-      await activation.bootstrapAndStart({ retryPendingTeardown: true });
+      await activation.bootstrapAndStart({
+        retryPendingTeardown: true,
+        onBootstrapAttempted: params.onRestartAttempted,
+      });
     } else {
       await activation.kickstart();
     }
