@@ -2,7 +2,7 @@
 import type { WorkboardBoardSummary, WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { dynamic, type JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { createMemo, For } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For } from "solid-js";
 import { AgentAvatar, SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
@@ -12,8 +12,10 @@ import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import { agentDisplayName } from "./agent-filter.ts";
 import type { SessionsBoardController } from "./sessions-board-controller.ts";
 import { RelativeTime } from "./view-card-time.tsx";
+import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { SessionStatusBadge, type SessionStatusPresentation } from "./view-session-status.tsx";
+import { hasSessionsScopeFilters } from "./view-sessions-scope.tsx";
 
 const PULL_REQUEST_STATE_PRIORITY = { open: 0, draft: 1, merged: 2, closed: 3 };
 
@@ -56,6 +58,7 @@ export type SessionsBoardProps = {
   pageError?: string;
   overlayOpen: boolean;
   onNewBoard: () => void;
+  onEditBoard: () => void;
   onBoardChange: (boardId: string) => void;
 };
 
@@ -113,8 +116,20 @@ export function SessionsBoard(props: SessionsBoardProps) {
             PULL_REQUEST_STATE_PRIORITY[left.state] - PULL_REQUEST_STATE_PRIORITY[right.state],
         ),
       }));
+    const scope = snapshot?.board.sessions?.scope ?? props.board.sessions?.scope;
+    const filtered = hasSessionsScopeFilters(scope);
+    const scopedEmpty =
+      filtered &&
+      controller.sessionsLoaded &&
+      controller.peopleFilter === "everyone" &&
+      (snapshot?.total ?? snapshot?.sessions.length ?? 0) === 0;
     return {
       canWrite: host.connection.canWrite,
+      scopedEmpty: scopedEmpty
+        ? scope?.includeSessionKeys?.length === 0
+          ? ("picked" as const)
+          : ("filtered" as const)
+        : undefined,
       boardOptions: [
         { value: "__all__", label: t("workboard.allBoards") },
         ...props.boards.map((board) => ({ value: board.id, label: workboardBoardName(board) })),
@@ -144,6 +159,22 @@ export function SessionsBoard(props: SessionsBoardProps) {
       })),
     };
   });
+
+  // One shared action menu serves every tile, like the Cards board.
+  const menuId = `workboard-session-menu-${createUniqueId()}`;
+  const [menuKey, setMenuKey] = createSignal<string>();
+  let menuPanel!: HTMLDivElement;
+  let menuTrigger: HTMLButtonElement | undefined;
+  const menuPopover = workboardPopoverRef("end", false, () => menuTrigger);
+  const prepareMenu = (sessionKey: string, trigger: HTMLButtonElement) => {
+    if (menuTrigger === trigger) {
+      return;
+    }
+    menuPanel.hidePopover();
+    menuTrigger?.setAttribute("aria-expanded", "false");
+    menuTrigger = trigger;
+    setMenuKey(sessionKey);
+  };
 
   const startDrag = (event: DragEvent, sessionKey: string) => {
     if (!state().writable) {
@@ -295,9 +326,28 @@ export function SessionsBoard(props: SessionsBoardProps) {
                           onDragStart={(event: DragEvent) => startDrag(event, session().key)}
                           onDragEnd={() => props.controller.drag()}
                         >
-                          <button class="workboard-session-tile__title" type="button">
-                            {session().title}
-                          </button>
+                          <span class="workboard-session-tile__header">
+                            <button class="workboard-session-tile__title" type="button">
+                              {session().title}
+                            </button>
+                            {state().canWrite ? (
+                              <button
+                                type="button"
+                                class="workboard-card__menu-trigger workboard-session-tile__menu-trigger"
+                                aria-label={t("workboard.sessionsBoard.sessionActions")}
+                                aria-haspopup="dialog"
+                                aria-expanded="false"
+                                popovertarget={menuId}
+                                draggable="false"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  prepareMenu(session().key, event.currentTarget);
+                                }}
+                              >
+                                {icons.moreHorizontal}
+                              </button>
+                            ) : null}
+                          </span>
                           {session().headline ? (
                             <span class="workboard-session-tile__headline">
                               {session().headline}
@@ -338,7 +388,34 @@ export function SessionsBoard(props: SessionsBoardProps) {
                         </div>
                       )}
                     </For>
-                    {!state().sessionsLoaded || column().sessions.length ? null : (
+                    {state().scopedEmpty && column().id === state().columns[0]?.id ? (
+                      <div class="workboard-sessions__scope-empty" role="status">
+                        <span>
+                          {t(
+                            state().scopedEmpty === "picked"
+                              ? "workboard.sessionsBoard.scope.emptyPicked"
+                              : "workboard.sessionsBoard.scope.emptyFiltered",
+                          )}
+                        </span>
+                        {state().canWrite ? (
+                          <button
+                            class="btn"
+                            type="button"
+                            disabled={!state().writable}
+                            onClick={() => props.onEditBoard()}
+                          >
+                            {t(
+                              state().scopedEmpty === "picked"
+                                ? "workboard.sessionsBoard.scope.pickSessions"
+                                : "workboard.sessionsBoard.scope.edit",
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {!state().sessionsLoaded ||
+                    state().scopedEmpty ||
+                    column().sessions.length ? null : (
                       <span class="workboard-sessions__empty">
                         {t("workboard.sessionsBoard.empty")}
                       </span>
@@ -367,6 +444,38 @@ export function SessionsBoard(props: SessionsBoardProps) {
             </button>
           </div>
         ) : null}
+        <div
+          id={menuId}
+          popover="auto"
+          role="dialog"
+          aria-label={t("workboard.sessionsBoard.sessionActions")}
+          class="workboard-card__action-menu-panel"
+          ref={[
+            menuPopover,
+            (element) => {
+              menuPanel = element;
+            },
+          ]}
+          onClick={closeWorkboardPopoverOnAction}
+        >
+          <div class="workboard-card__menu-group">
+            <button
+              class="btn"
+              type="button"
+              autofocus
+              disabled={!state().writable}
+              onClick={() => {
+                const sessionKey = menuKey();
+                if (sessionKey) {
+                  void props.controller.hide(sessionKey);
+                }
+              }}
+            >
+              {icons.eyeOff}
+              <span>{t("workboard.sessionsBoard.hide")}</span>
+            </button>
+          </div>
+        </div>
       </div>
     </section>
   );
