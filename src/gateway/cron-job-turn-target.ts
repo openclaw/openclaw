@@ -22,8 +22,17 @@ export async function captureCronJobTurnTarget(params: {
   context: GatewayRequestContext;
 }): Promise<{ target: SessionEventTarget; release: () => void }> {
   const { job, agentId, sessionKey, context } = params;
+  // Fence the notice’s subject independently of the requester’s admitted authority.
+  const assertJobCurrent = () => {
+    if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
+      throw new Error("The automation for this notice no longer exists.");
+    }
+  };
   const capture = (options?: Parameters<typeof captureSessionEventTargetForHost>[2]) =>
-    captureSessionEventTargetForHost(agentId, sessionKey, options);
+    captureSessionEventTargetForHost(agentId, sessionKey, {
+      ...options,
+      assertCurrent: assertJobCurrent,
+    });
   const nonOwner = async () => ({
     // A known requester that is not, or no longer, an owner: never the session principal.
     target: await capture({ requesterOwner: {} }),
