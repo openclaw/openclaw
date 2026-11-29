@@ -213,4 +213,22 @@ describe("web-fetch-utils", () => {
       "<p>Intro:</p><ul><li>one</li><li>two</li></ul><h2>Steps</h2><ol><li>first</li><li>second</li></ol>";
     expect(await extractText(html)).toBe("Intro:\n\none\ntwo\n\nSteps\n\nfirst\nsecond");
   });
+
+  it("collapses whitespace runs before trimming spaces before newlines", () => {
+    const payload = `${" ".repeat(2_000)}visible${" ".repeat(2_000)}tail`;
+    const replace = vi.spyOn(String.prototype, "replace");
+    let sources!: string[];
+    try {
+      expect(htmlToMarkdown(`<p>${payload}</p>`).text).toBe("visible tail");
+    } finally {
+      sources = replace.mock.calls.map(([search]) =>
+        search instanceof RegExp ? search.source : "",
+      );
+      replace.mockRestore();
+    }
+    const collapse = sources.indexOf("[ \\t]{2,}");
+    const newline = sources.indexOf("[ \\t]+\\n");
+    expect(collapse).toBeGreaterThanOrEqual(0);
+    expect(newline).toBeGreaterThan(collapse);
+  });
 });

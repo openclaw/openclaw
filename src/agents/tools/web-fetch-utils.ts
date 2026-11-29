@@ -389,9 +389,9 @@ export function htmlToMarkdown(
 function normalizeWhitespace(value: string): string {
   return value
     .replace(/\r/g, "")
+    .replace(/[ \t]{2,}/g, " ")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
-    .replace(/[ \t]{2,}/g, " ")
     .trim();
 }
 
