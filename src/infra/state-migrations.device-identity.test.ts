@@ -582,16 +582,14 @@ describe("legacy device identity Doctor migration", () => {
       env = { ...process.env, HOME: stateDir, OPENCLAW_STATE_DIR: stateDir };
       await arrange();
       const settled = !detect().hasLegacy && !bootGateSeesWork();
-      const detected = detect();
-      const forced = {
-        ...detected,
-        hasLegacy: true,
-        sources: detected.sources.map((source) =>
-          source.identityKey === "primary"
-            ? { ...source, consumed: false, hasLegacy: true }
-            : source,
-        ),
-      };
+      const forced = detect();
+      forced.hasLegacy = true;
+      for (const source of forced.sources) {
+        if (source.identityKey === "primary") {
+          source.consumed = false;
+          source.hasLegacy = true;
+        }
+      }
       const before = identityRow();
       const result = await migrate({ detected: forced });
       const importerNoOp =

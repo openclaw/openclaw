@@ -46,16 +46,22 @@ const CONSUMED_NOTICE =
   "Retained legacy device-auth JSON is already consumed; local credentials remain authoritative.";
 type DeviceAuthMigrationDatabase = Pick<ClientCredentialDatabase, "device_auth_tokens">;
 
+function claimPaths(sourcePath: string): string[] {
+  return [`${sourcePath}.doctor-importing`, `${sourcePath}.native-importing`];
+}
+
 function sourceCandidates(stateDir: string, source: LegacyDeviceAuthSource): string[] {
   const sourcePath = path.join(stateDir, source.relativePath);
-  return [sourcePath, `${sourcePath}.doctor-importing`, `${sourcePath}.native-importing`];
+  return [sourcePath, ...claimPaths(sourcePath)];
 }
 
 /** Retained JSON whose import the receipt records is consumed, while no claim file remains. */
 function consumedProfiles(stateDir: string, env: NodeJS.ProcessEnv | undefined) {
   const retained = LEGACY_SOURCES.filter((source) => {
-    const [sourcePath, ...claims] = sourceCandidates(stateDir, source);
-    return fs.existsSync(sourcePath) && !claims.some((claim) => fs.existsSync(claim));
+    const sourcePath = path.join(stateDir, source.relativePath);
+    return (
+      fs.existsSync(sourcePath) && !claimPaths(sourcePath).some((claim) => fs.existsSync(claim))
+    );
   });
   if (retained.length === 0) {
     return new Set<LegacyDeviceAuthSource["profile"]>();
