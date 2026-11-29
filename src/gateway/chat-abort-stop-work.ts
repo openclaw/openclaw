@@ -1,5 +1,6 @@
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import {
   getRpcSourceIdentity,
   isRpcSourceQueued,
@@ -67,29 +68,46 @@ export async function stopWorkStartedBy(
   await commands.settle().catch((error: unknown) => {
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  const bySession = new Map<string, { agentId?: string; runs: number }>();
+  const bySession = new Map<string, { agentId?: string; runs: number; saves: Promise<void>[] }>();
   for (const session of stopped) {
-    if (session) {
-      const current = bySession.get(session.sessionKey);
-      bySession.set(session.sessionKey, {
-        agentId: session.agentId,
-        runs: (current?.runs ?? 0) + 1,
-      });
+    if (!session) {
+      continue;
+    }
+    let group = bySession.get(session.sessionKey);
+    if (!group) {
+      group = { agentId: session.agentId, runs: 0, saves: [] };
+      bySession.set(session.sessionKey, group);
+    }
+    group.runs++;
+    if (session.deferredSave) {
+      group.saves.push(session.deferredSave);
     }
   }
-  for (const [stoppedKey, { agentId, runs: count }] of bySession) {
+  for (const [stoppedKey, { agentId, runs: count, saves }] of bySession) {
     // A stopped run recorded this profile when it started, so its display entry exists.
     const name = getResidentUserProfileDisplay(profileId).displayName ?? "a former member";
-    const notice = await injectGatewayAssistantMessage(context, {
-      sessionKey: stoppedKey,
-      agentId,
-      message: accessLossStopText(count, name),
-      literal: true,
-    });
-    if (!notice.ok) {
-      context.logGateway.warn(
-        `Could not record stopped runs in ${stoppedKey}: ${notice.error.message}`,
-      );
+    const warn = (message: string) =>
+      context.logGateway.warn(`Could not record stopped runs in ${stoppedKey}: ${message}`);
+    const recordNotice = async () => {
+      const notice = await injectGatewayAssistantMessage(context, {
+        sessionKey: stoppedKey,
+        agentId,
+        message: accessLossStopText(count, name),
+        literal: true,
+      });
+      if (!notice.ok) {
+        warn(notice.error.message);
+      }
+    };
+    // A producer can retain execution after cancellation. Only its session notice waits for it.
+    if (saves.length) {
+      void context
+        .trackExecution(() =>
+          runWithRetainedGatewayRootWork(() => Promise.all(saves).then(recordNotice)),
+        )
+        .catch((error: unknown) => warn(formatErrorMessage(error)));
+    } else {
+      await recordNotice();
     }
   }
 }
@@ -143,5 +161,7 @@ async function stopRun(
   if (descendants?.status === "error") {
     throw new Error(descendants.error);
   }
-  return aborted ? { sessionKey, agentId } : undefined;
+  return aborted
+    ? { sessionKey, agentId, deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined }
+    : undefined;
 }
