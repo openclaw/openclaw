@@ -3,6 +3,7 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import type * as ChatInject from "./server-methods/chat-inject.js";
@@ -288,6 +289,105 @@ async function historyText(fixture: Fixture, signal: AbortSignal, sessionKey: st
   );
   return JSON.stringify(history.messages);
 }
+
+/** Provider input items of a raw request body, with each item's text. */
+function providerInput(body: string) {
+  const { input } = JSON.parse(body) as { input: Array<{ role?: string; content?: unknown }> };
+  return input.map((item) => ({ role: item.role, text: JSON.stringify(item.content ?? "") }));
+}
+
+/** Sends `message` and returns the raw provider request that carries it. */
+async function providerRequestFor(
+  fixture: Fixture,
+  signal: AbortSignal,
+  sessionKey: string,
+  message: string,
+) {
+  await fixture.sender.request(
+    "chat.send",
+    { agentId: "main", sessionKey, message, idempotencyKey: message },
+    { signal },
+  );
+  let body: string | undefined;
+  await until(() => {
+    body = fixture.providerRequests.findLast((request) => request.includes(message));
+    return body !== undefined;
+  }, "provider request");
+  return body!;
+}
+
+it("shows the model its stopped partial reply, marked as interrupted, on the next message", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Stop then continue");
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-stopped");
+      await until(() => replies.held("hold-stopped"), "streaming run");
+      await fixture.sender.request(
+        "chat.abort",
+        { agentId: "main", sessionKey, runId: "hold-stopped" },
+        { signal },
+      );
+      await vi.waitFor(
+        async () =>
+          expect(await historyText(fixture, signal, sessionKey)).toContain("partial hold-stopped"),
+        { timeout: 10_000 },
+      );
+
+      const input = providerInput(
+        await providerRequestFor(fixture, signal, sessionKey, "please continue"),
+      );
+      const at = (role: string, text: string) =>
+        input.findIndex((item) => item.role === role && item.text.includes(text));
+      const partial = at("assistant", "partial hold-stopped");
+      // Responses sends one assistant item per text block: the partial is sent once, its tag
+      // follows it, and both sit between the question and the new message.
+      expect(input.filter((item) => item.text.includes("partial hold-stopped"))).toHaveLength(1);
+      expect(input[partial + 1]).toEqual({
+        role: "assistant",
+        text: expect.stringContaining(STOPPED_PARTIAL_MODEL_TAG),
+      });
+      expect(at("user", "Reply to hold-stopped")).toBeLessThan(partial);
+      expect(partial + 1).toBeLessThan(at("user", "please continue"));
+      // The chat shows the reply as streamed; only the model sees the tag.
+      expect(await historyText(fixture, signal, sessionKey)).not.toContain(
+        STOPPED_PARTIAL_MODEL_TAG,
+      );
+      replies.release("hold-stopped");
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
+it("keeps the access-loss notice out of the model's next request", async ({ signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Notice stays local");
+      await startHeld(fixture, signal, "invited", sessionKey, "hold-removed-run");
+      await until(() => replies.held("hold-removed-run"), "streaming run");
+      await fixture.sender.request(
+        "session.members.remove",
+        { agentId: "main", sessionKey, identityId: fixture.carol.id },
+        { signal },
+      );
+      await vi.waitFor(
+        async () => expect(await historyText(fixture, signal, sessionKey)).toContain(STOPPED_CAROL),
+        { timeout: 10_000 },
+      );
+
+      const body = await providerRequestFor(fixture, signal, sessionKey, "owner follow-up");
+      expect(body).toContain("partial hold-removed-run");
+      expect(body).not.toContain(STOPPED_CAROL);
+      replies.release("hold-removed-run");
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
 
 it("removes access at once when the stopped producer does not finish, and posts the notice at the Stop bound", async ({
   signal,
