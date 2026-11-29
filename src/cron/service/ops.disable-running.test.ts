@@ -1,8 +1,13 @@
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   createDueIsolatedJob,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { retireActiveCronTaskRunTracking } from "./active-run-cancellation.js";
 import { stop } from "./ops-lifecycle.js";
 import { update } from "./ops-mutations.js";
@@ -10,6 +15,19 @@ import { run } from "./ops-run.js";
 import { createCronRunFixture, createHeldCronRunner } from "./ops.test-support.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-disable-running-" });
+// Scheduled runs check that the recorded human owner still exists.
+let profiles: OpenClawTestState | undefined;
+let owners: { alice: string; bob: string };
+beforeEach(async () => {
+  profiles = await createOpenClawTestState({ scenario: "minimal" });
+  owners = {
+    alice: ensureProfileForEmail("alice@example.test").id,
+    bob: ensureProfileForEmail("bob@example.test").id,
+  };
+});
+afterEach(async () => {
+  await profiles?.cleanup();
+});
 
 it.each([
   { enabled: false, patch: { enabled: false }, reason: "Cron job disabled by operator." },
@@ -25,7 +43,7 @@ it.each([
       nextRunAtMs: nowMs + 3_600_000,
     });
     job.enabled = enabled;
-    job.ownerProfileId = "alice";
+    job.ownerProfileId = owners.alice;
     const held = createHeldCronRunner();
     const { state, readJob } = await createCronRunFixture(fixtures.makeStorePath().storePath, job, {
       runIsolatedAgentJob: held.runner,
@@ -35,12 +53,19 @@ it.each([
       await held.started;
       const signal = held.runner.mock.calls[0]?.[0].abortSignal;
       expect(signal).toBeDefined();
-      await update(state, job.id, { description: "Manually running", ownerProfileId: "alice" });
+      await update(state, job.id, {
+        description: "Manually running",
+        ownerProfileId: owners.alice,
+      });
       expect(signal?.aborted).toBe(false);
 
       // Teardown can retire the registry while this occurrence still owns its marker.
       retireActiveCronTaskRunTracking();
-      await update(state, job.id, patch);
+      await update(
+        state,
+        job.id,
+        "ownerProfileId" in patch ? { ownerProfileId: owners.bob } : patch,
+      );
       expect(signal?.aborted).toBe(true);
       expect(signal?.reason).toBe(reason);
       await running;

@@ -4,10 +4,6 @@ import { en } from "./en.ts";
 // Shared session menus and lazy placement surfaces register their placement copy.
 const enSessionPlacement = {
   sessionsView: {
-    moveFrom: "From",
-    moveServerCloud: "Server & cloud",
-    moveShowMore: "Show more",
-    moveShowLess: "Show less",
     placementFactService: "Service",
     placementFactProfile: "Profile",
     placementFactMachine: "Device",
@@ -43,11 +39,6 @@ const enSessionPlacement = {
     stopDeviceWorkerConfirmAction: "Stop",
     restartSession: "Restart session…",
     restartingSession: "Restarting session…",
-    restartSessionTitle: "Restart this session?",
-    restartSessionDescription: "Choose where “{session}” should restart.",
-    restartSessionWarning:
-      "The session restarts from its last saved workspace on the selected destination. Changes that the previous device didn’t upload may be lost.",
-    restartSessionAction: "Restart session",
     chooseWorker: "Choose device…",
     dispatchingSession: "Preparing device…",
     repositoryWorkerRequiredLabel: "Device required",
@@ -61,13 +52,6 @@ const enSessionPlacement = {
     moveLocalSessionBusy: "Wait for the current reply to finish before moving this session.",
     moveSessionWorkspaceRequired:
       "Moving requires a session-owned worktree or repository workspace.",
-    dispatchLocalSessionNotice:
-      "Continue the same session on a configured cloud device or paired device. The active reply must finish before moving.",
-    dispatchSessionTitle: "Choose a device",
-    dispatchSessionDescription: "Choose where “{session}” should continue.",
-    dispatchSessionNotice:
-      "This repository is only available on devices, so the Gateway can’t run this session locally.",
-    dispatchSessionAction: "Continue on device",
     stoppingSession: "Stopping session…",
     finishingSessionMove: "Finishing session move…",
     syncingCloudFiles: "Device · syncing files",
