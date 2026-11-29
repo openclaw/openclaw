@@ -27,9 +27,16 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("reports readiness and ancestry when the linux anchor channel closes before its receipt", async () => {
+async function startPreReadinessFailure(
+  pid: number | undefined,
+  closeControl: (stub: ReturnType<typeof createWritableRelayChild>) => void,
+) {
   platformMock = mockProcessPlatform("linux");
   const stub = createWritableRelayChild();
+  if (pid !== undefined) {
+    // In linux-subreaper mode the host observes the direct child as the anchor.
+    Object.defineProperty(stub.child, "pid", { value: pid, configurable: true });
+  }
   mocks.spawn.mockReturnValue(stub.child);
   const starting = createServiceChildRelayAdapter({
     command: "synthetic-command",
@@ -41,28 +48,39 @@ it("reports readiness and ancestry when the linux anchor channel closes before i
   if (!isRecord(start) || typeof start.generation !== "string") {
     throw new Error("Expected an admitted Linux service generation");
   }
-  const generation = start.generation;
+  await nextTurn();
+  closeControl(stub);
+  const error = await starting.then(
+    () => {
+      throw new Error("Expected startup to fail");
+    },
+    (failure: unknown) => failure,
+  );
+  return { stub, generation: start.generation, message: (error as Error).message };
+}
+
+it("reports readiness and ancestry when the linux anchor channel closes before its receipt", async () => {
+  // Die BEFORE any `ready`: the channel closes clean EOF with no error, and the
+  // anchor exits with code 1 a few ms after writing its final control byte.
+  const { stub, generation, message } = await startPreReadinessFailure(undefined, (child) => {
+    child.control.push(null);
+    child.lineage.end();
+    child.disconnectMock();
+    setImmediate(() => child.emitExit(1));
+  });
   try {
-    await nextTurn();
-    // Die BEFORE any `ready`: the channel closes EOF with no error and no receipt.
-    stub.control.destroy();
-    stub.lineage.end();
-    stub.disconnectMock();
-    stub.emitExit(1);
-    const error = await starting.then(
-      () => {
-        throw new Error("Expected startup to fail");
-      },
-      (failure: unknown) => failure,
-    );
-    const message = (error as Error).message;
     expect(message).toContain("anchor channel closed without a matching closing receipt");
     // The pre-readiness death and the runtime facts must reach the caller.
     expect(message).toContain("readiness=none");
     expect(message).toContain("childExited=true");
+    // The anchor's own exit separates a crash from a transport split.
+    expect(message).toContain("anchorExited=true");
     expect(message).toContain("exitCode=1");
+    expect(message).toContain("exitSignal=none");
+    expect(message).toContain("anchorAlive=false");
     expect(message).toContain("observedError=none");
-    expect(message).toContain("controlEnded=");
+    expect(message).toContain("controlEnded=true");
+    expect(message).toContain("controlEnd=eof");
     expect(message).toContain("lineageEnded=");
     expect(message).toContain("elapsedMs=");
     expect(message).toContain("treeOwnership=linux-subreaper");
@@ -73,5 +91,31 @@ it("reports readiness and ancestry when the linux anchor channel closes before i
     stub.lineage.destroy();
     stub.disconnectMock();
     stub.emitExit(1);
+  }
+});
+
+it("reports a live anchor when the channel closes and no exit arrives in the window", async () => {
+  // The control channel has broken, but the anchor is still alive: a transport
+  // split, not a crash. The bounded exit wait must expire and the liveness probe
+  // must report the anchor as alive.
+  const { stub, message } = await startPreReadinessFailure(process.pid, (child) => {
+    child.control.push(null);
+  });
+  try {
+    expect(message).toContain("anchor channel closed without a matching closing receipt");
+    expect(message).toContain("readiness=none");
+    expect(message).toContain("anchorExited=false");
+    expect(message).toContain("exitCode=none");
+    expect(message).toContain("exitSignal=none");
+    expect(message).toContain("anchorAlive=true");
+    expect(message).toContain("observedError=none");
+    expect(message).toContain("controlEnd=eof");
+    expect(message).toContain("treeOwnership=linux-subreaper");
+    expect(message).toContain("commandPid=none");
+  } finally {
+    stub.control.destroy();
+    stub.lineage.destroy();
+    stub.disconnectMock();
+    stub.emitExit(0);
   }
 });

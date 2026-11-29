@@ -21,11 +21,14 @@ import { readServiceChildControl } from "./service-child-control-reader.js";
 import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
 import { createOutputRelay } from "./service-child-output-relay.js";
 import {
-  readServiceChildMessage,
   sendServiceChildMessage,
   type ServiceChildAnchorMessage,
 } from "./service-child-protocol.js";
-import { describeMissingReceipt, routeRelayMessage } from "./service-child-relay-diagnostics.js";
+import {
+  describeMissingReceipt,
+  routeControlLine,
+  routeRelayMessage,
+} from "./service-child-relay-diagnostics.js";
 import { createServiceChildHandOff } from "./service-child-relay-hand-off.js";
 import {
   assertServiceChildSpawn,
@@ -41,6 +44,11 @@ import {
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
+
+// The anchor writes its final control byte immediately before it exits, so a
+// no-receipt control EOF can precede the child `exit` event by a few ms. Bound
+// how long the failure line waits for that exit; never a pre-readiness deadline.
+const ANCHOR_EXIT_OBSERVATION_MS = 200;
 
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
@@ -320,12 +328,12 @@ export async function createServiceChildRelayAdapter(
     constructionAbort.reject(waitError ?? new Error("service child construction aborted"));
   };
 
-  const finishAuthorityClose = (missingReceiptError: string) => {
+  const finishAuthorityClose = (missingReceiptError: () => string) => {
     if (state === "closed" || state === "identity-lost") {
       return;
     }
     if (!closingReceipt) {
-      loseIdentity(missingReceiptError);
+      loseIdentity(missingReceiptError());
       return;
     }
     state = "closed";
@@ -343,7 +351,18 @@ export async function createServiceChildRelayAdapter(
   };
 
   const finishPosixAuthority = async () => {
-    const missingReceiptError =
+    // A no-receipt control EOF is charged as identity loss the instant it fires,
+    // but the anchor writes its final control byte just before it exits, so that
+    // EOF can precede the child `exit` event by a few ms. Give the exit a bounded
+    // chance to arrive first so the failure line can tell an anchor crash from a
+    // transport split. This only delays the failure line, never a success path or
+    // a pre-readiness deadline.
+    if ((!closingReceipt || !anchorPid) && !childExited) {
+      await Promise.race([relayExit.promise, sleep(ANCHOR_EXIT_OBSERVATION_MS)]);
+    }
+    // Built lazily: the liveness probe is only meaningful (and only cheap) on the
+    // no-receipt failure path, never on a confirmed close.
+    const missingReceiptError = () =>
       childError?.message ??
       controlError?.message ??
       describeMissingReceipt(
@@ -365,7 +384,7 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     if (!closingReceipt || !anchorPid) {
-      loseIdentity(missingReceiptError);
+      loseIdentity(missingReceiptError());
       return;
     }
     if (useLinuxSubreaper && closingReceipt !== "linux-subreaper") {
@@ -520,17 +539,7 @@ export async function createServiceChildRelayAdapter(
   if (control) {
     readServiceChildControl(
       control,
-      (line) => {
-        try {
-          const message = readServiceChildMessage(JSON.parse(line));
-          if (!("sequence" in message)) {
-            throw new Error("invalid anchor message");
-          }
-          handleAnchorMessage(message);
-        } catch {
-          loseIdentity("invalid anchor message");
-        }
-      },
+      (line) => routeControlLine(line, handleAnchorMessage, loseIdentity),
       () => {
         // Dispatch forced cleanup through the retained anchor before revoking its authority.
         kill("SIGKILL");
@@ -580,7 +589,8 @@ export async function createServiceChildRelayAdapter(
   const finishWindowsAuthority = () => {
     if (useWindowsJobAnchor && childDisconnected && childExited) {
       finishAuthorityClose(
-        childError?.message ?? "Windows service child anchor exited without a closing receipt",
+        () =>
+          childError?.message ?? "Windows service child anchor exited without a closing receipt",
       );
     }
   };
