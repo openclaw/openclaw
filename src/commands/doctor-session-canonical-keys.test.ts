@@ -59,37 +59,42 @@ describe("doctor canonical session-key repair", () => {
     });
   });
 
-  it("restores a delivery-proven lowercased Matrix room alias", async () => {
-    await withFixture(async ({ insert, load, transcript, expectRepair }) => {
-      const canonicalKey = "agent:main:matrix:channel:!MixedCase:example.org";
-      const legacyKey = canonicalKey.toLowerCase();
-      insert(
-        legacyKey,
-        {
-          chatType: "channel",
-          delivery: normalizeSessionDeliveryState({
-            context: { channel: "matrix", to: "!MixedCase:example.org" },
-          }),
-          sessionId: "matrix-legacy-session",
-          updatedAt: 10,
-        },
-        "Matrix room history",
-      );
-      const childKey = "agent:main:matrix-child";
-      insert(childKey, {
-        parentSessionKey: legacyKey,
-        sessionId: "matrix-child-session",
-        updatedAt: 5,
-      });
+  it.each([
+    ["agent:main:matrix:channel:!MixedCase:example.org", undefined],
+    ["agent:main:main:thread:$MixedEvent", "$MixedEvent"],
+  ] as const)(
+    "restores the delivery-proven folded Matrix key %s",
+    async (canonicalKey, threadId) => {
+      await withFixture(async ({ insert, load, transcript, expectRepair }) => {
+        const legacyKey = canonicalKey.toLowerCase();
+        insert(
+          legacyKey,
+          {
+            chatType: threadId ? "direct" : "channel",
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "matrix", to: "!MixedCase:example.org", threadId },
+            }),
+            sessionId: "matrix-legacy-session",
+            updatedAt: 10,
+          },
+          "Matrix room history",
+        );
+        const childKey = "agent:main:matrix-child";
+        insert(childKey, {
+          parentSessionKey: legacyKey,
+          sessionId: "matrix-child-session",
+          updatedAt: 5,
+        });
 
-      await expectRepair({ foundGroups: 2, repairBatches: 1, removedRows: 1, repairedGroups: 2 });
-      expect(load(canonicalKey)?.entry.sessionId).toBe("matrix-legacy-session");
-      expect(load(legacyKey)).toBeUndefined();
-      expect(load(childKey)?.entry.parentSessionKey).toBe(canonicalKey);
-      await transcript(canonicalKey, "matrix-legacy-session", "Matrix room history");
-      await expectRepair({ foundGroups: 0, repairedGroups: 0 });
-    });
-  });
+        await expectRepair({ foundGroups: 2, repairBatches: 1, removedRows: 1, repairedGroups: 2 });
+        expect(load(canonicalKey)?.entry.sessionId).toBe("matrix-legacy-session");
+        expect(load(legacyKey)).toBeUndefined();
+        expect(load(childKey)?.entry.parentSessionKey).toBe(canonicalKey);
+        await transcript(canonicalKey, "matrix-legacy-session", "Matrix room history");
+        await expectRepair({ foundGroups: 0, repairedGroups: 0 });
+      });
+    },
+  );
 
   it("bounds same-database repair batches while collapsing whole-store projections", async () => {
     await withFixture(async ({ insert, expectRepair }) => {
