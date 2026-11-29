@@ -467,22 +467,22 @@ async function resolveSessionKeyForRequestInternal(
     agentId: storeAgentId,
   });
   const ctx: MsgContext | undefined = opts.to?.trim() ? { From: opts.to } : undefined;
+  // Command preparation needs one owned entry. Exact reads preserve the SQLite target and
+  // Doctor guards without enumerating the agent store or exposing hidden run-owned rows.
+  // Store reads, routing and the session controller share the persisted locator: a request-cased
+  // key would let the nested run claim this session under a second alias and wait on itself.
+  // Normalize before main-alias matching, which compares the stored spelling.
   const requestSessionKey =
     (!unownedBareSessionKey && explicitSessionKey
       ? canonicalizeMainSessionAlias({
           cfg: opts.cfg,
           agentId: storeAgentId,
-          sessionKey: explicitSessionKey,
+          sessionKey: normalizeStoreSessionKey(explicitSessionKey),
         })
       : undefined) ??
     (!unownedBareSessionKey && ctx
       ? resolveSessionKey(scope, ctx, mainKey, storeAgentId)
       : undefined);
-
-  // Command preparation needs one owned entry. Exact reads preserve the SQLite target and
-  // Doctor guards without enumerating the agent store or exposing hidden run-owned rows.
-  // Store reads, routing and the session controller share the persisted locator: a request-cased
-  // key would let the nested run claim this session under a second alias and wait on itself.
   let sessionKey = requestSessionKey ? normalizeStoreSessionKey(requestSessionKey) : undefined;
   if (opts.prepareBoundEntry && sessionKey) {
     await waitForAgentInputAdmission(storeAgentId, {

@@ -267,6 +267,20 @@ it.each([
   });
 });
 
+it.each(["agent:main:MAIN", "agent:main:Main"])(
+  "routes the mixed-case main alias %s to the configured main session",
+  async (sessionKey) => {
+    await withOpenClawTestState({ label: "command-main-alias-case" }, async (state) => {
+      const cfg = {
+        agents: { defaults: {} },
+        session: { store: state.statePath("sessions.sqlite"), mainKey: "work" },
+      } satisfies OpenClawConfig;
+
+      expect((await resolveSession({ cfg, sessionKey })).sessionKey).toBe("agent:main:work");
+    });
+  },
+);
+
 it("does not provision a missing incognito lookup or select a hidden run-owned entry", async () => {
   await withOpenClawTestState({ label: "command-private-session" }, async (state) => {
     const storePath = state.statePath("sessions.sqlite");
