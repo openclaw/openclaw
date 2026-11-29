@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({ convergence: vi.fn() }));
 vi.mock("../../commands/doctor/shared/post-core-plugin-convergence.js", () => ({
   runPostCorePluginConvergence: mocks.convergence,
 }));
+import { maintainPlugins } from "../../update/plugins.js";
 import { postCoreConvergenceResult } from "./update-cli-config.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import { updatePluginsAfterCoreUpdate } from "./update-command-plugins.js";
@@ -177,6 +178,32 @@ it.each([
       expect(await fs.readFile(state.configPath, "utf8")).toBe(original);
     },
   );
+});
+
+it("releases interrupted boot maintenance without publishing its staged plugin records", async () => {
+  await withOpenClawTestState({ label: "boot-maintenance-stop" }, async (state) => {
+    await prepareUpdate(state, { plugins: { enabled: false } });
+    const previous = new Set(process.listeners("SIGTERM"));
+    mocks.convergence.mockImplementationOnce(async ({ cfg }) => {
+      // Deliver the stop only to this command, not to Vitest or sibling process owners.
+      for (const listener of process.listeners("SIGTERM")) {
+        if (!previous.has(listener)) {
+          listener("SIGTERM");
+        }
+      }
+      return {
+        ...convergenceResult(cfg),
+        changes: ["Repaired fixture"],
+        installRecords: { fixture: { source: "archive" } },
+      };
+    });
+    await expect(
+      maintainPlugins({ channel: "stable", timeoutMs: 1_000, acceptCapabilities: false }),
+    ).rejects.toThrow(/abort/i);
+    await withPluginLifecycleLease({ waitMs: 0 }, async () => {
+      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual({});
+    });
+  });
 });
 
 it("retains published artifacts when install commit cleanup fails", async () => {

@@ -710,7 +710,14 @@ async function runReleaseCommand(
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
-    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true },
+    {
+      cwd: root,
+      baseEnv: childEnv,
+      timeoutMs,
+      killProcessTree: true,
+      // Plugin maintenance must unwind its lifecycle lease before a forced tree kill.
+      ...(args[0] === "plugins" ? { killGraceMs: 5_000 } : {}),
+    },
   );
   let parsed: unknown;
   try {

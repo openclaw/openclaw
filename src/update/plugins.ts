@@ -4,6 +4,7 @@ import { preparePostCorePluginConfig } from "../cli/update-cli/update-command-co
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { updatePluginsAfterCoreUpdate } from "../cli/update-cli/update-command-plugins.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { createProcessSignalBridge } from "../infra/process-signal-bridge.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -22,16 +23,24 @@ export async function maintainPlugins(opts: {
   if (!root) {
     throw new Error("This release's package root was not found.");
   }
-  return await withCommandProcessScope(async () =>
-    updatePluginsAfterCoreUpdate({
-      root,
-      channel: opts.channel,
-      ...(await preparePostCorePluginConfig({ requestedChannel: null })),
-      json: true,
-      acceptCapabilities: opts.acceptCapabilities,
-      timeoutMs: opts.timeoutMs,
-      pluginInstallRecords: await loadInstalledPluginIndexInstallRecords(),
-      runtime: createNonExitingRuntime(),
-    }),
-  );
+  const stop = createProcessSignalBridge();
+  try {
+    return await withCommandProcessScope(
+      async () =>
+        updatePluginsAfterCoreUpdate({
+          root,
+          channel: opts.channel,
+          ...(await preparePostCorePluginConfig({ requestedChannel: null })),
+          json: true,
+          acceptCapabilities: opts.acceptCapabilities,
+          timeoutMs: opts.timeoutMs,
+          pluginInstallRecords: await loadInstalledPluginIndexInstallRecords(),
+          signal: stop.signal,
+          runtime: createNonExitingRuntime(),
+        }),
+      stop.signal,
+    );
+  } finally {
+    stop.dispose();
+  }
 }

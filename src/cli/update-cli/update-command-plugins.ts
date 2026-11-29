@@ -91,6 +91,7 @@ class PluginFinalizationConfigConflictError extends ConfigMutationConflictError 
 
 export async function updatePluginsAfterCoreUpdate(params: {
   root: string;
+  signal?: AbortSignal;
   assertCurrent?: () => void;
   channel: UpdateChannel;
   configSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshot>>;
@@ -122,7 +123,8 @@ export async function updatePluginsAfterCoreUpdate(params: {
   }
   // Same-run migration receipts are facts from this lease. Keep their owner
   // continuously held from cohort planning through final index/config publication.
-  return await withPluginLifecycleLease({ assertCurrent: params.assertCurrent }, async (lease) => {
+  const options = { assertCurrent: params.assertCurrent, signal: params.signal };
+  return await withPluginLifecycleLease(options, async (lease) => {
     const assertCurrent = () => {
       params.assertCurrent?.();
       lease.assertOwned();
