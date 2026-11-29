@@ -1,5 +1,5 @@
 import { X509Certificate } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -67,12 +67,19 @@ async function startInvitedGuestGateway(
     sender: [],
   };
   const providerRequests: string[] = [];
-  const providerReplies: { beforeReply?: () => Promise<void> } = {};
+  const providerReplies: {
+    beforeReply?: () => Promise<void>;
+    reply?: (body: string, response: ServerResponse) => void;
+  } = {};
   const provider = createServer((request, response) => {
     void readRequestText(request)
       .then(async (body) => {
         providerRequests.push(body);
         await providerReplies.beforeReply?.();
+        if (providerReplies.reply) {
+          providerReplies.reply(body, response);
+          return;
+        }
         const input = (JSON.parse(body) as { input?: Array<{ type?: string }> }).input ?? [];
         const lastOutput = input.findLastIndex((item) => item.type === "function_call_output");
         if (

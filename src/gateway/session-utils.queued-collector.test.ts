@@ -825,7 +825,7 @@ describe("queued collector session projection", () => {
           expect(events).toContainEqual(
             expect.objectContaining({
               message: expect.objectContaining({
-                content: [{ type: "text", text: "Additional run partial" }],
+                openclawDisplayContent: [{ type: "text", text: "Additional run partial" }],
                 openclawAbort: expect.objectContaining({ runId: extraRunId, aborted: true }),
               }),
             }),
