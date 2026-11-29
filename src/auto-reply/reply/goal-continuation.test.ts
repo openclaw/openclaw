@@ -40,7 +40,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.target.j
 import { mintReplyMessageActionTurnCapability } from "./agent-runner-utils.js";
 import {
   bindGoalContinuationExecution,
-  bindCreatedGoalContinuation,
+  bindToolGoalContinuation,
   promoteGoalContinuationYield,
   withGoalContinuationSettlement,
   readGoalContinuationContext,
@@ -540,9 +540,9 @@ describe("Goal return from committed child custody", () => {
         storePath: mode === "other store" ? "/other/sessions.json" : f.params.storePath,
         goalId: identity.goalId,
       };
-      bindCreatedGoalContinuation(created);
+      bindToolGoalContinuation(created);
       if (mode === "replacement Goal") {
-        bindCreatedGoalContinuation({ ...created, goalId: "replacement-goal" });
+        bindToolGoalContinuation({ ...created, goalId: "replacement-goal" });
       }
     });
     f.operation.complete();

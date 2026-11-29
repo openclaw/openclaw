@@ -179,6 +179,35 @@ describe("goal tools", () => {
     },
   );
 
+  it("resumes the blocked goal in place, then clears it without completing it", async () => {
+    const previous = makeGoal({
+      status: "blocked",
+      tokensUsed: 12,
+      tokenBudget: 100,
+      continuationTurns: 4,
+    });
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", { goal: previous });
+    const tool = createUpdateGoalTool(options);
+    const resume = { status: "resume", goal_id: previous.id };
+    expect(Value.Check(tool.parameters, resume)).toBe(true);
+    await tool.execute("resume", resume);
+    expect(readGoal()).toMatchObject({
+      ...previous,
+      updatedAt: expect.any(Number),
+      status: "active",
+    });
+
+    const clear = { status: "clear", goal_id: previous.id };
+    expect(Value.Check(tool.parameters, clear)).toBe(true);
+    expect((await tool.execute("clear", clear)).details).toMatchObject({ status: "cleared" });
+    expect(readGoal()).toBeUndefined();
+    await createCreateGoalTool(options).execute("replacement", { objective: "A new objective" });
+    const replacement = readGoal();
+    expect(replacement?.id).not.toBe(previous.id);
+    expect((await tool.execute("stale-clear", clear)).details).toMatchObject({ status: "error" });
+    expect(readGoal()).toEqual(replacement);
+  });
+
   it("returns actionable guidance when goal is already complete", async () => {
     const { options, readGoal } = await createStoreConfig("global", {
       goal: makeGoal({ status: "complete", tokensUsed: 10 }),
