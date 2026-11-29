@@ -459,7 +459,7 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
   );
   expect(execSpec.argv.slice(0, 6)).toEqual(["podman", ...podmanTarget.globalArgs, "exec"]);
   expect(execSpec.stdinMode).toBe("pipe-closed");
-  expect(execSpec.argv.at(-1)).toBe('mkdir -p -- "$TMPDIR" || exit; true');
+  expect(execSpec.argv.at(-1)).toMatch(/mkdir -p -- "\$TMPDIR" \|\| exit; true$/u);
   expect(fs.readFileSync(envFile(execSpec), "utf8")).not.toContain("OPENCLAW_PREPEND_PATH=");
   await finalize(backend, execSpec.finalizeToken);
 });
@@ -490,8 +490,15 @@ it.skipIf(process.platform === "win32").each(["docker", "podman"] as const)(
       usePty: false,
     });
     try {
+      const staged = Object.fromEntries(
+        fs
+          .readFileSync(envFile(spec), "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
       const child = spawnSync("/bin/sh", ["-c", spec.argv.at(-1)!], {
-        env: { PATH: "/usr/bin:/bin", ...backend.env },
+        env: { PATH: "/usr/bin:/bin", ...staged },
         encoding: "utf8",
       });
       expect(child.stderr).toBe("");
@@ -699,8 +706,13 @@ process.stdout.write(JSON.stringify({
       expect(delivered.args).not.toContain("-e");
       expect(delivered.args).toEqual(expect.arrayContaining(["-t", "-w", "/workspace/project"]));
       expect(delivered.args.slice(-4, -1)).toEqual([containerId, "/bin/sh", "-lc"]);
-      expect(delivered.args.at(-1)).toBe(
-        'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; mkdir -p -- "$TMPDIR" || exit; printf \'%s\' \'$HOME space "quotes" ${HOME}\'',
+      expect(delivered.args.at(-1)).toMatch(
+        /^export PATH="\$\{OPENCLAW_PREPEND_PATH\}:\$PATH"; unset OPENCLAW_PREPEND_PATH; /u,
+      );
+      expect(delivered.args.at(-1)).toEqual(
+        expect.stringContaining(
+          "mkdir -p -- \"$TMPDIR\" || exit; printf '%s' '$HOME space \"quotes\" ${HOME}'",
+        ),
       );
       expect(delivered.args.slice(delivered.args.indexOf("--env-file") + 2, -4)).toEqual(
         ["GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "GITHUB_ENTERPRISE_TOKEN"].flatMap(

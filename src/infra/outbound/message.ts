@@ -70,7 +70,6 @@ type MessageSendParams = Pick<
   | "preparedMessageId"
   | "deliveryIntentId"
   | "transcriptRoute"
-  | "skipDestinationHistory"
   | "transcriptExpectedGeneration"
   | "transcriptProvenance"
   | "onTranscriptDiagnostic"
@@ -389,7 +388,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         deliveryIntentId: params.deliveryIntentId ?? params.idempotencyKey,
         deliveryCompletion: params.deliveryCompletion,
         transcriptRoute: params.transcriptRoute,
-        skipDestinationHistory: params.skipDestinationHistory,
         transcriptExpectedGeneration: params.transcriptExpectedGeneration,
         transcriptProvenance: params.transcriptProvenance,
         onTranscriptDiagnostic: params.onTranscriptDiagnostic,

@@ -359,7 +359,7 @@ function setGatewayState(payload) {
 
 function updateSendButton() {
   const empty = !elements.input.value.trim();
-  const streaming = activeReply !== null && !activeReply.terminal;
+  const streaming = activeReply !== null && !activeReply.terminalState;
   elements.send.disabled =
     gatewayState !== "up" || empty || selectingAgent || sending || accepted || streaming;
   elements.send.classList.toggle("sending", sending);
@@ -734,12 +734,12 @@ function updateReplyWidgets(message) {
 }
 
 function terminalizeDisconnectedReply() {
-  if (!activeReply || activeReply.terminal) {
+  if (!activeReply || activeReply.terminalState) {
     return;
   }
   // Chat events are not replayed after a socket gap. Unlock the composer instead of leaving a
   // reply waiting forever for a terminal frame that may have been lost while disconnected.
-  activeReply.terminal = true;
+  activeReply.terminalState = "disconnected";
   elements.replyThinking.hidden = true;
   elements.reply.classList.add("has-error", "is-terminal");
   elements.replyState.textContent = "Interrupted";
@@ -760,7 +760,7 @@ function startReply(target, identity, runId, prompt, expanded) {
     gatewayGeneration: target.gatewayGeneration,
     sessionKey: target.sessionKey,
     agentId: typeof target.agentId === "string" ? target.agentId : null,
-    terminal: false,
+    terminalState: null,
     text: null,
     textIncomplete: false,
     widgets: [],
@@ -785,8 +785,14 @@ function applyChatEvent(payload) {
   if (activeReply.gatewayGeneration !== gatewayGeneration || !chatRunMatches(activeReply, payload)) {
     return;
   }
-  if (activeReply.terminal) {
-    return;
+  if (activeReply.terminalState) {
+    // Only a self-contained final can repair a stream with a gap.
+    if (activeReply.terminalState !== "disconnected" || payload.state !== "final" ||
+        assembleChatDelta(null, payload) === null) {
+      return;
+    }
+    elements.reply.classList.remove("has-error");
+    elements.replyError.textContent = "";
   }
 
   activeReply.textIncomplete ||= payload.missingTextBaseline === true;
@@ -812,7 +818,7 @@ function applyChatEvent(payload) {
     return;
   }
 
-  activeReply.terminal = true;
+  activeReply.terminalState = payload.state;
   pendingChatEvents = [];
   elements.replyThinking.hidden = true;
   elements.reply.classList.add("is-terminal");
@@ -841,7 +847,7 @@ function applyChatEvent(payload) {
 }
 
 function applyRecoveredReply(result) {
-  if ((activeReply?.terminal && !activeReply.textIncomplete) || result.status !== "ok") return;
+  if ((activeReply?.terminalState && !activeReply.textIncomplete) || result.status !== "ok") return;
   if (!Array.isArray(result.recoveredMessages) || result.recoveredMessages.length === 0) {
     throw new Error("The completed reply could not be recovered.");
   }
@@ -854,7 +860,7 @@ function applyRecoveredReply(result) {
     }
   }
   if (activeReply?.textIncomplete) {
-    activeReply.terminal = false;
+    activeReply.terminalState = null;
     elements.reply.classList.remove("has-error");
     elements.replyError.textContent = "";
   }
@@ -990,7 +996,7 @@ async function refreshAgents() {
 }
 
 async function selectAgent(agentId) {
-  if (selectingAgent || sending || accepted || (activeReply && !activeReply.terminal)) {
+  if (selectingAgent || sending || accepted || (activeReply && !activeReply.terminalState)) {
     return;
   }
   selectingAgent = true;
@@ -1238,7 +1244,7 @@ function reveal() {
 async function send(openDashboard) {
   const message = elements.input.value.trim();
   if (gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
-      (activeReply && !activeReply.terminal)) {
+      (activeReply && !activeReply.terminalState)) {
     return;
   }
   sending = true;
