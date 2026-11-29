@@ -599,9 +599,10 @@ export class ToolSearchRuntime {
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);
       if (
-        invocation.replaySafe &&
         result === acceptedResult &&
-        completedCatalogReadResults.get(invocation) === acceptedResult
+        completedCatalogReadResults.get(invocation) === acceptedResult &&
+        // Retrying the whole attempt also requires the direct tool's blind-retry classification.
+        isAgentToolReplaySafe(entry.tool)
       ) {
         this.completedReadCalls++;
       }
