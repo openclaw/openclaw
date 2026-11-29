@@ -137,6 +137,15 @@ suite.define(() => {
         );
       });
       expect(fits).toBe(true);
+      await page.getByRole("button", { name: "Delete file", exact: true }).click();
+      const undo = page.getByRole("button", { name: "Undo", exact: true });
+      await undo.waitFor();
+      const body = page.locator(".skill-library-dialog .oc-dialog__body");
+      expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await page.getByLabel("New text file path", { exact: true }).fill(path);
+      await page.getByRole("button", { name: "Add file", exact: true }).click();
+      await undo.waitFor({ state: "detached" });
+      expect(await editor.inputValue()).toBe("");
     });
   });
 
@@ -325,7 +334,15 @@ suite.define(() => {
         // The saved receipt precedes refresh completion; press() does not wait for enabled controls.
         await expect.poll(() => deleteFile.isEnabled()).toBe(true);
         await deleteFile.press("Enter");
-        await answerConfirmModal(page, /^Remove references\/lilac\.txt from/u, "Remove");
+        const undo = page.getByRole("button", { name: "Undo", exact: true });
+        await undo.waitFor();
+        expect(await picker.inputValue()).toBe("SKILL.md");
+        expect(await picker.evaluate((el) => el === document.activeElement)).toBe(true);
+        await undo.press("Enter");
+        expect(await picker.inputValue()).toBe("references/lilac.txt");
+        expect(await support.inputValue()).toBe("Supporting instructions.\n");
+        expect(await page.getByRole("button", { name: "Save skill" }).isDisabled()).toBe(true);
+        await deleteFile.click();
         await picker.locator('option[value="references/lilac.txt"]').waitFor({ state: "detached" });
         expect(await picker.inputValue()).toBe("SKILL.md");
         expect(await skill.inputValue()).toBe(own.content);
@@ -339,6 +356,7 @@ suite.define(() => {
           content: own.content,
           files: [],
         });
+        await undo.waitFor({ state: "detached" });
       });
     },
   );
