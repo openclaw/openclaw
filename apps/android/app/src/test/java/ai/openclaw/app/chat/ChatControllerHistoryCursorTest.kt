@@ -27,6 +27,13 @@ class ChatControllerHistoryCursorTest {
     role: String = "assistant",
   ) = """{"role":"$role","content":"$text","__openclaw":{"id":"$id"}}"""
 
+  private fun positioned(
+    id: String,
+    seq: Int,
+    fields: String = "",
+    source: String = "history",
+  ) = """{"role":"assistant","content":"$id"$fields,"__openclaw":{"id":"$id","transcriptPosition":{"source":"$source","rawSeq":$seq}}}"""
+
   private fun page(
     rows: String,
     fields: String = "",
@@ -80,14 +87,8 @@ class ChatControllerHistoryCursorTest {
       var configChanged = false
       var rewritten = false
 
-      fun positioned(
-        id: String,
-        seq: Int,
-        fields: String = "",
-        source: String = "history",
-      ) = """{"role":"assistant","content":"$id"$fields,"__openclaw":{"id":"$id","transcriptPosition":{"source":"$source","rawSeq":$seq}}}"""
       val activity =
-        """{"role":"assistant","content":"Task finished","__openclaw":{"id":"activity","transcriptPosition":{"source":"history","rawSeq":5,"activity":{"afterRawSeq":3,"scopeId":"task","startOrder":0}}}}"""
+        """{"role":"assistant","content":"Task finished","__openclaw":{"id":"activity","transcriptPosition":{"source":"history","rawSeq":5,"activity":{"afterRawSeq":1,"scopeId":"task","startOrder":0}}}}"""
       val controller =
         backgroundScope.createChatController { method, params ->
           if (method != "chat.history") {
@@ -139,13 +140,13 @@ class ChatControllerHistoryCursorTest {
       runCurrent()
       assertEquals(null, controller.defaultModelRef.value)
       // The reply budget split the new tail from two older rows, and model visibility changed.
-      fullRead.complete(page(listOf(positioned("a", 3), activity).joinToString(","), """, "olderCursor":"fresh-older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
+      fullRead.complete(page(listOf(activity, positioned("a", 3)).joinToString(","), """, "olderCursor":"fresh-older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
       runCurrent()
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
       controller.invalidate()
       runCurrent()
       val refreshed = controller.messages.value
-      assertEquals(listOf("reading-here", "between", "a", "activity"), refreshed.map { it.entryId })
+      assertEquals(listOf("reading-here", "activity", "between", "a"), refreshed.map { it.entryId })
       assertEquals(readingRow.id, refreshed.first().id)
       assertEquals(null, refreshed.first().model)
       assertEquals(null, refreshed.first().provider)
@@ -157,6 +158,73 @@ class ChatControllerHistoryCursorTest {
       runCurrent()
       assertEquals(listOf("a"), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
+  fun failedSettingsRefreshRetriesWithoutUsingRetiredPagingCursors() =
+    runTest {
+      var refreshing = false
+      var attempts = 0
+      val reads = mutableListOf<String?>()
+      val controller =
+        backgroundScope.createChatController { method, raw ->
+          if (method != "chat.history") {
+            emptyChatGatewayResponse(method)
+          } else {
+            val cursor =
+              chatControllerTestJson
+                .parseToJsonElement(requireNotNull(raw))
+                .jsonObject["cursor"]
+                ?.jsonPrimitive
+                ?.content
+            reads += cursor
+            when (cursor) {
+              null -> {
+                if (refreshing && ++attempts == 1) error("Initial read timed out")
+                val older = if (refreshing) "middle" else "initial"
+                page(positioned("tail", 5), """, "olderCursor":"$older", "deltaCursor":"d"""")
+              }
+
+              "initial" -> {
+                page(positioned("reading-here", 1), """, "olderCursor":"retired"""")
+              }
+
+              "middle" -> {
+                page(positioned("middle", 3), """, "olderCursor":"last"""")
+              }
+
+              "last" -> {
+                if (attempts == 2) error("Older read timed out")
+                page(positioned("reading-here", 1))
+              }
+
+              else -> {
+                error("Unexpected cursor $cursor")
+              }
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      refreshing = true
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertFalse("The old paging cursor must not admit another page", "retired" in reads)
+      assertEquals(
+        "reading-here",
+        controller.messages.value
+          .first()
+          .entryId,
+      )
+      assertTrue(controller.historyPaging.value.failed)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(listOf("reading-here", "middle", "tail"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.olderComplete)
     }
 
   @Test
