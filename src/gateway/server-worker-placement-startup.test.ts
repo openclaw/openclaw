@@ -6,6 +6,7 @@ import { getWorkerPlacementStartupMocks } from "./server-worker-placement-startu
 const { runtimeFactoryMocks } = getWorkerPlacementStartupMocks();
 
 import { getRuntimeConfig } from "../config/config.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -65,6 +66,7 @@ beforeEach(() => {
 
 describe("worker placement startup health lifetime", () => {
   it("admits startup while publication recovery waits and drains that recovery on stop", async () => {
+    using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     const publicationStarted = createDeferredCore();
     const releasePublication = createDeferredCore();
     mockDispatch();
