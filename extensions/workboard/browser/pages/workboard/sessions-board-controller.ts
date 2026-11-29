@@ -360,6 +360,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
             !snapshot ||
             placement?.key !== row.key ||
             placement.sessionId !== row.sessionId ||
+            !snapshot.columns.some((column) => column.id === placement.columnId) ||
             (readRevision &&
               (!moveRevision ||
                 moveRevision.epoch !== readRevision.epoch ||

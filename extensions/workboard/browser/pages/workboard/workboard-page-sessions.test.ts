@@ -680,6 +680,72 @@ it.each([
   },
 );
 
+it("keeps the tile visible until a scoped read supplies a new fallback column", async () => {
+  const page = sessionsPage();
+  await page.connect();
+  const row = expectDefined(page.result.sessions[0], "moved session");
+  const fallback = {
+    ...expectDefined(page.result.columns[1], "fallback"),
+    id: "recovered",
+    label: "Recovered",
+  };
+  const columns = [expectDefined(page.result.columns[0], "working column"), fallback];
+  const accepted = {
+    ...page.result,
+    board: { ...page.board, sessions: { ...page.board.sessions, columns } },
+    columns,
+    sessions: page.result.sessions.map((entry) => ({ ...entry, columnId: fallback.id })),
+  };
+  const moved = createDeferred<WorkboardSessionsBoardMoveResult>();
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  let failRefresh = true;
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.sessionsBoard.move") {
+      return moved.promise;
+    }
+    if (method === "workboard.sessionsBoard.read") {
+      if (failRefresh) {
+        throw new Error("Scoped refresh failed");
+      }
+      return accepted;
+    }
+    return request(method, params);
+  });
+  const tile = () => page.container.querySelector('[data-session-key="agent:main:working"]');
+  const column = () =>
+    tile()?.closest("[data-session-column]")?.getAttribute("data-session-column");
+  expectDefined(tile(), "session tile").dispatchEvent(new Event("dragstart", { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expectDefined(
+    page.container.querySelector('[data-session-column="done"]'),
+    "destination",
+  ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(column()).toBe("done");
+  // The saved destination was replaced before the Gateway projected this acknowledgment.
+  moved.resolve({
+    ...accepted,
+    sessions: [],
+    placement: {
+      key: row.key,
+      sessionId: row.sessionId,
+      columnId: fallback.id,
+      source: "state",
+      reason: "Fallback",
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Scoped refresh failed",
+  );
+  expect(column()).toBe("working");
+  failRefresh = false;
+  page.fixture.emit("plugin.workboard.changed", { epoch: "refresh", revision: 3 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(column()).toBe("recovered");
+  expect(page.container.textContent).not.toContain("Scoped refresh failed");
+});
+
 it("pins a dragged session and rereads the selected people view", async () => {
   const page = sessionsPage();
   await page.connect();
