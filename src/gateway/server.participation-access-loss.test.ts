@@ -10,20 +10,20 @@ import type * as ChatInject from "./server-methods/chat-inject.js";
 // Holds the background access-loss notice at one step so a test can order it around a reset:
 // `wait` before the notice task starts, `inject` after it took its hold on the conversation.
 const { noticeGate, gated, settles } = vi.hoisted(() => {
-  const noticeGate = {
+  const gate = {
     at: undefined as "wait" | "inject" | undefined,
     hold: undefined as Promise<void> | undefined,
     reached: false,
     settled: false,
   };
   return {
-    noticeGate,
+    noticeGate: gate,
     gated: async <T>(step: "wait" | "inject", run: () => Promise<T>) => {
       // One-shot: armed just before the access removal, so it holds that notice's step only.
-      if (noticeGate.at === step) {
-        noticeGate.at = undefined;
-        noticeGate.reached = true;
-        await noticeGate.hold;
+      if (gate.at === step) {
+        gate.at = undefined;
+        gate.reached = true;
+        await gate.hold;
       }
       return await run();
     },
@@ -31,7 +31,7 @@ const { noticeGate, gated, settles } = vi.hoisted(() => {
       try {
         return await run();
       } finally {
-        noticeGate.settled = noticeGate.reached;
+        gate.settled = gate.reached;
       }
     },
   };
