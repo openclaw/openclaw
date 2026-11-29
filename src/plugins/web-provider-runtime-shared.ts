@@ -1,3 +1,4 @@
+import { hasSetupAutoEnableRelevantConfig } from "../config/plugin-auto-enable.shared.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withActivatedPluginIds } from "./activation-context.js";
 import {
@@ -15,6 +16,7 @@ import type { PluginLoadOptions } from "./loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { hasCompletedPluginRuntimeRegistration } from "./plugin-runtime-artifact-binding.js";
 import { hasExplicitPluginIdScope, normalizePluginIdScope } from "./plugin-scope.js";
+import { withPreparedPluginSetupRead } from "./plugin-setup-module.js";
 import type { PluginRegistry } from "./registry.js";
 import { getActivePluginRegistryWorkspaceDir } from "./runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
@@ -108,9 +110,21 @@ export async function resolvePluginWebProvidersAsync<TEntry>(
   params: ResolveRuntimeWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
 ): Promise<TEntry[]> {
+  // Only auto-enable consults setup hooks. Keep runtime registration outside setup source custody.
+  let resolution = deps;
+  if (params.config && hasSetupAutoEnableRelevantConfig(params.config)) {
+    const activation = await withPreparedPluginSetupRead(() =>
+      deps.resolveBundledResolutionConfig({
+        ...params,
+        env: params.env ?? process.env,
+        workspaceDir: params.workspaceDir ?? getActivePluginRegistryWorkspaceDir(),
+      }),
+    );
+    resolution = { ...deps, resolveBundledResolutionConfig: () => activation };
+  }
   return resolvePluginWebProvidersWithLoader(
     params,
-    deps,
+    resolution,
     loadOpenClawPluginsAsync,
     async (registry, select) => select(await registry),
     isAsyncPluginRegistryLoadBlocked,

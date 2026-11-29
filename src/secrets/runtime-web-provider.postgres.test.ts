@@ -36,12 +36,19 @@ async function checkWebProvider(database: OpenClawConfig["database"], publishRec
     async ({ env, path }) => {
       const pluginRoot = path("fixture-search");
       writeArtifacts(pluginRoot, {
-        "package.json": { name: "fixture-search", openclaw: { extensions: ["./index.cjs"] } },
+        "package.json": {
+          name: "fixture-search",
+          openclaw: { extensions: ["./index.cjs"], setupEntry: "./setup.cjs" },
+        },
         "openclaw.plugin.json": {
           id: "fixture-search",
           contracts: { webSearchProviders: ["fixture-search"] },
-          configSchema: { type: "object", properties: {} },
+          configSchema: { type: "object", properties: { useSearch: { type: "boolean" } } },
         },
+        "setup.cjs": `module.exports = { register(api) {
+          api.registerAutoEnableProbe(({ config }) =>
+            config.plugins.entries["fixture-search"].config.useSearch ? "fixture configured" : undefined);
+        } };`,
         "index.cjs": `module.exports = { id: "fixture-search", register(api) {
           api.registerWebSearchProvider({
             id: "fixture-search", label: "Fixture search", hint: "fixture",
@@ -56,14 +63,13 @@ async function checkWebProvider(database: OpenClawConfig["database"], publishRec
       const config: OpenClawConfig = {
         database,
         plugins: {
-          allow: ["fixture-search"],
+          allow: ["other-plugin"],
           load: { paths: [pluginRoot] },
-          entries: { "fixture-search": { enabled: true } },
+          entries: { "fixture-search": { config: { useSearch: true } } },
         },
         tools: {
           web: {
             search: {
-              provider: "fixture-search",
               apiKey: { source: "env", provider: "default", id: "FIXTURE_SEARCH_API_KEY" },
             },
           },

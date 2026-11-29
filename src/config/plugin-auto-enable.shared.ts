@@ -188,7 +188,7 @@ function resolveRelevantSetupAutoEnablePluginIds(
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-function hasSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
+export function hasSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
   return (
     hasConfiguredPluginConfigEntry(cfg) ||
     hasBrowserSetupAutoEnableRelevantConfig(cfg) ||
