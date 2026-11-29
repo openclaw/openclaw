@@ -113,7 +113,7 @@ service owner. For other service managers, run `openclaw doctor --fix` first.
 On Linux, an OpenClaw-managed systemd Gateway backs up and migrates
 supported older databases during activation, including after an OS image update
 or an `ExecStart` drop-in selects a new source build. Healthy restarts skip this
-repair. The running service keeps its existing account, environment, and state
+repair and read database headers in place, without a private copy of the database. The running service keeps its existing account, environment, and state
 selection; Doctor does not stop or restart the unit from inside it.
 
 Newer, unreadable, or foreign-owned databases remain protected. If activation
