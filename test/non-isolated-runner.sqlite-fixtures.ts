@@ -552,10 +552,23 @@ it("binds shared-state retirement to the current file's database lifecycle " + g
 
 function retiredOwnerGenerationFixtureFiles(): Record<string, string> {
   const loadNative = `import { createRequire } from "node:module";
-const readNativeOwner = createRequire(import.meta.url)("./src/plugin-sdk/reader.cjs");`;
+import { installOpenClawPluginSdkNativeResolver } from ${JSON.stringify(import.meta.resolve("../src/plugins/plugin-sdk-native-resolver.ts"))};
+installOpenClawPluginSdkNativeResolver({
+  pluginModulePath: import.meta.filename,
+  devSourceRoot: import.meta.dirname,
+  pluginSdkResolution: "src",
+});
+const readNativeOwner = createRequire(import.meta.url)("./plugin.cjs");`;
   return {
-    "src/plugin-sdk/reader.cjs":
-      'module.exports = async () => (await import("../owner.mjs")).owner;',
+    "package.json": JSON.stringify({
+      name: "openclaw",
+      type: "module",
+      bin: { openclaw: "./openclaw.mjs" },
+      exports: { "./plugin-sdk/plugin-state-runtime": "./dist/plugin-sdk/plugin-state-runtime.js" },
+    }),
+    "plugin.cjs":
+      'module.exports = async () => (await import("openclaw/plugin-sdk/plugin-state-runtime")).owner;',
+    "src/plugin-sdk/plugin-state-runtime.ts": 'export { owner } from "../owner.mjs";',
     "src/owner.mjs":
       'export const owner = globalThis[Symbol.for("openclaw.stateDatabaseLifecycle")];',
     "10-e-retired-owner-generation.test.ts": `
@@ -578,7 +591,7 @@ it("keeps a retired generation from installing an owner bound to its retired cac
   try {
     expect(() => retired()).toThrow("OpenClaw state database lifecycle is retired");
     expect(await readNativeOwner() === Reflect.get(globalThis, Symbol.for("openclaw.stateDatabaseLifecycle")),
-      "native SDK read after file retirement").toBe(true);
+      "native SDK alias read after file retirement").toBe(true);
     expect(Reflect.has(globalThis, Symbol.for("openclaw.sharedStateWorkerOwner")),
       "retired generation installed a shared-state worker owner").toBe(false);
   } finally {
