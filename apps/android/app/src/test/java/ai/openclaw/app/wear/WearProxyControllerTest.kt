@@ -1252,7 +1252,15 @@ class WearProxyControllerTest {
 
         val ack = checkNotNull(response.result).jsonObject
         assertEquals(status, setOf("aborted"), ack.keys)
-        assertEquals(status, aborted, ack.getValue("aborted").jsonPrimitive.content.toBoolean())
+        assertEquals(
+          status,
+          aborted,
+          ack
+            .getValue("aborted")
+            .jsonPrimitive
+            .content
+            .toBoolean(),
+        )
       }
     }
 
