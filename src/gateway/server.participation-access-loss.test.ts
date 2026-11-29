@@ -559,10 +559,11 @@ it("resets during a streaming reply and keeps the partial in the conversation it
 
       // The save is source work, so the reset rotated only after the partial landed.
       const { storePath, entry } = await loadSessionEntryAsync(sessionKey);
+      assert.isDefined(entry);
       const events = await loadTranscriptEvents({
         agentId: "main",
         sessionKey,
-        sessionId: entry?.sessionId,
+        sessionId: entry.sessionId,
         storePath,
       });
       const boundary = events.findIndex((event) => (event as { type?: string }).type === "reset");
@@ -653,10 +654,11 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
         release.resolve();
         await until(() => replies.held("hold-next"), "next turn streaming");
         const { storePath, entry } = await loadSessionEntryAsync(sessionKey);
+        assert.isDefined(entry);
         const rows = (await loadTranscriptEvents({
           agentId: "main",
           sessionKey,
-          sessionId: entry?.sessionId,
+          sessionId: entry.sessionId,
           storePath,
         })) as Array<{ message?: { role?: string; content?: unknown } }>;
         const partial = rows.findIndex((row) => JSON.stringify(row).includes("partial hold-first"));

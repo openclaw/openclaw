@@ -20,7 +20,7 @@ import type {
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createChatRunState, type ChatRunState } from "../server-chat-state.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
-import type { GatewayRequestHandler, RespondFn } from "./types.js";
+import type { GatewayRequestContext, GatewayRequestHandler, RespondFn } from "./types.js";
 
 type TestChatRunRecord = ReturnType<ChatRunState["getOrCreate"]>;
 
@@ -205,13 +205,12 @@ export function armTestProducer(context: ChatAbortTestContext, runId: string, en
   const completed = new Promise<unknown>((resolve) => {
     entry.input.abortSignal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
-  const track = (context as { trackExecution?: <T>(run: () => Promise<T>) => Promise<T> })
-    .trackExecution;
+  // Synthetic contexts carry only the fields the abort path reads; run work inline if untracked.
+  const trackExecution =
+    (context.trackExecution as GatewayRequestContext["trackExecution"] | undefined) ??
+    (async (run) => await run());
   armAbortedPartialFallback({
-    context: {
-      ...context,
-      trackExecution: track ?? (<T>(run: () => Promise<T>) => run()),
-    } as unknown as Parameters<typeof armAbortedPartialFallback>[0]["context"],
+    context: { ...context, trackExecution } as never,
     runId,
     entry,
     producer: { abortSignal: entry.input.abortSignal, completed },

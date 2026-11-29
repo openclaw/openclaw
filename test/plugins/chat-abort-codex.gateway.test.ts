@@ -244,7 +244,7 @@ describe("chat.abort native transcript settlement", () => {
           markReplyOperationExecutionStarted(operation);
           // chat.send arms the same fallback when its agent run starts.
           armAbortedPartialFallback({
-            context,
+            context: { ...context, trackExecution: dispatchContext.trackExecution } as never,
             runId,
             entry: expectDefined(registration.entry, "registered source"),
             producer: expectDefined(
