@@ -114,9 +114,9 @@ enum ScreenshotFixtureMode {
                 lastRunStatus: "ok"),
             .init(
                 id: "brief",
-                name: "Morning brief",
+                name: "Weekly partner update from meeting notes, closed tasks and open decisions",
                 enabled: true,
-                schedule: .init(kind: "cron", expr: "0 17 * * MON-FRI"),
+                schedule: .init(kind: "cron", expr: "30 8 * * 1"),
                 lastRunStatus: "ok"),
         ]
         return .loaded(Array(jobs.prefix(query.limit ?? 0)))
