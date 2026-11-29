@@ -315,6 +315,54 @@ describe("agents tools panel (browser)", () => {
     },
   );
 
+  it("shows global tool settings and preserves inherited grants on the first edit", () => {
+    const onOverridesChange = vi.fn();
+    const alsoAllow = ["group:fs", "web_*"];
+    const { container } = mountTools({
+      configForm: { tools: { profile: "minimal", deny: ["session_status"], alsoAllow } },
+      catalog: policyCatalog(["session_status", "read", "tts"]),
+      onOverridesChange,
+    });
+    const blocked = container.querySelector("#agent-tool-session_status summary");
+    expect(text(blocked)).toContain("Blocked by global settings");
+    expect(blocked?.querySelector("input")).toBeNull();
+    expect(content(container, "#agent-tool-read summary")).toContain("Allowed by global settings");
+    const read = toolSwitch(container, "read");
+    expect(read.checked).toBe(true);
+    read.checked = false;
+    read.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(onOverridesChange).toHaveBeenLastCalledWith("main", undefined, ["read"]);
+    const tts = toolSwitch(container, "tts");
+    tts.checked = true;
+    tts.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(onOverridesChange).toHaveBeenLastCalledWith("main", [...alsoAllow, "tts"], []);
+    button(container, "Enable all").click();
+    expect(onOverridesChange).toHaveBeenLastCalledWith("main", [...alsoAllow, "tts"], []);
+    button(container, "Disable all").click();
+    expect(onOverridesChange).toHaveBeenLastCalledWith("main", undefined, [
+      "session_status",
+      "read",
+      "tts",
+    ]);
+  });
+
+  it("does not offer stale or ineffective grants", () => {
+    const params = createBaseParams({
+      configForm: {
+        tools: { profile: "minimal", deny: ["group:plugins"], alsoAllow: [null, " "] },
+      },
+      catalog: policyCatalog(["memory_search", "tts"]),
+    });
+    const view = mountTools(params);
+    expect(content(view.container, "#agent-tool-memory_search summary")).toContain(
+      "Blocked by global settings",
+    );
+    expect(toolSwitch(view.container, "tts").checked).toBe(false);
+    view.update({ ...params, rawDraftPending: true });
+    expect(view.container.querySelector(".agent-tool-toggle")).toBeNull();
+    expect(view.container.textContent).toContain("Save or discard edits in the Raw editor");
+  });
+
   it("edits fallback tool access without selecting Full and can return to Inherit", async () => {
     const onOverridesChange = vi.fn();
     const onProfileChange = vi.fn();

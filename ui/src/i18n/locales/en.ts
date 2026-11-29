@@ -19,7 +19,7 @@ type EnglishCatalog = TranslationMap & {
   capacityMeter: TranslationMap;
   skillGroups: TranslationMap;
   skillStatus: TranslationMap;
-  labsPage: TranslationMap & { swarm: TranslationMap };
+  labsPage: TranslationMap;
   agentChip: TranslationMap;
   agentsHome: TranslationMap;
   logbook: TranslationMap;
@@ -55,7 +55,6 @@ type EnglishCatalog = TranslationMap & {
       | "reactions"
       | "sessionHeader"
       | "board"
-      | "taskSuggestions"
       | "view"
       | "workspaceConflict"
       | "skillLearned"
@@ -1121,7 +1120,6 @@ const startupEnglish = {
     },
     errors: {},
     wizard: {},
-    waitingForApproval: {},
     providerConnected: {},
   },
   memoryImport: {},
@@ -1149,12 +1147,9 @@ const startupEnglish = {
     thinking: {},
     earlier: {},
     requestFailed: {},
-    connectionChanged: {},
     sessionRestarted: {},
-    unsupportedGateway: {},
     accessRequired: {},
     autoSetup: { thisComputer: "This computer" },
-    panel: {},
     history: {},
     nudge: {},
   },
@@ -1177,8 +1172,6 @@ const startupEnglish = {
     saveFailed: "The feature setting could not be saved.",
     decisionAssistance: {},
     usageRankedToolIndex: {},
-
-    swarm: {},
 
     hostDesktop: {},
     openclawId: {},
@@ -1224,7 +1217,6 @@ const startupEnglish = {
     active: "Active",
     onlineActive: "Online · Active",
     onlineIdle: "Online · Idle",
-    idle: "Idle",
     offline: "Offline",
     sessions: {
       openCount: "{count}\u00a0open",
@@ -1484,7 +1476,6 @@ const startupEnglish = {
       contextOutOfDate: {},
       systemPromptBreakdown: {},
       collapse: "Collapse",
-      collapseAll: {},
       expandAll: {},
       baseContextPerMessage: {},
       system: {},
@@ -1493,21 +1484,8 @@ const startupEnglish = {
       tools: {},
       files: {},
       ofInput: {},
-      of: {},
-      timelineFiltered: {},
       loadedIntervalMessages: {},
-      conversation: {},
-      noMessages: {},
-      tool: {},
-      toolResult: {},
-      hasTools: {},
-      searchConversation: {},
-      filterByRole: {},
-      filterByTool: {},
-      you: {},
-      noMessagesMatch: {},
     },
-    mosaic: {},
   },
   // Login copy lives in the lazy en-login catalog; the anchor keeps its merge target.
   login: {},
@@ -1578,13 +1556,6 @@ const startupEnglish = {
     waitingForApproval: "Waiting for approval",
     waitingOnSubagents: "Waiting on subagents",
     waitingForMessage: "Waiting for a message",
-    waitingOnSubagent: "Waiting on {name}",
-    waitingOnSessions: "Waiting on {count} sessions",
-    sessionsNeedInputOne: "1 needs your input",
-    sessionsNeedInput: "{count} need your input",
-    sessionsPaused: "{count} paused",
-    sessionPausedNote: "{name} is paused",
-    sessionsPausedNote: "{count} sessions are paused",
     handoffResumed: "Resumed · {duration} later",
     continuationSource: {
       exec: "A background command finished",
@@ -1668,7 +1639,6 @@ const startupEnglish = {
       "Codex supervision is off. Enable it in plugin settings to continue this session.",
     openCodexSettings: "Open settings",
     catalog: {},
-    taskSuggestions: {},
     pullRequests: {
       open: "Open",
       draft: "Draft",
@@ -1722,8 +1692,6 @@ const startupEnglish = {
     outboxRecoveryGoal: {},
     outboxRecoveryReply: {},
     outboxRecoveryAttachments: {},
-    outboxRecoveryUnconfirmedLabel: {},
-    outboxRecoveryUnconfirmed: {},
     outboxRecoveryAttachmentMissing: {},
     outboxRecoveryDelete: {},
     outboxRecoveryDeleteTitle: {},
@@ -1934,7 +1902,6 @@ const startupEnglish = {
       loadMoreSessions: "Show more",
       loadMoreRosterSessions: "Load more sessions",
       model: "Chat model",
-      modelSection: "Model",
       modelLocked: "Locked",
       modelLockedLabel: "Model selection controlled for this session",
       lockedSessionModel: "Session model",

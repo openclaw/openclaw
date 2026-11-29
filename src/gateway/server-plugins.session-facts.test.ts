@@ -27,6 +27,7 @@ import type {
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import * as admission from "../state/agent-database-admission.js";
 import { emitUserProfilesChanged } from "../state/user-profile-events.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture, sessionKey } from "./control-ui-session-pr-access.test-support.js";
@@ -166,6 +167,57 @@ function fact(snapshot: RuntimeSessionFactsSelectionResult, key = sessionKey) {
 }
 
 describe("trusted plugin selected session facts", () => {
+  it("intersects exact membership, group, project, title and caller visibility before enrichment", () =>
+    withFixture(async (fixture, { selected }) => {
+      const fields = { category: "Mobile", projectId: "app", label: "iOS navigation" };
+      const key = "agent:main:mobile";
+      const privateKey = "agent:main:private-mobile";
+      const otherKey = "agent:main:other-mobile";
+      await fixture.seed(key, fixture.profile.id, fields);
+      await fixture.seed(otherKey, fixture.profile.id, fields);
+      await fixture.seed(privateKey, fixture.other.id, { ...fields, visibility: "draft" });
+      const theme = {
+        group: "Mobile",
+        projectId: "app",
+        titleContains: "ios",
+        includePeople: true,
+      };
+      const shortlist = { ...theme, sessionKeys: [key, privateKey, sessionKey] };
+      const keys = (snapshot: RuntimeSessionFactsSelectionResult) =>
+        snapshot.sessions.map((row) => row.key);
+      expect(keys(await selected(shortlist))).toEqual([key]);
+      expect(keys(await selected({ ...theme, sessionKeys: [otherKey] }))).toEqual([otherKey]);
+      expect(keys(await selected({ ...shortlist, group: "Web" }))).toEqual([]);
+      expect(keys(await selected({ ...shortlist, projectId: "site" }))).toEqual([]);
+      expect(keys(await selected({ ...shortlist, titleContains: "android" }))).toEqual([]);
+      const empty = await selected({ ...theme, sessionKeys: [] });
+      expect(empty.sessions).toEqual([]);
+      expect(empty.people).toEqual([]);
+      expect(keys(await selected(theme)).toSorted()).toEqual([key, otherKey].toSorted());
+    }));
+
+  it("intersects explicit keys with configured agents even for a trusted reader", () =>
+    withFixture(async (fixture, { inScope }) => {
+      const retired = "agent:retired:mobile";
+      await fixture.seed(retired);
+      setRuntimeConfigSnapshot({
+        ...fixture.cfg,
+        agents: { ownership: "explicit", entries: { main: {} } },
+      });
+      sessionChanges.emit({ all: true, scope: "stores" });
+      const keys = (configuredAgentsOnly: boolean) =>
+        inScope(
+          () =>
+            runtime.gateway.withSessionFacts(
+              { sessionKeys: [retired, sessionKey], configuredAgentsOnly },
+              async (snapshot) => snapshot.sessions.map((row) => row.key).toSorted(),
+            ),
+          undefined,
+        );
+      expect(await keys(false)).toEqual([retired, sessionKey].toSorted());
+      expect(await keys(true)).toEqual([sessionKey]);
+    }));
+
   it.each(["config-presentation", "secret registry"] as const)(
     "preserves exact and selected text and PR state after %s changes",
     (change) =>
@@ -528,6 +580,59 @@ describe("trusted plugin selected session facts", () => {
 });
 
 describe("trusted plugin session facts", () => {
+  it("confirms only durable, routable misses and only for an unrestricted reader", () =>
+    withFixture(async (fixture, { inScope, read }) => {
+      const overlength = `agent:main:${"x".repeat(600)}`;
+      const missing = "agent:main:absent-reference";
+      const foreign = "agent:main:shared-reference";
+      const retired = "agent:retired:reference";
+      await fixture.seed(retired, fixture.other.id, { visibility: "shared" });
+      const draft = "agent:main:private-reference";
+      await fixture.seed(foreign, fixture.other.id, { visibility: "shared" });
+      await fixture.seed(draft, fixture.other.id, { visibility: "draft" });
+      const cfg = structuredClone(fixture.cfg);
+      cfg.agents = { ownership: "explicit", entries: { main: {} } };
+      cfg.gateway!.roles!.definitions!.reader!.sessions = { others: "none" };
+      setRuntimeConfigSnapshot(cfg);
+      const confirm = () =>
+        runtime.gateway.readSessionFacts({
+          sessionKeys: [overlength, missing, "agent:", foreign, draft, retired],
+          confirmAbsence: true,
+        });
+      expect(await inScope(confirm, fixture.client)).toEqual({ sessions: [] });
+      const unrestricted = await inScope(confirm, undefined);
+      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([foreign, retired]);
+      expect(unrestricted.confirmedAbsentSessionKeys?.toSorted()).toEqual(
+        [overlength, missing].toSorted(),
+      );
+      await expect(read([overlength], true)).rejects.toThrow("at most 512 characters");
+    }));
+
+  it("does not confirm absence for a seeded session behind transient database admission", () =>
+    withFixture(async (_fixture, { inScope }) => {
+      const read = () =>
+        inScope(
+          () =>
+            runtime.gateway.readSessionFacts({ sessionKeys: [sessionKey], confirmAbsence: true }),
+          undefined,
+        );
+      const pending = admission.createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "Synthetic pending inspection",
+        pending: true,
+      });
+      using write = vi.spyOn(admission, "readAgentDatabaseAdmissionRefusal");
+      using readAdmission = vi.spyOn(admission, "readAgentDatabaseReadAdmissionRefusal");
+      write.mockReturnValue(pending);
+      // Read-ready inspection must not be gated by write readiness.
+      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
+      readAdmission.mockReturnValue(pending);
+      expect(await read()).toEqual({ sessions: [] });
+      readAdmission.mockReturnValue(undefined);
+      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
+    }));
+
   it("subscribes to narrow keyed invalidations until unsubscribed", () => {
     const listener = vi.fn();
     const unsubscribe = runtime.gateway.subscribeSessionChanges(listener);
