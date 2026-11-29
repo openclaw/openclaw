@@ -33,6 +33,7 @@ struct ChatProTab: View {
     @Environment(\.dismiss) private var dismiss
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
+    @State private var linkedAutomation: AutomationLinkTarget?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
 
     private var checkoutRead: ChatInfoCheckoutRead? {
@@ -124,6 +125,18 @@ struct ChatProTab: View {
                 }
             }
             .environment(\.openClawChatUsesFloatingComposer, true)
+            // Run and failure notices link to the Web UI; the native detail opens instead.
+            .environment(\.openURL, OpenURLAction { url in
+                guard let job = AutomationLink.jobID(in: url, app: self.appModel) else { return .systemAction }
+                self.linkedAutomation = AutomationLinkTarget(id: job)
+                return .handled
+            })
+            .sheet(item: self.$linkedAutomation) { link in
+                NavigationStack {
+                    AutomationsScreen(gatewayID: self.appModel.chatTranscriptCacheGatewayID, initialJobID: link.id)
+                        .id(self.appModel.operatorAuthorityGeneration)
+                }
+            }
             .navigationDestination(item: self.$infoVisit) { visit in
                 ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
             }
