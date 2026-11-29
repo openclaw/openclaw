@@ -263,6 +263,28 @@ const RUNTIME_CONTEXT_PREFACE_PATTERN = new RegExp(
   "gm",
 );
 
+/** True when the canonical scrubber will strip a carrier preface and normalize its whitespace. */
+export function hasRuntimeContextPromptPreface(text: string): boolean {
+  if (!RUNTIME_CONTEXT_CARRIER_PREFIX_PATTERN.test(text)) {
+    return false;
+  }
+  RUNTIME_CONTEXT_PREFACE_PATTERN.lastIndex = 0;
+  const matched = RUNTIME_CONTEXT_PREFACE_PATTERN.test(text);
+  RUNTIME_CONTEXT_PREFACE_PATTERN.lastIndex = 0;
+  return matched;
+}
+
+/**
+ * Remove complete protected blocks before deciding which later format still owns
+ * the tail. An unfinished protected block is reported by `hasOpenProtectedBlock`.
+ */
+export function stripCompletedProtectedRuntimeContext(text: string): string {
+  if (!text.includes(INTERNAL_RUNTIME_CONTEXT_BEGIN)) {
+    return text;
+  }
+  return stripDelimitedBlocks(text, "protected").replace(END_DELIMITER.pattern, "");
+}
+
 function stripRuntimeContextPromptPreface(text: string): string {
   // Each alternative has a fixed word count; unrelated lines never grow a candidate scan.
   // The notice can also occur in ordinary authored text. Avoid running the

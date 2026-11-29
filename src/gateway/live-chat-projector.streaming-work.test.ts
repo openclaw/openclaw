@@ -219,6 +219,47 @@ it("rechecks a protected opener when continuation proves it is ordinary text", (
   );
 });
 
+it("rechecks a current-context header when continuation proves it is ordinary text", () => {
+  const opening = `Before.\n${RUNTIME_CONTEXT_HEADER}`;
+  const continuation = " is a literal example.\nMore text";
+  const projection = createLiveAssistantTextProjection();
+
+  expect(projection.append(opening).text).toBe("Before.");
+  expect(projection.append(continuation).text).toBe(
+    normalizeLiveAssistantBufferedText(`${opening}${continuation}`, { streaming: true }),
+  );
+});
+
+it("does not wait for a footer owned by an already removed protected block", () => {
+  const source = [
+    INTERNAL_RUNTIME_CONTEXT_BEGIN,
+    RUNTIME_CONTEXT_HEADER,
+    "secret",
+    INTERNAL_RUNTIME_CONTEXT_END,
+    "Visible.",
+  ].join("\n");
+  const projection = createLiveAssistantTextProjection();
+
+  expect(projection.append(source).text).toBe("Visible.");
+  expect(projection.append(" More text").text).toBe(
+    normalizeLiveAssistantBufferedText(`${source} More text`, { streaming: true }),
+  );
+});
+
+it("keeps canonical carrier whitespace normalization on settled appends", () => {
+  const preface = [
+    "OpenClaw runtime event.",
+    "This context is runtime-generated, not user-authored. Keep internal details private.",
+    "Before.",
+  ].join("\n");
+  const projection = createLiveAssistantTextProjection();
+
+  expect(projection.append(preface).text).toBe("Before.");
+  expect(projection.append("\n\n\nAfter.").text).toBe(
+    normalizeLiveAssistantBufferedText(`${preface}\n\n\nAfter.`, { streaming: true }),
+  );
+});
+
 it("preserves an audio marker when code ownership changes", () => {
   const source = "Intro `[[audio_as_voice]]`";
   const projection = createLiveAssistantTextProjection();

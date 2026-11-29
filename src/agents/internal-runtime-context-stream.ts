@@ -7,6 +7,8 @@ import {
   INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX,
   OPENCLAW_RUNTIME_CONTEXT_NOTICE,
   RUNTIME_CONTEXT_PROMPT_HEADERS,
+  hasRuntimeContextPromptPreface,
+  stripCompletedProtectedRuntimeContext,
   stripInternalRuntimeContext,
 } from "./internal-runtime-context.js";
 
@@ -227,14 +229,20 @@ function openBoundary(text: string): WaitingBoundary | null {
   if (hasOpenProtectedBlock(text)) {
     return "protected";
   }
+  // Canonical stripping removes protected blocks first, so an inner current header
+  // (or event prefix) must not keep a later append withheld for a block already gone.
+  const openable = stripCompletedProtectedRuntimeContext(text);
   if (
-    findLastDelimitedTokenIndex(text, CURRENT_HEADER_LINE) >
-    findLastDelimitedTokenIndex(text, CURRENT_FOOTER_LINE)
+    findLastDelimitedTokenIndex(openable, CURRENT_HEADER_LINE) >
+    findLastDelimitedTokenIndex(openable, CURRENT_FOOTER_LINE)
   ) {
     return "current";
   }
-  const event = text.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX);
-  if (event >= 0 && !text.includes("\n\n", event + INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX.length)) {
+  const event = openable.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX);
+  if (
+    event >= 0 &&
+    !openable.includes("\n\n", event + INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX.length)
+  ) {
     return "event";
   }
   return null;
@@ -285,6 +293,29 @@ function canonicalOutputReachedSourceTail(source: string, visible: string): bool
   return visibleTail.length > 0 && source.trimEnd().endsWith(visibleTail);
 }
 
+/**
+ * The canonical carrier scrub collapses every three-or-newer LF run to two. Keep
+ * that normalization while appending settled prose so live output stays canonical.
+ */
+function appendCarrierNormalized(published: string, appended: string): string {
+  let next = appended.replace(/\n{3,}/g, "\n\n");
+  let publishedRun = 0;
+  for (let index = published.length - 1; index >= 0 && published[index] === "\n"; index -= 1) {
+    publishedRun += 1;
+  }
+  if (publishedRun > 0 && publishedRun < 2) {
+    let leadingRun = 0;
+    while (leadingRun < next.length && next[leadingRun] === "\n") {
+      leadingRun += 1;
+    }
+    const total = publishedRun + leadingRun;
+    if (total > 2) {
+      next = next.slice(total - 2);
+    }
+  }
+  return next;
+}
+
 function withholdIncompleteHeader(text: string, boundary: WaitingBoundary | null): string {
   if (boundary !== "current") {
     return text;
@@ -315,6 +346,8 @@ export function createRuntimeContextStreamProjector(): TextProjector {
   let withheld = "";
   let lineStart = true;
   let provisionalProtectedOpening = false;
+  let provisionalCurrentOpening = false;
+  let normalizeCarrierWhitespace = false;
   let awaitingVisibleAfterTransform = false;
   let carrierProbe = createCarrierProbe();
 
@@ -365,6 +398,11 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     lineStart = atLineStart(text);
     provisionalProtectedOpening =
       waiting === "protected" && hasProvisionalProtectedOpening(input.text);
+    // A header that is the whole unterminated final line can still become prose;
+    // a later non-whitespace byte must be allowed to re-run the canonical scrubber.
+    provisionalCurrentOpening =
+      waiting === "current" && lastLine(input.text).trim() === RUNTIME_CONTEXT_HEADER;
+    normalizeCarrierWhitespace = hasRuntimeContextPromptPreface(input.text);
     carrierProbe = primeCarrierProbe(input.text);
     const delta =
       input.delta === null ? null : text.startsWith(previous) ? text.slice(previous.length) : null;
@@ -384,7 +422,7 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     }
 
     if (waiting) {
-      if (provisionalProtectedOpening) {
+      if (provisionalProtectedOpening || provisionalCurrentOpening) {
         const newline = appended.indexOf("\n");
         const beforeNewline = newline < 0 ? appended : appended.slice(0, newline);
         if (/\S/u.test(beforeNewline)) {
@@ -392,6 +430,7 @@ export function createRuntimeContextStreamProjector(): TextProjector {
         }
         if (newline >= 0) {
           provisionalProtectedOpening = false;
+          provisionalCurrentOpening = false;
         }
       }
       const boundaryScan = waitingTail + appended;
@@ -463,14 +502,17 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     const resumedWithoutWithholding = withheld !== "";
     withheld = "";
     sourceLength = input.text.length;
-    lineStart = advanceLineStart(resumedWithoutWithholding ? true : lineStart, complete);
+    const appendedText = normalizeCarrierWhitespace
+      ? appendCarrierNormalized(published, complete)
+      : complete;
+    lineStart = advanceLineStart(resumedWithoutWithholding ? true : lineStart, appendedText);
     if (identity && input.text === published + appended) {
       published = input.text;
       return input;
     }
-    published += complete;
+    published += appendedText;
     identity &&= published === input.text;
-    return result(input, published, complete);
+    return result(input, published, appendedText);
   };
   projector.canReplaceFrom = () => true;
   return projector;
