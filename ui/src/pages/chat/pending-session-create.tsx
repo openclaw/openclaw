@@ -252,12 +252,10 @@ function PendingSessionCreateContent(
               session controls stay disabled until the Gateway accepts the session. */}
           <Show when={props.mergedChrome} fallback={<ChatPaneHeader {...view().header} />}>
             <ChatPaneMobileHeader
-              active
               title={view().header.title}
               titlePending={view().header.titlePending}
               incognito={view().header.incognito}
               navDrawerOpen={props.navDrawerOpen}
-              panelsOpen={false}
               notice={
                 props.gatewayStatus?.kind && props.gatewayStatus.kind !== "connected"
                   ? {

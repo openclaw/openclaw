@@ -365,6 +365,9 @@ export function SidebarNewSessionAction(props: {
 
 export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.Element {
   const context = useApplication();
+  const railCreatePresented = createMemo<boolean>(
+    (previous) => host.newSessionInRail && (host.navigationVisible || previous === true),
+  );
   const profileGateway = projectGateway(context.gateway);
   const home = () => host.visibleHomeSession(host.expandedAgentId());
   const connectionStatus = () => host.connectionStatus;
@@ -464,7 +467,7 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
             <Icon name="search" />
           </button>
         </openclaw-tooltip>
-        <Show when={host.newSessionInRail}>
+        <Show when={railCreatePresented()}>
           <SidebarNewSessionAction host={host} class="sidebar-rail__button sidebar-new-session" />
         </Show>
         <openclaw-tooltip>

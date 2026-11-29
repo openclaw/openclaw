@@ -36,3 +36,13 @@
     height: 20px;
   }
 }
+
+.chat-pane__phone-slot,
+.agent-chat__header--mobile.chat-pane__responsive-header > .chat-pane__header-trailing {
+  display: none;
+}
+.chat-pane__menu-slot,
+.agent-chat__header--mobile .chat-pane__phone-slot,
+.agent-chat__header--mobile .mobile-header__leading {
+  display: contents;
+}

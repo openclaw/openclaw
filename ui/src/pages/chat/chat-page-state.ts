@@ -268,11 +268,11 @@ export function createChatPageState(
   }
 
   const handleViewportChange = () => {
-    state.narrow = mediaQuery.matches;
-    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
-    if (mediaQuery.matches) {
+    if (!state.narrow && mediaQuery.matches) {
       sessionDrop.clear();
     }
+    state.narrow = mediaQuery.matches;
+    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
   };
 
   const handleUiCommand = (event: Event) => {
@@ -681,11 +681,11 @@ export function createChatPageState(
   onSettled(() => {
     state.mounted = host.isConnected;
     const stopViewport = listen(mediaQuery, "change", handleViewportChange);
-    const stopMobileNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
+    const stopNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
     handleViewportChange();
     return () => {
       stopViewport();
-      stopMobileNavigation();
+      stopNavigation();
     };
   });
   // Compare against the last committed presentation, including superseded queued frames.

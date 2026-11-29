@@ -20,7 +20,11 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   const close = vi.fn<() => void>(() => setCurrentPage(undefined));
   menu.mobile = mobile;
   menu.compact = true;
-  menu.mobileHost = { open, close, isCurrent: (page) => presented() && currentPage() === page };
+  menu.mobileHost = {
+    open: (destination, source) => open(destination.page, source),
+    close,
+    isCurrent: (page) => presented() && currentPage() === page,
+  };
   menu.onAction = onAction;
   menu.copyMarkdownAllowed = true;
   menu.archiveAllowed = true;

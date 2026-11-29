@@ -11,132 +11,141 @@
   }
 }
 
-/* The app host chooses this class from the platform-aware drawer breakpoint.
-   Native macOS keeps its rail beside the half-width link browser until 600px;
-   browsers and Tauri keep the sidebar at the default 1080px window width. */
-.shell--mobile-nav,
-.shell--mobile-nav.shell--nav-collapsed {
-  --shell-topbar-height: 58px;
-  --sidebar-nav-row-height: 40px;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: var(--shell-topbar-height) auto minmax(0, 1fr);
-  grid-template-areas:
-    "topbar"
-    "notice"
-    "content"
-    "save-status";
-  /* The nav collapses to an overlay drawer here, so it no longer reserves a
+/* Native web chrome keeps its docked rail down to its own 600px breakpoint. */
+@media (max-width: 900px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav),
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--nav-collapsed {
+    --shell-topbar-height: 58px;
+    --sidebar-nav-row-height: 40px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--shell-topbar-height) auto minmax(0, 1fr);
+    grid-template-areas:
+      "topbar"
+      "notice"
+      "content"
+      "save-status";
+    /* The nav collapses to an overlay drawer here, so it no longer reserves a
      column. Zero the width the docked terminal reads or it would leave a
      258px gap and waste most of a phone viewport. */
-  --shell-nav-width: 0px;
-}
+    --shell-nav-width: 0px;
+  }
 
-/* Plain-browser chat owns the only narrow chrome row in its pane header. */
-html:not(.openclaw-native-macos):not(.openclaw-native-nav):not(.openclaw-native-web-chrome)
-  .shell--mobile-nav.shell--merged-chat-chrome {
-  --shell-topbar-height: 0px;
-}
+  /* Plain-browser chat owns the only narrow chrome row in its pane header. */
+  html:not(.openclaw-native-macos):not(.openclaw-native-nav):not(.openclaw-native-web-chrome)
+    .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--merged-chat-chrome {
+    --shell-topbar-height: 0px;
+  }
 
-html:not(.openclaw-native-macos):not(.openclaw-native-nav):not(.openclaw-native-web-chrome)
-  .shell--mobile-nav.shell--merged-chat-chrome
-  .topbar {
-  display: none;
-}
+  html:not(.openclaw-native-macos):not(.openclaw-native-nav):not(.openclaw-native-web-chrome)
+    .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--merged-chat-chrome
+    .topbar {
+    display: none;
+  }
 
-/* A phone draft starts at the same edges as the session it opens. */
-.shell--mobile-nav.shell--merged-chat-chrome main.content--new-session {
-  --content-inline-padding: 0px;
-  padding: 0;
-}
+  /* A phone draft starts at the same edges as the session it opens. */
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--merged-chat-chrome
+    main.content--new-session {
+    --content-inline-padding: 0px;
+    padding: 0;
+  }
 
-.shell--mobile-nav .shell-nav,
-.shell--mobile-nav.shell--nav-collapsed .shell-nav {
-  position: fixed;
-  top: calc(8px + var(--safe-area-top));
-  height: calc(var(--shell-content-height) - 16px);
-  left: var(--safe-area-left);
-  z-index: 70;
-  width: min(90vw, 336px);
-  max-width: calc(100vw - var(--safe-area-left) - var(--safe-area-right));
-  min-width: 0;
-  min-height: 0;
-  border-inline-end: none;
-  overflow: hidden;
-  overscroll-behavior: contain;
-  border-radius: 0 22px 22px 0;
-  box-shadow: var(--shadow-xl);
-  transform: translateX(-100%);
-  opacity: 0;
-  pointer-events: none;
-  /* The drawer slides on the sheet spring; opacity only softens its leading edge. */
-  transition:
-    transform var(--motion-sheet),
-    opacity 100ms ease-out;
-}
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) .shell-nav,
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--nav-collapsed .shell-nav {
+    position: fixed;
+    top: calc(8px + var(--safe-area-top));
+    height: calc(var(--shell-content-height) - 16px);
+    left: var(--safe-area-left);
+    z-index: 70;
+    width: min(90vw, 336px);
+    max-width: calc(100vw - var(--safe-area-left) - var(--safe-area-right));
+    min-width: 0;
+    min-height: 0;
+    border-inline-end: none;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    border-radius: 0 22px 22px 0;
+    box-shadow: var(--shadow-xl);
+    transform: translateX(-100%);
+    opacity: 0;
+    pointer-events: none;
+    /* The drawer slides on the sheet spring; opacity only softens its leading edge. */
+    transition:
+      transform var(--motion-sheet),
+      opacity 100ms ease-out;
+  }
 
-.shell--mobile-nav .sidebar-resizer {
-  display: none;
-}
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) .sidebar-resizer {
+    display: none;
+  }
 
-.shell--mobile-nav .shell-nav-backdrop {
-  /* Use the positioned app canvas, including its safe-area padding. Safari
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) .shell-nav-backdrop {
+    /* Use the positioned app canvas, including its safe-area padding. Safari
      extends fixed backgrounds into browser chrome with an independent fade. */
-  position: absolute;
-  z-index: 65;
-  inset: 0;
-  display: block;
-  width: auto;
-  padding: 0;
-  pointer-events: none;
-  visibility: hidden;
-  border: 0;
-  border-radius: 0;
-  background: rgb(0 0 0 / 44%);
-  opacity: 0;
-  /* Hide after the fade without interpolating visibility on every animation frame. */
-  transition:
-    opacity var(--motion-sheet),
-    visibility 0s linear var(--motion-sheet-duration);
-  touch-action: none;
-}
-
-.shell--mobile-nav.shell--nav-drawer-open .shell-nav-backdrop {
-  pointer-events: auto;
-  visibility: visible;
-  opacity: 1;
-  transition-delay: 0s;
-}
-
-.shell--mobile-nav.shell--nav-drawer-open .shell-nav,
-.shell--mobile-nav.shell--nav-collapsed.shell--nav-drawer-open .shell-nav {
-  transform: translateX(0);
-  opacity: 1;
-  pointer-events: auto;
-  transition-duration: var(--motion-sheet-duration), 140ms;
-}
-
-/* Keep selection feedback immediate without scheduling color/background animation frames. */
-.shell--mobile-nav .settings-sidebar__item {
-  transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .shell--mobile-nav .shell-nav,
-  .shell--mobile-nav.shell--nav-collapsed .shell-nav,
-  .shell--mobile-nav.shell--nav-drawer-open .shell-nav {
-    transition-duration: 0.01ms, 100ms;
+    position: absolute;
+    z-index: 65;
+    inset: 0;
+    display: block;
+    width: auto;
+    padding: 0;
+    pointer-events: none;
+    visibility: hidden;
+    border: 0;
+    border-radius: 0;
+    background: rgb(0 0 0 / 44%);
+    opacity: 0;
+    /* Hide after the fade without interpolating visibility on every animation frame. */
+    transition:
+      opacity var(--motion-sheet),
+      visibility 0s linear var(--motion-sheet-duration);
+    touch-action: none;
   }
 
-  .shell--mobile-nav .shell-nav-backdrop {
-    transition-duration: 100ms, 0s;
-    transition-delay: 0s, 100ms;
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--nav-drawer-open
+    .shell-nav-backdrop {
+    pointer-events: auto;
+    visibility: visible;
+    opacity: 1;
+    transition-delay: 0s;
   }
-}
 
-/* Show the hamburger toggle at the same breakpoint where the drawer takes over;
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--nav-drawer-open
+    .shell-nav,
+  .shell:where(
+      :not([data-native-web-chrome]),
+      .shell--mobile-nav
+    ).shell--nav-collapsed.shell--nav-drawer-open
+    .shell-nav {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+    transition-duration: var(--motion-sheet-duration), 140ms;
+  }
+
+  /* Keep selection feedback immediate without scheduling color/background animation frames. */
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) .settings-sidebar__item {
+    transition: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) .shell-nav,
+    .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--nav-collapsed
+      .shell-nav,
+    .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav).shell--nav-drawer-open
+      .shell-nav {
+      transition-duration: 0.01ms, 100ms;
+    }
+
+    .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) .shell-nav-backdrop {
+      transition-duration: 100ms, 0s;
+      transition-delay: 0s, 100ms;
+    }
+  }
+
+  /* Show the hamburger toggle at the same breakpoint where the drawer takes over;
    the desktop rail toggle makes no sense once the sidebar is a drawer. */
-.shell--mobile-nav .topbar .topbar-nav-toggle {
-  display: grid;
+  .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) .topbar .topbar-nav-toggle {
+    display: grid;
+  }
 }
 
 /* One drawer button for the topbar, mobile chat and pending-session headers. */

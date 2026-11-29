@@ -31,6 +31,7 @@ import type {
 } from "./chat-pane-session-menu-contract.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
+import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
 export async function openHeaderSessionGroup(
   owner: Pick<ReturnType<ChatHeaderSessionActionSource["readOwner"]>, "context" | "state">,
@@ -241,7 +242,14 @@ export async function runChatHeaderSessionAction(
     return;
   }
   if (action.kind === "continue-in-terminal") {
-    owner.openContinueInTerminalDialog(row);
+    owner.openContinueInTerminalDialog(row, (current, client) =>
+      buildContinueInTerminalCommand({
+        gatewayUrl: client.gatewayUrl,
+        sessionKey: current.key,
+        rowAgentId: current.agentId,
+        selectedAgentId: owner.context.agentSelection.state.selectedId ?? undefined,
+      }),
+    );
     return;
   }
   if (action.kind === "move-to-project") {

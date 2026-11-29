@@ -16,6 +16,18 @@ export abstract class ShellPresentation {
   readonly shellRevision = this.revision[0];
   private readonly navigation = createSignal(0, { ownedWrite: true });
   readonly navigationRevision = this.navigation[0];
+  private readonly viewport = createSignal(0, { ownedWrite: true });
+  readonly viewportRevision = this.viewport[0];
+  invalidateViewport(sessionOnly: boolean): void {
+    if (!sessionOnly) {
+      this.invalidate();
+      return;
+    }
+    if (!this.disposed) {
+      this.requestCommit();
+      this.viewport[1]((revision) => revision + 1);
+    }
+  }
   private shellCommitPending = false;
   private disposed = false;
   private presentationMounted = false;
