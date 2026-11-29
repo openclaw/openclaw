@@ -76,7 +76,7 @@ suite.define(() => {
       },
     );
   });
-  it("shows the current shell after the initial connection without refreshing", async () => {
+  it("lists the current shell on connection and keeps it visible during refresh", async () => {
     await suite.withPage(
       { serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -114,8 +114,17 @@ suite.define(() => {
           await page.locator("openclaw-terminal-page > openclaw-panel-loading-skeleton").count(),
         ).toBe(0);
         await gateway.resolveDeferred("terminal.open");
-        await content.locator(".tp-session.is-current").waitFor({ timeout: 5_000 });
+        const current = content.locator(".tp-session.is-current");
+        await current.waitFor({ timeout: 5_000 });
         expect(await content.locator(".tp-session-empty").count()).toBe(0);
+        const after = await gateway.deferNext("terminal.list");
+        await content.getByRole("button", { name: "Refresh", exact: true }).click();
+        await gateway.waitForRequest("terminal.list", { after });
+        expect(await current.isVisible()).toBe(true);
+        expect(await content.locator(".tp-session-menu [data-panel-skeleton]").count()).toBe(0);
+        await gateway.resolveDeferred("terminal.list");
+        await current.click();
+        await content.locator(".tp-composer input").waitFor();
       },
     );
   });
