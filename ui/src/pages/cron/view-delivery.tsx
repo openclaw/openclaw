@@ -312,14 +312,6 @@ export function Advanced(
             label={t("cron.form.idleOnly")}
             help={t("cron.form.idleOnlyHelp")}
           />
-          {props.isAgentTurn ? (
-            <ToggleRow
-              {...props}
-              field="payloadSkipIfScratchEmpty"
-              label={t("cron.form.skipIfScratchEmpty")}
-              help={t("cron.form.skipIfScratchEmptyHelp")}
-            />
-          ) : undefined}
           <Show when={props.form.scheduleKind === "cron"}>
             <CronInput
               {...props}
@@ -372,6 +364,14 @@ export function Advanced(
                 placeholder={t("cron.form.timezonePlaceholder")}
               />
             </>
+          ) : undefined}
+          {props.isAgentTurn ? (
+            <ToggleRow
+              {...props}
+              field="payloadSkipIfScratchEmpty"
+              label={t("cron.form.skipIfScratchEmpty")}
+              help={t("cron.form.skipIfScratchEmptyHelp")}
+            />
           ) : undefined}
           <TriggerRows {...props} />
         </SettingsSection>
