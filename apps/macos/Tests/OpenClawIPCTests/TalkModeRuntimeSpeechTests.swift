@@ -1087,7 +1087,28 @@ struct TalkModeRuntimeSpeechTests {
             status: "unused"))
         #expect(await runtime.phase == .idle)
         #expect(TalkModeController.shared.phase == .idle)
-        #expect(TalkModeController.shared.partialTranscript ==
+        let message = String(localized: "Talk could not start — check microphone and speech recognition")
+        #expect(TalkModeController.shared.partialTranscript == message)
+        #expect(TalkModeController.shared.failureMessage == message)
+
+        await runtime.setEnabled(false)
+    }
+
+    @Test @MainActor func `failed fallback after relay opt in names realtime`() async throws {
+        let runtime = TalkModeRuntime()
+        let lifecycleGeneration = await runtime._test_prepareEnabledLifecycle()
+        await runtime._test_enableRealtimeRelaySelection()
+        let recognitionGeneration = try #require(await runtime._test_beginRecognitionAttempt(
+            lifecycleGeneration: lifecycleGeneration))
+        let relayGeneration = await runtime.realtimeRelayGeneration
+
+        #expect(await runtime.commitNativeFallback(
+            recognitionStarted: false,
+            lifecycleGeneration: lifecycleGeneration,
+            recognitionGeneration: recognitionGeneration,
+            relayGeneration: relayGeneration,
+            status: nil))
+        #expect(TalkModeController.shared.failureMessage ==
             String(localized: "Realtime unavailable — native speech could not start"))
 
         await runtime.setEnabled(false)

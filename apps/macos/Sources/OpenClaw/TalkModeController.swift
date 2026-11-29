@@ -38,6 +38,8 @@ final class TalkModeController {
     private(set) var isPaused: Bool = false
     private(set) var level: Double = 0
     private(set) var partialTranscript: String = ""
+    /// Why the last start or send failed; shown on the orb until Talk makes progress.
+    private(set) var failureMessage: String?
     private(set) var recentTranscripts: [String] = []
     @ObservationIgnored private var transitionID = UUID()
     @ObservationIgnored private var wakePauseLease: UUID?
@@ -58,6 +60,7 @@ final class TalkModeController {
         // Preference updates must not reopen PTT during Talk admission or audio teardown.
         owners.hotkey.setTalkSuppressed(true)
         self.logger.info("talk enabled=\(enabled)")
+        self.clearFailure()
         if enabled {
             self.partialTranscript = ""
             self.recentTranscripts = []
@@ -111,6 +114,9 @@ final class TalkModeController {
         self.owners.overlay.updatePhase(phase)
 
         if phase != previousPhase {
+            if phase != .idle {
+                self.clearFailure()
+            }
             self.playPhaseSound(phase, previousPhase: previousPhase)
         }
         self.publishPhase()
@@ -161,6 +167,22 @@ final class TalkModeController {
 
     func updatePartialTranscript(_ transcript: String) {
         self.partialTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !self.partialTranscript.isEmpty {
+            self.clearFailure()
+        }
+    }
+
+    /// Publishes a failure to both the chat Talk control and the orb.
+    func showFailure(_ message: String) {
+        self.partialTranscript = message
+        self.failureMessage = message
+        self.owners.overlay.updateFailure(message)
+    }
+
+    private func clearFailure() {
+        guard self.failureMessage != nil else { return }
+        self.failureMessage = nil
+        self.owners.overlay.updateFailure(nil)
     }
 
     func commitTranscript(_ transcript: String) {
@@ -190,6 +212,7 @@ final class TalkModeController {
         guard self.isPaused != paused else { return }
         self.logger.info("talk paused=\(paused)")
         self.isPaused = paused
+        self.clearFailure()
         let owners = self.owners
         owners.overlay.updatePaused(paused)
         guard self.state()?.voiceRuntime.isActive == true else { return }

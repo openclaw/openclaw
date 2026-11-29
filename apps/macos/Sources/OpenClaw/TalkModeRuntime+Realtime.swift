@@ -148,12 +148,16 @@ extension TalkModeRuntime {
             self.realtimeRelayStartGeneration == nil, self.realtimeSession == nil
         else { return false }
         phase = recognitionStarted ? .listening : .idle
+        let startFailure = if self.macOSRealtimeRelayOptIn {
+            String(localized: "Realtime unavailable — native speech could not start")
+        } else {
+            String(localized: "Talk could not start — check microphone and speech recognition")
+        }
         return await self.projectRealtimeRelay(relayGeneration, nil) {
             if recognitionStarted, let status {
                 self.controller()?.updatePartialTranscript(status)
             } else if !recognitionStarted {
-                self.controller()?.updatePartialTranscript(
-                    String(localized: "Realtime unavailable — native speech could not start"))
+                self.controller()?.showFailure(startFailure)
             }
             self.controller()?.updatePhase(recognitionStarted ? .listening : .idle)
         }
