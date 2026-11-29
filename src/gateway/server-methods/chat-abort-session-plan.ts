@@ -39,6 +39,7 @@ import {
 } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
+  bindChatAbortManagedSession,
   canRequesterAbortChatRun,
   captureSessionAbortRequestOrigin,
   resolveAuthorizedRunsForSessionKeys,
@@ -53,6 +54,7 @@ export function prepareChatSessionAbort(
   workerCancellation: WorkerInferenceCancellation | undefined,
   selectedRunId?: string,
 ) {
+  const requester = bindChatAbortManagedSession(params.requester, params.session);
   const sessionKeys = [params.sessionKey, ...(params.sessionKeyAliases ?? [])];
   const session = params.session?.ok ? params.session.value : undefined;
   const resolveGatewayContext = params.context.resolveGatewayContext;
@@ -82,7 +84,7 @@ export function prepareChatSessionAbort(
         ...identity,
         requester: { connectionId: identity.ownerConnId, deviceId: identity.ownerDeviceId },
       },
-      params.requester,
+      requester,
     ) &&
     (params.includeProtectedRuns === true ||
       (identity.controlUiVisible !== false &&
@@ -105,7 +107,7 @@ export function prepareChatSessionAbort(
     requiredSessionId: params.requiredSessionId,
     agentId: params.agentId,
     defaultAgentId: params.defaultAgentId,
-    requester: params.requester,
+    requester,
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
@@ -313,9 +315,9 @@ export function prepareChatSessionAbort(
             {
               ...getSessionControllerSourceIdentity(input),
               requester: adapter?.requester,
-              initiatingPersonalOperator: source?.adapter.initiatingPersonalOperator,
+              initiatingPersonalOperator: adapter?.initiatingPersonalOperator,
             },
-            params.requester,
+            requester,
           )
         ) {
           return false;

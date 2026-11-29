@@ -345,6 +345,10 @@ export function createGoalContinuationReturn(
         adapter: {
           scope: params.storePath,
           authority: base.operatorAuthority,
+          // A session-principal base turn borrowed the owner's authority; no person started it.
+          initiatingPersonalOperator: base.sessionPrincipalTurn
+            ? undefined
+            : base.operatorAuthority,
           signal: base.abortSignal,
         },
       });

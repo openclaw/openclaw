@@ -2,6 +2,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import {
@@ -21,6 +23,7 @@ import {
   pendingChatSendDedupeKey,
   type DedupeEntry,
 } from "../server-shared.js";
+import { canManageSessionSharing, prepareSessionSharingRole } from "../session-sharing-policy.js";
 import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -46,7 +49,30 @@ export type ChatAbortRequester = {
     target: NonNullable<SessionMutationAuthorization["admittedTarget"]>;
     assertCurrent: () => void;
   };
+  /** Whether the caller created or administers a loaded session; Stop binds it once per plan. */
+  managesSession?: (snapshot: {
+    cfg: OpenClawConfig;
+    canonicalKey: string;
+    entry: SessionEntry;
+  }) => boolean;
+  /** The loaded session incarnation this caller created or administers. */
+  managedSessionId?: string;
 };
+
+/** Bind the session-wide Stop's loaded session when the caller may manage it. */
+export function bindChatAbortManagedSession(
+  requester: ChatAbortRequester,
+  session: ChatAbortSessionSnapshot | undefined,
+): ChatAbortRequester {
+  const value = session?.ok ? session.value : undefined;
+  const entry = value?.entry;
+  if (!value || !entry?.sessionId || !requester.managesSession) {
+    return requester;
+  }
+  return requester.managesSession({ cfg: value.cfg, canonicalKey: value.canonicalKey, entry })
+    ? { ...requester, managedSessionId: entry.sessionId }
+    : requester;
+}
 
 export function captureSessionAbortRequestOrigin(
   params: {
@@ -153,6 +179,10 @@ export function resolveChatAbortRequester(
     ...(assertCurrent && sessionTarget
       ? { sessionAuthority: { target: sessionTarget, assertCurrent } }
       : {}),
+    managesSession: ({ cfg, canonicalKey, entry }) =>
+      canManageSessionSharing(
+        prepareSessionSharingRole({ cfg, client })({ canonicalKey, entry }, false),
+      ),
   };
 }
 
@@ -227,8 +257,17 @@ export function canRequesterAbortChatRun(
   }
   const ownerDeviceId = normalizeOptionalString(entry.requester?.deviceId);
   const ownerConnId = normalizeOptionalString(entry.requester?.connectionId);
+  if (!ownerDeviceId && !ownerConnId) {
+    // Work no connection owns (scheduled, channel and hook turns) belongs to its session:
+    // only that session's creator or an administrator stops it, never another member.
+    // Session ids are unique per incarnation; the plan already scoped the selection.
+    return Boolean(
+      !options.requireOwnerMatch &&
+      requester.managedSessionId &&
+      entry.sessionId === requester.managedSessionId,
+    );
+  }
   return Boolean(
-    (!options.requireOwnerMatch && !ownerDeviceId && !ownerConnId) ||
     (ownerDeviceId && requester.deviceId && ownerDeviceId === requester.deviceId) ||
     (ownerConnId && requester.connId && ownerConnId === requester.connId),
   );
