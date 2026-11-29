@@ -44,11 +44,13 @@ export async function inspectSystemServiceAccountForAdmission(params: {
     SUDO_PATH_NODE_DIRS.has(path.dirname(process.execPath))
       ? await fs.lstat(params.root).catch(() => undefined)
       : undefined;
+  // A Gateway that restarted into the half-written package can leave the unit start-limited.
+  const unit = shellEscape(mismatch.unitName);
   return {
     message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${invoker.username}; the candidate cannot check that account's state.`,
     nextAction: `This installed updater cannot safely update another account's state. ${
       packageRoot?.isDirectory() && packageRoot.uid === 0
-        ? `After a verified backup as the service account (${SYSTEM_SERVICE_UPDATE_DOCS}), replace the package and restart the unit as root: sudo npm install -g --prefix ${shellEscape(prefix)} --allow-scripts=openclaw openclaw@${params.candidateVersion} && sudo systemctl restart ${shellEscape(mismatch.unitName)}`
+        ? `After a verified backup as the service account (${SYSTEM_SERVICE_UPDATE_DOCS}), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo npm install -g --prefix ${shellEscape(prefix)} --allow-scripts=openclaw openclaw@${params.candidateVersion} && sudo systemctl reset-failed ${unit} && sudo systemctl restart ${unit}`
         : `Follow the manual package replacement and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`
     }`,
   };

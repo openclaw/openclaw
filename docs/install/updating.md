@@ -201,12 +201,17 @@ not repeat the same update command. Replace the package manually:
    and the unit name:
 
    ```bash
-   sudo npm install -g --prefix '/usr/local' --allow-scripts=openclaw openclaw@<version> && sudo systemctl restart 'openclaw-gateway.service'
+   sudo npm install -g --prefix '/usr/local' --allow-scripts=openclaw openclaw@<version> && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
 
    `--prefix` keeps npm on the installed package instead of a second copy.
+   While npm replaces the files, the running Gateway can notice the new package,
+   restart into the partly written tree and fail until npm finishes; on a slow
+   install systemd can then stop retrying the unit. `reset-failed` clears that
+   start limit so the final restart is not refused. If the install is
+   interrupted, run the same line again.
    `--allow-scripts=openclaw` lets npm 12 run OpenClaw's install scripts; npm
    11.15 and earlier warn that the option is unknown and install normally. In
    other layouts the refusal links here; use the package manager and prefix that

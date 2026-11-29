@@ -203,7 +203,7 @@ describe("candidate admission for a system unit run by another account", () => {
       {
         code: "service-account-mismatch",
         message,
-        nextAction: `This installed updater cannot safely update another account's state. After a verified backup as the service account (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account), replace the package and restart the unit as root: sudo npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl restart 'openclaw-gateway.service'`,
+        nextAction: `This installed updater cannot safely update another account's state. After a verified backup as the service account (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'`,
       },
     ]);
     expect(verdict.facts.checks).toEqual([
@@ -222,7 +222,7 @@ describe("candidate admission for a system unit run by another account", () => {
         return null;
       });
       const verdict = await admit();
-      const command = verdict.reasons[0]?.nextAction?.split("restart the unit as root: ")[1];
+      const command = verdict.reasons[0]?.nextAction?.split("if the install is interrupted: ")[1];
       expect(command).toBeDefined();
 
       // Stand-in for sudo: print each argument the shell would hand it.
@@ -233,6 +233,7 @@ describe("candidate admission for a system unit run by another account", () => {
       );
       expect(argv.split("\n")).toEqual([
         `<npm><install><-g><--prefix><${path.join(home, "npm prefix")}><--allow-scripts=openclaw><openclaw@${verdict.facts.candidateVersion}>`,
+        `<systemctl><reset-failed><${unitName}>`,
         `<systemctl><restart><${unitName}>`,
         "",
       ]);
