@@ -129,7 +129,9 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
         },
       );
     } catch (error) {
-      throw new Error(`installed workspace bootstrap failed: ${describeExecFailure(error)}`);
+      throw new Error(`installed workspace bootstrap failed: ${describeExecFailure(error)}`, {
+        cause: error,
+      });
     }
 
     const missingFiles = collectMissingBootstrapWorkspaceFiles(workspaceDir);
