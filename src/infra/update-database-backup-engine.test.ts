@@ -37,6 +37,28 @@ function writePostgresAnchor(file: string, namespace = "store_schema") {
   );
 }
 
+const postgresExport: Awaited<ReturnType<typeof databaseBackup.capturePostgresBackup>> = {
+  schemaVersion: 2,
+  snapshotId: "test-export",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  profile: "exact",
+  source: {
+    engine: "postgres",
+    storeId,
+    owner: "test",
+    namespace: "store_schema",
+    schemaVersion: 0,
+  },
+  exportSchemaVersion: 0,
+  activeFragments: [],
+  verification: { tables: {}, allocations: {} },
+  artifacts: {
+    "database.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
+    "anchor.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
+  },
+  sanitizedDifferences: [],
+};
+
 async function fixture() {
   const root = fs.realpathSync(dirs.make("update-backup-engine-"));
   const stateDir = path.join(root, "state");
@@ -582,27 +604,7 @@ it.each(["automatic", "original", "stopped"] as const)(
     vi.spyOn(databaseBackup, "capturePostgresBackup").mockImplementation(async (params) => {
       expect(params).toMatchObject({ sourcePath: postgres, profile: "exact" });
       events.push("capture");
-      return {
-        schemaVersion: 2,
-        snapshotId: "test-export",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        profile: "exact",
-        source: {
-          engine: "postgres",
-          storeId,
-          owner: "test",
-          namespace: "store_schema",
-          schemaVersion: 0,
-        },
-        exportSchemaVersion: 0,
-        activeFragments: [],
-        verification: { tables: {}, allocations: {} },
-        artifacts: {
-          "database.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
-          "anchor.sqlite": { sha256: "0".repeat(64), sizeBytes: 1 },
-        },
-        sanitizedDifferences: [],
-      };
+      return postgresExport;
     });
     const integrity = vi.spyOn(sqliteIntegrity, "assertSqliteIntegrity");
     const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
@@ -662,10 +664,12 @@ it.each(["intact", "corrupt"] as const)(
       bytes.fill(0xa5, 4096 + 8, 4096 + 64);
       fs.writeFileSync(postgres, bytes);
     }
-    const routed = new Error("routed to the PostgreSQL export");
-    const exports = vi.spyOn(databaseBackup, "capturePostgresBackup").mockRejectedValue(routed);
+    const exports = vi
+      .spyOn(databaseBackup, "capturePostgresBackup")
+      .mockResolvedValue(postgresExport);
     const probes = vi.spyOn(physicalStore, "readBackupEngine"); // each copies the whole source
     const originals = [f.shared, postgres];
+    const before = originals.map((file) => fs.readFileSync(file));
     const capture = f.capture({
       additionalPaths: [postgres],
       postgresOffline: true,
@@ -676,11 +680,20 @@ it.each(["intact", "corrupt"] as const)(
       await expect(capture).rejects.toThrow(/integrity|malformed|corrupt/iu);
       expect(exports).not.toHaveBeenCalled();
     } else {
-      await expect(capture).rejects.toThrow(routed.message);
-      // The verified SQLite image classified the anchor and routed it to its export.
+      const backup = await capture;
+      // The verified SQLite image classified the anchor: it is exported, not a SQLite original.
       expect(exports.mock.calls.map(([params]) => params.sourcePath)).toEqual([postgres]);
+      expect(backup.originalCaptureSourcePaths).toEqual([f.shared]);
+      expect(backup.databases.find((entry) => entry.path === postgres)).toMatchObject({
+        engine: "postgres",
+        storeId,
+        exportDirectory: expect.stringMatching(/\.postgres$/u),
+      });
+      expect(Object.values(backup.sourceGenerations).filter((value) => value !== null)).toEqual([]);
     }
     expect(probes.mock.calls.filter(([file]) => originals.includes(file))).toEqual([]);
+    expect(originals.map((file) => fs.readFileSync(file))).toEqual(before);
+    expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
   },
 );
 
