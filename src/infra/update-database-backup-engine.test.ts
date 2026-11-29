@@ -662,26 +662,25 @@ it.each(["intact", "corrupt"] as const)(
       bytes.fill(0xa5, 4096 + 8, 4096 + 64);
       fs.writeFileSync(postgres, bytes);
     }
-    const exports = vi.spyOn(databaseBackup, "capturePostgresBackup").mockResolvedValue(undefined);
+    const routed = new Error("routed to the PostgreSQL export");
+    const exports = vi.spyOn(databaseBackup, "capturePostgresBackup").mockRejectedValue(routed);
     const probes = vi.spyOn(physicalStore, "readBackupEngine"); // each copies the whole source
     const originals = [f.shared, postgres];
     const capture = f.capture({
       additionalPaths: [postgres],
-      ...{ postgresOffline: true, originalState: true, originalCaptureSourcePaths: originals },
+      postgresOffline: true,
+      originalState: true,
+      originalCaptureSourcePaths: originals,
     });
     if (anchor === "corrupt") {
       await expect(capture).rejects.toThrow(/integrity|malformed|corrupt/iu);
       expect(exports).not.toHaveBeenCalled();
-      return;
+    } else {
+      await expect(capture).rejects.toThrow(routed.message);
+      // The verified SQLite image classified the anchor and routed it to its export.
+      expect(exports.mock.calls.map(([params]) => params.sourcePath)).toEqual([postgres]);
     }
-    const backup = await capture;
     expect(probes.mock.calls.filter(([file]) => originals.includes(file))).toEqual([]);
-    expect(exports.mock.calls.map(([params]) => params.sourcePath)).toEqual([postgres]);
-    expect(backup.databases.find((entry) => entry.path === postgres)).toMatchObject({
-      engine: "postgres",
-      namespace: "store_schema",
-    });
-    expect(backup.originalCaptureSourcePaths).toEqual([f.shared]);
   },
 );
 

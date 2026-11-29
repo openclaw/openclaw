@@ -307,7 +307,8 @@ export async function createUpdateDatabaseBackupInProcess(
         // PostgreSQL access still waits for the inventory custody gate.
         const fromImage = (file: string) =>
           stoppedSources.has(file) ||
-          (!!input.originalState && !!input.postgresOffline && requestedOriginalSources.has(file));
+          (Boolean(input.originalState && input.postgresOffline) &&
+            requestedOriginalSources.has(file));
         const engines = new Map(
           inventory.present
             .filter((file) => !fromImage(file))
