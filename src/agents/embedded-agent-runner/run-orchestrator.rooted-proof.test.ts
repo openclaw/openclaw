@@ -12,6 +12,10 @@ import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
 import {
+  getPreparedModelRuntimeBorrowedSnapshot,
+  getPreparedModelRuntimePluginGeneration,
+} from "../prepared-model-runtime-generation-scope.js";
+import {
   getPreparedModelRuntimeSnapshot,
   refreshPreparedModelRuntimeSnapshots,
 } from "../prepared-model-runtime.js";
@@ -124,6 +128,8 @@ it("reuses configured plugins for runs outside the canonical workspace", async (
   const syncRuntimeLoad = vi.spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle");
   const metadataBuild = vi.spyOn(metadataInput, "loadPluginMetadataSnapshotInput");
   const expectConfiguredGeneration = ({ attempt, toolBase }: SessionRuntimeInput) => {
+    const generation = getPreparedModelRuntimePluginGeneration();
+    expect(generation && getPreparedModelRuntimeBorrowedSnapshot(generation)).toBe(configured);
     expect(attempt.preparedModelRuntime?.pluginRegistry === configured?.pluginRegistry).toBe(true);
     expect(attempt.preparedModelRuntime?.metadataSnapshot === configured?.metadataSnapshot).toBe(
       true,
