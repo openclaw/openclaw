@@ -111,7 +111,8 @@ function computeRateLimitUsageStats(params: {
     ...existing,
     lastRateLimitAt: now,
     cooldownUntil: Math.max(activeUntil, providerUntil),
-    cooldownReason: "rate_limit",
+    // A probe can report a shorter provider wait during an active local backoff.
+    cooldownReason: activeUntil > providerUntil ? existing.cooldownReason : "rate_limit",
     cooldownClassification: undefined,
     cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
   };

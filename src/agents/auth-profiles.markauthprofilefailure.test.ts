@@ -19,6 +19,7 @@ import {
   saveAuthProfileStore as saveStore,
 } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./auth-profiles/types.js";
+import { getStoredRateLimitResetAt } from "./auth-profiles/usage-state.js";
 import {
   isProfileInCooldown,
   markAuthProfileFailure as markFailure,
@@ -121,6 +122,23 @@ describe("provider-driven rate-limit cooldowns", () => {
     clearRuntimeAuthProfileStoreSnapshots();
     return loadStore(agentDir);
   };
+
+  it("keeps a longer local timeout out of the provider reset after a 429", async () => {
+    const timeoutUntil = Date.now() + 5 * 60_000;
+    const auth = fixture({
+      [profileId]: { cooldownReason: "timeout", cooldownUntil: timeoutUntil, cooldownModel: model },
+    });
+    await markFailure({
+      ...auth,
+      profileId,
+      reason: "rate_limit",
+      modelId: model,
+      retryAfterMs: 90_000,
+    });
+    const saved = reload(auth.agentDir);
+    expect(saved.usageStats?.[profileId]?.cooldownUntil).toBe(timeoutUntil);
+    expect(getStoredRateLimitResetAt(saved, [profileId], model)).toBeUndefined();
+  });
 
   it("cools a rate-limited model down for exactly the provider's retry window", async () => {
     const auth = fixture();
