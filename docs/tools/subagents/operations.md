@@ -210,7 +210,9 @@ An explicit Stop targeting a parent run cancels the children associated with tha
 run and their descendants, including ordinary sub-agents and [Swarm](/tools/swarm)
 collectors. Successful cancellation keeps selected queued collectors from
 starting while running children stop. Exact-run cancellation does not cancel
-unrelated turns or clear unrelated session-wide queues.
+unrelated turns or clear unrelated session-wide queues. A stopped child keeps the
+text it had streamed in its own session history, like any stopped reply (see
+[Stop semantics](/concepts/session-controller#stop-semantics)).
 
 The caller's authority to stop is checked once, while the Stop selects its runs.
 A caller who loses control before then is refused and nothing stops. After that

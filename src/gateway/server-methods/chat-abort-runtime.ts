@@ -38,7 +38,6 @@ import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abor
 import { prepareChatSessionAbort } from "./chat-abort-session-plan.js";
 import {
   settleChatAbortPersistence,
-  withQueuedCollectorWarning,
   type QueuedCollectorAbortOutcome,
   type ChatAbortSessionSnapshot,
 } from "./chat-aborted-partial.js";
@@ -269,10 +268,7 @@ export function abortDormantSubagentSession(
     }
     if (plan) {
       try {
-        const warning = await plan.finish();
-        if (warning) {
-          outcome = withQueuedCollectorWarning(outcome, warning);
-        }
+        await plan.finish();
       } catch (error) {
         if (outcome.ok) {
           throw error;
@@ -421,13 +417,12 @@ export async function abortChatRunsForSessionKeyWithPartials(
     failure = { error };
   }
   // Cancellation consumed these buffers before awaited descendant work could fail.
-  const warning = await settleChatAbortPersistence(() => plan.finish(), failure);
+  await settleChatAbortPersistence(() => plan.finish(), failure);
   return {
     ...result,
     aborted:
       result.aborted ||
       Boolean(descendants?.killed || descendants?.continuationRetired || descendants?.execAborted),
     descendants,
-    ...(warning ? { warning } : {}),
   };
 }

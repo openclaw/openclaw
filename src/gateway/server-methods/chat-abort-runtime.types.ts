@@ -8,7 +8,7 @@ import type {
 import type { ChatAbortOps } from "../chat-abort.js";
 import type { ChatAbortRequester } from "./chat-abort-authorization.js";
 import type { abortControlledSubagents } from "./chat-abort-descendants.js";
-import type { ChatAbortOrigin, ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
+import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export type ChatSessionAbortParams = {
@@ -23,7 +23,6 @@ export type ChatSessionAbortParams = {
   requiredSessionId?: string;
   session?: ChatAbortSessionSnapshot;
   defaultAgentId?: string;
-  abortOrigin: ChatAbortOrigin;
   stopReason?: string;
   userInitiated?: boolean;
   stopSource: SessionStopSource;
@@ -53,6 +52,5 @@ export type ChatSessionAbortResult = {
   runIds: string[];
   unauthorized: boolean;
   error?: ErrorShape;
-  warning?: string;
   descendants?: Awaited<ReturnType<typeof abortControlledSubagents>>;
 };

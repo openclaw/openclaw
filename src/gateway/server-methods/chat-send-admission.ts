@@ -21,7 +21,6 @@ import {
   isProgressCardRefreshInputProvenance,
   progressCardRefreshRunProjection,
 } from "../../sessions/input-provenance.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import type {
   ReplyMessageInjectionTarget,
   ReplyOperation,
@@ -231,8 +230,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     providerId: sessionModel?.provider,
     authProviderId:
       sessionModel && resolveProviderIdForAuth(sessionModel.provider, { config: cfg }),
-    resolveTerminalProducer: (active) =>
-      resolveActiveReplyRunOwnerForSignal(active.input.abortSignal),
     kind: "chat-send",
     turnKind,
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),

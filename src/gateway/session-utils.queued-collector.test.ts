@@ -36,6 +36,7 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import { handleChatSend } from "./server-methods/chat-send-handler.js";
 import { prepareAndAdmitChatSend } from "./server-methods/chat-send-setup.js";
+import { armTestProducer } from "./server-methods/chat.abort.test-helpers.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
 import { sessionAbortHandlers } from "./server-methods/sessions-abort.js";
@@ -755,6 +756,12 @@ describe("queued collector session projection", () => {
       );
       admission.activeRunAbort.markExecutionStarted();
       context.chatRunState.getOrCreate(extraRunId).buffer = "Additional run partial";
+      // chat.send arms its stopped-reply fallback when the agent run starts.
+      armTestProducer(
+        context as never,
+        extraRunId,
+        expectDefined(admission.activeRunAbort.entry, "admitted chat source"),
+      );
       const cleanup = () => {
         admission.cleanupAdmittedRun();
         clearAgentRunContext(extraRunId);
@@ -814,6 +821,7 @@ describe("queued collector session projection", () => {
         expect
           .soft(admission.activeRunAbort.entry?.adapter.abortStopReason)
           .toBe(stopped ? (method === "chat.send" ? "stop" : "rpc") : undefined);
+        await admission.activeRunAbort.entry?.adapter.abortedPartialSave;
         const session = await loadGatewaySessionEntryReadOnlyAsync(entry.childSessionKey);
         const events = await loadTranscriptEvents({
           agentId: "main",

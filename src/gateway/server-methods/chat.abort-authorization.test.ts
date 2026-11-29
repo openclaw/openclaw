@@ -6,7 +6,6 @@ import { registerWorkerInferenceSessionControl } from "../worker-environments/in
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
 import * as abortDescendants from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
-import * as persistence from "./chat-transcript-persistence.js";
 import {
   createSingleAbortContext,
   expectAbortPayload,
@@ -367,32 +366,6 @@ function setPendingRegistrations(
 }
 
 describe("chat.abort original authority and registration", () => {
-  it("preserves exact-run descendant and partial persistence failures after parent Stop", async () => {
-    const descendantFailure = new Error("descendant cancellation failed");
-    const partialFailure = new Error("partial persistence failed");
-    const context = createChatAbortContext();
-    const run = createActiveRun("main");
-    rpcSourceTesting.set("parent-run", run);
-    context.chatRunState.getOrCreate("parent-run").buffer = "captured parent output";
-    using _ = vi
-      .spyOn(abortDescendants, "abortControlledSubagents")
-      .mockImplementationOnce(async (params) => {
-        await params.prepareSelection?.prepare();
-        await params.beforeKill?.(() => {});
-        throw descendantFailure;
-      });
-    using persist = vi
-      .spyOn(persistence, "persistAbortedPartials")
-      .mockRejectedValueOnce(partialFailure);
-    const respond = vi.fn();
-    await expect(
-      invokeLifecycle(context, { sessionKey: "main", runId: "parent-run" }, { respond }),
-    ).rejects.toMatchObject({ errors: [descendantFailure, partialFailure] });
-    expect(run.input.abortSignal.aborted).toBe(true);
-    expect(persist).toHaveBeenCalledOnce();
-    expect(respond).not.toHaveBeenCalled();
-  });
-
   it.each([undefined, "worker-run"])(
     "waits for worker cancellation persistence before responding to Stop with runId=%s",
     async (runId) => {
@@ -413,36 +386,6 @@ describe("chat.abort original authority and registration", () => {
       expectResult(respond, ["worker-run"]);
     },
   );
-
-  it("preserves worker cancellation and partial persistence failures after synchronous Stop", async () => {
-    const { cancelled, workerPersistence, service } = createDeferredWorkerCancellation();
-    const workerFailure = new Error("worker cancellation write failed");
-    const partialFailure = new Error("partial output write failed");
-    const context = createChatAbortContext({ workerEnvironmentService: service });
-    const run = createActiveRun("main");
-    rpcSourceTesting.set("worker-run", run);
-    context.chatRunState.getOrCreate("worker-run").buffer = "captured output";
-    using persist = vi
-      .spyOn(persistence, "persistAbortedPartials")
-      .mockRejectedValue(partialFailure);
-    const respond = vi.fn();
-    const stopping = invokeLifecycle(context, { sessionKey: "main" }, { respond });
-    const rejected = expect(stopping).rejects.toMatchObject({
-      errors: [workerFailure, partialFailure],
-    });
-    try {
-      await cancelled.promise;
-      expect(run.input.abortSignal.aborted).toBe(true);
-      expect(respond).not.toHaveBeenCalled();
-      workerPersistence.reject(workerFailure);
-      await rejected;
-      expect(persist).toHaveBeenCalledOnce();
-      expect(respond).not.toHaveBeenCalled();
-    } finally {
-      workerPersistence.resolve([]);
-      await stopping.catch(() => undefined);
-    }
-  });
 
   it("withdraws selected pending input without adopting reentrant replacement registrations", async () => {
     const context = createChatAbortContext();

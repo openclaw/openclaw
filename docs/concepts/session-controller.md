@@ -248,6 +248,17 @@ A Stop that targets a subagent session with no running turn, but with a paused
 (`sessions_yield`) or queued registry row, kills that exact row. The kill retires
 the row's owed inputs; a later follow-up registers its own obligation.
 
+A stopped reply keeps the text it had streamed, whatever stopped it: `chat.abort`,
+`/stop`, `sessions.abort`, an access change, a parent Stop that cascades to its
+subagents, or a session reset. The run's own Gateway producer saves that partial
+once, after it finishes, and only when the abort was a direct stop; a restart or a
+timeout keeps its own outcome. A transcript the runtime already saved for the run
+wins, so the reply appears once. A reset waits for that save and keeps the partial
+in the conversation it belonged to, before the reset boundary. The save lives in
+memory until the producer finishes (normally within about 1-2 seconds of the
+Stop): if the Gateway is killed forcibly in that window, the partial is lost; a
+graceful restart keeps it.
+
 The SDK `abortAgentHarnessRun` and `abortAndDrainAgentHarnessRun` stop a turn
 as `interrupt`. A detached attempt has no turn and keeps its native abort.
 Session-wide Stop also includes named, visible session effects and checks the
