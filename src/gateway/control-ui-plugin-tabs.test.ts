@@ -17,7 +17,7 @@ import {
 
 function tab(
   pluginId: string,
-  overrides: Partial<PluginControlUiDescriptor & { surface: "tab" | "run" | "widget" }> = {},
+  overrides: Partial<PluginControlUiDescriptor & { surface: "tab" | "run" | "widget" }>,
 ) {
   return {
     pluginId,
