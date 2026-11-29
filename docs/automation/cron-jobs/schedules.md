@@ -37,6 +37,8 @@ The Gateway owns the watched command's process tree, including cleanup after fai
 
 Changing an `at` or `on-exit` job to an `every` or `cron` schedule clears its inherited `deleteAfterRun` setting. An explicit `deleteAfterRun` value in the same update takes precedence.
 
+In the Control UI, **Hourly → Between hours** selects scheduled hours, including the last one. For example, 08:00–22:00 schedules a run at 22:00 and still lets you use **Run now** at 23:00. To limit manual runs as well, enable **Only run during set hours** below the schedule. This separate window closes at its end time and can use a different time zone from the schedule.
+
 ### Heartbeat task migration
 
 Run `openclaw doctor --fix` to convert supported heartbeat configuration,
@@ -186,6 +188,8 @@ After a Linux or macOS host reboot, recovery requires the same recorded machine 
 Before downgrading, stop and settle sandbox streams on the current version. Older versions quarantine these jobs instead of running them on the Gateway. After upgrading again, explicitly restore or recreate them under current policy and approval; they do not resume automatically from quarantine.
 
 Set `cron.triggers.enabled: false` to disable streams together with condition-trigger scripts and script payloads. Disabling or removing the job stops the process; Gateway shutdown waits for process-tree teardown. Fast failures restart with the scheduler's built-in error backoff. Five consecutive runs shorter than 60 seconds leave the job in an error state and use the normal failure-alert path; manually re-enable the job to clear the restart cap.
+
+On Linux, a separate native process owner retains the stream's descendants if its command anchor crashes. It stops and reaps those descendants before the stream can restart, including children that detached into another process group. Losing that final cleanup owner still leaves the stream in an error state: re-enabling does not override unconfirmed cleanup. Inspect and stop the original workload through its service or container manager before restarting the Gateway and re-enabling it.
 
 ```bash
 openclaw automations add \

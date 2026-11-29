@@ -64,6 +64,7 @@ const enUpdateActions = {
         version: "Version",
         plugins: "Plugins",
         channels: "Channels",
+        inference: "Inference",
       },
       oracleState: {
         pass: "Passed",

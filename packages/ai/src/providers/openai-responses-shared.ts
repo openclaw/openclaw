@@ -10,7 +10,6 @@ import {
   suppressOpenAIResponsesCompaction,
   type OpenAIResponsesReplayMode,
 } from "../transports/openai-responses-compaction-replay.js";
-import { recordResponsesContextUsage } from "../transports/openai-responses-context-usage.js";
 import {
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,
@@ -33,7 +32,7 @@ import {
   awaitProviderLifecycleCallback,
   failTransportStream,
   finalizeTransportStream,
-  withProviderResponseHook,
+  prepareProviderResponseStream,
 } from "../transports/transport-stream-shared.js";
 import type { Api, AssistantMessage, Context, Model, StreamOptions, Usage } from "../types.js";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
@@ -69,13 +68,13 @@ export {
 
 export function applyResponsesServiceTierPricing(
   usage: Usage,
-  serviceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
+  serviceTier: ResponseCreateParamsStreaming["service_tier"] | "fast" | undefined,
   model: Pick<Model, "id">,
 ): void {
   let multiplier = 1;
   if (serviceTier === "flex") {
     multiplier = 0.5;
-  } else if (serviceTier === "priority") {
+  } else if (serviceTier === "priority" || serviceTier === "fast") {
     multiplier = model.id === "gpt-5.5" ? 2.5 : 2;
   } else if (
     serviceTier === "ultrafast" &&
@@ -252,11 +251,10 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         suppressOpenAIResponsesCompaction(output, model, options, checkpoint),
       canRetryStream: () => output.content.length === 0,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-      wrapStream: ({ stream: openaiStream, response, attempt }) => {
+      async wrapStream({ stream: openaiStream, response, attempt }) {
         requestedTier = attempt.request.service_tier;
         admittedRequest = attempt.kind === "initial" ? attempt.request : undefined;
-        return withProviderResponseHook({
-          stream: openaiStream,
+        await prepareProviderResponseStream({
           signal: firstEvent.signal,
           abort: firstEvent.abort,
           hook: createOpenAIProviderAcceptanceHook(options, response, model),
@@ -267,6 +265,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             }
           },
         });
+        return openaiStream;
       },
     });
 
@@ -284,7 +283,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             signal: options?.signal,
           }
         : undefined;
-    const terminal = await processResponsesStream(hookedOpenAIStream, output, stream, model, {
+    await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier, originalTier) =>
@@ -299,17 +298,6 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         sessionId: options?.sessionId,
       }),
     });
-
-    if (terminal && admittedRequest && !options?.signal?.aborted) {
-      recordResponsesContextUsage(
-        output,
-        model,
-        options,
-        admittedRequest,
-        terminal.output,
-        "provider",
-      );
-    }
     finalizeTransportStream({ stream, output, signal: options?.signal });
   } catch (error) {
     itemRecovery?.reject(error);

@@ -66,11 +66,14 @@ export type RunCliAgentParams = Pick<
   | "toolsAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "toolBindings"
 > & {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   /** Core lifecycle owner; never forwarded to the plugin execution context. */
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   sessionTarget?: SessionTranscriptRuntimeTarget;
+  /** Mid-turn occupancy sink issued by the admitted session owner. */
+  publishContext?: (tokens: number) => Promise<void>;
   /** Session identity used only for sandbox and tool-policy resolution. */
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
@@ -90,6 +93,8 @@ export type RunCliAgentParams = Pick<
    * background answers and must not reuse or mutate normal agent sessions.
    */
   executionMode?: CliBackendExecutionMode;
+  /** Host-generated turn input; see `CliBackendExecuteContext.promptOrigin`. Never authority. */
+  promptOrigin?: "host";
   /** Internal one-shot inference path: suppress transcript, hook, context-engine, and delivery work. */
   isolatedCompletion?: true;
   /** Diagnostic attribution only; must not change execution policy or timeout selection. */
