@@ -8,7 +8,9 @@ import {
 } from "../../../lib/sqlite-transcript-payload.mjs";
 import { assert, readJson, write, writeJson } from "../fixtures/common.mjs";
 import { readPluginInstallIndex } from "../plugin-index-sqlite.mjs";
+import { hashFile } from "./fixture-files.mjs";
 import { readDatabase } from "./observations.mjs";
+import { readRecoveryMoves } from "./recovery-cleanup-fixture.mjs";
 import {
   assertUpgradeVolumeSharedState,
   seedUpgradeVolumeSharedState,
@@ -432,7 +434,28 @@ export function assertUpgradeVolumeMigrated(stateDir, stage) {
     }
   });
 
+  const sourceHashesPath = path.join(
+    process.env.OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT,
+    "volume-session-sources.json",
+  );
   if (stage === "baseline") {
+    const sources = VOLUME_AGENT_IDS.flatMap((agentId) => {
+      const dir = getVolumeSessionsDir(stateDir, agentId);
+      return fs
+        .readdirSync(dir)
+        .filter((name) => name === "sessions.json" || name.endsWith(".jsonl"))
+        .map((name) => path.join(dir, name));
+    });
+    const expectedSources =
+      2 +
+      PREEXISTING_SESSION_FIXTURES.length +
+      24 +
+      fixtures.filter((f) => !f.metadataOnly && !f.missingTranscript).length;
+    assert(sources.length === expectedSources, "legacy volume source count changed");
+    writeJson(
+      sourceHashesPath,
+      Object.fromEntries(sources.map((source) => [source, hashFile(source, 65536)])),
+    );
     const stores = new Map(
       VOLUME_AGENT_IDS.map((agentId) => [
         agentId,
@@ -548,76 +571,29 @@ export function assertUpgradeVolumeMigrated(stateDir, stage) {
   }
   assert(migratedSessions === spec.sessions, `volume session count changed: ${migratedSessions}`);
 
-  const archivedStores = new Map();
-  const archivedTranscripts = new Map();
-  for (const agentId of VOLUME_AGENT_IDS) {
-    const archiveDir = path.join(stateDir, "agents", agentId, "session-sqlite-import-archive");
-    assert(fs.existsSync(archiveDir), `${agentId} volume session migration archive missing`);
-    const entries = fs.readdirSync(archiveDir);
-    const storeEntries = entries.filter((entry) =>
-      /\.sessions\.json\.imported-\d+(?:\.\d+)?$/u.test(entry),
+  // Successful updates may retire verified rollback originals. Match every seeded
+  // file to its completed import and check retained bytes or explicit disposal.
+  const sources = readJson(sourceHashesPath);
+  const moves = readRecoveryMoves(stateDir).filter(
+    (move) => move.completedAt && !move.failedAt && Object.hasOwn(sources, move.sourcePath),
+  );
+  assert(moves.length === Object.keys(sources).length, "volume archive receipt count changed");
+  for (const move of moves) {
+    const expected = sources[move.sourcePath];
+    assert(
+      expected && move.artifact?.identity.sha256 === expected,
+      `volume archived source changed: ${move.sourcePath}`,
     );
-    assert(storeEntries.length === 1, `${agentId} volume legacy session-store archive changed`);
-    archivedStores.set(agentId, readJson(path.join(archiveDir, storeEntries[0])));
-
-    const transcriptsByName = new Map();
-    for (const entry of entries) {
-      const match = /\.([^.]+\.jsonl)\.imported-\d+(?:\.\d+)?$/u.exec(entry);
-      if (match?.[1]) {
-        transcriptsByName.set(match[1], entry);
-      }
+    delete sources[move.sourcePath];
+    if (move.artifact.disposal.state === "disposed") {
+      assert(
+        Number.isFinite(Date.parse(move.artifact.disposal.disposedAt)) &&
+          !fs.existsSync(move.archivePath),
+        "incomplete volume archive disposal",
+      );
+    } else {
+      assert(hashFile(move.archivePath, 65536) === expected, "retained volume archive changed");
     }
-    const expectedTranscriptCount =
-      fixtures.filter(
-        (fixture) =>
-          fixture.agentId === agentId && !fixture.metadataOnly && !fixture.missingTranscript,
-      ).length +
-      PREEXISTING_SESSION_FIXTURES.filter((fixture) => fixture.agentId === agentId).length +
-      12;
-    assert(
-      transcriptsByName.size === expectedTranscriptCount,
-      `${agentId} volume transcript archive count changed: ${transcriptsByName.size}`,
-    );
-    archivedTranscripts.set(agentId, { archiveDir, transcriptsByName });
-  }
-  assertVolumeSessionStores(archivedStores, fixtures, "archived volume");
-  for (const fixture of fixtures) {
-    if (fixture.metadataOnly || fixture.missingTranscript) {
-      continue;
-    }
-    assert(
-      archivedTranscripts.get(fixture.agentId)?.transcriptsByName.has(`${fixture.sessionId}.jsonl`),
-      `referenced volume transcript was not archived: ${fixture.index}`,
-    );
-  }
-  for (const fixture of PREEXISTING_SESSION_FIXTURES) {
-    assert(
-      archivedTranscripts.get(fixture.agentId)?.transcriptsByName.has(`${fixture.sessionId}.jsonl`),
-      `preexisting transcript was not archived: ${fixture.sessionId}`,
-    );
-  }
-  for (let index = 0; index < 24; index += 1) {
-    const orphan = `deleted-orphan-${String(index).padStart(2, "0")}.jsonl`;
-    const agentId = VOLUME_AGENT_IDS[index % VOLUME_AGENT_IDS.length];
-    assert(
-      archivedTranscripts.get(agentId)?.transcriptsByName.has(orphan),
-      `unreferenced volume transcript was not archived: ${orphan}`,
-    );
-  }
-  for (const fixture of fixtures.slice(0, 3)) {
-    const { index } = fixture;
-    const archived = archivedTranscripts.get(fixture.agentId);
-    const entry = archived?.transcriptsByName.get(`${fixture.sessionId}.jsonl`);
-    assert(archived && entry, `archived volume transcript sample missing: ${index}`);
-    const events = fs
-      .readFileSync(path.join(archived.archiveDir, entry), "utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const expected = Array.from({ length: spec.eventsPerSession }, (_, sequence) =>
-      getVolumeTranscriptEvent(index, fixture.sessionId, sequence),
-    );
-    assertJsonEqual(events, expected, `archived volume transcript changed: ${index}`);
   }
 
   process.stdout.write(

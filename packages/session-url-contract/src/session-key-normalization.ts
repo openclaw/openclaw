@@ -9,10 +9,10 @@ import { parseAgentSessionKeyParts, type ParsedAgentSessionKey } from "./session
 const SIGNAL_GROUP_ID_PATTERN = /(^|:)signal:group:([^:]+)/gi;
 // Matrix room/event IDs (#75670) preserve the tail, including nested ownership wrappers.
 const MATRIX_ROOM_KEY_PATTERN = /^(?:(?:agent:[^:]*:)+:*)?matrix:(?:channel|group):/i;
-// Shared DM scopes omit the channel. A Matrix event is identified by its $ sigil,
-// not by case; explicit peer scopes belonging to other channels keep their own rules.
+// A shared DM parent can be a named main key (including persisted custom keys).
+// Explicit channel routes must still match Matrix before preserving the $ event.
 const MATRIX_DM_THREAD_KEY_PATTERN =
-  /^(?:agent:[^:]+:)*(?:main|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:(\$.+)$/i;
+  /^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:(\$.+)$/i;
 
 export function matrixDmThreadEventId(sessionKey: string): string | undefined {
   return MATRIX_DM_THREAD_KEY_PATTERN.exec(sessionKey)?.[1];

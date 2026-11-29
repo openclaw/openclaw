@@ -62,6 +62,7 @@ describe("doctor canonical session-key repair", () => {
   it.each([
     ["agent:main:matrix:channel:!MixedCase:example.org", undefined],
     ["agent:main:main:thread:$MixedEvent", "$MixedEvent"],
+    ["agent:main:work:thread:$MixedEvent", "$MixedEvent"],
   ] as const)(
     "restores the delivery-proven folded Matrix key %s",
     async (canonicalKey, threadId) => {
