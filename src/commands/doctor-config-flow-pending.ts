@@ -312,7 +312,9 @@ function doctorConfigFlowPendingInputs(
         ]);
         // The plan opens the databases the registry lists now, which a serving Gateway may
         // have changed since the preflight; guard exactly those, read inside the state guard.
-        return decideLive([], () => {
+        // It also reads each one's quarantine record from the quarantine store.
+        const { resolveQuarantineStorePath } = await import("../state/openclaw-state-db.paths.js");
+        return decideLive([resolveQuarantineStorePath(env)], () => {
           const current = prepareAgentDatabaseMigrationDiscovery({
             env,
             configuredAgentDatabaseTargets: discovery.configuredAgentDatabaseTargets,
@@ -521,6 +523,18 @@ function combinePending(answers: readonly DoctorMaintenancePending[]): DoctorMai
       : "none";
 }
 
+/** Runs one input's check alone; an input without a check has work. */
+export async function checkConfigFlowPendingInput(
+  id: string,
+  params: DoctorConfigFlowPendingParams,
+): Promise<DoctorMaintenancePending> {
+  const input = doctorConfigFlowPendingInputs(params).find((entry) => entry.id === id);
+  if (!input) {
+    throw new Error(`Unknown config-flow pending input: ${id}`);
+  }
+  return input.check ? await input.check() : "work";
+}
+
 /**
  * Traces each input as `config-flow.<id>` (`check=default` without a check), then the step
  * from their answers: none only when every input answers none. `trace` is Doctor's
@@ -534,7 +548,8 @@ export async function traceConfigFlowPendingInputs(
   for (const input of doctorConfigFlowPendingInputs(params)) {
     const check = input.check;
     let answer: DoctorMaintenancePending = "work";
-    await trace(
+    // A decision handed in from before the stop returns its answer without running the check.
+    const work = await trace(
       `config-flow.${input.id}`,
       check &&
         (async () => {
@@ -546,7 +561,7 @@ export async function traceConfigFlowPendingInputs(
           return answer;
         }),
     );
-    answers.push(answer);
+    answers.push(work === false ? "none" : answer);
   }
   await trace("config-flow", () => combinePending(answers));
 }

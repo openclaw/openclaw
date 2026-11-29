@@ -20,6 +20,8 @@ import type {
 } from "./doctor-maintenance-pending.js";
 
 const { mocks } = await import("../flows/doctor-health.test-support.js");
+const { DOCTOR_PENDING_BEFORE_STOP } =
+  await import("../flows/doctor-health-pending-before-stop.js");
 const pending = vi.hoisted(() => ({
   root: undefined as string | undefined,
   decisions: [] as {
@@ -265,23 +267,17 @@ it("decides every step's pending check without creating or changing a file", asy
     try {
       await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
       expect(mocks.outro).toHaveBeenCalledWith("Doctor complete.");
-      // Each step decides once: before the stop or inside it, never both. Only steps up to
-      // the config flow decide before it; the stop decides the rest on its repaired state.
+      // Each step decides once: before the stop or inside it, never both. Only the allow-list
+      // decides before it; the stop decides the rest.
       const decided = pending.decisions.filter((decision) => decision.checked > 0);
       expect(decided.filter((decision) => decision.checked !== 1)).toEqual([]);
       const steps = decided.map(({ step }) => step);
       expect(steps.filter((step, index) => steps.indexOf(step) !== index)).toEqual([]);
+      // `retained-runtimes` is decided where its cleanup runs, before the stop, as on main.
+      const allowed = new Set<string>([...DOCTOR_PENDING_BEFORE_STOP, "retained-runtimes"]);
       const beforeStop = decided.filter((decision) => decision.beforeStop).map(({ step }) => step);
-      expect(beforeStop).toEqual(expect.arrayContaining(["state-database-repair"]));
-      expect(
-        beforeStop.filter(
-          (step) =>
-            step.startsWith("contribution.") ||
-            ["external-config", "maintenance-ready", "boot-lifecycle", "sqlite-nocow"].includes(
-              step,
-            ),
-        ),
-      ).toEqual([]);
+      expect(beforeStop).toEqual(expect.arrayContaining(["legacy-state-dir"]));
+      expect(beforeStop.filter((step) => !allowed.has(step))).toEqual([]);
       expect(decided.map(({ step }) => step)).toEqual(
         expect.arrayContaining([
           "state-database-repair",

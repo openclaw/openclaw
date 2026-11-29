@@ -9,18 +9,20 @@ import {
 } from "../state/artifact-preserving-state-reads.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 
-// The stores the guard let the checks under `collectDoctorLiveStoreReads` read.
-const liveStoreReads = new AsyncLocalStorage<Set<string>>();
+// The stores the guard let the checks under `collectDoctorLiveStoreReads` read, one set per
+// enclosing collection.
+const liveStoreReads = new AsyncLocalStorage<readonly Set<string>[]>();
 
 /**
  * Runs pending checks and adds to `into` every store the guard below let them read, so a
  * caller can close the readers those reads left open, including stores it did not list.
+ * Enclosing collections receive the same stores.
  */
 export function collectDoctorLiveStoreReads<T>(
   into: Set<string>,
   run: () => Promise<T>,
 ): Promise<T> {
-  return liveStoreReads.run(into, run);
+  return liveStoreReads.run([...(liveStoreReads.getStore() ?? []), into], run);
 }
 
 /** Store reads here are served from copies: an updater's migration capture or an artifact-preserving read. */
@@ -50,8 +52,10 @@ export async function decideDoctorPendingFromLiveStores(
   ) {
     return "undecidable";
   }
-  for (const pathname of sqlitePaths) {
-    liveStoreReads.getStore()?.add(path.resolve(pathname));
+  for (const stores of liveStoreReads.getStore() ?? []) {
+    for (const pathname of sqlitePaths) {
+      stores.add(path.resolve(pathname));
+    }
   }
   return withLiveStateReads(decide);
 }

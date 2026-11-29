@@ -219,7 +219,6 @@ async function runDoctorHealthFlowWithResult(
       measure,
       options,
       interactiveRepair,
-      root,
       databasePreflight,
       preflightOptions,
       automaticHeartbeatRepair: Boolean(automaticHeartbeatRepair),

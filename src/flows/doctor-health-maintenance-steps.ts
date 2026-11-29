@@ -130,16 +130,14 @@ export async function runDoctorPostCheckMaintenance(params: {
  * Doctor warms transcript archives; an updater already owns the stop.
  *
  * Before Doctor's own `--fix` stop (not an updater's, which has stopped the Gateway already)
- * it then decides the pending answers of the steps up to the config flow and returns the
- * handoff that gives those decisions to the stop. The stop still runs every step and decides
- * the rest itself.
+ * it then decides the few pending answers allowed before the stop and returns the handoff that
+ * gives them to the stop. The stop still runs every step and decides the rest itself.
  */
 export async function runDoctorBeforeStop(params: {
   runtime: RuntimeEnv;
   measure: DoctorProgressMeasure;
   options: DoctorOptions;
   interactiveRepair: boolean;
-  root: string | null;
   databasePreflight: DoctorDatabasePreflight | undefined;
   preflightOptions: { preserveSourceArtifacts?: true };
   automaticHeartbeatRepair: boolean;
@@ -187,8 +185,6 @@ export async function runDoctorBeforeStop(params: {
   const { decideDoctorPendingBeforeStop } = await import("./doctor-health-pending-before-stop.js");
   await decideDoctorPendingBeforeStop({
     options,
-    runtime: params.runtime,
-    root: params.root,
     preflight: archives,
     automaticHeartbeatRepair: params.automaticHeartbeatRepair,
     decisions,
