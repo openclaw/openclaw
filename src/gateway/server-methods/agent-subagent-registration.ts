@@ -242,6 +242,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
     !params.requester &&
     (await adoptPausedSubagentRunForFollowUp({
       childSessionKey,
+      sessionEntry,
       childAgentId: params.childAgentId,
       runId: params.runId,
       task: params.task,

@@ -125,6 +125,7 @@ export async function reactivateCompletedSubagentSession(params: {
     source.pauseReason === "sessions_yield"
       ? await runtime.adoptPausedSubagentRunForFollowUp({
           childSessionKey: params.sessionKey,
+          sessionEntry,
           runId,
           task: hasTask ? task : source.task,
           assertCurrent: assertOriginalOwnerCurrent,
