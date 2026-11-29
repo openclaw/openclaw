@@ -307,7 +307,17 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     void sendControlMessage({ type: "lineage-closed" }).catch((error: unknown) => {
-      if (state === "starting" || state === "active") {
+      // A control channel that is already closed cannot receive this notification,
+      // so its write failure carries no new fact: the close itself is what
+      // finishPosixAuthority reports, with the full pre-ready diagnosis
+      // (readiness=, anchorPid=, ...). Charging the write failure here (identity
+      // loss is first-wins) would replace that line with the bare
+      // `service child control pipe is closed`. Only a failure on a channel that
+      // is still open is news. The Windows Job anchor has no control pipe and
+      // keeps its IPC delivery failure authoritative.
+      const notificationIsAuthoritative =
+        useWindowsJobAnchor || (control !== null && !control.destroyed);
+      if ((state === "starting" || state === "active") && notificationIsAuthoritative) {
         loseIdentity(toErrorObject(error, "lineage notification failed").message);
       }
     });
