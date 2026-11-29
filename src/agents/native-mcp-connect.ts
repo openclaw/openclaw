@@ -1,4 +1,8 @@
 import { SdkError, SdkErrorCode, type Transport } from "@modelcontextprotocol/client";
+import {
+  collectErrorGraphCandidates,
+  readErrorCauses,
+} from "@openclaw/normalization-core/error-coercion";
 import { OpenClawStreamableHTTPClientTransport } from "./mcp-http-transport.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
 
@@ -13,7 +17,7 @@ type NativeMcpProbe = {
  * be sent, such as a failed sign-in or token refresh, is not tried again.
  */
 function observeHttpProbe(transport: OpenClawStreamableHTTPClientTransport): NativeMcpProbe {
-  let initializing = false;
+  let probing = false;
   const methods: {
     send: (
       this: OpenClawStreamableHTTPClientTransport,
@@ -22,13 +26,25 @@ function observeHttpProbe(transport: OpenClawStreamableHTTPClientTransport): Nat
   } = transport;
   const originalSend = methods.send;
   const send: Transport["send"] = function (message, options) {
-    initializing ||= "method" in message && message.method === "initialize";
+    probing = "method" in message && message.method === "server/discover";
     return originalSend.call(transport, message, options);
   };
   methods.send = send;
   return {
-    // No POST at all means the sign-in failed before anything could be sent.
-    canRestartLegacy: () => !initializing && transport.postRefused === false,
+    canRestartLegacy(error) {
+      if (!probing || transport.protocolVersion || transport.postRefused !== false) {
+        return false;
+      }
+      // Preserve a peer's explicit protocol error. Only an unusable or unanswered
+      // discovery exchange can start legacy initialization on a fresh connection.
+      return collectErrorGraphCandidates(error, readErrorCauses).some(
+        (cause) =>
+          (cause instanceof SdkError &&
+            (cause.code === SdkErrorCode.EraNegotiationFailed ||
+              cause.code === SdkErrorCode.RequestTimeout)) ||
+          (cause instanceof DOMException && cause.name === "TimeoutError"),
+      );
+    },
     detach: () => {
       if (methods.send === send) {
         methods.send = originalSend;

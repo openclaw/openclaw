@@ -35,6 +35,7 @@ export class SessionMcpClient extends Client {
     if (this.getProtocolEra() === "modern") {
       throw new McpSessionInputRefusalError(method);
     }
+    // oxlint-disable-next-line no-underscore-dangle -- Delegate legacy lookups to the SDK's documented protected accessor.
     return super._getRequestHandler(method);
   }
 

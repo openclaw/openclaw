@@ -229,7 +229,11 @@ function createServerMcpRuntime(
     } catch (error) {
       const {
         lifecycle: { isMcpHttpSessionExpired },
-        errors: { McpSessionInputRefusalError, redactMcpDiagnosticError },
+        errors: {
+          isMcpToolParameterHeaderMismatch,
+          McpSessionInputRefusalError,
+          redactMcpDiagnosticError,
+        },
       } = await loadBundleMcpRuntimeModules();
       if (
         error instanceof McpSessionInputRefusalError ||
@@ -240,6 +244,18 @@ function createServerMcpRuntime(
         throw error;
       }
       if (currentSession !== session || session.retiring) {
+        throw error;
+      }
+      if (
+        !nativeContext &&
+        session.client.getProtocolEra() === "modern" &&
+        isMcpToolParameterHeaderMismatch(error)
+      ) {
+        // The server rejected this call before dispatch. The next caller waits for a
+        // fresh tool definition; this caller receives the original rejection.
+        invalidateCatalog();
+        awaitSessionRecovery = true;
+        clearServerFailures();
         throw error;
       }
       // A stateful server uses HTTP 404 to invalidate an expired MCP session.

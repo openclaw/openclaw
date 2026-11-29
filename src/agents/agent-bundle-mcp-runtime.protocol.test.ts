@@ -9,6 +9,7 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, inputRequired, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, expect, it } from "vitest";
 import { z } from "zod";
+import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
@@ -71,6 +72,7 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     },
   });
   let discoveryCapabilities: ClientCapabilities | undefined;
+  let parameterHeader = "Id";
   let hanging = false;
   let cancelled = false;
   const handler = createMcpHandler(
@@ -78,7 +80,7 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
       const server = new McpServer({ name: "modern-fixture", version: "1.0.0" });
       server.registerTool(
         "change",
-        { inputSchema: z.object({ id: z.string().meta({ "x-mcp-header": "Id" }) }) },
+        { inputSchema: z.object({ id: z.string().meta({ "x-mcp-header": parameterHeader }) }) },
         async ({ id }, context) => {
           if (id === "protected") {
             const answer = context.mcpReq.inputResponses?.approval;
@@ -199,7 +201,6 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     "deferred",
     "deferred/pending",
   ]);
-  expect(changed).toEqual(["allowed"]);
   // Three local conversion failures must still let the sibling tool reach the server.
   for (let attempt = 0; attempt < 3; attempt++) {
     await expect(runtime.callTool("fixture", "change", { id: "extended" })).rejects.toMatchObject({
@@ -217,6 +218,14 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
   abort.abort(new Error("stop"));
   await rejected;
   await expect.poll(() => cancelled).toBe(true);
+
+  parameterHeader = "NewId";
+  const change = () => runtime.callTool("fixture", "change", { id: "new-header" });
+  await expect(change()).rejects.toMatchObject({ code: -32020 });
+  await expect(change()).resolves.toMatchObject({
+    content: [{ type: "text", text: "new-header" }],
+  });
+  expect(changed).toEqual(["allowed", "new-header"]);
 });
 
 it("hears tool changes after the 2026-07-28 change stream drops", async () => {
@@ -257,6 +266,31 @@ it("hears tool changes after the 2026-07-28 change stream drops", async () => {
   added = true;
   handler.notify.toolsChanged();
   await expect.poll(names).toEqual(["added", "ping"]);
+});
+
+it("keeps the server's explicit protocol version rejection", async () => {
+  const methods: string[] = [];
+  const runtime = await connect((request, response) => {
+    void (async () => {
+      const { id, method } = JSON.parse(await readRequestText(request)) as {
+        id: number;
+        method: string;
+      };
+      methods.push(method);
+      respondJson(response, {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32022,
+          message: "No mutually supported version",
+          data: { supported: ["2027-01-01"], requested: "2026-07-28" },
+        },
+      });
+    })().catch(() => response.destroy());
+  });
+  const catalog = await runtime.getCatalog();
+  expect(catalog.diagnostics?.[0]?.message).toContain("No mutually supported version");
+  expect(methods).toEqual(["server/discover"]);
 });
 
 it.each([
@@ -303,9 +337,7 @@ it.each([
           : message.method === "tools/list"
             ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
             : { content: [{ type: "text", text: "pong" }] };
-      response
-        .writeHead(200, { "content-type": "application/json" })
-        .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+      respondJson(response, { jsonrpc: "2.0", id: message.id, result });
     });
   });
 
