@@ -63,7 +63,6 @@ it.each([
     runId: "run",
   });
   const blocked = { ...card, status: "blocked", updatedAt: 2 };
-  let aborts = 0;
   const client = createWorkboardTestClient((method) => {
     if (method === "chat.abort") {
       return { aborted: !agentId };

@@ -1235,6 +1235,28 @@ class WearProxyControllerTest {
     }
 
   @Test
+  fun runLessStopAckKeepsOnlyTheWatchAbortedKey() =
+    runTest {
+      for ((status, aborted) in listOf("aborted" to true, "no-active-run" to false)) {
+        val controller =
+          controller { _, _ ->
+            buildJsonObject {
+              put("ok", true)
+              put("abortedRunId", if (aborted) "run-1" else null)
+              put("status", status)
+            }
+          }
+
+        val response =
+          controller.handle(request(WearRpcMethod.ChatAbort, buildJsonObject { put("sessionKey", "main") }))
+
+        val ack = checkNotNull(response.result).jsonObject
+        assertEquals(status, setOf("aborted"), ack.keys)
+        assertEquals(status, aborted, ack.getValue("aborted").jsonPrimitive.content.toBoolean())
+      }
+    }
+
+  @Test
   fun chatEventPreservesReplacementSemantics() {
     val payload =
       checkNotNull(
