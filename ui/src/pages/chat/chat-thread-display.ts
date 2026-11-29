@@ -18,6 +18,7 @@ export type ChatThreadDisplayProps = {
   showToolCalls: boolean;
   searchOpen?: boolean;
   searchQuery?: string;
+  matchesSessionSend?: (message: unknown) => boolean;
   /** True while the agent is visibly working (isChatRunWorking). */
   runWorking?: boolean;
   /** People the session row lists, loaded or not, keyed by `sessionParticipantIdentityKey`. */
@@ -57,7 +58,10 @@ export function groupChatDisplayItems(
     );
   }
   const complete = hidden ? projectYields(coalesceToolActivityMessages(items)) : undefined;
-  const projected = projectYields(coalesceToolActivityMessages(items, completionHidden), complete);
+  const projected = projectYields(
+    coalesceToolActivityMessages(items, completionHidden, props.matchesSessionSend),
+    complete,
+  );
   // Empty streams count as a resumed handoff. Seed only after that projection, without one.
   const onset =
     streamOnset &&

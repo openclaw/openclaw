@@ -61,6 +61,7 @@ export function assistantMessageIsAutomationResult(message: unknown): boolean {
 
 export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolean {
   return (
+    Boolean(group.sessionTarget) ||
     assistantGroupIsForwardedBoundary(group) ||
     group.messages.some(({ message }) => assistantMessageIsAutomationResult(message))
   );
@@ -71,15 +72,25 @@ export function isInterSessionMessage(message: unknown): boolean {
   return provenance?.kind === "inter_session";
 }
 
-export function isSessionActivityGroup(group: MessageGroup): boolean {
+export function isSessionConversationGroup(group: MessageGroup): boolean {
   return (
-    group.role === "assistant" &&
     !group.isStreaming &&
     group.messages.length > 0 &&
-    group.messages.every(
-      ({ message }) => isInterSessionMessage(message) || readAutomationRun(message),
-    )
+    (Boolean(group.sessionTarget) ||
+      group.messages.every(({ message }) => isInterSessionMessage(message)))
   );
+}
+
+export function isAutomationActivityGroup(group: MessageGroup): boolean {
+  return (
+    !group.isStreaming &&
+    group.messages.length > 0 &&
+    group.messages.every(({ message }) => Boolean(readAutomationRun(message)))
+  );
+}
+
+export function isSessionActivityGroup(group: MessageGroup): boolean {
+  return isSessionConversationGroup(group) || isAutomationActivityGroup(group);
 }
 
 // Display attribution also accepts projected source metadata; turn ownership
@@ -139,7 +150,10 @@ export function chatItemStartsDisplayTurn(item: ChatItem | MessageGroup): boolea
     return true;
   }
   if (item.kind === "group") {
-    return normalizeRoleForGrouping(item.role) === "assistant" && hasForwardedSource(item);
+    return (
+      Boolean(item.sessionTarget) ||
+      (normalizeRoleForGrouping(item.role) === "assistant" && hasForwardedSource(item))
+    );
   }
   const message = item.kind === "message" ? safeNormalizeMessage(item.message) : null;
   return Boolean(

@@ -12,6 +12,7 @@ import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolBlockCardsCached, extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { projectSessionSends } from "./chat-session-sends.ts";
 import { resolveToolBlockId } from "./chat-thread-items.ts";
 import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
@@ -561,8 +562,30 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
 export function coalesceToolActivityMessages(
   items: ChatItem[],
   hiddenKeys?: ReadonlySet<string>,
+  matchesSessionSend?: (message: unknown) => boolean,
 ): ChatItem[] {
   const result: ChatItem[] = [];
+  const sessionSendKeys = new Set<string>();
+  const append = (item: ChatItem) => {
+    if (item.kind === "message") {
+      // Coalescing already split prose from calls. Project conversations here
+      // so text/call/text order and live/history invocation ownership agree.
+      const sends = item.sessionTarget ? [item] : projectSessionSends(item);
+      for (const send of sends) {
+        if (sessionSendKeys.has(send.key)) {
+          continue;
+        }
+        sessionSendKeys.add(send.key);
+        if (!matchesSessionSend || matchesSessionSend(send.message)) {
+          result.push(send);
+        }
+      }
+      if (item.sessionTarget) {
+        return;
+      }
+    }
+    result.push(item);
+  };
   const appendTurn = (turn: ChatItem[]) => {
     if (turn.length === 0) {
       return;
@@ -573,7 +596,9 @@ export function coalesceToolActivityMessages(
       const message = item.kind === "message" ? asRecord(item.message) : null;
       // Transient wrappers carry independently changing stream/attribution facts.
       if (item.kind !== "message" || !message || message["__openclawToolStreamLive"] === true) {
-        result.push(...coalesceTurn(turn));
+        for (const coalesced of coalesceTurn(turn)) {
+          append(coalesced);
+        }
         return;
       }
       owner ??= message;
@@ -594,7 +619,7 @@ export function coalesceToolActivityMessages(
     turnsByOwner.set(owner!, entry);
     // Grouping annotates wrappers, so stored wrappers are never returned.
     for (const item of entry.items) {
-      result.push({ ...item });
+      append({ ...item });
     }
   };
   let turn: ChatItem[] = [];
@@ -607,6 +632,11 @@ export function coalesceToolActivityMessages(
     // Hidden rows still delimit turns: reused call ids must never pair across
     // a prompt or forwarded input removed by transcript search.
     if (hiddenKeys?.has(item.key)) {
+      // Search matches sent text independently of its source tool arguments.
+      // Hidden prose is absent, but its real turn boundary above still applies.
+      if (item.kind === "message") {
+        turn.push(...projectSessionSends(item));
+      }
       continue;
     }
     if (

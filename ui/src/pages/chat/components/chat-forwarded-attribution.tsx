@@ -19,6 +19,7 @@ export type ForwardedAttributionOptions = ForwardedAvatarOptions & {
   mainKey?: string;
   basePath?: string;
   updateCount?: number;
+  direction?: "outgoing";
   displayFacts?: ChatDisplayFacts;
 };
 
@@ -172,14 +173,16 @@ export function ForwardedAttribution(props: {
     );
   };
   const from = () =>
-    props.options.updateCount === undefined
-      ? t("chat.messages.forwardedFrom")
-      : t(
-          props.options.updateCount === 1
-            ? "chat.messages.interSessionUpdateFrom"
-            : "chat.messages.interSessionUpdatesFrom",
-          { count: String(props.options.updateCount) },
-        );
+    props.options.direction === "outgoing"
+      ? t("chat.messages.sessionMessageTo")
+      : props.options.updateCount === undefined
+        ? t("chat.messages.forwardedFrom")
+        : t(
+            props.options.updateCount === 1
+              ? "chat.messages.interSessionUpdateFrom"
+              : "chat.messages.interSessionUpdatesFrom",
+            { count: String(props.options.updateCount) },
+          );
   return (
     <span class="chat-reply-attribution chat-reply-attribution--forwarded">
       <span class="chat-reply-attribution__icon" aria-hidden="true">
@@ -189,7 +192,7 @@ export function ForwardedAttribution(props: {
         when={source().linkableSourceKey}
         fallback={
           <Show
-            when={source().sourceSessionKey}
+            when={source().sourceSessionKey || props.options.direction === "outgoing"}
             keyed
             fallback={
               <span>

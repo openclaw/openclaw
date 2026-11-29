@@ -73,6 +73,7 @@ const enChatMessageMetadata = {
       errorSender: en.chat.messages.errorSender,
       agentName: en.chat.messages.agentName,
       forwardedFrom: "From",
+      sessionMessageTo: "To",
       interSessionUpdateFrom: "1 update from",
       interSessionUpdatesFrom: "{count} updates from",
       interSessionUpdate: "1 update",

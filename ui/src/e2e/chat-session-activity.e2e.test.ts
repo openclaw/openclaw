@@ -192,65 +192,53 @@ suite.define(() => {
     },
   );
 
-  it.each([1440, 390])("keeps source updates compact and navigable at %ipx", async (width) => {
-    const key = "agent:main:activity-reader";
-    const sourceKey = "agent:main:activity-source";
-    const label = "Verification session";
-    await suite.withPage(
-      { viewport: { width, height: 844 }, locale: "en-US", serviceWorkers: "block" },
-      async ({ page }) => {
-        const { activity, summary } = await openActivity(
-          page,
-          key,
-          [row(key, "Reader"), row(sourceKey, label)],
-          [1, 2, 3].map((seq) =>
-            delivery(
-              sourceKey,
-              `Receipt ${seq}: ${"Verification detail. ".repeat(100)}End of receipt ${seq}`,
-              seq,
-              { kind: "inter_session", sourceTool: "sessions_send" },
+  it.each([1440, 390])(
+    "keeps individual receipts expandable and navigable at %ipx",
+    async (width) => {
+      const key = "agent:main:activity-reader";
+      const sourceKey = "agent:main:activity-source";
+      const label = "Verification session";
+      await suite.withPage(
+        { viewport: { width, height: 844 }, locale: "en-US", serviceWorkers: "block" },
+        async ({ page }) => {
+          await openActivity(
+            page,
+            key,
+            [row(key, "Reader"), row(sourceKey, label)],
+            [1, 2, 3].map((seq) =>
+              delivery(
+                sourceKey,
+                `Receipt ${seq}: ${"Verification detail. ".repeat(100)}End of receipt ${seq}`,
+                seq,
+                { kind: "inter_session", sourceTool: "sessions_send" },
+              ),
             ),
-          ),
-        );
-        const exact = (text: string) => summary.getByText(text, { exact: true });
-        await exact(label).waitFor();
-        expect(
-          await summary.evaluate((element) =>
-            [element, element.querySelector("a")!].map((node) => getComputedStyle(node).fontSize),
-          ),
-        ).toEqual(["12px", "12px"]);
-        expect(
-          await summary.evaluate(
-            (node) =>
-              node.getBoundingClientRect().width -
-              node.querySelector(".chat-reply-attribution")!.getBoundingClientRect().width,
-          ),
-        ).toBeLessThanOrEqual(40);
-        expect([
-          await activity.count(),
-          await summary.locator("a[data-session-key]").count(),
-          await activity.locator(".chat-bubble").count(),
-        ]).toEqual([1, 1, 0]);
-        await exact("3 updates from").click();
-        const lastReceipt = activity.getByText(/End of receipt 3$/);
-        await lastReceipt.waitFor();
-        expect({
-          attribution: await activity.locator(".chat-reply-attribution").count(),
-          summary: await exact("3 updates from").count(),
-          from: await exact("From").count(),
-          bodyAttribution: await activity
-            .locator(".chat-session-activity__body .chat-reply-attribution")
-            .count(),
-          toggles: await activity.locator(disclosure).count(),
-        }).toEqual({ attribution: 1, summary: 1, from: 0, bodyAttribution: 0, toggles: 0 });
-        await summary.focus();
-        await summary.press("Enter");
-        await lastReceipt.waitFor({ state: "detached" });
-        await summary.press("Space");
-        await lastReceipt.waitFor();
-        await activity.locator("a[data-session-key]").click();
-        await page.waitForURL((url) => url.pathname.includes("activity-source"));
-      },
-    );
-  });
+          );
+          const conversation = page.locator(".chat-session-conversation");
+          await conversation.last().waitFor();
+          expect(await conversation.count()).toBe(3);
+          expect(await page.locator("details.chat-session-activity").count()).toBe(0);
+          expect(await conversation.locator("a[data-session-key]").count()).toBe(3);
+          const first = conversation.first();
+          const attribution = first.locator(".chat-reply-attribution");
+          await attribution.getByText(label, { exact: true }).waitFor();
+          expect(
+            await attribution.evaluate((element) =>
+              [element, element.querySelector("a")!].map((node) => getComputedStyle(node).fontSize),
+            ),
+          ).toEqual(["12px", "12px"]);
+          const toggle = first.getByRole("button", { name: "Show more" });
+          await toggle.click();
+          expect(await first.locator(".chat-message-disclosure.is-expanded").count()).toBe(1);
+          expect(
+            await conversation.nth(1).locator(".chat-message-disclosure.is-expanded").count(),
+          ).toBe(0);
+          await first.getByRole("button", { name: "Show less" }).press("Space");
+          expect(await first.locator(".chat-message-disclosure.is-expanded").count()).toBe(0);
+          await first.locator("a[data-session-key]").click();
+          await page.waitForURL((url) => url.pathname.includes("activity-source"));
+        },
+      );
+    },
+  );
 });

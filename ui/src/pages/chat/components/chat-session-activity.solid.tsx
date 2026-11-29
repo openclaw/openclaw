@@ -5,23 +5,92 @@ import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
+import { isSessionConversationGroup } from "../chat-turn-boundary.ts";
 import { ForwardedAttribution } from "./chat-forwarded-attribution.tsx";
 import type { RenderMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
 import "./chat-session-activity.css";
 
-export function ChatSessionActivity(props: {
+type SessionActivityProps = {
   group: MessageGroup;
   options: RenderMessageGroupOptions;
   renderEntry: (
     item: Accessor<MessageGroup["messages"][number]>,
     index: Accessor<number>,
+    onToggleUserMessageExpanded?: RenderMessageGroupOptions["onToggleUserMessageExpanded"],
   ) => {
     content: JSX.Element;
     actions: JSX.Element;
     actionsRef?: (element: HTMLDivElement) => void;
   };
-}) {
+};
+
+export function ChatSessionActivity(props: SessionActivityProps) {
+  return (
+    <Show
+      when={isSessionConversationGroup(props.group)}
+      fallback={<AutomationActivity {...props} />}
+    >
+      <SessionConversation {...props} />
+    </Show>
+  );
+}
+
+function SessionConversation(props: SessionActivityProps) {
+  return (
+    <div
+      class={[
+        "chat-group chat-session-conversation",
+        {
+          "chat-session-conversation--outgoing": Boolean(props.group.sessionTarget),
+          "chat-session-conversation--incoming": !props.group.sessionTarget,
+        },
+      ]}
+      data-file-session-key={props.group.senderSession?.sessionKey}
+    >
+      <div class="chat-group-messages">
+        <ForwardedAttribution
+          group={
+            props.group.sessionTarget
+              ? { ...props.group, senderSession: props.group.sessionTarget }
+              : props.group
+          }
+          options={{
+            ...props.options,
+            direction: props.group.sessionTarget ? "outgoing" : undefined,
+          }}
+        />
+        <For each={props.group.messages} keyed={(item) => item.key}>
+          {(item, index) => {
+            const entry = props.renderEntry(item, index, props.options.onToggleUserMessageExpanded);
+            return (
+              <div class="chat-session-conversation__message">
+                {entry.content}
+                <div class="chat-session-activity__meta">
+                  <ChatTimestamp
+                    timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}
+                  />
+                  {/* Outgoing text projects a tool call, not a replyable transcript message. */}
+                  <Show when={!props.group.sessionTarget}>
+                    <div
+                      ref={entry.actionsRef}
+                      class="chat-group-footer-actions"
+                      data-message-actions-for={item().key}
+                    >
+                      {entry.actions}
+                    </div>
+                  </Show>
+                </div>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+function AutomationActivity(props: SessionActivityProps) {
   const disclosureId = () => "session-activity:" + props.group.key;
   const expanded = () =>
     Boolean(props.options.searchResult) ||

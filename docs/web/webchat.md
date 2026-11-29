@@ -24,6 +24,7 @@ Status: the macOS/iOS SwiftUI chat UI talks directly to the Gateway WebSocket. N
 ## How it works
 
 - The UI connects to the Gateway WebSocket and uses the `chat.history`, `chat.send`, `chat.inject`, and `chat.message.get` RPC methods.
+- Messages exchanged between sessions appear individually on the left; right alignment is reserved for the viewer’s own messages. Each session message previews two lines with **Show more** to expand it. Session links identify the source or destination, and tool activity retains delivery results.
 - Control UI opens a chat with a small recent-history page through `chat.startup`. Short chat links resolve their session in that same request. Short-reference startup also subscribes the connection to authorized session events before reading history, so updates arriving before the chat pane mounts are not missed. Scroll upward to load older messages. A restored Home pane waits for the selected chat to finish loading, while explicitly opening Home loads it immediately.
 - Unsent-message page controls appear at the top of the scrolling transcript once all earlier history has loaded, so they never stack with the earlier-history control. Runnable queued messages, input-history errors and **Dismiss all** remain beside the composer.
 - Startup metadata contains commands, swarm availability, and required worker policy. The model picker loads its catalog and account selection through `models.list`; `chat.startup` does not duplicate them. Session model and runtime details remain in `sessionInfo` and `defaults`.

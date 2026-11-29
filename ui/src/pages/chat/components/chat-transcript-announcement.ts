@@ -7,7 +7,7 @@ import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
-import { isSessionActivityGroup } from "../chat-turn-boundary.ts";
+import { isAutomationActivityGroup } from "../chat-turn-boundary.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
 
 registerChatComposerEnglish();
@@ -86,7 +86,7 @@ export function latestTranscriptAnnouncement(
         continue;
       }
       for (const group of chatItemGroups(part).toReversed()) {
-        if (isSessionActivityGroup(group)) {
+        if (isAutomationActivityGroup(group)) {
           const count = group.messages.length;
           const source = group.senderSession?.label ?? group.senderSession?.sessionKey;
           const label = t(

@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
+import { isSessionConversationGroup } from "../chat-turn-boundary.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import { latestTranscriptAnnouncement } from "./chat-transcript-announcement.ts";
@@ -28,17 +29,22 @@ function update(id: string, source = sourceKey) {
     __openclaw: { id, runId: "run-" + id, turnBoundary: true },
   };
 }
-function chain(messages: unknown[], searchActive = false) {
+function chain(
+  messages: unknown[],
+  searchActive = false,
+  showToolCalls = true,
+  toolMessages: unknown[] = [],
+) {
   return projectTranscriptChain(
     buildChatItems({
       paneId: "activity-test",
       sessionKey,
       messages,
-      toolMessages: [],
+      toolMessages,
       streamSegments: [],
       stream: null,
       streamStartedAt: null,
-      showToolCalls: true,
+      showToolCalls,
     }),
     { ...options, searchActive },
   );
@@ -161,29 +167,157 @@ describe("session activity", () => {
     expect(container.querySelector(".chat-session-activity")).toBeNull();
   });
 
-  it("folds adjacent same-source inputs without changing message order or reply identities", () => {
+  it("keeps same-source inputs as individual chronological messages", () => {
     const messages = [update("first"), update("second"), update("third")];
     const projection = chain(messages);
-    expect(projection.transcriptItems).toHaveLength(1);
-    const group = projection.transcriptItems[0];
-    if (group?.kind !== "group") {
-      throw new Error("expected activity group");
-    }
-    expect(group.messages.map((entry) => entry.message)).toEqual(messages);
-    expect(latestTranscriptAnnouncement(projection.collapsedItems)?.text).toBe(
-      "3 updates from Visualize tool icons",
-    );
-    const expansions = new Map<string, boolean>();
-    const index = projectTranscriptIndex(projection, expansions, { assistantName: "OpenClaw" });
-    expect([...index.messageRowKeysById.values()]).toEqual([group.key, group.key, group.key]);
-    expect(index.loadedReplySources.get("second")?.message).toBe(messages[1]);
-    expect(index.positionIndex.markers).toHaveLength(0);
-    expandReplyTargetWork(projection.transcriptItems, expansions, "second");
-    expect(expansions.get("session-activity:" + group.key)).toBe(true);
+    expect(projection.transcriptItems).toHaveLength(3);
     expect(
-      projectTranscriptIndex(projection, expansions, { assistantName: "OpenClaw" }).positionIndex
-        .markers,
-    ).toHaveLength(1);
+      projection.transcriptItems.flatMap((item) =>
+        item.kind === "group" ? item.messages.map((entry) => entry.message) : [],
+      ),
+    ).toEqual(messages);
+  });
+
+  it.each(["assistant", "custom"])(
+    "shows recorded %s session sends between incoming messages",
+    (role) => {
+      const projection = chain([
+        update("first"),
+        {
+          id: "sent",
+          role,
+          timestamp: 2,
+          ...(role === "custom" ? { parentToolCallId: "exec-parent" } : {}),
+          content: [
+            {
+              type: "toolCall",
+              id: "send-call",
+              name: "sessions_send",
+              arguments: { sessionKey: sourceKey, message: "Please verify the result." },
+            },
+          ],
+        },
+        update("last"),
+      ]);
+      const messages = projection.transcriptItems.filter(
+        (item) => item.kind === "group" && isSessionConversationGroup(item),
+      );
+      expect(messages).toHaveLength(3);
+      expect(messages[1]).toMatchObject({
+        sessionTarget: { sessionKey: sourceKey },
+        messages: [{ message: { content: [{ type: "text", text: "Please verify the result." }] } }],
+      });
+    },
+  );
+
+  it("retains outgoing conversation when tool diagnostics are hidden", () => {
+    const projection = chain(
+      [
+        {
+          role: "custom",
+          parentToolCallId: "exec",
+          content: [
+            {
+              type: "toolCall",
+              id: "send",
+              name: "sessions_send",
+              arguments: { label: "Peer", message: "  Exact text\ncontinued  " },
+            },
+          ],
+        },
+      ],
+      false,
+      false,
+    );
+    const messages = projection.transcriptItems.filter(
+      (item) => item.kind === "group" && isSessionConversationGroup(item),
+    );
+    expect(messages).toMatchObject([
+      {
+        role: "assistant",
+        sessionTarget: { label: "Peer" },
+        messages: [{ message: { content: [{ text: "  Exact text\ncontinued  " }] } }],
+      },
+    ]);
+  });
+
+  it("shows live sends with diagnostics hidden and reconciles their history receipt once", () => {
+    const send = {
+      role: "custom",
+      parentToolCallId: "exec",
+      runId: "live",
+      content: [
+        {
+          type: "toolCall",
+          id: "send-live",
+          name: "sessions_send",
+          arguments: { sessionKey: sourceKey, message: "Live message" },
+        },
+      ],
+    };
+    for (const history of [[], [send]]) {
+      const projection = chain(history, false, false, [send]);
+      const outgoing = projection.transcriptItems.filter(
+        (item) => item.kind === "group" && item.sessionTarget,
+      );
+      expect(outgoing).toHaveLength(1);
+    }
+  });
+
+  it("labels a keyless outgoing destination without exposing invalid reply actions", () => {
+    const projection = chain([
+      {
+        role: "custom",
+        content: [
+          {
+            type: "toolCall",
+            id: "send",
+            name: "sessions_send",
+            arguments: { label: "Peer", message: "A short outgoing note" },
+          },
+        ],
+      },
+    ]);
+    const group = projection.transcriptItems.find(
+      (item) => item.kind === "group" && item.sessionTarget,
+    );
+    if (group?.kind !== "group") {
+      throw new Error("expected outgoing conversation");
+    }
+    view.render(group, { showReasoning: false, onReply: vi.fn() });
+    expect(container.querySelector(".chat-session-conversation--outgoing")).not.toBeNull();
+    expect(container.querySelector(".chat-reply-attribution")?.textContent).toContain("To");
+    expect(container.querySelector(".chat-reply-attribution")?.textContent).toContain("Peer");
+    expect(container.querySelector(".chat-reply-btn")).toBeNull();
+    expect(container.textContent).toContain("A short outgoing note");
+  });
+
+  it("does not turn executable source or a failed tool result into a sent message", () => {
+    const projection = chain([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "exec",
+            name: "exec",
+            arguments: { code: 'sessions_send({ sessionKey: "peer", message: "not recorded" })' },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolName: "sessions_send",
+        toolCallId: "send",
+        isError: true,
+        content: [{ type: "text", text: "Message was not delivered" }],
+      },
+    ]);
+    expect(
+      projection.transcriptItems.filter(
+        (item) => item.kind === "group" && isSessionConversationGroup(item),
+      ),
+    ).toHaveLength(0);
   });
 
   it.each([
@@ -208,60 +342,33 @@ describe("session activity", () => {
     },
   );
 
-  it("expands the full original messages in one disclosure and retains source navigation", () => {
-    const group = chain([update("first"), update("second")]).transcriptItems[0];
+  it("shows each original receipt and expands only its text", () => {
+    const group = chain([update("first")]).transcriptItems[0];
     if (group?.kind !== "group") {
-      throw new Error("expected activity group");
+      throw new Error("expected conversation group");
     }
     const expanded = new Map<string, boolean>();
     const draw = () =>
       view.render(group, {
         showReasoning: false,
-        showToolCalls: false,
-        assistantName: "OpenClaw",
-        agentId: "main",
-        isToolMessageExpanded: (id) => expanded.get(id),
-        onToggleToolMessageExpanded: (id, previous) => {
-          expanded.set(id, !previous);
+        isUserMessageExpanded: (id) => expanded.get(id) ?? false,
+        onToggleUserMessageExpanded: (id) => {
+          expanded.set(id, !expanded.get(id));
           draw();
         },
       });
     draw();
-    const disclosure = container.querySelector<HTMLDetailsElement>(".chat-session-activity");
-    const summary = disclosure?.querySelector("summary");
-    if (!disclosure || !summary) {
-      throw new Error("expected disclosure");
-    }
-    // Lit part markers are bookkeeping; the rendered summary must not change on toggle.
-    const summaryMarkup = () => summary.innerHTML.replace(/<!--[^]*?-->/gu, "");
-    const collapsedMarkup = summaryMarkup();
-    expect(disclosure.open).toBe(false);
-    expect(summary.textContent?.replace(/\s+/gu, " ").trim()).toBe(
-      "2 updates from Visualize tool icons",
-    );
-    expect(container.textContent).not.toContain("Original receipt");
-    expect(
-      container.querySelector(".chat-avatar, .chat-avatar-slot, .chat-group--forwarded"),
-    ).toBeNull();
-    expect(summary.querySelector("a[data-session-key]")?.getAttribute("data-session-key")).toBe(
+    expect(container.querySelector("details")).toBeNull();
+    expect(container.querySelector(".chat-session-conversation--incoming")).not.toBeNull();
+    expect(container.textContent).toContain("Original receipt first");
+    expect(container.querySelector("a[data-session-key]")?.getAttribute("data-session-key")).toBe(
       sourceKey,
     );
-    disclosure.open = true;
-    disclosure.dispatchEvent(new Event("toggle"));
-    expect(disclosure.querySelectorAll(".chat-reply-attribution")).toHaveLength(1);
-    expect(summaryMarkup()).toBe(collapsedMarkup);
-    expect(
-      disclosure.querySelector(".chat-session-activity__body .chat-reply-attribution"),
-    ).toBeNull();
-    expect(container.textContent).toContain("END first");
-    expect(container.textContent).toContain("END second");
-    expect(container.querySelector(".chat-message-disclosure__toggle")).toBeNull();
-    expect(container.querySelectorAll(".chat-group-timestamp")).toHaveLength(2);
-    draw();
-    expect(disclosure.open).toBe(true);
-    disclosure.open = false;
-    disclosure.dispatchEvent(new Event("toggle"));
-    expect(container.textContent).not.toContain("Original receipt");
+    const toggle = container.querySelector<HTMLButtonElement>(".chat-message-disclosure__toggle");
+    expect(toggle?.textContent).toContain("Show more");
+    toggle?.click();
+    expect(container.querySelector(".chat-message-disclosure.is-expanded")).not.toBeNull();
+    expect(container.textContent).toContain("Show less");
   });
 
   it("retains a focused action while a same-key forwarded message refreshes", () => {
@@ -355,10 +462,11 @@ describe("session activity", () => {
       searchResult: true,
       isToolMessageExpanded: () => false,
     });
-    expect(container.querySelector<HTMLDetailsElement>(".chat-session-activity")?.open).toBe(true);
+    expect(container.querySelector(".chat-session-activity")).toBeNull();
+    expect(container.querySelector(".chat-message-disclosure__toggle")).toBeNull();
     expect(container.textContent).toContain("END search");
     expect(container.querySelectorAll(".chat-reply-attribution")).toHaveLength(1);
-    const sourceLink = container.querySelector("summary a[data-session-key]");
+    const sourceLink = container.querySelector("a[data-session-key]");
     expect(sourceLink).not.toBeNull();
     const sourceClick = new MouseEvent("click", { bubbles: true, cancelable: true });
     sourceLink?.dispatchEvent(sourceClick);
@@ -369,8 +477,6 @@ describe("session activity", () => {
         .markers,
     ).toHaveLength(1);
     expect(collapsed.get("session-activity:" + group.key)).toBe(false);
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    container.querySelector("summary")?.dispatchEvent(click);
-    expect(click.defaultPrevented).toBe(true);
+    expect(container.querySelector("summary")).toBeNull();
   });
 });

@@ -3,7 +3,7 @@ import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibili
 import { resolveAssistantReplyPhase } from "../chat-assistant-reply.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { isSessionActivityGroup } from "../chat-turn-boundary.ts";
+import { isAutomationActivityGroup } from "../chat-turn-boundary.ts";
 import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 
 type ChatPositionMarker = {
@@ -65,7 +65,7 @@ export function projectChatPositions(
   };
   const group = (item: MessageGroup, rowKey: string) => {
     if (
-      isSessionActivityGroup(item) &&
+      isAutomationActivityGroup(item) &&
       !searchActive &&
       !expandedWork.get("session-activity:" + item.key)
     ) {

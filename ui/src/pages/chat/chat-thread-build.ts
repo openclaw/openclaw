@@ -159,6 +159,7 @@ export function buildChatItems(
     }
     return matches;
   };
+  const displayProps = { ...props, matchesSessionSend: matchesSearch };
   const hiddenHistoryKeys = new Set<string>();
   const hideSearchMiss = (item: Extract<ChatItem, { kind: "message" }>) => {
     if (!matchesSearch(item.message)) {
@@ -331,6 +332,7 @@ export function buildChatItems(
       isToolResult &&
       !(raw.role === "assistant" && extractTextCached(msg)?.trim()) &&
       !hasHandoffToolCall(msg) &&
+      !extractToolCardsCached(msg).some((card) => card.name === "sessions_send") &&
       !permissionInMessage(msg) &&
       // A resumed run's first row keeps its Resumed rule; its hidden tools render nothing.
       !readProjectedContinuation(msg)
@@ -352,7 +354,7 @@ export function buildChatItems(
   // History probes must not adopt inputs, resolve timing, or retire live progress.
   if (mode === "history") {
     const hidden = hiddenHistoryKeys.size > 0 ? hiddenHistoryKeys : undefined;
-    return groupChatDisplayItems(props, items, hidden, facts);
+    return groupChatDisplayItems(displayProps, items, hidden, facts);
   }
   const currentRunId =
     props.runId ??
@@ -548,6 +550,9 @@ export function buildChatItems(
       tool &&
       (props.showToolCalls ||
         hasHandoffToolCall(tool.projection.item.message) ||
+        extractToolCardsCached(tool.projection.item.message).some(
+          (card) => card.name === "sessions_send",
+        ) ||
         permissionInMessage(tool.projection.item.message))
     ) {
       tool.projection.bounds = resolveProjectionBounds(
@@ -735,5 +740,5 @@ export function buildChatItems(
       ? new Set([...hiddenHistoryKeys, ...hiddenKeys])
       : undefined;
   items = reconcileLiveCanvasPreviews(items, hiddenHistoryKeys, hiddenKeys);
-  return groupChatDisplayItems(props, items, hidden, facts, streamOnset);
+  return groupChatDisplayItems(displayProps, items, hidden, facts, streamOnset);
 }

@@ -158,7 +158,9 @@ export function messageOverflowRef(
         (forwarded && text
           ? scrollHeight <=
             Number.parseFloat(getComputedStyle(text).lineHeight) *
-              FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT +
+              (Number.parseFloat(
+                getComputedStyle(element).getPropertyValue("--chat-forwarded-collapse-lines"),
+              ) || FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT) +
               1
           : !overflows);
       return () => {
