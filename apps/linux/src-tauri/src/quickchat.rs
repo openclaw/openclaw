@@ -208,6 +208,7 @@ impl QuickChatState {
             (identity, result)
         } else {
             let (agent, catalog) = self.selected_agent(gateway, MissingSelection::Fail).await?;
+            let agent = agent.ok_or("Choose an agent before sending.")?;
             let identity = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
@@ -363,7 +364,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         on_missing: MissingSelection,
-    ) -> Result<(QuickChatAgent, AgentsListResult), String> {
+    ) -> Result<(Option<QuickChatAgent>, AgentsListResult), String> {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
@@ -719,20 +720,16 @@ fn resolve_selected_agent(
     pinned: Option<&str>,
     agents: &[QuickChatAgent],
     on_missing: MissingSelection,
-) -> Result<QuickChatAgent, String> {
+) -> Result<Option<QuickChatAgent>, String> {
     if let Some(id) = pinned {
         if let Some(agent) = agents.iter().find(|agent| agent.id == id) {
-            return Ok(agent.clone());
+            return Ok(Some(agent.clone()));
         }
         if on_missing == MissingSelection::Fail {
             return Err("The selected agent is no longer available.".to_string());
         }
     }
-    agents
-        .iter()
-        .find(|agent| agent.is_default)
-        .cloned()
-        .ok_or_else(|| "OpenClaw did not report a default agent.".to_string())
+    Ok(agents.iter().find(|agent| agent.is_default).cloned())
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -757,11 +754,13 @@ fn build_agents(catalog: &AgentsListResult) -> Result<Vec<QuickChatAgent>, Strin
                 name,
                 emoji: non_empty(identity.and_then(|identity| identity.emoji.clone())),
                 avatar_url: non_empty(identity.and_then(|identity| identity.avatar_url.clone())),
-                is_default: summary.id == catalog.default_id,
+                is_default: !catalog.selection_required && summary.id == catalog.default_id,
             }
         })
         .collect::<Vec<_>>();
-    if agents.iter().any(|agent| agent.is_default) {
+    if agents.is_empty() {
+        Err("OpenClaw did not report any selectable agents.".to_string())
+    } else if catalog.selection_required || agents.iter().any(|agent| agent.is_default) {
         Ok(agents)
     } else {
         Err("OpenClaw did not report a default agent.".to_string())
@@ -1064,7 +1063,7 @@ pub async fn quickchat_identity(
     webview: Webview,
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
-) -> Result<QuickChatAgent, String> {
+) -> Result<Option<QuickChatAgent>, String> {
     require_quickchat_webview(&webview)?;
     state
         .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault)
@@ -2240,6 +2239,7 @@ mod tests {
     fn agents_use_identity_precedence_and_render_fields() {
         let catalog = AgentsListResult {
             default_id: "main".to_string(),
+            selection_required: false,
             main_key: "main".to_string(),
             scope: "per-sender".to_string(),
             agents: vec![
@@ -2368,16 +2368,28 @@ mod tests {
     }
 
     #[test]
+    fn required_selection_does_not_offer_an_implicit_default() {
+        let catalog = serde_json::from_value(serde_json::json!({
+            "defaultId": "research", "selectionRequired": true, "mainKey": "main",
+            "scope": "per-sender", "agents": [{ "id": "research" }, { "id": "writer" }]
+        }))
+        .expect("agents.list response");
+        let agents = build_agents(&catalog).expect("selectable agents");
+        assert_eq!(agents.len(), 2);
+        assert!(!agents.iter().any(|agent| agent.is_default));
+    }
+
+    #[test]
     fn missing_pinned_agent_fails_sends_and_heals_identity() {
         let agents = [test_agent("main", true), test_agent("work", false)];
 
         let pinned = resolve_selected_agent(Some("work"), &agents, MissingSelection::Fail);
-        assert_eq!(pinned.expect("pinned agent").id, "work");
+        assert_eq!(pinned.unwrap().expect("pinned agent").id, "work");
         let gone = resolve_selected_agent(Some("gone"), &agents, MissingSelection::Fail);
         assert!(gone.is_err());
         let healed =
             resolve_selected_agent(Some("gone"), &agents, MissingSelection::FallBackToDefault);
-        assert_eq!(healed.expect("default agent").id, "main");
+        assert_eq!(healed.unwrap().expect("default agent").id, "main");
     }
 
     #[test]

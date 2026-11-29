@@ -247,7 +247,7 @@ const elements = {
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let agents = [];
-let activeIdentity = { id: "", name: "Agent", isDefault: true };
+let activeIdentity;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
@@ -361,7 +361,8 @@ function updateSendButton() {
   const empty = !elements.input.value.trim();
   const streaming = activeReply !== null && !activeReply.terminalState;
   elements.send.disabled =
-    gatewayState !== "up" || empty || selectingAgent || sending || accepted || streaming;
+    gatewayState !== "up" || activeIdentity === null || empty ||
+    selectingAgent || sending || accepted || streaming;
   elements.send.classList.toggle("sending", sending);
   elements.send.classList.toggle("accepted", accepted);
   elements.sendIcon.textContent = sending ? "" : accepted ? "✓" : "↑";
@@ -929,10 +930,11 @@ function handleChatEvent(payload) {
 
 function renderIdentity(identity) {
   const name = identity?.name?.trim() || "Agent";
-  activeIdentity = { ...identity, name };
-  renderAvatar(elements.agentAvatar, activeIdentity);
-  elements.agentChip.title = name;
-  elements.input.placeholder = `Message ${name}`;
+  activeIdentity = identity;
+  renderAvatar(elements.agentAvatar, identity === null ? { name: "?" } : identity);
+  elements.agentChip.title = identity === null ? "Choose agent" : name;
+  elements.input.placeholder = identity === null ? "Choose an agent to send" : `Message ${name}`;
+  updateSendButton();
   renderAgentList();
 }
 
@@ -944,7 +946,7 @@ function renderAgentList() {
     option.type = "button";
     option.dataset.agentId = agent.id;
     option.setAttribute("role", "menuitemradio");
-    const active = agent.id === activeIdentity.id;
+    const active = agent.id === activeIdentity?.id;
     option.setAttribute("aria-checked", String(active));
     option.tabIndex = index === menuIndex ? 0 : -1;
 
@@ -974,7 +976,7 @@ async function refreshIdentity(owner = gatewayGeneration) {
     if (gatewayGeneration === owner && sequence === identityRequestSequence) renderIdentity(identity);
   } catch {
     if (gatewayGeneration === owner && sequence === identityRequestSequence) {
-      renderIdentity({ id: "", name: "Agent", isDefault: true });
+      renderIdentity(undefined);
     }
   }
 }
@@ -1004,7 +1006,7 @@ async function selectAgent(agentId) {
     const identity = await invoke("quickchat_select_agent", { agentId });
     if (gatewayGeneration !== owner) return;
     identityRequestSequence += 1;
-    if (activeIdentity.id !== identity.id) clearReply();
+    if (activeIdentity?.id !== identity.id) clearReply();
     renderIdentity(identity);
     closePopover();
   } catch (error) {
@@ -1056,7 +1058,7 @@ async function openNamedPopover(kind) {
   setPopoverVisibility(kind);
   positionPopover(kind);
   if (kind === "agents") {
-    const selectedIndex = agents.findIndex((agent) => agent.id === activeIdentity.id);
+    const selectedIndex = agents.findIndex((agent) => agent.id === activeIdentity?.id);
     menuIndex = Math.max(selectedIndex, 0);
     renderAgentList();
     elements.agentList.querySelectorAll(".agent-option")[menuIndex]?.focus();
@@ -1242,6 +1244,10 @@ async function send(openDashboard) {
   const message = elements.input.value.trim();
   if (gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
       (activeReply && !activeReply.terminalState)) {
+    return;
+  }
+  if (activeIdentity === null) {
+    await openNamedPopover("agents");
     return;
   }
   sending = true;
