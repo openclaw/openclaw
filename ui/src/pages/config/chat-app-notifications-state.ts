@@ -19,6 +19,7 @@ export const CHAT_APP_CATEGORIES = [
   "humanMentioned",
   "agentFinished",
   "scheduledTaskFailed",
+  "accountSecurity",
 ] as const;
 type ChatAppCategory = (typeof CHAT_APP_CATEGORIES)[number];
 

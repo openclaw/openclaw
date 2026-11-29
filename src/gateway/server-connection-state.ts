@@ -93,13 +93,12 @@ export function createGatewayConnectionState(params: {
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
   const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
     sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
-  const channelNotifications = createChannelNotificationDestination({
-    getRuntimeConfig: loadRuntimeConfig,
-    isViewedByProfile: isSessionViewedByProfile,
-    getSessionRowProjection: () => sessionRowProjection,
-  });
   const notifications = createNotificationDelivery([
-    channelNotifications,
+    createChannelNotificationDestination({
+      getRuntimeConfig: loadRuntimeConfig,
+      isViewedByProfile: isSessionViewedByProfile,
+      getSessionRowProjection: () => sessionRowProjection,
+    }),
     createWebPushNotificationDestination(
       loadRuntimeConfig,
       {
@@ -260,7 +259,8 @@ export function createGatewayConnectionState(params: {
       sessionViewers = declarations;
     },
     clients,
-    channelNotifications,
+    /** Hands an intent produced outside the broadcast path to every notification destination. */
+    deliverNotification: notifications.deliver,
     isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),

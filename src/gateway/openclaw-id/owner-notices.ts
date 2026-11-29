@@ -48,19 +48,12 @@ export async function sendOwnerNotices(params: {
     { clawId: string; client: Pick<DiscoveryClient, "sendOwnerNotice"> } | undefined
   >;
   log: NoticeLogger;
-  /** Also alerts the owner's person in chat apps for each redemption awaiting approval. */
-  onApprovalPending?: (inviteId: string) => void;
 }): Promise<void> {
   const notices = params.events.filter(
     (event): event is NoticeEvent => event.type === "notify_owners",
   );
   if (notices.length === 0) {
     return;
-  }
-  for (const notice of notices) {
-    if (notice.event === "redemption_pending") {
-      params.onApprovalPending?.(notice.ref);
-    }
   }
   const target = await params.target();
   for (const notice of notices) {
