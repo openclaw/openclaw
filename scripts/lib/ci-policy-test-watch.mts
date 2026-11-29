@@ -272,6 +272,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/gateway/server{,-close,-close.runtime,-lifecycle,-shutdown,-shutdown.runtime}.ts",
       "src/cli/gateway-cli/run-loop*.ts",
       "src/cli/one-shot-exit.ts",
+      "src/cli/runtime-cleanup{,-resources,-scope}.ts",
+      "src/logging/logger-file-transport.ts",
       "src/infra/sqlite-worker-store.ts",
       "src/state/openclaw-state.worker.ts",
       "src/plugins/plugin-source-capture-directory.ts",
