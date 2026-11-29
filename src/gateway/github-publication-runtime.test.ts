@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
   mixedAgentConnection,
@@ -65,6 +65,9 @@ function createRuntime() {
 function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
   useMixedAgentPair(engine, engine);
   installGitHubPublicationTestHarness();
+  beforeEach(() => {
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it.each([false, true])(
