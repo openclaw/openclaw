@@ -29,14 +29,11 @@ ranked search never proves that an inventory is complete.
 | `limit`, `offset`             | 1–50 results (default 20), offset 0–500; follow `nextOffset` with unchanged filters  |
 | `timeField`, `since`, `until` | Date filters applied before ranking; see [Dates and Chronicle](#dates-and-chronicle) |
 
-A search without `mode` that no record matches on every word retries once with
-any word other than common English stopwords such as `where`, `is`, and `the`.
-A default query made up entirely of stopwords returns no hits; explicit modes
-remain literal. The fallback reports `queryMode: "any"` in both Gateway and agent
-results. A replacement found through
-[superseded wording](#superseded-wording) counts as a match, so it prevents the
-retry. With Knowledge selected, agents search with `knowledge_grep`. The shared
-Gateway API, `memory.search`, has no `mode` parameter and uses the same fallback.
+Without `mode`, a miss on all words retries with any non-stopword. Common English
+words such as `where`, `is`, and `the` alone return no default hits. Explicit modes
+never retry. A match through [superseded wording](#superseded-wording) prevents
+the retry. `knowledge_grep` reports the retry as `queryMode: "any"`; the shared
+Gateway API `memory.search`, which has no `mode` input, reports it in `warning`.
 
 Queries accept 1–64 word tokens within 500 characters. Punctuation separates
 tokens; `OR`, `NOT`, column syntax, and quotes are not executed as FTS syntax.
