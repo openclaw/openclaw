@@ -64,6 +64,13 @@ function historyFixture(
   return { tool, requests };
 }
 
+async function readHistory(
+  tool: ReturnType<typeof historyFixture>["tool"],
+  params: Record<string, unknown> = {},
+) {
+  return readHistoryDetails(await tool.execute("history", { sessionKey: "main", ...params }));
+}
+
 async function projectedHistoryFixture(source: unknown) {
   const { sanitizeChatHistoryMessage } =
     await import("../../gateway/chat-display-projection.sanitize.js");
@@ -720,11 +727,9 @@ it.each([4000, 4001, 16000])(
   async (length) => {
     const text = "x".repeat(length);
     const { tool, requests } = historyFixture({ messages: [{ role: "user", content: text }] });
-    const baseline = readHistoryDetails(await tool.execute("default-text", { sessionKey: "main" }));
+    const baseline = await readHistory(tool);
     expect(baseline.contentTruncated).toBe(length > 4000);
-    const full = readHistoryDetails(
-      await tool.execute("expanded-text", { sessionKey: "main", maxChars: 64000 }),
-    );
+    const full = await readHistory(tool, { maxChars: 64000 });
     expect(full.messages).toEqual([{ role: "user", content: text }]);
     expect(full.contentTruncated).toBe(false);
     expect(requests.findLast((request) => request.method === "chat.history")?.params).toMatchObject(
@@ -752,18 +757,13 @@ it("replays locally omitted expanded rows without skipping source positions", as
       totalMessages: 3,
     };
   });
-  const first = readHistoryDetails(
-    await tool.execute("expanded-first", { sessionKey: "main", offset: 0, maxChars: 64000 }),
-  );
+  const first = await readHistory(tool, { offset: 0, maxChars: 64000 });
   expect((first.messages as unknown[]).map(readMessageId)).toEqual(["expanded-2", "expanded-3"]);
   expect(first).toMatchObject({ droppedMessages: true, nextOffset: 2, hasMore: true });
-  const second = readHistoryDetails(
-    await tool.execute("expanded-second", {
-      sessionKey: "main",
-      offset: first.nextOffset,
-      maxChars: 64000,
-    }),
-  );
+  const second = await readHistory(tool, {
+    offset: first.nextOffset,
+    maxChars: 64000,
+  });
   expect((second.messages as unknown[]).map(readMessageId)).toEqual(["expanded-1"]);
   expect(second.hasMore).toBe(false);
 });
@@ -777,9 +777,7 @@ it("keeps indivisible oversized expanded text explicitly incomplete", async () =
     totalMessages: 1,
     hasMore: false,
   });
-  const details = readHistoryDetails(
-    await tool.execute("oversized-expanded", { sessionKey: "main", offset: 0, maxChars: 64000 }),
-  );
+  const details = await readHistory(tool, { offset: 0, maxChars: 64000 });
   expect(details).toMatchObject({ truncated: true, droppedMessages: true });
   expect((details.messages as unknown[]).map(readMessageId)).toEqual(["large-visible"]);
   expect(JSON.stringify(details.messages)).toContain("message too large");
@@ -814,12 +812,8 @@ it("does not expand reasoning or tool argument previews", async () => {
     { type: "toolCall", partialJson: "a".repeat(6000), text: "c".repeat(6000) },
   ];
   const { tool } = historyFixture({ messages: [{ role: "assistant", content: blocks }] });
-  const normal = readHistoryDetails(
-    await tool.execute("normal-private-fields", { sessionKey: "main" }),
-  );
-  const expanded = readHistoryDetails(
-    await tool.execute("expanded-private-fields", { sessionKey: "main", maxChars: 64000 }),
-  );
+  const normal = await readHistory(tool);
+  const expanded = await readHistory(tool, { maxChars: 64000 });
   expect(expanded.messages).toEqual(normal.messages);
 });
 
@@ -837,9 +831,7 @@ it.each([false, true])(
     const first = sanitizeChatHistoryMessage(source).message;
     const projected = sanitizeChatHistoryMessage(first, clipText ? 2 : undefined).message;
     const { tool } = historyFixture({ messages: [projected] });
-    const result = readHistoryDetails(
-      await tool.execute("tool-details", { sessionKey: "main", includeTools: true }),
-    );
+    const result = await readHistory(tool, { includeTools: true });
     expect(result).toMatchObject({ truncated: clipText, contentTruncated: clipText });
     expect(result.messages).toEqual([
       {
@@ -873,17 +865,12 @@ it("counts only retained clipping in conversation-only mixed rows", async () => 
       return { messages: [sanitizeChatHistoryMessage(first, maxChars).message] };
     });
     for (const maxChars of [16000, 64000]) {
-      const ordinary = readHistoryDetails(
-        await tool.execute("mixed-ordinary", { sessionKey: "main", maxChars }),
-      );
+      const ordinary = await readHistory(tool, { maxChars });
       expect(ordinary.contentTruncated).toBe(true);
-      const conversation = readHistoryDetails(
-        await tool.execute("mixed-conversation", {
-          sessionKey: "main",
-          maxChars,
-          conversationOnly: true,
-        }),
-      );
+      const conversation = await readHistory(tool, {
+        maxChars,
+        conversationOnly: true,
+      });
       expect(conversation).toMatchObject({
         truncated: clipProse,
         contentTruncated: clipProse,
@@ -906,13 +893,10 @@ it.each(["display-cap", "oversized"])("retains upstream %s incompleteness", asyn
   const { tool } = historyFixture({
     messages: [{ role: "assistant", content: "x".repeat(64000), __openclaw: meta }],
   });
-  const details = readHistoryDetails(
-    await tool.execute("upstream-clipped", {
-      sessionKey: "main",
-      maxChars: 64000,
-      conversationOnly: true,
-    }),
-  );
+  const details = await readHistory(tool, {
+    maxChars: 64000,
+    conversationOnly: true,
+  });
   expect(details).toMatchObject({ contentTruncated: true, truncated: true });
 });
 
@@ -923,9 +907,7 @@ it("marks a locally split source-row group incomplete rather than silently skipp
     __openclaw: { id: "sibling-" + id, seq: 1 },
   }));
   const { tool } = historyFixture({ messages, offset: 0, totalMessages: 1, hasMore: false });
-  const details = readHistoryDetails(
-    await tool.execute("split-source-group", { sessionKey: "main", offset: 0, maxChars: 64000 }),
-  );
+  const details = await readHistory(tool, { offset: 0, maxChars: 64000 });
   expect(details).toMatchObject({ truncated: true, droppedMessages: true });
   expect(details.messages).toHaveLength(1);
   expect(JSON.stringify(details.messages)).toContain("message too large");
@@ -942,9 +924,7 @@ it.each(["input_text", "output_text"])(
       ],
     };
     const { tool } = await projectedHistoryFixture(source);
-    const details = readHistoryDetails(
-      await tool.execute("visible-variant", { sessionKey: "main", maxChars: 64000 }),
-    );
+    const details = await readHistory(tool, { maxChars: 64000 });
     expect(JSON.stringify(details.messages)).toContain("v".repeat(6000));
     expect(details.contentTruncated).toBe(false);
   },
@@ -956,12 +936,8 @@ it("keeps reasoning-variant thinking at the existing upstream preview bound", as
     content: [{ type: "reasoning", thinking: "r".repeat(50000) }],
   };
   const { tool } = await projectedHistoryFixture(source);
-  const normal = readHistoryDetails(
-    await tool.execute("reasoning-default", { sessionKey: "main" }),
-  );
-  const expanded = readHistoryDetails(
-    await tool.execute("reasoning-expanded", { sessionKey: "main", maxChars: 64000 }),
-  );
+  const normal = await readHistory(tool);
+  const expanded = await readHistory(tool, { maxChars: 64000 });
   expect(expanded.messages).toEqual(normal.messages);
   expect(JSON.stringify(expanded.messages)).not.toContain("r".repeat(8001));
 });
@@ -981,16 +957,11 @@ it.each([
       { ...envelope, text },
     ],
   });
-  const normal = readHistoryDetails(
-    await tool.execute("normal-result-preview", { sessionKey: "main", includeTools: true }),
-  );
-  const expanded = readHistoryDetails(
-    await tool.execute("expanded-result-preview", {
-      sessionKey: "main",
-      includeTools: true,
-      maxChars: 64000,
-    }),
-  );
+  const normal = await readHistory(tool, { includeTools: true });
+  const expanded = await readHistory(tool, {
+    includeTools: true,
+    maxChars: 64000,
+  });
   expect(expanded.messages).toEqual(normal.messages);
 });
 
@@ -1005,10 +976,8 @@ it("does not shrink reasoning and tool previews when visible text is shortened",
     ],
   };
   const { tool } = await projectedHistoryFixture(source);
-  const normal = readHistoryDetails(await tool.execute("normal-previews", { sessionKey: "main" }));
-  const shortened = readHistoryDetails(
-    await tool.execute("shortened-visible", { sessionKey: "main", maxChars: 100 }),
-  );
+  const normal = await readHistory(tool);
+  const shortened = await readHistory(tool, { maxChars: 100 });
   const normalMessage = (normal.messages as (typeof source)[])[0];
   const shortenedMessage = (shortened.messages as (typeof source)[])[0];
   expect(shortenedMessage?.content.slice(1)).toEqual(normalMessage?.content.slice(1));
@@ -1022,16 +991,11 @@ it("preserves nested tool-result content at the upstream preview bound", async (
     content: [{ type: "toolResult", content: [{ type: "text", text: "n".repeat(20000) }] }],
   };
   const { tool } = await projectedHistoryFixture(source);
-  const normal = readHistoryDetails(
-    await tool.execute("normal-nested-preview", { sessionKey: "main", includeTools: true }),
-  );
-  const expanded = readHistoryDetails(
-    await tool.execute("expanded-nested-preview", {
-      sessionKey: "main",
-      includeTools: true,
-      maxChars: 64000,
-    }),
-  );
+  const normal = await readHistory(tool, { includeTools: true });
+  const expanded = await readHistory(tool, {
+    includeTools: true,
+    maxChars: 64000,
+  });
   expect(expanded.messages).toEqual(normal.messages);
   expect(expanded.contentTruncated).toBe(true);
 });
