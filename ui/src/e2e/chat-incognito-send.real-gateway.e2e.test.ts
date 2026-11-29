@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { text as readText } from "node:stream/consumers";
 import { expect, it } from "vitest";
 import { isIncognitoSessionKey } from "../../../packages/session-url-contract/src/session-key.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
@@ -29,11 +30,8 @@ const suite = createControlUiE2eSuite({
       offsets: [0],
       createListener: () =>
         createServer((request, response) => {
-          let body = "";
-          request.on("data", (chunk) => {
-            body += chunk.toString();
-          });
-          request.once("end", async () => {
+          const respond = async () => {
+            const body = await readText(request);
             if (request.method !== "POST" || request.url !== "/v1/responses") {
               response.writeHead(404).end();
               return;
@@ -57,6 +55,9 @@ const suite = createControlUiE2eSuite({
               messageId: `incognito-message-${turn}`,
               responseId: `incognito-response-${turn}`,
             });
+          };
+          void respond().catch((error: unknown) => {
+            response.destroy(error instanceof Error ? error : new Error(String(error)));
           });
         }),
     });
