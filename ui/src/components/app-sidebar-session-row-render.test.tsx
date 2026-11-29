@@ -128,6 +128,7 @@ it("paints the restored roster and workspace before live data arrives", async ()
   });
   host.invalidate();
   await host.updateComplete;
+  await import("./sidebar-agent-roster.tsx");
   await waitForSolid(() =>
     expect(
       dom.present('aside[data-snapshot-state="cached"]', "openclaw-sidebar-agent-roster"),
