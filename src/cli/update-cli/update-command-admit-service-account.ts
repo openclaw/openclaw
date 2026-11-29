@@ -24,7 +24,7 @@ const SUDO_PATH_NODE_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin"]);
 export async function inspectSystemServiceAccountForAdmission(params: {
   env: NodeJS.ProcessEnv;
   root: string;
-  packageManager: UpdateAdmissionContext["installation"]["packageManager"];
+  context: UpdateAdmissionContext;
   candidateVersion: string;
 }): Promise<{ message: string; nextAction: string } | undefined> {
   const mismatch = await findSystemServiceAccountMismatch(params);
@@ -32,11 +32,14 @@ export async function inspectSystemServiceAccountForAdmission(params: {
     return undefined;
   }
   const invoker = os.userInfo();
-  // Print a command only for a root-owned npm global package that root's sudo npm can reach.
+  // Print a command only for a registry update of a root-owned npm global package that root's
+  // sudo npm can reach, and only when the operator did not defer the restart.
   const prefix = path.resolve(params.root, "../../..");
   const packageRoot =
     invoker.uid === 0 &&
-    params.packageManager === "npm" &&
+    params.context.installation.packageManager === "npm" &&
+    params.context.target.source === "registry" &&
+    !params.context.request.noRestart &&
     params.root === path.join(prefix, "lib", "node_modules", "openclaw") &&
     SUDO_PATH_NODE_DIRS.has(path.dirname(process.execPath))
       ? await fs.lstat(params.root).catch(() => undefined)
@@ -45,7 +48,7 @@ export async function inspectSystemServiceAccountForAdmission(params: {
     message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${invoker.username}; the candidate cannot check that account's state.`,
     nextAction: `This installed updater cannot safely update another account's state. ${
       packageRoot?.isDirectory() && packageRoot.uid === 0
-        ? `Replace the package and restart the unit as root: sudo npm install -g --prefix ${shellEscape(prefix)} --allow-scripts=openclaw openclaw@${params.candidateVersion} && sudo systemctl restart ${shellEscape(mismatch.unitName)}`
+        ? `After a verified backup as the service account (${SYSTEM_SERVICE_UPDATE_DOCS}), replace the package and restart the unit as root: sudo npm install -g --prefix ${shellEscape(prefix)} --allow-scripts=openclaw openclaw@${params.candidateVersion} && sudo systemctl restart ${shellEscape(mismatch.unitName)}`
         : `Follow the manual package replacement and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`
     }`,
   };

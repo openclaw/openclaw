@@ -107,6 +107,12 @@ function writeInstall(packageRoot: string, packageManager: "npm" | "pnpm" = "npm
   systemd.readCommand.mockRejectedValue(mismatch());
 }
 
+function editContext(edit: (context: UpdateAdmissionContext) => void) {
+  const context = JSON.parse(fs.readFileSync(contextPath, "utf8")) as UpdateAdmissionContext;
+  edit(context);
+  fs.writeFileSync(contextPath, JSON.stringify(context), { mode: 0o600 });
+}
+
 function runNodeAt(file: string) {
   Object.defineProperty(process, "execPath", { ...execPath, value: file });
 }
@@ -197,7 +203,7 @@ describe("candidate admission for a system unit run by another account", () => {
       {
         code: "service-account-mismatch",
         message,
-        nextAction: `This installed updater cannot safely update another account's state. Replace the package and restart the unit as root: sudo npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl restart 'openclaw-gateway.service'`,
+        nextAction: `This installed updater cannot safely update another account's state. After a verified backup as the service account (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account), replace the package and restart the unit as root: sudo npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl restart 'openclaw-gateway.service'`,
       },
     ]);
     expect(verdict.facts.checks).toEqual([
@@ -240,6 +246,14 @@ describe("candidate admission for a system unit run by another account", () => {
     },
     { name: "another account owns the package root", setup: () => (packageOwnerUid = 1000) },
     { name: "Node is outside sudo's default path", setup: () => runNodeAt("/opt/node/bin/node") },
+    {
+      name: "the driver installs a local artifact",
+      setup: () => editContext((context) => (context.target.source = "artifact")),
+    },
+    {
+      name: "the operator deferred the restart",
+      setup: () => editContext((context) => (context.request.noRestart = true)),
+    },
     {
       name: "pnpm owns the package",
       setup: () => writeInstall(path.join(home, "pnpm", "lib", "node_modules", "openclaw"), "pnpm"),

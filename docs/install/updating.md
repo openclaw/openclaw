@@ -194,10 +194,11 @@ not repeat the same update command. Replace the package manually:
    ```
 
 3. Replace the package with its owning package manager, then restart and inspect
-   the existing unit. When root ran the update, the package is a root-owned npm
-   global install and Node is in `/usr/local/bin`, `/usr/bin` or `/bin`, the
-   refusal prints this line filled in with the package prefix, the exact target
-   version and the unit name:
+   the existing unit. When root ran a registry update without `--no-restart`,
+   the package is a root-owned npm global install and Node is in
+   `/usr/local/bin`, `/usr/bin` or `/bin`, the refusal prints this line after the
+   backup reminder, filled in with the package prefix, the exact target version
+   and the unit name:
 
    ```bash
    sudo npm install -g --prefix '/usr/local' --allow-scripts=openclaw openclaw@<version> && sudo systemctl restart 'openclaw-gateway.service'
