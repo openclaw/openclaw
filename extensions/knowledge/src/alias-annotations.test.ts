@@ -66,6 +66,20 @@ it("adds and removes aliases without touching the body or the other aliases", as
     /unchanged/,
   );
   await expect(f.aliases(jason.id, { add: ["x"], remove: ["X"] })).rejects.toThrow(/also removed/);
+  await f.service.annotate(
+    {
+      requestId: randomUUID(),
+      ...(await f.fence(jason.id)),
+      reason: "A later email confirms the known address",
+      aliases: { add: ["email:jason@example.com"] },
+      annotations: { identity: { status: "resolved", context: "Confirmed by sender address" } },
+    },
+    f.owner,
+  );
+  expect(
+    (await f.read(jason.id)).metadata!.identity!.status,
+    "An unchanged alias is not a no-op call",
+  ).toBe("resolved");
 
   await f.aliases(jason.id, { remove: ["EMAIL:jason@example.com", "not there"] });
   after = await f.read(jason.id);
@@ -84,6 +98,10 @@ it("rejects an identity key another active page of the same type has", async () 
   await expect(f.aliases(jason.id, { add: ["email:jason@example.com"] })).rejects.toThrow(
     new RegExp(`Jason \\(events\\) \\(${duplicate.id}\\).*knowledge_merge`),
   );
+  await expect(
+    f.aliases(jason.id, { add: ["email\uFF1Ajason@example.com"] }),
+    "A Unicode-equivalent key is the same key",
+  ).rejects.toThrow(/knowledge_merge/);
   await f.aliases(jason.id, { add: ["Jason"] });
   await f.page("Jason Sy", "person", { aliases: ["Jason"] });
   expect((await f.read(jason.id)).metadata!.aliases, "Plain names may repeat").toEqual(["Jason"]);

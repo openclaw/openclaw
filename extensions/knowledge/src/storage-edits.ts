@@ -539,8 +539,11 @@ export class StorageEdits extends StoragePublication {
           delete metadata.entities;
         }
       }
-      if (input.aliases) {
-        const aliases = changeAliases(previous, input.aliases, data.records);
+      const aliases = input.aliases && changeAliases(previous, input.aliases, data.records);
+      if (input.aliases && !aliases && !Object.keys(annotations).length && !input.addEvidence) {
+        throw new Error("Aliases unchanged. No publication accepted.");
+      }
+      if (aliases) {
         if (aliases.length) {
           metadata.aliases = aliases;
         } else {
@@ -585,7 +588,7 @@ export class StorageEdits extends StoragePublication {
       } else if (input.entities) {
         doc.delete("entities");
       }
-      if (input.aliases) {
+      if (aliases) {
         if (metadata.aliases) {
           doc.set("aliases", doc.createNode(metadata.aliases));
         } else {

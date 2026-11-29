@@ -143,14 +143,15 @@ export type MergeCandidate = {
   pages: { id: string; title: string }[];
 };
 /**
- * A page's aliases after adding and removing names, matched without case. An added
+ * A page's aliases after adding and removing names, matched without case; undefined
+ * when nothing changes. An added
  * identity key another active page of the same type holds marks a duplicate entity.
  */
 export function changeAliases(
   page: LoadedRecord,
   change: { add?: string[]; remove?: string[] },
   records: LoadedRecord[],
-): string[] {
+): string[] | undefined {
   if (page.kind !== "page") {
     throw new Error("Alias changes require a page.");
   }
@@ -172,13 +173,13 @@ export function changeAliases(
     }
   }
   if (aliases.length === before.length && aliases.every((alias, i) => alias === before[i])) {
-    throw new Error("Aliases unchanged. No publication accepted.");
+    return undefined;
   }
   if (aliases.length > 100) {
     throw new Error("A page can have at most 100 aliases. No publication accepted.");
   }
   for (const alias of aliases.filter(
-    (a) => IDENTITY_KEY.test(a) && !before.some((b) => normalize(b) === normalize(a)),
+    (a) => IDENTITY_KEY.test(normalize(a)) && !before.some((b) => normalize(b) === normalize(a)),
   )) {
     const holder = records.find(
       (r) =>
