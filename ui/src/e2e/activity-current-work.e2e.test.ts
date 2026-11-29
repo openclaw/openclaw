@@ -62,6 +62,67 @@ async function openCurrentWork(page: Page, options: Parameters<typeof installMoc
 }
 
 suite.define(() => {
+  it("opens the exact active session when agent names are shared or missing", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1000, height: 720 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const agents = [
+          { id: "ops-01", name: "Release desk" },
+          { id: "edit-east", identity: { name: "Editor" } },
+          { id: "edit-west", name: "Editor" },
+          { id: "qa-04" },
+        ];
+        const labels = [
+          "Review release notes",
+          "Check the quickstart",
+          "Review the changelog",
+          "Run link checks",
+        ];
+        const active = agents.map(({ id }, i) => ({
+          ...running,
+          agentId: id,
+          key: `agent:${id}:review`,
+          sessionId: `session-${id}`,
+          label: labels[i]!,
+          updatedAt: at - i,
+        }));
+        const gateway = await installMockGateway(page, {
+          sessions: active,
+          methodResponses: {
+            "agents.list": makeBootRoster({ agents: [{ id: "main" }, ...agents] }),
+            "sessions.list": listing(active),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "activity");
+        const tab = page.getByRole("tab", { name: "Current work", exact: true });
+        await tab.waitFor();
+        await gateway.waitForRequest("agents.list");
+        const identityReads = await gateway.getRequests("agent.identity.get");
+        await tab.click();
+        const current = page.getByRole("region", { name: "Active sessions" });
+        await gateway.waitForRequest("sessions.list", { match: { activeOnly: true } });
+        const agentLabels = current.locator(".activity-current-work__agent");
+        await expectCount(agentLabels).toBe(active.length);
+        const expected = ["Release desk", "Editor (edit-east)", "Editor (edit-west)", "qa-04"];
+        await expect
+          .poll(() => agentLabels.allTextContents())
+          .toEqual(expected.map((name) => `Agent: ${name}`));
+        expect(await gateway.getRequests("agent.identity.get")).toEqual(identityReads);
+        for (const [index, row] of active.entries()) {
+          const link = current.getByRole("link", { name: `Agent: ${expected[index]}` });
+          await link.click();
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: `/chat/${row.agentId}/review`,
+          });
+          await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: row.key } });
+          await page.goBack();
+          await current.waitFor();
+        }
+      },
+    );
+  });
+
   it("loads running and queued sessions before events and refreshes current work on reconnect", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
       const { gateway, current, rows } = await openCurrentWork(page, {
