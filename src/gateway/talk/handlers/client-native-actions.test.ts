@@ -743,7 +743,7 @@ describe("native Talk action ownership through public plugin registration", () =
         expect(Buffer.byteLength(refusal, "utf8")).toBeLessThanOrEqual(500);
       }
       expect(socket.sent.slice(beforeBurst).join("\n")).not.toContain(
-        "Cancelled the active OpenClaw run.",
+        "The user stopped this task. Do not retry unless the user asks again.",
       );
       expect(queueMessage).not.toHaveBeenCalled();
       expectLiveTask(task);
@@ -758,7 +758,9 @@ describe("native Talk action ownership through public plugin registration", () =
       await vi.waitFor(() => expect(abortOwned).toHaveBeenCalledOnce());
       await vi.waitFor(() =>
         expect(spokenMessages(socket.sent.slice(beforeRecovery))).toEqual([
-          expect.stringContaining("Cancelled the active OpenClaw run."),
+          expect.stringContaining(
+            "The user stopped this task. Do not retry unless the user asks again.",
+          ),
         ]),
       );
       expect(activeRun.abortSignal.aborted).toBe(true);
