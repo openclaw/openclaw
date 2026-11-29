@@ -819,7 +819,6 @@ function applyChatEvent(payload) {
   }
 
   activeReply.terminalState = payload.state;
-  pendingChatEvents = [];
   elements.replyThinking.hidden = true;
   elements.reply.classList.add("is-terminal");
   if (payload.state === "final") {
@@ -885,7 +884,7 @@ function prepareChatSend(payload) {
 }
 
 function handleChatEvent(payload) {
-  if (sending) {
+  if (sending && !chatRunMatches(activeReply, payload)) {
     // The Gateway may stream before the chat.send ack reaches invoke; replay only after the native
     // command returns the accepted routing target, then apply the same session/run filters.
     if (pendingChatTarget && !chatRunMatches(pendingChatTarget, payload)) {
@@ -925,9 +924,7 @@ function handleChatEvent(payload) {
     pendingChatEvents.push(buffered);
     return;
   }
-  if (activeReply) {
-    applyChatEvent(payload);
-  }
+  applyChatEvent(payload);
 }
 
 function renderIdentity(identity) {
