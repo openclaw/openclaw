@@ -135,8 +135,14 @@ export function conversationAccessSection(
   );
   placeholder.value = "";
   pick.append(placeholder);
+  const titleCounts = new Map<string, number>();
+  for (const { title } of candidates) {
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+  }
   for (const s of candidates) {
-    const option = el("option", s.title);
+    const label =
+      titleCounts.get(s.title) === 1 || s.title === s.key ? s.title : `${s.title} — ${s.key}`;
+    const option = el("option", label);
     option.value = s.key;
     pick.append(option);
   }
