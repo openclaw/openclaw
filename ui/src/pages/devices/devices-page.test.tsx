@@ -504,28 +504,26 @@ describe("DevicesPage gateway lifecycle", () => {
     },
   );
 
-  it("shows a skeleton for an event refresh of an already-loaded empty inventory", async () => {
+  it("keeps the accepted empty inventory visible until a pairing event refresh settles", async () => {
     const completion = createDeferred<unknown>();
-    let holdPairing = false;
-    const { client } = clientFor(
+    const { client, request } = clientFor(
       vi.fn(async (method: string) =>
-        holdPairing && method === "device.pair.list" ? completion.promise : responseFor(method),
+        method === "device.pair.list" ? completion.promise : responseFor(method),
       ),
     );
     const fixture = gatewayFixture(gatewaySnapshot(client));
     const page = mountPage(fixture, { devicesList: { paired: [], pending: [] } });
-    await waitForSolid(() =>
-      expect(page.container.querySelector(".settings-loading-skeleton")).toBeNull(),
-    );
-    holdPairing = true;
-    fixture.emitEvent("device.pair.requested", {});
-    await waitForSolid(() =>
-      expect(page.container.querySelectorAll(".settings-loading-skeleton")).toHaveLength(1),
-    );
-    completion.resolve({ paired: [], pending: [] });
-    await waitForSolid(() =>
-      expect(page.container.querySelector(".settings-loading-skeleton")).toBeNull(),
-    );
+    const empty = t("devices.inventory.empty");
+    await waitForSolid(() => expect(page.container.textContent).toContain(empty));
+    fixture.emitEvent("device.pair.resolved", {});
+    expect(request).toHaveBeenCalledWith("device.pair.list", {});
+    expect(page.container.textContent).toContain(empty);
+    completion.resolve({
+      paired: [{ deviceId: "studio", displayName: "Studio Mac" }],
+      pending: [],
+    });
+    await waitForSolid(() => expect(page.container.textContent).toContain("Studio Mac"));
+    expect(page.container.textContent).not.toContain(empty);
   });
 
   it.each([true, false, undefined])(
