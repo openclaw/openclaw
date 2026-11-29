@@ -71,7 +71,7 @@ export function ApprovalsPage() {
   const publish = () => setRevision((value) => value + 1);
   // Request admission stays synchronous; Solid observes these view-owned facts.
   const state: {
-    items: TerminalApprovalSnapshot[];
+    items: TerminalApprovalSnapshot[] | null;
     grants: ExecApprovalStandingGrant[];
     grantsLoaded: boolean;
     grantsError: string | null;
@@ -89,7 +89,7 @@ export function ApprovalsPage() {
     hasLoaded: boolean;
     historyRefreshPending: boolean;
   } = {
-    items: [],
+    items: null,
     grants: [],
     grantsLoaded: false,
     grantsError: null,
@@ -146,13 +146,11 @@ export function ApprovalsPage() {
     const receipt = grantsReceipt();
     return receipt?.generation === generation ? receipt.completion : undefined;
   });
-  const historyLoadingKey = createMemo(() => (view().items.length === 0 ? historyReceipt() : null));
+  const historyLoadingKey = createMemo(() => (view().items === null ? historyReceipt() : null));
   const readHistory = () => {
-    // Suspend the first read; retained owner rows must stay live during refresh.
-    if (view().items.length === 0) {
+    // An accepted empty history is as complete as a page of rows.
+    if (view().items === null) {
       historyRead();
-    } else {
-      latest(historyRead);
     }
     return null;
   };
@@ -229,7 +227,7 @@ export function ApprovalsPage() {
       state.grantsLoaded = false;
       state.grantsError = null;
       state.hasLoaded = false;
-      state.items = [];
+      state.items = null;
       state.nextCursor = null;
       state.error = null;
     }
@@ -317,7 +315,7 @@ export function ApprovalsPage() {
         if (!isCurrent()) {
           return;
         }
-        state.items = reset ? result.items : [...state.items, ...result.items];
+        state.items = reset || !state.items ? result.items : [...state.items, ...result.items];
         state.nextCursor = result.nextCursor ?? null;
         state.hasLoaded = true;
       } catch (error) {
@@ -498,10 +496,10 @@ export function ApprovalsPage() {
                   fallback={<SettingsLoadingSkeleton label={t("approvalHistory.loading")} />}
                 >
                   {readHistory()}
-                  {view().items.length === 0 ? (
+                  {!historyItems()?.length ? (
                     <SettingsEmpty
                       message={t(
-                        view().error || !view().hasLoaded
+                        view().error || !historyItems()
                           ? "approvalHistory.unknown"
                           : "approvalHistory.empty",
                       )}

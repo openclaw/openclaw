@@ -251,6 +251,19 @@ it("keeps history and grants through a blip without allowing offline actions", a
   expect(p.page.textContent).not.toContain("Retained automation");
 });
 
+it("keeps a confirmed empty history while a resolved approval refreshes it", async () => {
+  const pending = createDeferred<ApprovalHistoryResult>();
+  const p = createPage({ history: replyOnce({ items: [] }, pending.promise) });
+  const message = "No resolved approvals in the last 30 days.";
+  await waitForSolid(() => expect(p.page.textContent).toContain(message));
+  p.resolveApproval();
+  flush();
+  expect(p.page.textContent).toContain(message);
+  expect(p.query(".settings-loading-skeleton")).toBeNull();
+  pending.resolve(historyReply("fresh", 2_000));
+  await p.waitText(historyTable, "echo fresh");
+});
+
 it("does not claim an empty history when the load failed", async () => {
   const p = createPage({ history: vi.fn().mockRejectedValueOnce(new Error("boom")) });
   await p.waitText('[role="alert"]', "boom");
