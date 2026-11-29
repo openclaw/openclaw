@@ -69,9 +69,10 @@ suite.define(() => {
       expect(await gateway.getSocketCount()).toBe(1);
       await page.clock.resume();
       const group = await openDetailsPullRequests(page);
-      const row = group.locator(".chat-pr").first();
-      await row.waitFor();
-      expect(await row.getAttribute("data-state")).toBe("open");
+      await group
+        .locator('.chat-pr[data-state="open"]')
+        .getByRole("link", { name: /Synthetic subscription recovery/ })
+        .waitFor();
     });
   });
 });
