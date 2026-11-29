@@ -35,50 +35,73 @@ export function hasCodexContinuity(messages: readonly AgentMessage[], freshThrea
   );
 }
 
-/** Fresh threads need the latest routine result, not every settled output tail. */
+/** Compact silent notifications, not their results: a later report may still need every value. */
 export function selectFreshHistory(messages: readonly AgentMessage[]): AgentMessage[] {
-  let keptSilentSuccess = false;
   const history: AgentMessage[] = [];
+  // Projection retains a bounded suffix. A duplicate must point forward to a retained copy.
+  const outputs = new Map<string, number>();
   for (let index = messages.length - 1; index >= 0; index--) {
     const reply = messages[index]!;
-    const notice = messages[index - 1];
-    if (notice && isSilentExecSuccess(notice, reply)) {
-      if (keptSilentSuccess) {
-        index--;
-        continue;
-      }
-      keptSilentSuccess = true;
+    const result = compactSilentExecSuccess(messages[index - 1], reply, index, outputs);
+    if (result) {
+      history.push(result);
+      index--;
+    } else {
+      history.push(reply);
     }
-    history.push(reply);
   }
   return history.toReversed();
 }
 
-function isSilentExecSuccess(notice: AgentMessage, reply: AgentMessage): boolean {
+function compactSilentExecSuccess(
+  notice: AgentMessage | undefined,
+  reply: AgentMessage,
+  number: number,
+  outputs: Map<string, number>,
+) {
   if (
-    notice.role !== "user" ||
+    notice?.role !== "user" ||
+    typeof notice.content !== "string" ||
     reply.role !== "assistant" ||
     reply.stopReason !== "stop" ||
     reply.content.length !== 1 ||
     reply.content[0]?.type !== "text" ||
     !isSilentReplyText(reply.content[0].text) ||
-    "openclawDisplayContent" in reply ||
-    typeof notice.content !== "string"
+    "openclawDisplayContent" in reply
   ) {
-    return false;
+    return undefined;
   }
   const provenance = asOptionalRecord("provenance" in notice ? notice.provenance : undefined);
   const promptId = readMirrorIdentity(notice);
-  return (
-    provenance?.kind === "internal_system" &&
-    provenance.sourceTool === "exec" &&
-    !asOptionalRecord(Reflect.get(notice, "__openclaw"))?.media &&
-    promptId?.endsWith(":prompt") === true &&
-    readMirrorIdentity(reply) === `${promptId.slice(0, -":prompt".length)}:assistant` &&
-    /^Exec completed \([^,\n]+, code 0(?:, [^)\n]+)?\)/u.test(notice.content) &&
-    // Batched results and output resembling another result are ambiguous; keep them verbatim.
-    !/\nExec (?:completed|failed) \(/u.test(notice.content)
-  );
+  if (
+    provenance?.kind !== "internal_system" ||
+    provenance.sourceTool !== "exec" ||
+    asOptionalRecord(Reflect.get(notice, "__openclaw"))?.media ||
+    asOptionalRecord(Reflect.get(reply, "__openclaw"))?.media ||
+    !promptId?.endsWith(":prompt") ||
+    readMirrorIdentity(reply) !== `${promptId.slice(0, -":prompt".length)}:assistant` ||
+    /\nExec (?:completed|failed) \(/u.test(notice.content)
+  ) {
+    return undefined;
+  }
+  const match = /^Exec completed \(([^,()\n]+, code 0(?:, [^()\n]+)?)\)/u.exec(notice.content);
+  if (!match) {
+    return undefined;
+  }
+  let output = notice.content.slice(match[0].length);
+  const later = outputs.get(output);
+  if (later === undefined) {
+    outputs.set(output, number);
+  } else {
+    const reference = `: same output as #${later}`;
+    if (reference.length < output.length) {
+      output = reference;
+    }
+  }
+  return {
+    ...notice,
+    content: `Silent exec #${number} (${match[1]})${output}`,
+  };
 }
 
 /** Visible local conversation a resumed native thread has not seen yet. */

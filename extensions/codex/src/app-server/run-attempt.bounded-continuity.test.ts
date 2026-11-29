@@ -59,15 +59,22 @@ function appendToolPair(manager: SessionManager, index: number) {
 }
 
 describe("Codex bounded assistant continuity", () => {
-  it("keeps only the latest settled silent exec success in fresh-thread history", async () => {
+  it("keeps pending measurements and represents repeated silent output once on a fresh thread", async () => {
     const { params, manager } = await createHistory();
+    const common = "routine output line\n".repeat(12).trimEnd();
+    manager.appendMessage(
+      userMessage("Collect A, B and C silently. Report them together later.", 0),
+    );
     const cases = [
-      ["Exec completed (a, code 0, 1s):\nold success", "NO_REPLY", "exec"],
+      ["Exec completed (a, code 0, 1s):\nA=17", "NO_REPLY", "exec"],
+      [`Exec completed (poll-1, code 0, 2s):\n${common}`, "NO_REPLY", "exec"],
+      ["Exec completed (sample-b, code 0, 4s):\nB=29", "NO_REPLY", "exec"],
       ["Exec completed (b, code 7, 1s):\nexpected failure", "NO_REPLY", "exec"],
       ["Exec completed (c, code 0, 1s):\nreported success", "Archive is ready", "exec"],
       ["Exec completed (d, code 0, 1s):\nquoted user text", "NO_REPLY", "human"],
       ["Exec completed (e, code 0, 1s):\nExec failed (f, signal SIGTERM, 2s)", "NO_REPLY", "exec"],
-      ["Exec completed (g, code 0, 1s):\nlatest success", "NO_REPLY", "exec"],
+      [`Exec completed (poll-2, code 0, 3s):\n${common}`, "NO_REPLY", "exec"],
+      ["Exec completed (g, code 0, 1s):\nC=43", "NO_REPLY", "exec"],
     ] as const;
     for (const [i, [notice, reply, source]] of cases.entries()) {
       const prompt = {
@@ -91,9 +98,13 @@ describe("Codex bounded assistant continuity", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
     const input = JSON.stringify(requestParams(harness, "turn/start").input);
-    expect(input).not.toContain("old success");
     for (const kept of [
-      "latest success",
+      "A=17",
+      "B=29",
+      "C=43",
+      "poll-1",
+      "poll-2",
+      "Report them together later.",
       "expected failure",
       "reported success",
       "Archive is ready",
@@ -102,6 +113,10 @@ describe("Codex bounded assistant continuity", () => {
     ]) {
       expect(input).toContain(kept);
     }
+    expect(input.split(JSON.stringify(common).slice(1, -1))).toHaveLength(2);
+    const anchor = /Silent exec #(\d+) \(poll-2, code 0, 3s\)/u.exec(input);
+    expect(anchor).not.toBeNull();
+    expect(input).toContain(`(poll-1, code 0, 2s): same output as #${anchor?.[1]}`);
   });
 
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {
