@@ -20,7 +20,10 @@ import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
 import type { MobileDetailsBindings } from "../chat-details-mobile-host-content.tsx";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { DesktopDetailsContent } from "./chat-details-content-presence.ts";
+import {
+  DesktopDetailsContent,
+  hasDesktopDetailsMachine,
+} from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
 import { loadChatDetailsObservers } from "./chat-details-desktop-loader.ts";
 import {
@@ -147,9 +150,10 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
       chat?.githubPublication?.result?.status === "published" ||
       (observers()?.hasKnownContent() ??
-        (environment
-          ? environment.worktree || environment.branch
-          : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch)),
+        (hasDesktopDetailsMachine(chat) ||
+          (environment
+            ? environment.worktree || environment.branch
+            : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch))),
     );
   };
   const available = () =>
@@ -315,7 +319,8 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   };
   const toggle = (event: MouseEvent) => {
     panel.toggleAttribute("data-instant", event.detail === 0);
-    if (opened()) {
+    // Automatic docking can reserve space before there is a visible panel to close.
+    if (opened() && sessionOpened()) {
       close(false, true);
       return;
     }

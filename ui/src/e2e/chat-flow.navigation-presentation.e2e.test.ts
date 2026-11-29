@@ -322,7 +322,15 @@ suite.define(() => {
       {
         subscriptionInitialHistory: false,
         historyMessages: [timedText("assistant", "Split toolbar proof.")],
-        methodResponses: { "sessions.list": chatSessionListResponse() },
+        sessions: chatSessionListResponse().sessions.map((session) =>
+          Object.assign(session, {
+            worktree: {
+              id: "split-toolbar",
+              branch: "feature/split-toolbar",
+              repoRoot: "/workspace/openclaw",
+            },
+          }),
+        ),
         sessionKey: "agent:main:session-a",
       },
       { viewport: { height: 900, width: 1440 } },

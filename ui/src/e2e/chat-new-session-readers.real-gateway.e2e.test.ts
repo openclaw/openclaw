@@ -110,8 +110,6 @@ suite.define(() => {
                 socket.send(message);
               });
             });
-            const succeeded = (method: string) =>
-              responses.some((rpc) => rpc.method === method && rpc.response.ok);
             await pairFixture(page, instance);
             await page.goto(new URL("chat/main", suite.server.baseUrl).href);
             await waitForControlUiGatewayReady(page);
@@ -128,17 +126,22 @@ suite.define(() => {
             await page.reload();
             await waitForControlUiGatewayReady(page);
             await expect.poll(historyAnswers).toBeGreaterThan(answered);
-            // Automatic Details can wait for the transcript we are holding. Open it explicitly,
-            // then dock it so its readers stay mounted through the first send.
+            // A rowless chat has no desktop Details button. The phone title still opens its
+            // readers while history is pending, before the chat knows its row is absent.
+            await page.setViewportSize({ width: 430, height: 900 });
+            await pane.locator(".mobile-header__title").waitFor();
             const details = await openChatDetails(pane);
-            await details.locator("openclaw-chat-details-session").waitFor({ state: "attached" });
-            await page.setViewportSize({ width: 1600, height: 900 });
+            await details.locator('.chat-mobile-details-page[data-details-page="root"]').waitFor();
             historyHold = undefined;
             release.resolve();
+            // On a wide desktop the discovery readers observe the first turn even with no panel.
+            await page.setViewportSize({ width: 1600, height: 900 });
+            await pane.locator(".chat-details[data-desktop]").waitFor({ state: "attached" });
             await composer.fill("Hello for the first time");
             expect([...pending.values()].map((req) => req.method)).not.toContain(
               "sessions.processes.list",
             );
+            const firstTurn = responses.length;
             await send.click();
             await pane
               .locator(".chat-bubble")
@@ -156,7 +159,9 @@ suite.define(() => {
                 )
                 .map((rpc) => ({ method: rpc.method, error: rpc.response.error }));
             expect(failures()).toEqual([]);
-            // Row-scoped readers start once the first turn has created the session row.
+            // Count only reads answered after the first send, not earlier page loads.
+            const succeeded = (method: string) =>
+              responses.slice(firstTurn).some((rpc) => rpc.method === method && rpc.response.ok);
             await expect
               .poll(
                 () =>
