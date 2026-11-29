@@ -40,12 +40,17 @@ beforeEach(() => {
 });
 afterEach(() => resetComposerFixture());
 
-async function toggleSyntaxSettings(container: HTMLElement) {
-  container.querySelector<HTMLButtonElement>(".agent-chat__input-btn--attach")!.click();
+async function toggleSyntaxSettings(container: HTMLElement, open = true) {
+  const trigger = container.querySelector<HTMLButtonElement>(".agent-chat__input-btn--attach")!;
+  await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
+  trigger.click();
   const entry = () => container.querySelector<HTMLButtonElement>('[data-value="dictation-syntax"]');
-  await waitForSolid(() => expect(entry()).not.toBeNull());
+  await waitForSolid(() => {
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(entry()?.getAttribute("aria-checked")).toBe(String(!open));
+  });
   entry()!.click();
-  flush();
+  await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
 }
 
 async function fixture(
@@ -483,7 +488,7 @@ it("retains pending profile input and an export when syntax settings are collaps
     '.developer-syntax section[aria-label="Dictation syntax"]',
   )!;
   for (const open of [false, true]) {
-    await toggleSyntaxSettings(view.container);
+    await toggleSyntaxSettings(view.container, open);
     expect(panel.hidden).toBe(!open);
   }
   expect(

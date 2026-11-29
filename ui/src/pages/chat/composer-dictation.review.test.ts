@@ -126,7 +126,16 @@ it.each([
   renderComposerInto(container, props);
   const state = getChatComposerState(props.paneId);
   if (reenabledAfterRemount) {
-    container.querySelector<HTMLElement>(".developer-syntax summary")!.click();
+    const trigger = container.querySelector<HTMLButtonElement>(".agent-chat__input-btn--attach")!;
+    trigger.click();
+    const syntaxMenuItem = () =>
+      container.querySelector<HTMLButtonElement>('[data-value="dictation-syntax"]');
+    await waitForFast(() => {
+      flush();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(syntaxMenuItem()).not.toBeNull();
+    });
+    syntaxMenuItem()!.click();
     await waitForFast(() => {
       flush();
       expect(state.developerSyntax).not.toBeNull();
