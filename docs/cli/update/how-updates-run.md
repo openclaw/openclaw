@@ -1017,9 +1017,10 @@ installed updater whenever that updater runs the pass itself.
 
 Package updates capture verified SQLite backups before live Doctor migrations.
 The shared database and every discovered agent database are saved beside the
-retained package in `<package-backup>.databases`. Snapshot names use the backup
-archive's source-path layout so their original destinations remain identifiable
-after detailed run history is compacted. The report retains the directory location;
+retained package in `<package-backup>.databases`. To identify a copy after detailed
+run history is compacted, look up its relative filename (for example, `payload/0.sqlite`)
+in that directory's `sources.json`. The value is the original absolute database path.
+Older backups encode that path in the snapshot's directory names. The report retains the directory location;
 per-file paths, schema versions, and digests appear in bounded diagnostics. Committed WAL data is included in each
 standalone snapshot. The snapshot volume needs `2 × total SQLite family bytes +
 3 × largest family + 64 MiB` for retained files and working space. Unknown free
