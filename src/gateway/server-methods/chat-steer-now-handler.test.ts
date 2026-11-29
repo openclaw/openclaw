@@ -43,7 +43,7 @@ import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 
-async function fixture(interruptible: boolean, signal: AbortSignal, fallback = false) {
+async function fixture(interruptible: boolean, signal: AbortSignal, fallback: boolean) {
   const cfg = rolePolicyConfig();
   setRuntimeConfigSnapshot(cfg);
   const client = roleClient("write", "steer-owner");
@@ -172,7 +172,11 @@ async function fixture(interruptible: boolean, signal: AbortSignal, fallback = f
       retry: start,
       retryWithdrawnSteer: assertCurrent !== undefined,
       text: "Use the correction.",
-      options: { waitForTranscriptCommit: true, assertCurrent },
+      options: {
+        waitForTranscriptCommit: true,
+        deliveryTimeoutMs: fallback ? 120_000 : undefined,
+        assertCurrent,
+      },
     });
   };
   const attempt = expectDefined(await start(), "steering attempt");
@@ -259,7 +263,7 @@ async function fixture(interruptible: boolean, signal: AbortSignal, fallback = f
       await attempt.outcome;
       operation.complete();
       retireSessionControllerInput(input);
-      receipt.finish("cancelled");
+      receipt.finish("cancelled", "failed");
       await receipt.settled?.();
       await disposeSessionReadContexts();
     },
