@@ -34,6 +34,11 @@ workspace filesystem instead of a host `/tmp` tmpfs. Keep workspaces on disk and
 use the provided variables (for example, `mktemp -d "$TMPDIR/validation.XXXXXXXX"`).
 Explicit command or sandbox environment overrides remain supported.
 
+When scratch creation fails with `EACCES` or `EROFS`, OpenClaw uses its private
+temporary directory if a safe one is available. Other workspace validation
+failures still stop execution. This fallback leaves workspace permissions
+unchanged and is outside the checkout's snapshots and workspace scratch cleanup.
+
 Unix-domain sockets have much shorter path limits than ordinary files. A deeply
 nested workspace can therefore fail socket creation with `AF_UNIX path too long`.
 For those tools, select a short workspace path or explicitly override the temp
@@ -43,8 +48,10 @@ runner already owns a short, process-scoped temp directory for native socket tes
 
 Docker and Podman have private `/tmp`, `/var/tmp`, and `/run` tmpfs mounts by
 default; they do not bind the host's `/tmp`. Their agent commands instead default
-to `.openclaw/tmp/` in the writable workspace mount. Read-only workspaces retain
-the container's writable `/tmp`; that scratch stays in private tmpfs until the
+to `.openclaw/tmp/` in the writable workspace mount. If the sandbox user cannot
+create or write that directory, or the workspace is read-only, commands use
+the container's `/tmp` without changing workspace permissions. By default,
+that scratch stays in private tmpfs until the
 container lifecycle releases it. Maintenance expires workspace scratch
 in registered local sandbox workspaces, with the same live/queued-session guard.
 Container retirement also releases the private tmpfs mounts. Remote execution
@@ -770,21 +777,17 @@ Remote sessions started from a Gateway folder retain a durable managed-worktree 
 
 The Control UI offers **Worktree** only after confirming a usable Git checkout with at least one commit, or when a selected remote Git repository is awaiting cloning. Plain folders and newly initialized repositories without commits can run directly on the Gateway. A failed Git check also leaves direct execution available if the folder is accessible; a `.git` entry or saved project alone does not enable isolation. If you already selected **Worktree** and a later check fails, that selection stays visible and starting is blocked. Clear **Worktree** to run directly, or reselect the folder to check it again.
 
-The base-ref field suggests up to 100 local and 100 remote refs, plus the default and current branches. The current branch comes from the selected checkout, including linked worktrees; a detached checkout has no current branch. Branch discovery reads that checkout directly without inventorying sibling worktrees. Repeated lookups reuse the completed branch list, including bounded suggestions from large repositories, for up to 30 seconds without checking ref or HEAD metadata or starting another Git process. Repository changes can leave suggestions and repository status stale until that refresh; they never bypass validation of the selected ref during creation. You can enter any branch or commit even when it is not suggested. If branch suggestions cannot be loaded, the Control UI explains that you can enter a ref manually; a verified Git checkout remains available for worktrees. The selected ref must still resolve to a commit before session creation.
+The base-ref field suggests up to 100 local and 100 remote refs, plus the default and current branches. When suggestions share a short branch name, the picker shows just one: it prefers the local branch, then `origin`. The current branch comes from the selected checkout, including linked worktrees; a detached checkout has no current branch. Branch discovery reads that checkout directly without inventorying sibling worktrees. Repeated lookups reuse the completed branch list, including bounded suggestions from large repositories, for up to 30 seconds without checking ref or HEAD metadata or starting another Git process. Repository changes can leave suggestions and repository status stale until that refresh; they never bypass validation of the selected ref during creation. You can enter any branch or commit even when it is not suggested. If branch suggestions cannot be loaded, the Control UI explains that you can enter a ref manually; a verified Git checkout remains available for worktrees. The selected ref must still resolve to a commit before session creation.
 
 Group **New session defaults** checks the agent workspace the same way as a custom folder. If verification fails, retry before saving the group defaults. A remembered cloud destination cannot block a new local draft in a plain folder; a transient Git-check failure leaves the saved destination intact for the next visit.
 
 The Place picker's **Projects** section can start the same worktree flow from a registered project ID. The Gateway resolves the recorded checkout path, so this path remains available at [`operator.write`](/gateway/operator-scopes); selecting an arbitrary host folder still requires `operator.admin`.
 
-Agents can also call `suggest_task` when they discover confirmed follow-up work outside the current task. The Control UI and Gateway-backed TUI offer **Start in a new session**. This starts the task directly in the suggested folder without creating a worktree or requiring Git. The new session is instructed to explain the need and ask the user before creating or switching to a worktree later. Dismissing a suggestion starts nothing. Suggestions and their IDs are ephemeral and do not survive a Gateway restart.
+Agents can also call `suggest_task` when they discover confirmed follow-up work outside the current task. The Gateway-backed TUI offers **Start in a new session**. This starts the task directly in the suggested folder without creating a worktree or requiring Git. The new session is instructed to explain the need and ask the user before creating or switching to a worktree later. Dismissing a suggestion starts nothing. Suggestions and their IDs are ephemeral and do not survive a Gateway restart.
 
-In the Control UI, the arrow beside **Start in a new session** offers two additional actions: **Start in a new worktree** creates an isolated session from the suggested Git checkout, and **Start in this session** sends the task to the current conversation. If the current session is running, the task follows its normal steering behavior. Worktree creation requires a usable Git checkout; a failed start displays an error and keeps the suggestion available to retry.
+The TUI calls `taskSuggestions.accept` with `mode: "local"`. RPC clients can also request `worktree`, `session`, or `cloud` mode. Omitting the mode defaults to `worktree`.
 
-Closing a suggested-task card removes it immediately while the Control UI sends the dismissal to the Gateway. Other cards and the composer remain usable. If the request fails, the card returns with an error so you can retry; switching chats does not bring the old card into the new conversation.
-
-The primary action and the Gateway-backed TUI send `taskSuggestions.accept` with `mode: "local"`. The Control UI menu sends explicit `worktree` or `session` modes for those choices. RPC clients also retain `cloud` mode. Omitted mode still means `worktree` for callers that used the original worktree action; the Control UI and TUI never omit it.
-
-OpenClaw exposes these tools only to operator sessions with an actionable Gateway UI. Channel sessions and local/embedded TUI sessions do not receive them, because those surfaces have no portable typed task-action contract.
+OpenClaw exposes `suggest_task` and `dismiss_task` only to operator sessions whose client supports task suggestions. Channel sessions and local/embedded TUI sessions do not receive them, because those surfaces have no portable typed task-action contract.
 
 The resulting managed worktree is owned by the session, and every agent run in that session uses its checkout. When the workspace is a repository subdirectory, the worktree is anchored at the repository root and the session runs from the matching subdirectory inside it. Session worktree creation uses the method's `operator.write` scope. Repository checkout/ref hooks and filesystem monitors are always disabled. The `.openclaw/worktree-setup.sh` step runs only for an `operator.admin` caller; retries evaluate the current caller's scope rather than retaining the original caller's permission. `.worktreeinclude` provisioning still applies to every caller. Deleting the session attempts to snapshot and remove its managed worktree, including dirty worktrees and branches with unpushed commits. Hourly cleanup also snapshots session worktrees after 7 idle days, treating recent session activity as worktree activity. Removed worktrees remain restorable from their snapshots as described below.
 
@@ -823,8 +826,10 @@ has no snapshot, **Restore fresh checkout** recreates its recorded branch, or it
 recorded base if that branch is gone. Invalid saved snapshots report an error;
 they never silently fall back to a fresh checkout.
 
-The button uses the existing admin-authorized `worktrees.restore` operation,
-also available in **Settings > Worktrees**. Progress stays visible during restore;
+The button uses the `worktrees.restore` operation. Administrators and the person
+who started the conversation see it; everyone else is asked to have an
+administrator restore the workspace or to start a new conversation.
+**Settings > Worktrees** offers the same restore to administrators. Progress stays visible during restore;
 failure includes a typed reason and recovery guidance. Restore has a five-minute
 budget, including lease waits, and joins started Git cleanup before returning.
 Concurrent restores serialize through the worktree lifecycle. An expired registry
@@ -1241,7 +1246,7 @@ the cause, run `openclaw worktrees remove <id> --retry-preserved` to explicitly 
 The flag also works with `--force` or `--exact-state`, but not `--if-lossless`.
 It does not bypass preservation checks or authorize deleting unpreserved content.
 `gc --retry-deferred` remains the explicit retry for a cleanup sweep.
-The Control UI shows the preservation reason and offers a separate **Retry** confirmation that keeps snapshot safety enabled.
+On the Worktrees page, **Cleanup stopped** shows why the checkout was kept. After repairing the cause, select **Retry cleanup** and confirm to try again with snapshot safety enabled. If cleanup will retry automatically, the row shows the earliest retry time instead.
 
 `--if-lossless --json` returns `removed` plus the recorded `cleanup` outcome. A retained checkout returns `removed: false`; it is not a successful deletion. The qualified Gateway removal contract preserves this outcome.
 
@@ -1314,7 +1319,7 @@ their specific input error and exit with code 1 before cleanup or removal.
 | `worktrees.recoverRemoval` | Complete an interrupted removal from the exact pending snapshot.             |
 | `worktrees.retireSnapshot` | Retire one redundant snapshot with exact retained-source guards.             |
 
-`worktrees.list` requires `operator.write` because it returns every session's worktree paths, repository roots, and branches. `worktrees.create` and `worktrees.branches` require `operator.write` for configured agent workspaces and registered projects; arbitrary host paths still require `operator.admin`. All creation disables repository Git hooks; write-scoped creation also skips `.openclaw/worktree-setup.sh`. Removing, restoring, and garbage-collecting worktrees remain admin-only. Branch listing reads existing refs only and never fetches. Unchanged inventories are reused after checking checkout, ref, configuration, and object-storage metadata, including repositories with large pack directories; changed metadata refreshes the inventory. Remote-only branches come back remote-qualified (`origin/feature-a`) so every returned name resolves as a base ref. New Session can also request a typed repository status from this method; a plain directory or unavailable checkout returns no branches instead of forcing the UI to infer Git capability from an error string.
+`worktrees.list` requires `operator.write` because it returns every session's worktree paths, repository roots, and branches. `worktrees.create` and `worktrees.branches` require `operator.write` for configured agent workspaces and registered projects; arbitrary host paths still require `operator.admin`. All creation disables repository Git hooks; write-scoped creation also skips `.openclaw/worktree-setup.sh`. Removing and garbage-collecting worktrees remain admin-only. Restoring is admin-only, except that a caller with `operator.sessions.write` may restore the worktree of a conversation they started. Branch listing reads existing refs only and never fetches. Unchanged inventories are reused after checking checkout, ref, configuration, and object-storage metadata, including repositories with large pack directories; changed metadata refreshes the inventory. Remote-only branches come back remote-qualified (`origin/feature-a`) so every returned name resolves as a base ref. New Session can also request a typed repository status from this method; a plain directory or unavailable checkout returns no branches instead of forcing the UI to infer Git capability from an error string.
 
 Owner-routed requests require `operator.admin` and the corresponding
 [capability](/gateway/protocol/versioning#local-state-owner-routing). Their wire

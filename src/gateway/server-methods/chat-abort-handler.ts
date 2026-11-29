@@ -5,6 +5,7 @@ import {
   validateChatAbortParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
+import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -49,12 +50,9 @@ import {
   resolveChatAbortTargetRejection,
   resolveChatAbortSessionRestriction,
 } from "./chat-abort-authorization.js";
+import { descendantAbortError } from "./chat-abort-descendants.js";
 import * as exactRun from "./chat-abort-exact-run.js";
-import {
-  abortChatRunsForSessionKeyWithPartials,
-  abortControlledSubagents,
-  descendantAbortError,
-} from "./chat-abort-runtime.js";
+import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
 import type { ChatAbortLifecycle } from "./chat-abort-runtime.types.js";
 import {
   abortedPartialPersistenceError,
@@ -499,6 +497,7 @@ export async function handleChatAbortRequestWithLifecycle(
                 ? selectedEntry.lifecycleRevision
                 : undefined,
             assertCurrent: assertReserved,
+            stopSource: "client-run",
           });
           return {
             stopped: descendants?.killed ?? 0,
@@ -554,6 +553,7 @@ export async function handleChatAbortRequestWithLifecycle(
           await stopWithoutCapturedRun("rpc", cancelWorker);
           return true;
         },
+        stopSource: "client-run",
       });
       const error = descendantAbortError(descendants, "Parent run");
       if (error) {
@@ -608,6 +608,7 @@ export async function handleChatAbortRequestWithLifecycle(
     // Control UI and native chat clients Stop ordinary local runs with an exact runId; that
     // accepted Stop is announced exactly like a session Stop.
     stoppedSession: { agentId: agentId ?? abortAgentId, sessionKey },
+    notifyStoppedSubagents: true,
     onAborted: () => lifecycle.onExactRunAborted?.(runId),
     onAbortPrepared: () => {
       const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;

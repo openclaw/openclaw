@@ -134,7 +134,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return null;
     }
     // Cache release and row projection read the same owner before the child renders.
-    const { result, cards } = rosterActivityStore(context).snapshot;
+    const { result: acceptedResult, cards, involvingMe } = rosterActivityStore(context).snapshot;
+    const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
     const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
@@ -495,7 +496,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return this.readSnapshotNavigation(this.sidebarSnapshot).zone;
     }
     const liveRows = rows ?? this.selectedAgentSessionRows(this.getSessionNavigationState());
-    return personalSidebarZone(this, liveRows);
+    return personalSidebarZone(
+      this,
+      liveRows,
+      this.sidebarAgentsMode === "roster" && this.sessionInvolvingMeFilterActive
+        ? (this.rosterSessionSource?.result ?? null)
+        : undefined,
+    );
   }
 
   /** Explicit personal unpins remove a reference, never shared session metadata. */
@@ -573,7 +580,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     // Skills uses the shared agent selection in place; opening chat would
     // discard the discovery page instead of updating its workspace scope.
     if (this.activeRouteId !== "skills") {
-      if (this.connected) {
+      // The last hello still supplies routing defaults for this Gateway during reconnect.
+      // Chat owns loading and send readiness; switching here only changes navigation.
+      if (this.connected || this.context.gateway.snapshot.hello) {
         this.selectSession(
           resolveKey({
             agentId,
@@ -595,8 +604,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  readonly knownSectionOrder = () =>
-    this.sessionData.sessionsResult ? [...(this.context.sessions.state.sectionOrder ?? [])] : [];
+  readonly knownSectionOrder = () => {
+    if (!this.sessionData.sessionsResult) {
+      return [];
+    }
+    const sessions = this.context.sessions;
+    return [...(sessions.pendingSectionOrder ?? sessions.state.sectionOrder ?? [])];
+  };
 
   knownSessionCatalogIds(): string[] {
     return collectKnownSidebarSessionCatalogIds({

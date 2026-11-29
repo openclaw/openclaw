@@ -324,14 +324,13 @@ export async function executeJobCore(
         };
       }
       if (
-        runSlot === "taken-after-wait" &&
         !isCronWithinActiveHours(
           job.activeHours,
           state.deps.nowMs(),
           state.deps.resolveUserTimezone?.(),
         )
       ) {
-        // The window closed during the wait; the check already spent this occurrence.
+        // The condition already spent this occurrence; skip its payload without replaying it.
         return {
           status: "skipped",
           summary: "Outside this automation's active hours",
@@ -589,6 +588,7 @@ async function executeDetachedCronJob(
     agentTerminal: res.agentTerminal,
     diagnostics: res.diagnostics,
     failureNotificationDetail: res.failureNotificationDetail,
+    rateLimitResetAt: res.rateLimitResetAt,
     model: res.model,
     provider: res.provider,
     usage: res.usage,

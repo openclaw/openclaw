@@ -9,11 +9,13 @@ import {
   type SessionGitHubPullRequestPrepareResult,
   type SessionGitHubBaseRefreshResult,
   GitHubPublicationActionSchema,
+  GitHubPublicationAddAssigneeSchema,
   GitHubPublicationEditSchema,
   type GitHubPublicationEdit,
   GitHubPublicationEvidenceSchema,
   type GitHubPublicationEvidence,
   GitHubPublicationTitleSchema,
+  SessionGitHubPullRequestInspectResultSchema,
   type GitHubPublicationAction,
   type SessionGitHubActionResult,
   type SessionGitHubReadinessResult,
@@ -47,14 +49,16 @@ import {
 import { callAgentToolGatewayRequest, callInProcessGatewayTool } from "./in-process-gateway.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
-const publicationOperatorActions = GitHubPublicationActionSchema.properties.action.anyOf.map(
-  (action) => action.const,
-);
+const publicationOperatorActions = [
+  ...GitHubPublicationActionSchema.properties.action.anyOf.map((action) => action.const),
+  GitHubPublicationAddAssigneeSchema.properties.action.const,
+];
 const publicationWorkspaceActions = [
   "publish",
   "readiness",
   "inspect_pr",
   "create_issue",
+  "create_comment",
   "prepare_pr",
   "refresh_base",
   "edit",
@@ -62,6 +66,12 @@ const publicationWorkspaceActions = [
   "request_review",
   "upload_evidence",
 ];
+
+const commentIssueNumber = Type.Optional(
+  SessionGitHubPullRequestInspectResultSchema.properties.number,
+);
+const assignee = Type.Optional(GitHubPublicationAddAssigneeSchema.properties.assignee);
+const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
 
 export const githubPublishToolDefinition = {
   name: "github_publish",
@@ -74,6 +84,7 @@ export const githubPublishToolDefinition = {
       action: Type.Optional(stringEnum(publicationWorkspaceActions)),
       title: Type.Optional(GitHubPublicationTitleSchema),
       body: GitHubPublicationEditSchema.properties.body,
+      issueNumber: commentIssueNumber,
       draft: Type.Optional(Type.Boolean()),
       workspacePath: SessionGitHubPublishParamsSchema.properties.workspacePath,
     },
@@ -138,6 +149,8 @@ function resolveGitHubPublishParameters(params: {
             ),
             title: Type.Optional(GitHubPublicationTitleSchema),
             body: GitHubPublicationEditSchema.properties.body,
+            issueNumber: commentIssueNumber,
+            assignee,
             draft: Type.Optional(Type.Boolean()),
             ...(params.workspacePreparationAvailable
               ? { workspacePath: SessionGitHubPublishParamsSchema.properties.workspacePath }
@@ -153,10 +166,13 @@ function resolveGitHubPublishParameters(params: {
               "readiness",
               "inspect_pr",
               "create_issue",
+              "create_comment",
               ...publicationOperatorActions,
             ]),
             title: Type.Optional(GitHubPublicationTitleSchema),
             body: SessionGitHubPublishParamsSchema.properties.body,
+            issueNumber: commentIssueNumber,
+            assignee,
           },
           { additionalProperties: false },
         );
@@ -176,7 +192,6 @@ export function createGitHubPublishTool(
     sessionId?: string;
     runId?: string;
     onYield?: SessionsYieldCallback;
-    senderIsOwner?: boolean;
   } & Pick<
     SpawnedToolContext,
     "inheritedToolAllowlist" | "inheritedToolDenylist" | "sessionPermissionPolicy"
@@ -206,6 +221,10 @@ export function createGitHubPublishTool(
   const tool: AnyAgentTool = {
     label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
     name: githubPublishToolDefinition.name,
+    getExecutionTimeoutMs: (args) =>
+      isRecord(args) && args.action === "create_comment"
+        ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS
+        : undefined,
     // An unbound sandboxed preparation yields this turn. Like sessions_yield, it runs only as a
     // direct call: a Code Mode exec cannot carry a turn handoff. On-demand keeps every call
     // direct without sending this definition before the session first uses it.
@@ -245,20 +264,27 @@ export function createGitHubPublishTool(
           action?:
             | "readiness"
             | "create_issue"
+            | "create_comment"
             | "inspect_pr"
             | "prepare_pr"
             | "publish"
             | "refresh_base"
             | "edit"
             | "request_review"
+            | "add_assignee"
             | "upload_evidence"
             | GitHubPublicationAction["action"];
           pullRequestUrl?: string;
+          issueNumber?: number;
+          assignee?: string;
           evidence?: GitHubPublicationEvidence;
           conflictsResolved?: boolean;
           baseCommit?: string;
         };
       const action = input.action ?? "publish";
+      if (input.assignee !== undefined && action !== "add_assignee") {
+        throw new Error("The assignee field is only accepted with action add_assignee.");
+      }
       if (options.observationOnly && action !== "readiness") {
         throw new Error(
           "Only publication readiness and existing receipt observation are available.",
@@ -285,7 +311,7 @@ export function createGitHubPublishTool(
         waitForGatewayDispatch(
           args[0],
           callInProcessGatewayTool(...args),
-          args[2]?.timeoutMs ?? 600_000,
+          args[2]?.timeoutMs ?? GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
           signal,
         );
       if (action === "readiness") {
@@ -333,7 +359,6 @@ export function createGitHubPublishTool(
           requestOwners,
           onYield: options.onYield,
           signal,
-          senderIsOwner: options.senderIsOwner,
           ...(method === "sessions.github.action" || caller.operatorAuthority?.participationCeiling
             ? { retainRequester: true as const }
             : {}),
@@ -456,6 +481,31 @@ export function createGitHubPublishTool(
           }),
         );
       }
+      if (input.action === "create_comment") {
+        if (
+          input.issueNumber === undefined ||
+          !input.body ||
+          Object.keys(input).some((key) => !["action", "issueNumber", "body"].includes(key))
+        ) {
+          throw new Error(
+            "create_comment accepts only an issueNumber and body for the current project.",
+          );
+        }
+        return guidedResult(
+          githubActionGuidance.create_comment,
+          await callGateway(
+            "sessions.github.action",
+            {
+              action: "create_comment",
+              sessionKey: caller.sessionKey,
+              agentId: caller.agentId,
+              issueNumber: input.issueNumber,
+              body: input.body,
+            },
+            { signal },
+          ),
+        );
+      }
       if (input.action === "inspect_pr") {
         const extra = Object.keys(input).filter(
           (key) => !["action", "pullRequestUrl"].includes(key),
@@ -481,7 +531,7 @@ export function createGitHubPublishTool(
         !["edit", "request_review", ...publicationOperatorActions].includes(action)
       ) {
         throw new Error(
-          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, edit, request_review, inspect, ready, merge or close for a pullRequestUrl.`,
+          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
         );
       }
       if (input.action === "request_review") {
@@ -624,6 +674,7 @@ export function createGitHubPublishTool(
             ...(input.requestId ? { requestId: input.requestId } : {}),
             ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
             ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
+            ...(input.assignee !== undefined ? { assignee: input.assignee } : {}),
           }),
         );
       }
