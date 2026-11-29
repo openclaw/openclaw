@@ -254,7 +254,7 @@ it.each(["replacement", "branch"] as const)(
         expect(events).toContainEqual(
           expect.objectContaining({
             message: expect.objectContaining({
-              content: [{ type: "text", text: "captured parent partial" }],
+              openclawDisplayContent: [{ type: "text", text: "captured parent partial" }],
               openclawAbort: expect.objectContaining({ origin: "stop-command", runId: "parent" }),
             }),
           }),
@@ -570,7 +570,7 @@ it.each([
         expect(events).toContainEqual(
           expect.objectContaining({
             message: expect.objectContaining({
-              content: [{ type: "text", text: "partial parent reply" }],
+              openclawDisplayContent: [{ type: "text", text: "partial parent reply" }],
               openclawAbort: expect.objectContaining({
                 aborted: true,
                 origin: "stop-command",

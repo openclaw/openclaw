@@ -335,7 +335,7 @@ describe("chat.abort native transcript settlement", () => {
             expect(mirrored.assistantTranscriptOwned).toBe(false);
             expect(messages[0]).toMatchObject({
               message: {
-                content: [{ type: "text", text }],
+                openclawDisplayContent: [{ type: "text", text }],
                 idempotencyKey: `${runId}:assistant`,
                 openclawAbort: { aborted: true, origin: "rpc", runId },
                 __openclaw: { runId },

@@ -15,6 +15,7 @@ import {
   projectAssistantDisplayContent,
   retainAssistantModelContent,
 } from "../../shared/assistant-display-content.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { ChatAbortOrigin } from "./chat-aborted-partial.js";
 
 type AppendMessageArg = Parameters<SessionManager["appendMessage"]>[0];
@@ -143,7 +144,12 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         }
       : {
           role: "assistant",
-          content: retainAssistantModelContent(displayContent),
+          content: params.abortMeta
+            ? [
+                ...retainAssistantModelContent(displayContent),
+                { type: "text", text: STOPPED_PARTIAL_MODEL_TAG },
+              ]
+            : retainAssistantModelContent(displayContent),
           [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
           timestamp: now,
           // Runtime projections retain their terminal state; host-authored partials
