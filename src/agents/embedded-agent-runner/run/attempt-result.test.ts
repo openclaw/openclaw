@@ -657,13 +657,15 @@ describe("trailing source progress at runtime settlement", () => {
     fixture.settled.currentAttemptAssistant = terminalAssistant as never;
     const result = completeFixture(fixture);
     subscription.unsubscribe();
+    const terminal = makeTerminalInput({
+      attempt: result,
+      runParams: { terminalReplyExpectation: "required" },
+    });
     return {
       result,
       finalizerInstruction: resolveSettledTurnFinalizationRequest({
-        ...makeTerminalInput({
-          attempt: result,
-          runParams: { terminalReplyExpectation: "required" },
-        }),
+        ...terminal,
+        payloadsWithToolMedia: terminal.prepared.payloadsWithToolMedia,
         replyDeliveryState: result.sourceReplyDeliveryState,
         settledTurnFinalizationAvailable: true,
         hasTerminalToolPresentation: false,
