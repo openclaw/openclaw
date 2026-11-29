@@ -132,10 +132,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     this.composerCapabilities?.synchronize(state, currentAgentId);
     const catalogKey = parseCatalogSessionKey(state.sessionKey);
     const catalog = catalogKey !== null;
-    const selectedAgent = this.context.agents.state.agentsList?.agents.find(
-      (agent) => agent.id === currentAgentId,
-    );
-    const agentDefaultModel = selectedAgent?.model?.primary;
+    const roster = this.context.agents.state.agentsList;
+    const selectedAgent = roster?.agents.find((agent) => agent.id === currentAgentId);
+    const onModelSetup = (provider?: string) =>
+      navigateToModelProvider(this.context, currentAgentId, provider, { connect: true });
     const { modelSetupRequired, modelUnavailableBanner, requiredReason } = resolveChatModelSetup({
       activeSession: selectedSession,
       chatModelCatalog: state.chatModelCatalog,
@@ -144,12 +144,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sessionsResult: state.sessionsResult,
       catalog,
       connected: state.connected,
-      agentsLoaded: this.context.agents.state.agentsList !== null,
+      agentsLoaded: roster !== null,
       selectedAgentFound: selectedAgent !== undefined,
-      agentModel: agentDefaultModel,
+      agentModel: selectedAgent?.model?.primary,
       modelCatalogState: readChatModelCatalogState(state),
       modelAuthStatusResult: state.modelAuthStatusResult,
-      onSetup: () => this.context.navigate("model-setup"),
+      onSetup: onModelSetup,
       onOpenModels: (provider) =>
         provider
           ? navigateToModelProvider(this.context, currentAgentId ?? null, provider)
@@ -238,14 +238,13 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           state,
           selectedSession,
           cachedSessionStatePending,
-          agentDefaultModel,
+          agentDefaultModel: selectedAgent?.model?.primary,
           modelAccess: mutationAccess.model,
           effortAccess: mutationAccess.effort,
           contextWindowAccess: mutationAccess.contextWindow,
           permissionAccess: mutationAccess.permission,
           canSelectFull: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
-          onModelSetup: (provider) =>
-            navigateToModelProvider(this.context, currentAgentId, provider, { connect: true }),
+          onModelSetup,
           onProviderSettings: (provider) =>
             navigateToModelProvider(this.context, currentAgentId, provider),
           onModelAccounts: () => this.context.navigate("profile"),
@@ -277,7 +276,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     });
     const sessionDisabledBanner = this.sessionDisabledBanner({
       catalogDisabledReason: catalogReason?.text ?? null,
-      modelSetupRequired,
+      onModelSetup: modelSetupRequired ? onModelSetup : undefined,
       selectedSessionArchived,
       selectedSessionId: selectedSession?.sessionId?.trim() || undefined,
       selectedSession,
