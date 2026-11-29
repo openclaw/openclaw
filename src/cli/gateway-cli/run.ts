@@ -586,8 +586,8 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   try {
     passwordRaw = await resolveGatewayPasswordOption(opts);
   } catch (err) {
-    refuseGatewayRunOption(defaultRuntime, formatErrorMessage(err));
-    return;
+    defaultRuntime.error(formatErrorMessage(err));
+    return defaultRuntime.exit(1);
   }
   if (toOptionString(opts.password)) {
     defaultRuntime.error(
