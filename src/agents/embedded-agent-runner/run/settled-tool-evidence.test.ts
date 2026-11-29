@@ -15,7 +15,7 @@ import {
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const CONTINUATION =
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current transcript. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final reply. Answer from the recorded results, not with another progress update. Say what remains unfinished. If the user already has the answer, answer exactly NO_REPLY. Do not call tools in this step.";
 
 function continuation(
   attemptOverrides: Partial<EmbeddedRunAttemptResult> = {},
