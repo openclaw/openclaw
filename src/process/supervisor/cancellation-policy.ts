@@ -45,10 +45,11 @@ export const STALL_TOLERANT_MAX_CREDITED_MS =
  * so a cooperative peer can produce its receipt before the owner escalates; it
  * is not meant to bound steady-state latency. A stalled event loop makes that
  * deliberately cheap: the Gateway main thread was observed blocked for 6161 ms
- * while plugins loaded (tmp/katalyst-v6-window.log 21:24:52.644Z), during which
- * the peer could not even read the closing frame, let alone acknowledge it. A
- * pure wall clock spends the whole budget inside such a stall and then retires
- * the handshake without a receipt, which the host must treat as lost identity.
+ * while plugins loaded (plugin-load stall evidence, 2026-11-28T21:24:52Z),
+ * during which the peer could not even read the closing frame, let alone
+ * acknowledge it. A pure wall clock spends the whole budget inside such a stall
+ * and then retires the handshake without a receipt, which the host must treat
+ * as lost identity.
  *
  * So the deadline is bound to progress rather than to wall time: when a timer
  * armed for `delayMs` fires late, the loop was blocked and the block could not
