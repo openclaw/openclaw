@@ -1,22 +1,19 @@
+import OpenClawKit
 import Testing
 import UIKit
 @testable import OpenClaw
 
 struct OpenClawBrandTests {
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
-    func `brand red is the same for tint and fill in either appearance`(style: UIUserInterfaceStyle) {
+    func `app accent is a neutral ink that reads on the canvas and under its own fill`(style: UIUserInterfaceStyle) {
         let traits = UITraitCollection(userInterfaceStyle: style)
         for accent in [OpenClawBrand.uiAccent, OpenClawBrand.uiAccentFill] {
             let rgb = Self.rgbComponents(accent, traits: traits)
-            #expect((rgb.red * 255).rounded() == 205)
-            #expect((rgb.green * 255).rounded() == 53)
-            #expect((rgb.blue * 255).rounded() == 53)
-            #expect(Self.contrastRatio(accent, .white, traits: traits) >= 4.5)
-            #expect(Self.contrastRatio(accent, OpenClawBrand.uiVoid, traits: traits) >= 3)
-            if style == .light {
-                for background in [UIColor.systemBackground, UIColor.secondarySystemBackground] {
-                    #expect(Self.contrastRatio(accent, background, traits: traits) >= 4.5)
-                }
+            // No hue: red is reserved for destructive actions, errors and failures.
+            #expect(max(rgb.red, rgb.green, rgb.blue) - min(rgb.red, rgb.green, rgb.blue) <= 6 / 255)
+            #expect(Self.contrastRatio(accent, OpenClawIOSBrand.onAccent, traits: traits) >= 4.5)
+            for background in [OpenClawBrand.uiVoid, OpenClawBrand.uiObsidian, UIColor.systemBackground] {
+                #expect(Self.contrastRatio(accent, background, traits: traits) >= 4.5)
             }
         }
     }

@@ -181,6 +181,15 @@ public enum OpenClawChatTheme {
         self.userBubble
     }
 
+    /// Text and glyphs on an `accent` fill.
+    static var onAccent: Color {
+        #if os(iOS)
+        Color(uiColor: OpenClawIOSBrand.onAccent)
+        #else
+        .white
+        #endif
+    }
+
     static var danger: Color {
         #if os(macOS)
         Color(nsColor: .systemRed)
@@ -198,23 +207,10 @@ public enum OpenClawChatTheme {
     }
 
     #if os(iOS)
-    /// Quiet link ink for prose on the canvas and on the tinted user bubble; not a control tint.
-    static var messageLink: Color {
-        self.adaptiveColor(
-            light: UIColor(red: 131 / 255.0, green: 72 / 255.0, blue: 68 / 255.0, alpha: 1),
-            dark: UIColor(red: 215 / 255.0, green: 160 / 255.0, blue: 156 / 255.0, alpha: 1))
-    }
-
     static var placeholder: Color {
         self.adaptiveColor(light: IOSPalette.lightTertiaryText, dark: IOSPalette.darkTertiaryText)
     }
 
-    /// The app's switch green, so a switch in a chat sheet matches the ones in Settings.
-    static var switchOn: Color {
-        self.adaptiveColor(
-            light: UIColor(red: 22 / 255.0, green: 101 / 255.0, blue: 52 / 255.0, alpha: 1),
-            dark: UIColor(red: 95 / 255.0, green: 191 / 255.0, blue: 127 / 255.0, alpha: 1))
-    }
     #endif
 
     static var warning: Color {

@@ -216,7 +216,7 @@ private struct ChatComposerPermissionsSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .tint(OpenClawChatTheme.switchOn)
+            .tint(Color(uiColor: .systemGray))
             .disabled(!facts.canChangeWebSearch)
             .accessibilityIdentifier("chat-composer-web-search")
         } header: {

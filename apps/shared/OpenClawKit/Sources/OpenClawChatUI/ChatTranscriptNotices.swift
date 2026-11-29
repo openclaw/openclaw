@@ -56,7 +56,6 @@ struct ChatDelayedLoadingIndicator: View {
     var body: some View {
         ZStack {
             if self.isVisible {
-                // Neutral ink: the app tint is the accent red, reserved for the primary action.
                 ProgressView()
                     .tint(.secondary)
                     .transition(.opacity)
@@ -96,6 +95,9 @@ struct ChatNoticeCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(OpenClawChatTheme.accent)
+                #if os(iOS)
+                .foregroundStyle(OpenClawChatTheme.onAccent)
+                #endif
                 .controlSize(.large)
             }
         }

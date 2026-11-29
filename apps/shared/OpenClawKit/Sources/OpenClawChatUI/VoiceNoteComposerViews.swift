@@ -53,7 +53,11 @@ struct OpenClawVoiceNoteRecordingRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(OpenClawChatTheme.danger)
+                #if os(iOS)
+                    .fill(.primary)
+                #else
+                    .fill(OpenClawChatTheme.danger)
+                #endif
                 .frame(width: 9, height: 9)
 
             // Live capture wave replaces a static "Recording" label; the level is
@@ -84,6 +88,9 @@ struct OpenClawVoiceNoteRecordingRow: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(OpenClawChatTheme.accent)
+            #if os(iOS)
+            .foregroundStyle(OpenClawChatTheme.onAccent)
+            #endif
             .controlSize(.small)
             .accessibilityLabel("Finish voice note")
         }

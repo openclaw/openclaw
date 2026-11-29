@@ -241,7 +241,7 @@ private struct GatewayQuickSetupHeader: View {
                     .frame(width: 28, height: 28)
                     .background {
                         Circle()
-                            .fill(OpenClawBrand.activationPrimaryGradient)
+                            .fill(OpenClawBrand.accentFill)
                     }
                     .overlay {
                         Circle()
@@ -289,9 +289,8 @@ private struct GatewayQuickSetupCandidatePanel: View {
                     .frame(width: 36, height: 36)
                     .background {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(OpenClawBrand.activationPrimaryGradient)
+                            .fill(OpenClawBrand.accentFill)
                     }
-                    .shadow(color: OpenClawBrand.activationGlow.opacity(0.18), radius: 6, x: 0, y: 3)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -354,7 +353,7 @@ private struct GatewayQuickSetupChip: View {
             .padding(.horizontal, 8)
             .background {
                 Capsule(style: .continuous)
-                    .fill(OpenClawBrand.activationGlow.opacity(0.10))
+                    .fill(OpenClawBrand.activationPrimaryAction.opacity(0.08))
             }
             .overlay {
                 Capsule(style: .continuous)

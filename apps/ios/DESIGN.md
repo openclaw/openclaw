@@ -8,7 +8,7 @@ OpenClaw requires iOS/iPadOS 26.2 or newer and follows the native iOS 26 design 
 - Root navigation uses one black sidebar on every idiom: persistent in wide landscape and a push-reveal layer behind the content on phones, portrait, and narrow layouts.
 - Reserve Liquid Glass for navigation and interactive controls. Do not apply glass to every card, row, or status surface.
 - Keep content hierarchy clear with typography, spacing, and grouping before adding backgrounds.
-- Use semantic colors. Red means destructive or stopped; orange means attention; green means healthy. Neutral actions use the app accent.
+- Use semantic colors. Red means destructive, error, or failure; orange means attention; green means healthy. Use a neutral tint for ordinary controls.
 - Preserve Dynamic Type, VoiceOver labels, Reduce Motion, increased contrast, and 44-point touch targets.
 - Use continuous corners and concentric geometry. Nested controls should visually follow their container shape.
 
@@ -39,11 +39,13 @@ Feature-local layout enums may define row heights and grid dimensions, but shoul
 - `OpenClawSidebarControlButton`, `OpenClawSidebarToolbarItem`: shared leading toolbar affordance
 - `openClawGlassButton(prominent:tint:)`: system Liquid Glass button
 - `OpenClawPrimaryActionButtonStyle`, `OpenClawSecondaryActionButtonStyle`, `OpenClawCloseButtonStyle`: capsule buttons built on `openClawButtonSurface` with system Liquid Glass
-- `openClawProminentButton()`: system prominent button filled with `OpenClawBrand.accentFill`
+- `openClawProminentButton()`: system prominent button filled with `OpenClawBrand.accentFill`, with `OpenClawBrand.activationPrimaryActionText` content
 
 ## Accent roles
 
-The iOS brand accent is `#CD3535` in both appearances. Use `OpenClawBrand.accent` for existing tint and glyphs, and `OpenClawBrand.accentFill` for backgrounds with white content. White on the red meets 4.5:1. Red text does not meet 4.5:1 on dark surfaces or on a 10% red tint over white; use semantic text colors for new labels. Custom button surfaces use no gradients, sheens, or shadows; they read as a muddy halo on dark backgrounds.
+The iOS app tint follows the system label color. Use `OpenClawBrand.accent` for controls and glyphs and `OpenClawBrand.accentFill` for filled primary actions. On that fill, use `OpenClawIOSBrand.onAccent` (the system background color), not fixed white. Markdown links in chat prose have an underline so they remain distinct from text. Use system gray for switch tracks; the thumb position also conveys state.
+
+Reserve red interface signals for destructive actions, invalid input and failures. Identity and content keep their own colors: the mascot and its glow, provider marks, user-chosen colors and deletions in a code diff. Custom button surfaces use no gradients, sheens or shadows.
 
 ## Liquid Glass rules
 

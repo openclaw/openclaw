@@ -110,7 +110,7 @@ struct ChatTalkButton: View {
                 .font(OpenClawChatTypography.captionSemiBold)
                 .lineLimit(1)
         }
-        .foregroundStyle(self.control.isEnabled ? .white : .primary)
+        .foregroundStyle(self.control.isEnabled ? OpenClawChatTheme.onAccent : .primary)
         .padding(.horizontal, 10)
         .frame(height: 32)
         .background {
@@ -131,7 +131,7 @@ struct ChatTalkButton: View {
             #else
                 .font(.system(size: OpenClawChatTypography.scaled(14), weight: .semibold))
             #endif
-            .foregroundStyle(.white)
+            .foregroundStyle(OpenClawChatTheme.onAccent)
             .frame(width: iconControlSize, height: iconControlSize)
             // Prominent filled circle so the mic reads as the primary action,
             // mirroring the send button it swaps with once a draft exists.

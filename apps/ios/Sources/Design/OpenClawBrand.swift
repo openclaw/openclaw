@@ -62,8 +62,6 @@ enum OpenClawBrand {
     // Carapace semantic palette: these tokens are shared by voice surfaces that
     // need the web system's quieter ink/paper hierarchy in native SwiftUI.
     static let carapaceElevated = Color(red: 32 / 255.0, green: 32 / 255.0, blue: 36 / 255.0)
-    static let carapaceCoral = Color(red: 245 / 255.0, green: 101 / 255.0, blue: 74 / 255.0)
-    static let carapaceSea = Color(red: 79 / 255.0, green: 200 / 255.0, blue: 174 / 255.0)
     static let uiAccent = OpenClawIOSBrand.accent
     static let uiAccentFill = uiAccent
     // periphery:ignore - Keep the legacy UIKit hot-accent fill name for source compatibility.
@@ -109,17 +107,9 @@ enum OpenClawBrand {
     static let activationNeutralStroke = border
     static let activationNeutralDivider = border
     static let activationPrimaryAction = accentFill
-    static let activationPrimaryActionText = Color.white
+    static let activationPrimaryActionText = Color(uiColor: OpenClawIOSBrand.onAccent)
     static let activationHairline = border
     static let activationGlow = Color(uiColor: adaptiveUIColor(light: (228, 78, 67), dark: (255, 111, 96)))
-
-    /// Keep the authored waveform and onboarding artwork colors independent of UI tint.
-    fileprivate static let voiceWaveformAccent = Color(uiColor: adaptiveUIColor(
-        light: (183, 56, 51),
-        dark: (255, 107, 102)))
-    private static let activationGradientAccent = Color(uiColor: adaptiveUIColor(
-        light: (209, 54, 51),
-        dark: (238, 82, 76)))
 
     static let sheetBackground = canvas
 
@@ -154,18 +144,6 @@ enum OpenClawBrand {
             endPoint: .bottom)
     }
 
-    static var activationPrimaryGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(red: 1.0, green: 0.42, blue: 0.34),
-                activationGlow,
-                activationGradientAccent,
-                Color(red: 0.66, green: 0.12, blue: 0.12),
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing)
-    }
-
     private static func adaptiveUIColor(
         light: (red: CGFloat, green: CGFloat, blue: CGFloat),
         dark: (red: CGFloat, green: CGFloat, blue: CGFloat)) -> UIColor
@@ -179,22 +157,6 @@ enum OpenClawBrand {
                 alpha: 1)
         }
     }
-}
-
-extension TalkWaveformPalette {
-    /// iOS app branding for shared voice contours. This lives with the palette
-    /// owner so removing a presentation surface cannot remove the app theme.
-    static let openClawBrand = TalkWaveformPalette(
-        active: [
-            OpenClawBrand.carapaceCoral,
-            OpenClawBrand.carapaceSea,
-            OpenClawBrand.voiceWaveformAccent,
-        ],
-        inactive: [
-            Color(uiColor: .systemGray2),
-            Color(uiColor: .systemGray3),
-            Color(uiColor: .systemGray4),
-        ])
 }
 
 struct OpenClawActivationGlyph: View {
@@ -282,9 +244,11 @@ extension View {
         self.modifier(OpenClawButtonSurfaceModifier(kind: kind, isEnabled: isEnabled))
     }
 
-    /// System prominent button with the branded fill.
+    /// System prominent button with the neutral ink fill.
     func openClawProminentButton() -> some View {
-        self.buttonStyle(.borderedProminent).tint(OpenClawBrand.accentFill)
+        self.buttonStyle(.borderedProminent)
+            .tint(OpenClawBrand.accentFill)
+            .foregroundStyle(OpenClawBrand.activationPrimaryActionText)
     }
 }
 
@@ -296,7 +260,7 @@ struct OpenClawPrimaryActionButtonStyle: ButtonStyle {
         configuration.label
             .font(OpenClawType.subheadSemiBold)
             .foregroundStyle(self.isEnabled ? OpenClawBrand.activationPrimaryActionText : Color.secondary)
-            // Spinners inside the label must not inherit the red app tint over the red fill.
+            // Spinners inside the label must not inherit the app tint, which matches the fill.
             .tint(self.isEnabled ? OpenClawBrand.activationPrimaryActionText : Color.secondary)
             .multilineTextAlignment(.center)
             .lineLimit(2)

@@ -225,6 +225,7 @@ private struct SessionApprovalCard: View {
                 self.action("Allow once") { self.decide(.allowOnce) }
                     .buttonStyle(.borderedProminent)
                     .tint(OpenClawBrand.accent)
+                    .foregroundStyle(OpenClawBrand.activationPrimaryActionText)
             }
         }
         .fixedSize(horizontal: true, vertical: false)

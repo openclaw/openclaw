@@ -17,7 +17,7 @@ struct OpenClawLiveActivity: Widget {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("OPENCLAW")
                             .font(OpenClawActivityType.eyebrow)
-                            .foregroundStyle(OpenClawActivityStyle.coral)
+                            .foregroundStyle(.primary)
                         self.statusText(state: state)
                             .font(OpenClawActivityType.subheadSemiBold)
                             .lineLimit(1)
@@ -74,7 +74,6 @@ struct OpenClawLiveActivity: Widget {
         case .voiceSpeaking:
             TalkVoiceTraceView(
                 phase: self.voicePhase(state: state),
-                palette: .liveActivity,
                 samples: self.voiceSamples(state: state),
                 sampleRange: 0...1)
                 .frame(width: 64, height: 20)
@@ -92,7 +91,6 @@ struct OpenClawLiveActivity: Widget {
     {
         TalkAvatarWaveformView(
             phase: self.voicePhase(state: state),
-            palette: .liveActivity,
             diameter: compact ? 30 : 42,
             avatarDiameter: compact ? 16 : 28,
             samples: self.voiceSamples(state: state))
@@ -148,7 +146,7 @@ struct OpenClawLiveActivity: Widget {
     private func islandKeylineTint(state: OpenClawActivityAttributes.ContentState) -> Color? {
         switch state.status {
         case .voiceSpeaking:
-            OpenClawActivityStyle.coral
+            .primary
         case .voiceListening, .voiceActive:
             OpenClawActivityStyle.sea
         default:
@@ -182,7 +180,7 @@ struct OpenClawLiveActivity: Widget {
                 .foregroundStyle(OpenClawActivityStyle.sea)
         case .voiceSpeaking:
             Image(systemName: "waveform")
-                .foregroundStyle(OpenClawActivityStyle.coral)
+                .foregroundStyle(.primary)
         case .voiceActive:
             Image(systemName: "waveform")
                 .foregroundStyle(OpenClawActivityStyle.sea)
@@ -233,23 +231,10 @@ struct OpenClawLiveActivity: Widget {
 
 private enum OpenClawActivityStyle {
     // Carapace dark-theme tokens, kept local because the widget is a separate target.
-    static let coral = Color(red: 245 / 255.0, green: 101 / 255.0, blue: 74 / 255.0)
     static let sea = Color(red: 79 / 255.0, green: 200 / 255.0, blue: 174 / 255.0)
     static let surfaceElevated = Color(red: 32 / 255.0, green: 32 / 255.0, blue: 36 / 255.0)
     static let info = sea
     static let danger = Color(red: 185 / 255.0, green: 28 / 255.0, blue: 28 / 255.0)
     static let ok = Color(red: 34 / 255.0, green: 197 / 255.0, blue: 94 / 255.0)
     static let warn = Color(red: 245 / 255.0, green: 158 / 255.0, blue: 11 / 255.0)
-}
-
-extension TalkWaveformPalette {
-    fileprivate static let liveActivity = TalkWaveformPalette(
-        active: [
-            OpenClawActivityStyle.coral,
-            OpenClawActivityStyle.sea,
-        ],
-        inactive: [
-            OpenClawActivityStyle.surfaceElevated,
-            OpenClawActivityStyle.surfaceElevated,
-        ])
 }
