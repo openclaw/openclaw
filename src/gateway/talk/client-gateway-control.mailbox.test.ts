@@ -272,7 +272,8 @@ it("cancels a running consult through Stop and keeps the session's waiting turn"
       expect(appendInjectedAssistantMessageToTranscript).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           sessionKey: sessionTarget.canonicalKey,
-          expectedSessionId: "session-talk",
+          sessionId: "session-talk",
+          requireScopeIdentity: true,
           idempotencyKey: `talk-consult-stop:${startedRunIds[0]}`,
           message: "The user stopped this task. Do not retry unless the user asks again.",
         }),

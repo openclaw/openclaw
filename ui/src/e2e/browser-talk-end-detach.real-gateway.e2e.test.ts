@@ -310,7 +310,7 @@ const suite = createControlUiE2eSuite({
         env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
         config: {
           update: { checkOnStart: false },
-          gateway: { controlUi: { enabled: true } },
+          gateway: { controlUi: { enabled: true, root: "dist/control-ui" } },
           cron: { enabled: false },
           browser: { enabled: false },
           agents: {
