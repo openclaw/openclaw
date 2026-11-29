@@ -105,15 +105,6 @@ export function resolveSourceReplyDelivery(
     : observedDelivery;
 }
 
-export function hasCompletedMessagingToolDeliveryEvidence(
-  result: AgentDeliveryEvidence & SourceReplyDeliveryEvidence & ExplicitFinalSourceReplyEvidence,
-): boolean {
-  return (
-    resolveExplicitFinalSourceReplyDeliveryEvidence(result) ??
-    hasMessagingToolDeliveryEvidence(result)
-  );
-}
-
 function hasAcceptedSessionSpawnEvidence(value: unknown): boolean {
   return Array.isArray(value)
     ? value.some((entry) => {
