@@ -755,9 +755,9 @@ function chatRunMatches(target, payload) {
     (target.agentId == null || payload?.agentId === target.agentId);
 }
 
-function startReply(target, identity, runId, prompt, expanded) {
+function startReply(target, prompt, expanded) {
   activeReply = {
-    runId,
+    runId: target.runId,
     gatewayGeneration: target.gatewayGeneration,
     sessionKey: target.sessionKey,
     agentId: typeof target.agentId === "string" ? target.agentId : null,
@@ -772,7 +772,7 @@ function startReply(target, identity, runId, prompt, expanded) {
   resetReplyPresentation(prompt);
   elements.replyThinking.textContent = reducedMotion.matches ? "…" : "Thinking…";
   elements.replyThinking.hidden = false;
-  elements.replyAgentName.textContent = identity?.name?.trim() || "Agent";
+  elements.replyAgentName.textContent = target.agentName;
   void invoke("quickchat_set_expanded", { expanded });
   scheduleWidgetSync();
 }
@@ -1260,7 +1260,6 @@ async function send(openDashboard) {
   renderStatus();
   updateSendButton();
   try {
-    const sentIdentity = { ...activeIdentity };
     const result = await invoke("quickchat_send", { message });
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");
@@ -1283,7 +1282,7 @@ async function send(openDashboard) {
       return;
     }
     accepted = true;
-    startReply(result, sentIdentity, result.runId, message,
+    startReply(result, message,
       sendDisclosureRevision === disclosureRevision ? true : replyExpanded);
     activeReply.textIncomplete = pendingChatOverflow;
     const bufferedEvents = pendingChatEvents;
