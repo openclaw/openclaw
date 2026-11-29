@@ -49,7 +49,10 @@ export function applySessionEntryWritePolicy(
       };
     }
     // The rate-limit resume record follows the same rule: public projections omit it.
-    if (!Object.hasOwn(normalizedEntry, "rateLimitResume") && canonicalPreviousEntry.rateLimitResume) {
+    if (
+      !Object.hasOwn(normalizedEntry, "rateLimitResume") &&
+      canonicalPreviousEntry.rateLimitResume
+    ) {
       normalizedEntry = {
         ...normalizedEntry,
         rateLimitResume: canonicalPreviousEntry.rateLimitResume,
