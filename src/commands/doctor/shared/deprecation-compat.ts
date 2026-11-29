@@ -58,11 +58,13 @@ function compatRecord(
   };
 }
 
-function julyDeprecatedCompatRecord(
+// Releases shipped on or after July 1, 2026 can still write or preserve inputs to these repairs.
+// For example, 2026.6.35 shipped in September and preserves legacy config on writes.
+function julyRemovalPendingCompatRecord(
   code: string,
   record: Omit<CompatRecordInput, "previousRemoveAfter">,
 ): DoctorDeprecationCompatRecord {
-  return compatRecord(code, "deprecated", {
+  return compatRecord(code, "removal-pending", {
     previousRemoveAfter: "2026-09-18",
     ...record,
   });
@@ -73,10 +75,10 @@ function julyDeprecatedCompatRecord(
 // doctor fixes, and replacement notes should be revalidated against the current
 // architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  // Restored after the August renewal; this is a new, unrenewed removal window.
+  // Restored after the August renewal; keep the original deadline for review.
   {
     code: "doctor-pre-july-retired-state",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "config",
     introduced: "2026-10-16",
     deprecated: "2026-10-16",
@@ -88,9 +90,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "canonical SQLite state and byte-preserving archives for obsolete sources",
     docsPath: "/cli/doctor/state-migrations",
     notes:
-      "Temporary fix for the #174343 upgrade dead end, restored by #174489; removal requested by Peter.",
+      "Removing these importers caused the upgrade dead end in #174343: the intermediate release's Doctor could not complete plugin repair. Revalidate that upgrade path before removing the importers restored by #174489.",
   },
-  compatRecord("doctor-context-budget-one-knob", "deprecated", {
+  compatRecord("doctor-context-budget-one-knob", "removal-pending", {
     previousRemoveAfter: "2026-11-16",
     owner: "config",
     introduced: "2026-08-16",
@@ -100,8 +102,10 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement:
       "models.providers.<provider>.models[].contextTokens active-input caps and per-model contextWindow metadata",
     docsPath: "/concepts/model-providers",
+    notes:
+      "OpenClaw 2026.7.1 can persist provider defaults and agent caps that current config no longer accepts.",
   }),
-  compatRecord("doctor-cli-backends-plugin-registration", "deprecated", {
+  compatRecord("doctor-cli-backends-plugin-registration", "removal-pending", {
     previousRemoveAfter: "2026-09-22",
     owner: "agent-runtime",
     introduced: "2026-07-21",
@@ -109,8 +113,10 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.cli-backends.ts",
     replacement: "registerCliBackend plugin registrations and model-scoped agentRuntime.id",
     docsPath: "/plugins/cli-backend-plugins",
+    notes:
+      "OpenClaw 2026.7.1 persists agents.defaults.cliBackends; removing this repair would leave those routes without their plugin-backed replacement.",
   }),
-  compatRecord("doctor-model-compat-catalog-ownership", "deprecated", {
+  compatRecord("doctor-model-compat-catalog-ownership", "removal-pending", {
     previousRemoveAfter: "2026-09-22",
     owner: "provider",
     introduced: "2026-07-21",
@@ -118,8 +124,10 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.models.ts",
     replacement: "provider catalog compat metadata, with config compat reserved for custom routes",
     docsPath: "/gateway/config-tools",
+    notes:
+      "OpenClaw 2026.7.1 can persist model compat overrides for known catalog routes. Doctor distinguishes them from custom-route overrides that still apply.",
   }),
-  julyDeprecatedCompatRecord("doctor-tier-eval-tranche", {
+  julyRemovalPendingCompatRecord("doctor-tier-eval-tranche", {
     owner: "config",
     introduced: "2026-07-20",
     source: "approved tier-eval tranche 6a and small hookify retirements",
@@ -128,7 +136,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
       "canonical config owners, shared SQLite state, built-in defaults, and plugin hooks",
     docsPath: "/gateway/doctor",
   }),
-  julyDeprecatedCompatRecord("doctor-final-layout-polish", {
+  julyRemovalPendingCompatRecord("doctor-final-layout-polish", {
     owner: "config",
     introduced: "2026-07-19",
     source: "final layout renames, removed knobs, and agents.list",
@@ -136,7 +144,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "canonical final layout and built-in defaults",
     docsPath: "/gateway/doctor",
   }),
-  julyDeprecatedCompatRecord("doctor-phase4-product-config-retirements", {
+  julyRemovalPendingCompatRecord("doctor-phase4-product-config-retirements", {
     owner: "config",
     introduced: "2026-07-19",
     source: "systemAgent; crestodian; marketplaces; cli.banner.taglineMode; commitments",
@@ -144,7 +152,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "built-in rescue, marketplace, banner, and retired commitments behavior",
     docsPath: "/gateway/doctor",
   }),
-  julyDeprecatedCompatRecord("doctor-media-models-consolidation", {
+  julyRemovalPendingCompatRecord("doctor-media-models-consolidation", {
     owner: "tools",
     introduced: "2026-07-19",
     source: "tools.media.image/audio/video models",
@@ -152,7 +160,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "capability-tagged tools.media.models plus per-capability policy and defaults",
     docsPath: "/nodes/media-understanding",
   }),
-  julyDeprecatedCompatRecord("doctor-runtime-tuning-knobs-purge", {
+  julyRemovalPendingCompatRecord("doctor-runtime-tuning-knobs-purge", {
     owner: "config",
     introduced: "2026-07-19",
     source: "retired runtime and bundled-channel numeric tuning knobs",
@@ -160,7 +168,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "built-in runtime and channel defaults",
     docsPath: "/gateway/doctor",
   }),
-  julyDeprecatedCompatRecord("doctor-phase2-channel-dm-aliases", {
+  julyRemovalPendingCompatRecord("doctor-phase2-channel-dm-aliases", {
     owner: "channel",
     introduced: "2026-07-18",
     source: "Discord, Slack, and Google Chat dm.policy and dm.allowFrom",
@@ -168,7 +176,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "dmPolicy and allowFrom at the same channel or account level",
     docsPath: "/cli/doctor",
   }),
-  julyDeprecatedCompatRecord("doctor-phase1-retired-runtime-config", {
+  julyRemovalPendingCompatRecord("doctor-phase1-retired-runtime-config", {
     owner: "config",
     introduced: "2026-07-18",
     source:
@@ -178,15 +186,18 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
       "canonical channel, media providerOptions, crossContext, and speakerVoice settings",
     docsPath: "/cli/doctor",
   }),
-  julyDeprecatedCompatRecord("doctor-root-default-model", {
+  compatRecord("doctor-root-default-model", "removal-pending", {
+    previousRemoveAfter: "2026-09-18",
     owner: "config",
     introduced: "2026-07-18",
     source: "defaultModel",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.models.ts",
     replacement: "agents.defaults.model",
     docsPath: "/gateway/doctor",
+    notes:
+      "OpenClaw 2026.11.10 documents and ships the repair for a user-authored key whose loss was reported in #78858. Verify a path that preserves the model selection before retiring this repair; a supported writer for this spelling is unconfirmed.",
   }),
-  julyDeprecatedCompatRecord("doctor-session-prune-reset-aliases", {
+  julyRemovalPendingCompatRecord("doctor-session-prune-reset-aliases", {
     owner: "config",
     introduced: "2026-07-18",
     source: "session.maintenance.pruneDays; session.resetByType.dm",
@@ -194,7 +205,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "session.maintenance.pruneAfter; session.resetByType.direct",
     docsPath: "/gateway/configuration-reference",
   }),
-  julyDeprecatedCompatRecord("doctor-mcp-timeout-aliases", {
+  julyRemovalPendingCompatRecord("doctor-mcp-timeout-aliases", {
     owner: "config",
     introduced: "2026-07-18",
     source: "mcp.servers.*.connectTimeout; connect_timeout; timeout",
@@ -202,7 +213,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "connectionTimeoutMs; requestTimeoutMs",
     docsPath: "/cli/mcp",
   }),
-  julyDeprecatedCompatRecord("doctor-cron-webhook-fallback", {
+  julyRemovalPendingCompatRecord("doctor-cron-webhook-fallback", {
     owner: "config",
     introduced: "2026-07-18",
     source: "cron.webhook",
@@ -210,7 +221,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "per-job delivery.to or delivery.completionDestination",
     docsPath: "/automation/cron-jobs",
   }),
-  julyDeprecatedCompatRecord("doctor-canvas-host-root", {
+  julyRemovalPendingCompatRecord("doctor-canvas-host-root", {
     owner: "plugin",
     introduced: "2026-07-18",
     source: "canvasHost",
@@ -218,7 +229,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "plugins.entries.canvas.config.host",
     docsPath: "/plugins",
   }),
-  julyDeprecatedCompatRecord("doctor-phase1-channel-noops-aliases", {
+  julyRemovalPendingCompatRecord("doctor-phase1-channel-noops-aliases", {
     owner: "channel",
     introduced: "2026-07-18",
     source:
@@ -237,7 +248,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     notes:
       "Pre-June configs must pass through OpenClaw 2026.9.5 Doctor before upgrading; current Doctor no longer migrates this key.",
   }),
-  julyDeprecatedCompatRecord("doctor-memory-search-owner-consolidation", {
+  julyRemovalPendingCompatRecord("doctor-memory-search-owner-consolidation", {
     owner: "config",
     introduced: "2026-07-19",
     source: "memorySearch; agents.defaults.memorySearch; agents.list[].memorySearch",
@@ -245,7 +256,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "memory.search; agents.list[].memory.search",
     docsPath: "/reference/memory-config",
   }),
-  julyDeprecatedCompatRecord("doctor-session-typing-mode-owner", {
+  julyRemovalPendingCompatRecord("doctor-session-typing-mode-owner", {
     owner: "agent-runtime",
     introduced: "2026-07-19",
     source: "session.typingMode",
@@ -328,7 +339,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     notes:
       "WebChat is an internal control surface, not a configurable outbound channel. Doctor refuses this retired key with an intermediate-upgrade path.",
   }),
-  julyDeprecatedCompatRecord("doctor-tts-top-level-owner", {
+  julyRemovalPendingCompatRecord("doctor-tts-top-level-owner", {
     owner: "tts",
     introduced: "2026-07-19",
     source: "messages.tts",
@@ -384,7 +395,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     notes:
       "Doctor preserves the shipped upgrade path only; runtime compatibility should stay behind explicit bundledDiscovery config.",
   }),
-  compatRecord("doctor-codex-supervisor-plugin-config", "deprecated", {
+  compatRecord("doctor-codex-supervisor-plugin-config", "removal-pending", {
     owner: "plugin",
     introduced: "2026-05-29",
     deprecated: "2026-07-09",
@@ -395,7 +406,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "plugins.entries.codex.config.supervision",
     docsPath: "/plugins/codex-supervision",
     notes:
-      "The core bootstrap migration must remain available when the external Codex plugin is not installed yet.",
+      "OpenClaw 2026.7.1 shipped codex-supervisor. The core bootstrap migration must preserve its config and policy even when the replacement Codex plugin is not installed yet.",
   }),
   compatRecord("doctor-web-search-plugin-config", "removal-pending", {
     owner: "provider",
