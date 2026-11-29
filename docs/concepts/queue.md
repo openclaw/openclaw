@@ -100,16 +100,16 @@ are still validated.
 Per-session `/queue` options apply to queued delivery. The `debounce` option also sets the Codex steering quiet window in `steer` mode:
 
 - `debounce`: quiet window before draining queued followups or collect batches; in Codex `steer` mode, quiet window before sending batched `turn/steer`. Bare numbers are milliseconds; units `ms`, `s`, `m`, `h`, and `d` are accepted.
-- `cap`: max queued messages per session. Values below `1` are ignored.
-- `drop: "summarize"` (default): drop the oldest queued entries as needed, keep compact summaries, and inject them as a synthetic followup prompt. Each summarized entry keeps its own sender and conversation context.
-- `drop: "old"`: drop the oldest queued entries as needed, without preserving summaries.
+- `cap`: max queued messages per session that run as their own turns. Values below `1` are ignored.
+- `drop: "summarize"` (default): move the oldest queued messages out of the cap and run them together as one combined turn, under the same `[Queued messages while agent was busy]` header that `collect` uses. Each message keeps its full text and its own sender and conversation context. The cap decides how many turns a backlog gets, never which text the model reads. A large flood therefore enters one large turn; compaction bounds the context.
+- `drop: "old"`: drop the oldest queued entries as needed. The model never reads them.
 - `drop: "new"`: reject the newest message when the queue is already full.
 
 Messages discarded by `old` or `new` reach a terminal queue-policy outcome.
 Durable channel ingress records that outcome and does not replay the discarded
 message. If every queued entry is protected, capacity rejection remains retryable
-backpressure. Summarized entries retain their source receipts until the summary
-is adopted or discarded.
+backpressure. Messages moved by `summarize` keep their source receipts until the
+combined turn is adopted or discarded.
 
 At capacity, optional ambient room events yield to user requests before these drop
 policies apply; incoming room events cannot evict user requests. With `summarize`,
@@ -211,8 +211,8 @@ cancellation authority, even when the conversation's assigned owner changes.
 While a prompt sits in the followup/collect queue (for example a TUI or
 webchat `chat.send` arriving while another turn is active), Gateway keeps a
 **Gateway-owned cancel identity** for that client `runId` until the queued
-content runs or is dropped. The identity follows content folded into an
-overflow summary.
+content runs or is dropped. The identity follows a message moved into a
+combined overflow turn.
 
 Once compatible inputs are admitted as one collected turn, the latest cancelable
 input owns client cancellation. Canceling an older input no longer stops the

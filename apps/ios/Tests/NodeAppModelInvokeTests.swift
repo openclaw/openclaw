@@ -1275,6 +1275,44 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 }
 
 @Suite(.serialized, .testWaitLimit) struct NodeAppModelInvokeTests {
+    @Test @MainActor func chatOwnerTracksSavedGatewayWhileOffline() async throws {
+        let registry = await GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let model = NodeAppModel(restoringSavedGatewayRoute: true)
+        defer { model.voiceWake.stop() }
+        let unpairedOwner = model.chatViewModelOwnerID
+        #expect(model.chatTranscriptCacheGatewayID == nil)
+
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.chatViewModelOwnerID
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        let first = "audit-\u{E9}"
+        let second = "audit-e\u{301}"
+        for stableID in [first, second] {
+            try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+                stableID: stableID, kind: .manual, name: "Offline Gateway", host: "localhost", port: 443,
+                useTLS: true, contextPath: nil, lastConnectedAtMs: nil), activate: false))
+        }
+        #expect(!changed.withLock { $0 })
+        try #require(GatewaySettingsStore.setActiveGateway(stableID: first))
+        #expect(changed.withLock { $0 })
+        #expect(GatewayStableIdentifier.matches(model.chatTranscriptCacheGatewayID, first))
+        let firstOwner = model.chatViewModelOwnerID
+        #expect(firstOwner != unpairedOwner)
+
+        try #require(GatewaySettingsStore.setActiveGateway(stableID: second))
+        #expect(GatewayStableIdentifier.matches(model.chatTranscriptCacheGatewayID, second))
+        #expect(model.chatViewModelOwnerID != firstOwner)
+        try #require(GatewaySettingsStore.removeGatewayRegistryEntry(stableID: second))
+        #expect(model.chatTranscriptCacheGatewayID == nil)
+        #expect(model.chatViewModelOwnerID == unpairedOwner)
+        #expect(!model.isOperatorGatewayConnected)
+    }
+
     @Test @MainActor func `cold launch opens the last agent main chat before and after offline restore`() async throws {
         let registry = await GatewayRegistryTestIsolation()
         defer { registry.restore() }
@@ -1619,13 +1657,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.chatViewModelIdentityID != selectedIdentity)
     }
 
-    @Test @MainActor func `init preserves saved talk mode preference`() {
-        withUserDefaults(["talk.enabled": true]) {
+    @Test @MainActor func `a fresh launch starts with Talk off and never starts it`() async {
+        await withUserDefaults(["talk.enabled": true]) {
+            // A previous run left Talk on. Starting is the path that asks for the microphone.
             let talkMode = TalkModeManager(allowSimulatorCapture: true)
+            var startAttempts = 0
+            talkMode._test_setStartEntryHandler { startAttempts += 1 }
+            defer { talkMode._test_setStartEntryHandler(nil) }
             let appModel = NodeAppModel(talkMode: talkMode)
+            // The connection becoming ready used to resume a restored Talk.
+            appModel.talkMode.updateGatewayConnected(true)
+            await Task.yield()
 
-            #expect(UserDefaults.standard.bool(forKey: "talk.enabled"))
-            #expect(appModel.talkMode.isEnabled)
+            #expect(!appModel.talkMode.isEnabled)
+            #expect(startAttempts == 0)
+            #expect(UserDefaults.standard.object(forKey: "talk.enabled") == nil)
         }
     }
 
@@ -1870,6 +1916,39 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel._test_setUnifiedExecApprovalGetResponse(makePendingExecApprovalJSON("exec-inactive"))
         await appModel.presentExecApprovalGatewayEventPrompt(approvalId: "exec-inactive")
         #expect(appModel.pendingApprovalAttentionRequests.first { $0.id == "exec-inactive" }?.createdAtMs == 51)
+    }
+
+    @Test @MainActor func `the session card resolves its own request rather than the selected inbox review`() async throws {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(model)
+        try model._test_setUnifiedExecApprovalGetResponses([
+            ("request-a", makePendingExecApprovalJSON("request-a")),
+            ("request-b", makePendingApprovalJSON(
+                id: "request-b", presentation: pluginApprovalPresentation(
+                    title: "Review a request",
+                    description: "Test request."))),
+        ], listResponses: [
+            "exec.approval.list": makePendingApprovalListJSON(
+                id: "request-a", kind: .exec, sessionKey: "agent:worker:room-a"),
+            "plugin.approval.list": makePendingApprovalListJSON(
+                id: "request-b", kind: .plugin, sessionKey: "agent:worker:room-b"),
+        ])
+        await model.refreshPendingApprovalInbox()
+        let card = try #require(model.pendingApproval(forSession: "agent:worker:room-a", agentID: "worker"))
+        let other = try #require(model.pendingApproval(forSession: "agent:worker:room-b", agentID: "worker"))
+        model.presentPendingExecApprovalFromInbox(other.id)
+
+        let writes = WatchApprovalReadbackProbe()
+        model._test_setExecApprovalResolutionSuccessHandler { id, _, decision, _ in
+            await writes.record(id + ":" + decision)
+        }
+        await model.resolveSessionApproval(card, decision: .deny)
+
+        #expect(await writes.snapshot() == ["request-a:deny"])
+        #expect(model.pendingApproval(forSession: "agent:worker:room-a", agentID: "worker") == nil)
+        #expect(model.pendingApproval(forSession: "agent:worker:room-b", agentID: "worker")?.id == other.id)
     }
 
     @Test(arguments: ["terminal", "gateway", "operator"])
@@ -5053,7 +5132,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
     }
 
     @Test @MainActor func `Talk toggle preserves Voice Wake preference and enabled owner state`() async {
-        let keys = [VoiceWakePreferences.enabledKey, "talk.enabled"]
+        let keys = [VoiceWakePreferences.enabledKey]
         let previousValues = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
         for key in keys {
             UserDefaults.standard.set(false, forKey: key)
@@ -5083,7 +5162,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(!appModel.talkMode.isEnabled)
         #expect(appModel.voiceWake.isEnabled)
         #expect(UserDefaults.standard.bool(forKey: VoiceWakePreferences.enabledKey))
-        #expect(!UserDefaults.standard.bool(forKey: "talk.enabled"))
+        // Talk's on/off belongs to the running app; nothing is stored for the next launch.
+        #expect(UserDefaults.standard.object(forKey: "talk.enabled") == nil)
     }
 
     @Test @MainActor func `voice note start cannot race an acquired PTT lease`() async {
@@ -8778,11 +8858,10 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(response.ok == false)
         #expect(response.error?.code == .unavailable)
         #expect(response.error?.message == "node invoke cancelled")
-        #expect(appModel.cameraHUDText == nil)
-        #expect(appModel.cameraHUDKind == nil)
+        #expect(appModel.toasts.current == nil)
     }
 
-    @Test @MainActor func `older cancelled camera invoke preserves newer HUD`() async {
+    @Test @MainActor func `a cancelled camera invoke says nothing and the one that finishes says Photo taken`() async {
         let defaults = UserDefaults.standard
         let key = "camera.enabled"
         let previous = defaults.object(forKey: key)
@@ -8818,12 +8897,12 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         await camera.releaseFirst()
         let firstResponse = await firstTask.value
         #expect(firstResponse.error?.message == "node invoke cancelled")
-        #expect(appModel.cameraHUDText == "Taking photo…")
+        #expect(appModel.toasts.current == nil)
 
         await camera.releaseSecond()
         let secondResponse = await secondTask.value
         #expect(secondResponse.ok)
-        #expect(appModel.cameraHUDText == "Photo captured")
+        #expect(appModel.toasts.current?.toast.text == "Photo taken")
     }
 
     @Test @MainActor func `system notify returns unavailable when notifications off`() async throws {

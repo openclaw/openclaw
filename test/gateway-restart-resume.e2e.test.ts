@@ -482,7 +482,10 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         const row = db
           .prepare("SELECT run_id, payload_json FROM subagent_runs WHERE requester_session_key = ?")
           .get(sessionKey);
-        assert(row && typeof row.payload_json === "string", "Spawn must persist the child");
+        assert(
+          row && typeof row.run_id === "string" && typeof row.payload_json === "string",
+          "Spawn must persist the child",
+        );
         const payload = asRecord(JSON.parse(row.payload_json));
         return { runId: row.run_id, ...asRecord(payload.parentCompletion ?? payload) };
       } finally {
@@ -553,11 +556,17 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
             call.name === "parent" &&
             call.current.includes(
               killSignal === "SIGKILL"
-                ? "Its run did not survive the restart"
+                ? "Remote work may still be running or may have finished"
                 : "status: error: Gateway stopped",
             ),
         );
         expect(notices).toHaveLength(1);
+        if (killSignal === "SIGKILL") {
+          const statuses = notices[0]?.input.match(/run=[\w-]+; status=[\w-]+; execution=[\w-]+;/g);
+          expect(statuses).toContain(
+            `run=${original.runId}; status=interrupted; execution=unknown;`,
+          );
+        }
         expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(1);
       },
       () => client?.stopAndWait(),
@@ -1721,6 +1730,9 @@ it.skipIf(process.platform === "win32").for([true, false])(
           assert(child?.pid, "Owned Gateway process unavailable");
           const closed = once(child, "close");
           const shutdownLogStart = (await readFile(logPath, "utf8")).length;
+          expect(
+            readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore),
+          ).not.toHaveProperty("resumeAfterRestart");
           provider.restart();
           const started = Date.now();
           if (mode === "managed") {
@@ -1834,26 +1846,20 @@ it.skipIf(process.platform === "win32").for([true, false])(
             /terminal session persistence failed|input completion persistence failed|failed to settle pending agent input|failed to release worktree run lease|Shared-state worker is retiring|PLUGIN_STATE_OPEN_FAILED/,
           );
           const markerSummary = shutdownLogs.indexOf("shutdown restart resume:");
-          const cleanCloseLine = shutdownLogs.split("\n").find((line) => {
-            if (!line.includes("agent database clean-close receipt:")) {
-              return false;
-            }
-            // Interim lease releases and other stores do not prove this store was sealed.
-            const receipt = asRecord(asRecord(JSON.parse(line))["1"]);
-            return receipt.path === sessionStore && receipt.receipt === "written";
-          });
-          const cleanClose =
-            cleanCloseLine === undefined ? -1 : shutdownLogs.indexOf(cleanCloseLine);
-          expect(markerSummary, shutdownLogs).toBeGreaterThan(-1);
-          expect(cleanClose, shutdownLogs).toBeGreaterThan(markerSummary);
-          expect(
-            readSqliteCleanCloseSeal(sessionStore, await stat(sessionStore, { bigint: true })),
-          ).toBeDefined();
-          // Reservation observations cover every store and arrive after settlement.
+          const closingDatabases = shutdownLogs.indexOf(
+            "restart trace: restart.close.agent-databases.begin ",
+          );
           const allDatabasesClosed = shutdownLogs.indexOf(
             "restart trace: restart.close.agent-databases ",
           );
-          expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(cleanClose);
+          expect(markerSummary, shutdownLogs).toBeGreaterThan(-1);
+          expect(closingDatabases, shutdownLogs).toBeGreaterThan(markerSummary);
+          expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(closingDatabases);
+          // Identical close receipts can be silent. Only the seal certifies this store's final bytes.
+          expect(
+            readSqliteCleanCloseSeal(sessionStore, await stat(sessionStore, { bigint: true })),
+            `Expected a valid clean-close seal for ${sessionStore}`,
+          ).toBeDefined();
           expect(shutdownLogs).not.toMatch(
             /shutdown failed in|agent-databases resources remain after grace/,
           );

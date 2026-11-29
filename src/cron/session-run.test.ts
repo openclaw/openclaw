@@ -380,9 +380,14 @@ describe("scheduled session prompts", () => {
         }
       } else if (messageToolAvailable) {
         expect(prompt).toContain("Message-only channel formatting");
+        expect(prompt).toContain(
+          "Your final reply is not sent to anyone. Use the message tool to reach a person.",
+        );
         expect(prompt).not.toContain("delivered automatically");
       } else {
-        expect(fragments).toEqual([]);
+        expect(fragments).toEqual([
+          { kind: "runtime-instruction", text: "Your final reply is not sent to anyone." },
+        ]);
       }
     },
   );

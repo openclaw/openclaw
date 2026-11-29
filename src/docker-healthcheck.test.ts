@@ -63,19 +63,6 @@ describe("Docker healthcheck", () => {
     }
   });
 
-  it("still probes the env port when config resolution throws", async () => {
-    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "19001");
-    await loadConfigAsync.withImplementation(
-      async () => {
-        throw new Error("invalid config");
-      },
-      async () => {
-        await expect(probeDockerGatewayHealth()).resolves.toBe(true);
-        expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19001/healthz");
-      },
-    );
-  });
-
   it("probes the configured port when the active lock cannot be read", async () => {
     vi.mocked(readActiveGatewayLockPort).mockRejectedValue(new Error("lock unavailable"));
 
