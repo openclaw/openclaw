@@ -163,9 +163,15 @@ function readRetainedSourceSnapshotSync(sourcePath: string): LegacySourceSnapsho
     if (!linkStat.isFile() || linkStat.nlink !== 1) {
       return undefined;
     }
-    fd = fs.openSync(sourcePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    // A path swapped for a link or FIFO after lstat is neither followed nor waited on.
+    const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
+    fd = fs.openSync(sourcePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const stat = fs.fstatSync(fd, { bigint: true });
-    if (!stat.isFile() || stat.size > BigInt(MAX_LEGACY_EXEC_APPROVALS_BYTES)) {
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1n ||
+      stat.size > BigInt(MAX_LEGACY_EXEC_APPROVALS_BYTES)
+    ) {
       return undefined;
     }
     // Bounded: a writer may grow the file after the size check; overflow plans the step.
