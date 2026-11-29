@@ -629,7 +629,7 @@ async function runCronIsolatedAgentTurnInTrace(
                     ? { kind: "permanent" }
                     : err instanceof CronSessionLifecycleClaimError
                       ? { kind: "session-conflict" }
-                      : lifecycleAbortController.signal.aborted
+                      : interruptedByRestart || lifecycleAbortController.signal.aborted
                         ? { kind: "aborted" }
                         : resolveCronAgentErrorClassification(
                             terminalOutcome,
