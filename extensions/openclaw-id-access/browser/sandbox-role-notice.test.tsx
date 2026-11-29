@@ -22,6 +22,7 @@ function hostComponents(onPicker: (options: PickerOptions) => void) {
     mountAppearanceGlyph: unused,
     mountDialog: unused,
     mountAgentPicker: unused,
+    mountInlineAlert: unused,
     mountSessionSummary: unused,
     mountDashboard: unused,
     mountSelectPicker: (_container, initial) => {
