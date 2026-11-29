@@ -374,7 +374,7 @@ it.each([
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
     return;
   }
-  if (scenario === "channel owner binds") {
+  if (scenario === "unbound" || scenario === "channel owner binds") {
     config.gateway = {
       ...config.gateway,
       roles: {
@@ -387,8 +387,8 @@ it.each([
   }
   const occurrence = await runOccurrence(config, job, context as never);
   if (scenario === "unbound") {
-    // A key-only job reads its conversation's memory; its requester's profile is not
-    // resident, so not as the owner. A detached run row records no receipt.
+    // A key-only job reads its conversation's memory as the requesting member.
+    // A detached run row records no receipt.
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
     expect(occurrence.runRowParent).toBeUndefined();
     expect(occurrence.operatorAdmitted).toBe(false);
