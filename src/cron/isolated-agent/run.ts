@@ -521,7 +521,9 @@ async function runCronIsolatedAgentTurnInTrace(
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
                   "restart";
-                if (finalized.interruptedByRestart) {
+                // A session-controller interrupt (Stop, supersede, delete, reset, restart) is a
+                // cancellation whatever terminal the runner reports; only restart retries.
+                if (finalized.interruptedByRestart || lifecycleAbortController.signal.aborted) {
                   finalized.errorClassification = { kind: "aborted" };
                   finalized.agentTerminal = undefined;
                 }
@@ -609,8 +611,9 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
-                errorClassification:
-                  err instanceof CronOperatorSourceError
+                errorClassification: lifecycleAbortController.signal.aborted
+                  ? { kind: "aborted" }
+                  : err instanceof CronOperatorSourceError
                     ? { kind: "permanent" }
                     : err instanceof CronSessionLifecycleClaimError
                       ? { kind: "session-conflict" }

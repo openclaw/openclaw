@@ -27,7 +27,7 @@ it(
       const fixture = createChatFixture("cron-operator-abort", {
         configure: (config) => ({
           ...config,
-          agents: { ...config.agents, ownership: "explicit", entries: { main: {} } },
+          agents: { ...config.agents, entries: { main: {} } },
           plugins: { slots: { memory: "none" } },
           tools: { profile: "coding", codeMode: false, toolSearch: false },
           cron: { enabled: false, triggers: { enabled: false } },
