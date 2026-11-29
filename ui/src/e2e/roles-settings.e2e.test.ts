@@ -249,8 +249,9 @@ suite.define(() => {
         await choices.last().waitFor();
         expect(await choices.count()).toBe(4);
         const reads = (await gateway.getRequests("users.list")).length;
-        expect(await dialog.innerText()).not.toContain("@example.test");
-        expect(await dialog.innerText()).not.toContain("p-lena");
+        const dialogText = await dialog.textContent();
+        expect(dialogText).not.toContain("@example.test");
+        expect(dialogText).not.toContain("p-lena");
         if (assigning) {
           await dialog.getByRole("searchbox").fill("p-other");
           await expect.poll(() => choices.count()).toBe(1);
