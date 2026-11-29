@@ -472,6 +472,40 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
+  it("keeps a once watcher and its cursor until required delivery succeeds", async () => {
+    const sendCronWebhook = vi
+      .fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>()
+      .mockResolvedValueOnce({ status: "not-delivered", error: "HTTP 503" })
+      .mockResolvedValueOnce({ status: "delivered" });
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(true, { state: "seen" }),
+      runIsolatedAgentJob: async () => ({ status: "ok", summary: "new event" }),
+      sendCronWebhook,
+    });
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "fire", once: true },
+        state: { triggerState: "unseen" },
+        delivery: { mode: "webhook", to: "https://example.invalid/hook" },
+      }),
+    );
+
+    await runWhenDue(h.cron, job.id);
+    expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("failed");
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      enabled: true,
+      state: { triggerState: "unseen", nextRunAtMs: expect.any(Number) },
+    });
+
+    await runWhenDue(h.cron, job.id);
+    expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("succeeded");
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      enabled: false,
+      state: { triggerState: "seen" },
+    });
+    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+  });
+
   it("keeps a once trigger armed after malformed evaluator output", async () => {
     const h = await createHarness({
       evaluateCronTrigger: async () => ({
