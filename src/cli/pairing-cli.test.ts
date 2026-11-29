@@ -74,7 +74,8 @@ vi.mock("../channels/plugins/pairing.js", () => ({
   getPairingAdapter: mocks.getPairingAdapter,
 }));
 
-vi.mock("./command-config-resolution.js", () => ({
+vi.mock("./command-config-resolution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./command-config-resolution.js")>()),
   resolveCommandConfigWithSecrets: mocks.resolveCommandConfigWithSecrets,
 }));
 
