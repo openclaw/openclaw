@@ -807,10 +807,9 @@ it.each(["success", "activation failure"] as const)(
 );
 
 it.for(["config write", "plugins.reload"] as const)(
-  "recovers failed reply publication after %s without waiting on its own lifecycle lease",
+  "keeps reply publication live when %s defers an exclusive replacement under its lease",
   async (entrypoint, { signal }) => {
     const events: string[] = [];
-    const restart = createDeferred();
     const cleanups: Array<() => Promise<void>> = [];
     const initialConfig: OpenClawConfig = {
       plugins: { allow: ["first", "sibling"], entries: { first: { config: { revision: 0 } } } },
@@ -847,7 +846,6 @@ it.for(["config write", "plugins.reload"] as const)(
     );
     const emitRestart = vi.fn(() => {
       events.push("restart emitted");
-      restart.resolve();
       return { status: "emitted" as const };
     });
     const handler = createPluginReloadHandler(
@@ -908,7 +906,7 @@ it.for(["config write", "plugins.reload"] as const)(
             ),
             signal,
           ),
-        ).rejects.toBeInstanceOf(PluginRuntimeApplicationError);
+        ).resolves.toMatchObject({ restartRequired: true, pluginIds: ["first"] });
       } else {
         diskConfig = {
           plugins: { ...initialConfig.plugins, entries: { first: { config: { revision: 1 } } } },
@@ -917,19 +915,25 @@ it.for(["config write", "plugins.reload"] as const)(
         configOwner.emitWrite(
           attachRuntimeConfigWriteApplication(makeWrite(diskConfig, "changed"), applied),
         );
-        await expect(withinTest(applied.result, signal)).resolves.toBe("failed");
+        await expect(withinTest(applied.result, signal)).resolves.toMatchObject({
+          status: "deferred",
+          reason: expect.stringContaining("running plugin generation remains active"),
+          appliesWhen: expect.stringContaining("next Gateway boot"),
+        });
       }
-      expect(String(failure)).toContain(
-        "Plugin runtime rollback could not republish the model runtime",
-      );
-      expect(failure).toMatchObject({ details: { phase: "drain", committed: false } });
-      // This synchronous observation fails on the base, before waiting for absent restart work.
-      expect(handler.hasOutstandingGatewayRestart() || emitRestart.mock.calls.length === 1).toBe(
-        true,
-      );
-      await withinTest(restart.promise, signal);
-      expect(events).toEqual(["operation failed", "restart prepared", "restart emitted"]);
-      expect(emitRestart).toHaveBeenCalledOnce();
+      expect(failure).toBeUndefined();
+      expect(events).toEqual([]);
+      expect(emitRestart).not.toHaveBeenCalled();
+      expect(handler.hasOutstandingGatewayRestart()).toBe(false);
+      expect(plugins.firstStop).not.toHaveBeenCalled();
+      expect(plugins.registryOwner.registry).toBe(plugins.previousRegistry);
+      expect(plugins.instance()).toMatchObject({ acceptingCalls: true, disposing: false });
+      await expect(loadDispatch({ agentId: "default" })).resolves.toMatchObject({
+        config: initialConfig,
+      });
+      expect(configOwner.onConfigAccepted.mock.lastCall?.[3]).toMatchObject({
+        runtimeApplied: false,
+      });
       expect(configOwner.onConfigApplied).not.toHaveBeenCalled();
     } finally {
       handler.stopRestartRetries();
