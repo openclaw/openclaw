@@ -1,4 +1,3 @@
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type {
   ReplyOperation,
   SessionControllerSourceAdapter,
@@ -43,8 +42,6 @@ export type SessionTurnAdmission = {
   abortSignal?: AbortSignal;
   /** False for background work that must leave the session idle in operator views. */
   projectSessionActive?: false;
-  /** Recorded on a newly reserved input so Stop authorizes other requesters against it. */
-  initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   /** The connection that asked for this work, recorded like a chat run's owner. */
   requester?: SessionControllerSourceAdapter["requester"];
   /** Cancellation notification for a source reserved by this admission, before it settles. */
@@ -220,7 +217,6 @@ export async function withSessionTurn<T>(
           target,
           signal: params.abortSignal,
           projectSessionActive: params.projectSessionActive,
-          initiatingPersonalOperator: params.initiatingPersonalOperator,
           requester: params.requester,
           onCancelled: params.onCancelled,
           onSettled: params.onSettled,

@@ -321,7 +321,7 @@ export function prepareChatSessionAbort(
             {
               ...getSessionControllerSourceIdentity(input),
               requester: adapter?.requester,
-              initiatingPersonalOperator: adapter?.initiatingPersonalOperator,
+              initiatingPersonalOperator: source?.adapter.initiatingPersonalOperator,
             },
             params.requester,
           )

@@ -62,18 +62,23 @@ export function createQueuedCompactionAbortedResult(): EmbeddedAgentCompactResul
 
 /**
  * Owns the result of an aborted compaction. The compactor reports an abort either by throwing or
- * as its own failed result. A session Stop of a manual compaction is the user's choice and reads as
- * not compacted; every other abort, and any compaction inside a run, stays a failure.
+ * as its own failed result, and a Stop while the turn is queued or preparing surfaces as its typed
+ * reason. A session Stop of a manual compaction is the user's choice and reads as not compacted;
+ * every other abort, and any compaction inside a run, stays a failure.
  */
 export async function withQueuedCompactionCancellationResult(
   params: Pick<CompactEmbeddedAgentSessionParams, "abortSignal" | "trigger">,
   run: () => Promise<EmbeddedAgentCompactResult>,
 ): Promise<EmbeddedAgentCompactResult> {
   const signal = params.abortSignal;
+  const stopped = { ok: true, compacted: false, reason: "Stopped before compaction finished." };
   let result: EmbeddedAgentCompactResult;
   try {
     result = await run();
   } catch (error) {
+    if (params.trigger === "manual" && isAgentRunDirectAbortReason(error)) {
+      return stopped;
+    }
     if (!signal?.aborted || (!isAbortError(error) && error !== signal.reason)) {
       throw error;
     }
@@ -82,7 +87,7 @@ export async function withQueuedCompactionCancellationResult(
   return params.trigger === "manual" &&
     !result.compacted &&
     isAgentRunDirectAbortReason(signal?.reason)
-    ? { ok: true, compacted: false, reason: "Stopped before compaction finished." }
+    ? stopped
     : result;
 }
 
@@ -342,6 +347,7 @@ export async function executeQueuedContextEngineCompaction(input: {
                 recordCompaction: (receipt) => {
                   declarePromptHistoryRewrite({ ...runtimeTarget, reason: "compaction" });
                   committedCompaction = receipt;
+                  host.onTranscriptCommitted?.();
                 },
               });
             }

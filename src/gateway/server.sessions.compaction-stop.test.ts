@@ -97,7 +97,7 @@ it("Stop ends a manual compaction for its starter, not for another writer, and r
         .request<{ status: string }>("sessions.abort", { agentId: "main", key }, { signal })
         .catch((error: unknown) => ({ status: String(error) }));
       expect(carolSession.status).not.toBe("aborted");
-      expect(held[0].closed).toBe(false);
+      expect(held.at(0)?.closed).toBe(false);
 
       const stop = await fixture.sender.request<{ status: string }>(
         "sessions.abort",
@@ -107,7 +107,7 @@ it("Stop ends a manual compaction for its starter, not for another writer, and r
       expect(stop.status).toBe("aborted");
       await expect(compaction).resolves.toMatchObject({ ok: true, compacted: false });
       expect((await compaction).reason).toMatch(/^Stopped/);
-      await until(() => held[0].closed, "provider stream closed");
+      await until(() => held.at(0)?.closed === true, "provider stream closed");
       expect(await history(fixture, signal, key)).toBe(before);
       await vi.waitFor(async () =>
         expect((await row(fixture, signal, key))?.hasActiveRun).not.toBe(true),

@@ -174,5 +174,7 @@ export type QueuedCompactionHostOptions = CompactionRequestConstraints & {
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;
   onCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
+  /** The transcript commit itself, on every path; a later Stop must not undo or relabel it. */
+  onTranscriptCommitted?: () => void;
   onHostCompactionCommitted?: (commit: QueuedCompactionHostCommit) => Promise<void> | void;
 };

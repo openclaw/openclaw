@@ -178,19 +178,21 @@ export async function compactQueuedEmbeddedAgentSession(
           storePath: controllerStorePath,
           replyOperation: sourceOperation,
           abortSignal: params.abortSignal,
-          initiatingPersonalOperator: sourceAuthority.operatorAuthority,
           requester: options.requester,
         },
         async (operation, operationSignal, onSettled) => {
           host.replyOperation = operation;
-          const onCommitted = host.onCommitted;
-          host.onCommitted = (accepted) => {
-            operation?.updateSessionId(accepted.sessionId);
-            // A committed compaction cannot be stopped, so a later Stop never reports it as stopped.
-            // A borrowed chat turn stays stoppable for the rest of its reply.
+          // A committed compaction cannot be stopped, so a later Stop never reports it as stopped.
+          // A borrowed chat turn stays stoppable for the rest of its reply.
+          host.onTranscriptCommitted = () => {
             if (!sourceOperation) {
               operation?.freezeAbort();
             }
+          };
+          const onCommitted = host.onCommitted;
+          host.onCommitted = (accepted) => {
+            operation?.updateSessionId(accepted.sessionId);
+            host.onTranscriptCommitted?.();
             onCommitted?.(accepted);
           };
           const releaseForeground =
