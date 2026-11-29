@@ -766,7 +766,8 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
         self.registerExpectedAuthority(url: request.url)
         try Task.checkCancellation()
         let delegate = GatewayHTTPResponseDelegate(owner: self)
-        let task = file.map { self.session.uploadTask(with: request, fromFile: $0) } ?? self.session.dataTask(with: request)
+        let task = file.map { self.session.uploadTask(with: request, fromFile: $0) } ?? self.session
+            .dataTask(with: request)
         // Task delegates forward unimplemented authentication callbacks to the session owner.
         task.delegate = delegate
         defer { task.cancel() }

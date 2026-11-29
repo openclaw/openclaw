@@ -34,7 +34,11 @@ extension HelloOk {
               maxBytes > 0, maxImageBytes > 0
         else { return nil }
         let ceiling = GatewayAttachmentLimits.frameSafeMaxBytes(maxPayload: self.policy["maxPayload"]?.intValue)
-        return GatewayAttachmentLimits(maxBytes: min(maxBytes, ceiling), maxImageBytes: min(maxImageBytes, ceiling),
-                                       maxVideoUploadBytes: attachments["maxVideoUploadBytes"]?.intValue.map { min(max(0, $0), 40_000_000) })
+        return GatewayAttachmentLimits(
+            maxBytes: min(maxBytes, ceiling),
+            maxImageBytes: min(maxImageBytes, ceiling),
+            maxVideoUploadBytes: attachments["maxVideoUploadBytes"]?.intValue.map { min(
+                max(0, $0),
+                40_000_000) })
     }
 }

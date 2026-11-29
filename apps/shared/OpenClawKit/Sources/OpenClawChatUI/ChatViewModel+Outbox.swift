@@ -1237,8 +1237,11 @@ extension OpenClawChatViewModel {
             attachments = try await routeLease.attachments(for: command)
         } catch {
             // No chat request was made. Keep the complete command for an explicit retry.
-            let update = await self.failOutboxCommand(command, outbox: outbox, retryCount: command.retryCount,
-                                                      reason: error.localizedDescription)
+            let update = await self.failOutboxCommand(
+                command,
+                outbox: outbox,
+                retryCount: command.retryCount,
+                reason: error.localizedDescription)
             return update == .unavailable ? .stop : .continueFlush
         }
         do {
