@@ -183,8 +183,11 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
       expect(runCommandWithTimeout).not.toHaveBeenCalled();
     } else {
       expect(runCommandWithTimeout).toHaveBeenCalledOnce();
-      expect(vi.mocked(runCommandWithTimeout).mock.calls[0]?.[0]).toEqual(
+      expect(runCommandWithTimeout).toHaveBeenCalledWith(
         expect.arrayContaining(["update", "plugins", "--json"]),
+        expect.objectContaining({
+          baseEnv: expect.objectContaining({ OPENCLAW_PLUGIN_MAINTENANCE_BOOT: "1" }),
+        }),
       );
       expect(await readTrial()).toBeNull();
       expect(await getUpdateRunStatusAsync()).toEqual({});

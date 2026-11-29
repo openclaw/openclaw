@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import {
@@ -9,11 +7,6 @@ import {
 import { assertInstalledPluginIdRecoveryCurrent } from "../../commands/doctor/shared/installed-plugin-id-recovery.js";
 import { runPostCorePluginConvergence } from "../../commands/doctor/shared/post-core-plugin-convergence.js";
 import { resolvePostCoreConvergenceEnv } from "../../commands/doctor/shared/update-phase.js";
-import {
-  getConfigValueAtPath,
-  setConfigValueAtPath,
-  unsetConfigValueAtPath,
-} from "../../config/config-paths.js";
 import { readConfigFileSnapshot, transformConfigFileWithRetry } from "../../config/config.js";
 import {
   getDeferredPluginMigrationConfigFacts,
@@ -29,7 +22,10 @@ import { resolveRegistryUpdateChannel, type UpdateChannel } from "../../infra/up
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery-types.js";
 import { getLogger } from "../../logging/logger.js";
 import type { PluginCapabilityConsentHandler } from "../../plugins/capability-consent.js";
-import { commitPluginInstallRecordsWithConfig } from "../../plugins/install-record-commit.js";
+import {
+  commitPluginInstallRecordsWithConfig,
+  getRetainedPluginInstallPublication,
+} from "../../plugins/install-record-commit.js";
 import {
   copyPluginInstallTransactionRequest,
   requestDeferredPluginInstall,
@@ -66,7 +62,9 @@ import { withUpdateConfigWriteAuthority } from "./update-command-config.js";
 import {
   collectPluginReloadTargets,
   createPluginRecordPublicationHooks,
+  PluginFinalizationConfigConflictError,
   publishPluginRecordsWithoutConfigWrite,
+  rebasePluginConfigChanges,
 } from "./update-command-plugin-records.js";
 import {
   buildInvalidConfigPostCoreUpdateResult,
@@ -81,17 +79,12 @@ import {
 
 export type { PostCorePluginUpdateResult } from "./update-command-plugins-internals.js";
 
-class PluginFinalizationConfigConflictError extends ConfigMutationConflictError {
-  constructor(field: readonly string[]) {
-    super(`Plugin finalization conflicts with changed config field ${field.join(".")}`, {
-      retryable: false,
-    });
-  }
-}
+type PluginPublicationStage = { publication: "pending" | "publishing" | "published" };
 
 export async function updatePluginsAfterCoreUpdate(params: {
   root: string;
   signal?: AbortSignal;
+  bootMaintenance?: boolean;
   assertCurrent?: () => void;
   channel: UpdateChannel;
   configSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshot>>;
@@ -134,7 +127,6 @@ export async function updatePluginsAfterCoreUpdate(params: {
       createPluginCohortPublication({
         ...params.cohort,
         fence: { assertCurrent: lease.assertOwned },
-        deferRecordPublication: true,
       });
     if (params.cohort && !publication) {
       throw new Error(
@@ -142,30 +134,36 @@ export async function updatePluginsAfterCoreUpdate(params: {
       );
     }
     const transactions: PluginInstallTransaction[] = [];
-    const owned = publication
-      ? requestDeferredPluginInstall(
-          { ...params, assertCurrent },
-          transactions,
-          lease.assertOwned,
-          undefined,
-          publication.observer,
-        )
-      : { ...params, assertCurrent };
+    const owned = { ...params, assertCurrent };
+    if (params.bootMaintenance || publication) {
+      // Boot retains the install transactions until its record write, without a durable cohort.
+      requestDeferredPluginInstall(owned, transactions, lease.assertOwned, undefined, {
+        cohort: publication?.observer,
+        deferRecordPublication: true,
+      });
+    }
     let result: PostCorePluginUpdateResult;
-    const stage = { publishing: false };
+    const stage: PluginPublicationStage = { publication: "pending" };
     try {
       result = await updatePluginsAfterCoreUpdateWithLease(owned, lease, publication, stage);
     } catch (error) {
+      // A stop or refresh error after publication must not put old files under new records.
+      if (
+        params.bootMaintenance &&
+        (stage.publication === "published" || getRetainedPluginInstallPublication(error))
+      ) {
+        await settlePluginInstallTransactions(transactions, "commit", { error }, lease.assertOwned);
+        throw error;
+      }
       await settlePluginInstallTransactions(transactions, "rollback", { error }, lease.assertOwned);
       const configConflict =
         error instanceof ConfigMutationConflictError &&
         (error.retryable || error instanceof PluginFinalizationConfigConflictError);
-      // Only a cohort defers every package and record change, so only its rollback above
-      // restores the previous plugin set for a later command to retry. Channel config restored
-      // for this update is published with the records; no later run could restore it.
+      // Only a retained update cohort can owe convergence. Channel config restored for
+      // this update is published with the records; no later run could restore it.
       const retryable =
         publication !== undefined &&
-        !stage.publishing &&
+        stage.publication === "pending" &&
         params.configChanged !== true &&
         !pluginConvergenceFailureBlocksUpdate(error);
       if (!configConflict && !retryable) {
@@ -200,7 +198,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
   params: Parameters<typeof updatePluginsAfterCoreUpdate>[0],
   lease: PluginLifecycleLeaseContext,
   publication: ReturnType<typeof createPluginCohortPublication> | undefined,
-  stage: { publishing: boolean },
+  stage: PluginPublicationStage,
 ): Promise<PostCorePluginUpdateResult> {
   params.assertCurrent?.();
   const runtime = params.runtime ?? defaultRuntime;
@@ -429,8 +427,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
     collectPluginOutcome(outcome, "convergence");
   }
 
-  // Repair already persisted this authoritative map; the commit below must not
-  // restore the pre-convergence records and discard successful repairs.
+  // Publish the complete repair plan, not the pre-convergence snapshot.
   pluginConfig = withPluginInstallRecords(convergence.config, convergence.installRecords);
   // Report retention only while the probed install survives convergence.
   for (const outcome of cohort.updateOutcomes) {
@@ -482,7 +479,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
   pluginsChanged ||= convergence.changes.length > 0 || convergence.configChanges.length > 0;
 
   if (pluginsChanged) {
-    stage.publishing = true;
+    stage.publication = "publishing";
     const nextInstallRecords = pluginConfig.plugins?.installs ?? {};
     // Old npm generations remain discoverable until final commit retires them.
     // Same-run reference moves use updater facts, not durable-recovery absence checks.
@@ -569,7 +566,9 @@ async function updatePluginsAfterCoreUpdateWithLease(
         assertCurrent,
         beforeCommit,
       }));
-    if (!recordsOnly) {
+    if (recordsOnly) {
+      stage.publication = "published";
+    } else {
       await transformConfigFileWithRetry({
         writeOptions: {
           ...mutationWriteOptions,
@@ -584,35 +583,14 @@ async function updatePluginsAfterCoreUpdateWithLease(
           const currentConfig = currentReferences
             ? restoreDoctorConfigEnvRefs(current, currentReferences)
             : current;
-          const candidate = structuredClone(currentConfig);
-          for (const changedPath of changedPaths) {
-            const before = getConfigValueAtPath(baseline, changedPath);
-            const after = getConfigValueAtPath(nextConfig, changedPath);
-            const value = getConfigValueAtPath(currentConfig, changedPath);
-            const parentChanged = changedPath.slice(0, -1).some((_, index) => {
-              const parent = changedPath.slice(0, index + 1);
-              return (
-                isRecord(getConfigValueAtPath(baseline, parent)) &&
-                !isRecord(getConfigValueAtPath(currentConfig, parent))
-              );
-            });
-            if (
-              !isDeepStrictEqual(value, after) &&
-              (parentChanged || !isDeepStrictEqual(value, before))
-            ) {
-              throw new PluginFinalizationConfigConflictError(changedPath);
-            }
-            if (after === undefined) {
-              unsetConfigValueAtPath(candidate, [...changedPath]);
-            } else {
-              setConfigValueAtPath(candidate, changedPath, structuredClone(after));
-            }
-          }
-          setDeferredPluginMigrationConfigFacts(
-            candidate,
-            getDeferredPluginMigrationConfigFacts(nextConfig),
-          );
-          return { nextConfig: candidate };
+          return {
+            nextConfig: rebasePluginConfigChanges(
+              currentConfig,
+              baseline,
+              nextConfig,
+              changedPaths,
+            ),
+          };
         },
         commit: async ({ nextConfig: candidate, baseHash, writeOptions }) => {
           const { configWrite } = await commitPluginInstallRecordsWithConfig({
@@ -623,6 +601,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
             baseHash,
             writeOptions,
           });
+          stage.publication = "published";
           return {
             config: configWrite.nextConfig,
             persistedHash: configWrite.persistedHash,

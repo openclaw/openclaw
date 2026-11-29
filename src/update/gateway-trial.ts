@@ -62,7 +62,7 @@ export function schedulePluginMaintenance(): void {
         const result = await runPluginMaintenance({
           root,
           node: process.execPath,
-          env: process.env,
+          env: { ...process.env, OPENCLAW_PLUGIN_MAINTENANCE_BOOT: "1" },
           channel: resolveEffectiveUpdateChannel({
             configChannel: storedChannel,
             currentVersion: VERSION,

@@ -659,7 +659,7 @@ async function repairMissingPluginInstallsWithLease(
   // ordinary Doctor commits it even when repair made no further changes. An
   // explicit updater request publishes its matching record/config plan through the outer owner.
   if (
-    resolvePluginInstallTransactionRequest(params)?.cohort?.deferRecordPublication !== true &&
+    resolvePluginInstallTransactionRequest(params)?.deferRecordPublication !== true &&
     (nextRecords !== persistedRecords || params.baselineRecords)
   ) {
     const persistedIndexOptions = { config: params.cfg, env, filePath: lease.databasePath, lease };

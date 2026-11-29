@@ -29,6 +29,9 @@ export async function maintainPlugins(opts: {
   const stop = createProcessSignalBridge("until-dispose");
   const cliSignal = getAsyncWorkSignal();
   const signal = cliSignal ? AbortSignal.any([cliSignal, stop.signal]) : stop.signal;
+  // The same release command also runs for already-current updates and downgrades.
+  const bootMaintenance = process.env.OPENCLAW_PLUGIN_MAINTENANCE_BOOT === "1";
+  delete process.env.OPENCLAW_PLUGIN_MAINTENANCE_BOOT;
   const parentStdin =
     process.platform === "win32" && process.env.OPENCLAW_PLUGIN_MAINTENANCE_STDIN === "1"
       ? process.stdin
@@ -55,6 +58,7 @@ export async function maintainPlugins(opts: {
             timeoutMs: opts.timeoutMs,
             pluginInstallRecords: await loadInstalledPluginIndexInstallRecords(),
             signal,
+            bootMaintenance,
             runtime: createNonExitingRuntime(),
           });
         }),

@@ -259,9 +259,7 @@ export async function beginUpdatePluginCohort(
 }
 
 /** Reopening records facts under a new live lease; it never revives install closures. */
-export function createPluginCohortPublication(
-  params: CohortOptions & { runId: string; deferRecordPublication?: true },
-) {
+export function createPluginCohortPublication(params: CohortOptions & { runId: string }) {
   let pair = loadPluginCohortRecovery(params.runId, { env: params.env });
   if (!pair) {
     return undefined;
@@ -282,7 +280,6 @@ export function createPluginCohortPublication(
   };
   const observer: PluginCohortInstallObserver = {
     forceFreshGeneration: true,
-    deferRecordPublication: params.deferRecordPublication,
     async beforeManagedNpmPublish(facts) {
       const stagedIdentity = publishedArtifactIdentity(facts.stagedPackageDir);
       assertSource(pair!, params);

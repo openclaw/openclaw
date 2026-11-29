@@ -15,6 +15,7 @@ import {
 } from "../plugins/clawhub.test-support.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
+import * as registryRefresh from "../plugins/registry-refresh.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import * as releaseCohort from "../plugins/update-cohort.js";
 import { writeCohortPackage } from "../plugins/update-cohort.test-support.js";
@@ -112,7 +113,10 @@ async function withBootReplacement(
     },
     async (clawhubUrl) => {
       await withOpenClawTestState(
-        { label: "boot-maintenance-backup", env: { CLAWHUB_TOKEN: "fixture-token" } },
+        {
+          label: "boot-maintenance-clawhub-replace",
+          env: { CLAWHUB_TOKEN: "fixture-token", OPENCLAW_PLUGIN_MAINTENANCE_BOOT: "1" },
+        },
         async (state) => {
           const installPath = state.statePath("extensions", "demo");
           const oldSource = "export default { name: 'previous plugin' };\n";
@@ -187,32 +191,63 @@ it("restores the replaced ClawHub plugin when boot maintenance stops before reco
   });
 });
 
-it("keeps the persisted record when boot maintenance stops during Doctor's stale path repair", async () => {
-  await withOpenClawTestState({ label: "boot-maintenance-doctor-record" }, async (state) => {
-    const loadPath = state.path("operator-plugin");
-    writeCohortPackage(loadPath, "fixture");
-    const config = {
-      plugins: { load: { paths: [loadPath] }, entries: { fixture: { enabled: true } } },
-    };
-    const records = {
-      fixture: { source: "path" as const, installPath: state.path("old-install") },
-    };
-    await state.writeConfig(config);
-    await seedInstalledPluginIndex(records, { config, env: state.env });
+it("keeps the published ClawHub plugin when boot maintenance stops during registry refresh", async () => {
+  await withBootReplacement(async ({ installPath }) => {
     const stop = maintenanceStop();
-    const plan = repairPlans.planBundledInstallRecordRepair;
-    using boundary = vi.spyOn(repairPlans, "planBundledInstallRecordRepair");
-    boundary.mockImplementation((params) => {
-      const result = plan(params);
-      expect(result.nextRecords).toEqual({});
+    const refresh = registryRefresh.refreshPluginRegistryAfterConfigMutation;
+    using boundary = vi.spyOn(registryRefresh, "refreshPluginRegistryAfterConfigMutation");
+    boundary.mockImplementation(async (params) => {
+      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync()).demo).toMatchObject({
+        installPath,
+        version: "2026.3.22",
+      });
       stop();
-      return result;
+      return refresh(params);
     });
     await expect(
-      maintainPlugins({ channel: "stable", timeoutMs: 30_000, acceptCapabilities: false }),
+      maintainPlugins({ channel: "stable", timeoutMs: 30_000, acceptCapabilities: true }),
     ).rejects.toThrow(/abort/i);
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
-      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
+      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync()).demo).toMatchObject({
+        installPath,
+        version: "2026.3.22",
+      });
+      expect(await fs.readFile(path.join(installPath, "index.js"), "utf8")).toBe(
+        DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"],
+      );
     });
   });
+});
+
+it("keeps the persisted record when boot maintenance stops during Doctor's stale path repair", async () => {
+  await withOpenClawTestState(
+    { label: "boot-maintenance-doctor-record", env: { OPENCLAW_PLUGIN_MAINTENANCE_BOOT: "1" } },
+    async (state) => {
+      const loadPath = state.path("operator-plugin");
+      writeCohortPackage(loadPath, "fixture");
+      const config = {
+        plugins: { load: { paths: [loadPath] }, entries: { fixture: { enabled: true } } },
+      };
+      const records = {
+        fixture: { source: "path" as const, installPath: state.path("old-install") },
+      };
+      await state.writeConfig(config);
+      await seedInstalledPluginIndex(records, { config, env: state.env });
+      const stop = maintenanceStop();
+      const plan = repairPlans.planBundledInstallRecordRepair;
+      using boundary = vi.spyOn(repairPlans, "planBundledInstallRecordRepair");
+      boundary.mockImplementation((params) => {
+        const result = plan(params);
+        expect(result.nextRecords).toEqual({});
+        stop();
+        return result;
+      });
+      await expect(
+        maintainPlugins({ channel: "stable", timeoutMs: 30_000, acceptCapabilities: false }),
+      ).rejects.toThrow(/abort/i);
+      await withPluginLifecycleLease({ waitMs: 0 }, async () => {
+        expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
+      });
+    },
+  );
 });
