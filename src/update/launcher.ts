@@ -7,7 +7,7 @@ import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
-const LAUNCHER_FORMAT = 4;
+const LAUNCHER_FORMAT = 5;
 // Both starts share the wall-clock ceiling; migration keeps the full allowance.
 export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
 // A reported healthy host needed 496 seconds for agent preparation before ready.
@@ -188,6 +188,7 @@ if (!gatewayRun) {
     let deadline = trial?.phase === "trial" ? trial.createdAt + budget : 0;
     let budgetReason = "new build did not become ready in " + budget / 60000 + " min";
     let budgetExpired = false;
+    let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(); };
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
@@ -202,6 +203,10 @@ if (!gatewayRun) {
     });
     child.on("message", (message) => {
       if (stopping || budgetExpired) return;
+      if (message?.type === "openclaw.usage-error") {
+        usageExitCode = message.exitCode;
+        return;
+      }
       if (message?.type !== "openclaw.ready" && message?.type !== "openclaw.trial") return;
       const current = readTrial();
       if (current?.phase === "trial" && Date.now() >= deadline) {
@@ -234,6 +239,7 @@ if (!gatewayRun) {
       const exitCode = code ?? (signal ? 1 : 0);
       if (stopping) process.exit(exitCode);
       const current = readTrial();
+      if (current?.phase !== "trial" && code !== null && code > 0 && code === usageExitCode) process.exit(code);
       if (exitCode === 78 && current?.phase === "trial") rollback(current, "new build refused the configuration (exit 78)");
       if (budgetExpired && current?.phase === "trial") rollback(current, budgetReason);
       let delay = 0;
