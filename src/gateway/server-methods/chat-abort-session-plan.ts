@@ -45,13 +45,13 @@ import {
   resolveAuthorizedQueuedTurnsForSession,
 } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
-import { persistAbortedPartials } from "./chat-aborted-partial-persistence.js";
 import {
   abortedPartialPersistenceError,
   captureAbortedPartial,
   deferAbortedPartialPersistence,
   type AbortedPartialSnapshot,
 } from "./chat-aborted-partial.js";
+import { persistAbortedPartials } from "./chat-transcript-persistence.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
@@ -467,8 +467,6 @@ export function prepareChatSessionAbort(
             ? persistAbortedPartials({
                 context: params.context,
                 snapshots: snapshots.filter((snapshot) => abortedRunIds.has(snapshot.runId)),
-                // Reset and delete apply without waiting for a stopped producer's own save.
-                awaitDeferred: params.stopSource !== "mutation",
               })
             : undefined,
           Promise.all([

@@ -231,7 +231,7 @@ export function deferAbortedPartialPersistence(
         }
         let warning: string | undefined;
         try {
-          const { persistAbortedPartial } = await import("./chat-aborted-partial-persistence.js");
+          const { persistAbortedPartial } = await import("./chat-transcript-persistence.js");
           warning = await persistAbortedPartial({ context, snapshot, producerSettled: true });
         } catch (error) {
           context.logGateway.warn(

@@ -15,7 +15,6 @@ import {
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
-import { persistAbortedPartials } from "./server-methods/chat-aborted-partial-persistence.js";
 import {
   captureAbortedPartial,
   deferAbortedPartialPersistence,
@@ -23,6 +22,7 @@ import {
   type AbortedPartialSnapshot,
 } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
+import { persistAbortedPartials } from "./server-methods/chat-transcript-persistence.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 
@@ -171,8 +171,7 @@ async function stopRun(
   });
   if (aborted) {
     await Promise.all([
-      // The writer's reply never waits for the producer's own save; the notice does.
-      snapshot && persistAbortedPartials({ context, snapshots: [snapshot], awaitDeferred: false }),
+      snapshot && persistAbortedPartials({ context, snapshots: [snapshot] }),
       waitForChatAbortTerminalPersistence(active),
     ]);
   }

@@ -54,7 +54,6 @@ import { descendantAbortError } from "./chat-abort-descendants.js";
 import * as exactRun from "./chat-abort-exact-run.js";
 import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
 import type { ChatAbortLifecycle } from "./chat-abort-runtime.types.js";
-import { persistAbortedPartials } from "./chat-aborted-partial-persistence.js";
 import {
   abortedPartialPersistenceError,
   captureAbortedPartial,
@@ -63,6 +62,7 @@ import {
   withAbortedPartialPersistenceWarning,
   type AbortedPartialSnapshot,
 } from "./chat-aborted-partial.js";
+import { persistAbortedPartials } from "./chat-transcript-persistence.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";

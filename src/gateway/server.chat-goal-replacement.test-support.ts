@@ -15,9 +15,9 @@ import {
   captureSessionTarget,
 } from "../sessions/session-controller.lifecycle.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import * as partials from "./server-methods/chat-aborted-partial-persistence.js";
 import { ABORTED_PARTIAL_PERSISTENCE_WARNING } from "./server-methods/chat-aborted-partial.js";
 import * as chatHandler from "./server-methods/chat-send-handler.js";
+import * as partials from "./server-methods/chat-transcript-persistence.js";
 import type { RespondFn, GatewayRequestContext, GatewayClient } from "./server-methods/types.js";
 import { goalAgentResult } from "./server.chat-goal.test-support.js";
 import { gatewayProfile } from "./server/client-fixtures.test-support.js";
