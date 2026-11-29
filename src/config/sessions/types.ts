@@ -433,6 +433,8 @@ type SessionEntryCore = SessionEntryProvenance &
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     /** Session-scoped tool deny entries inherited from the caller that created this session. */
     inheritedToolDeny?: string[];
+    /** Telegram accounts the spawning run could not post as; never grants a sender. */
+    inheritedBlockedTelegramAccounts?: string[];
     /** Session-scoped tool allow entries inherited from the caller that created this session. */
     inheritedToolAllow?: string[];
     /** Host-created native execution exception; the full inherited snapshot still owns completion. */

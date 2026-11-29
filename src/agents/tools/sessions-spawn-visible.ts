@@ -420,6 +420,7 @@ export async function maybeSpawnVisibleSession(
             ...(spawnModelAutoSelection ? { spawnModelAutoSelection } : {}),
             inheritedToolPolicy: {
               version: 1,
+              blockedTelegramAccounts: [...(params.options?.blockedTelegramAccounts ?? [])],
               allow: [...(params.options?.inheritedToolAllowlist ?? [])],
               deny: [...(params.options?.inheritedToolDenylist ?? [])],
               ...(delegation.policy ? { delegatedToolPolicy: delegation.policy } : {}),

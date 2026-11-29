@@ -153,6 +153,7 @@ const sessionSpawnContextSchema = z
       .optional(),
     inheritedToolPolicy: z.object({
       version: z.literal(1),
+      blockedTelegramAccounts: stringListSchema.optional(),
       allow: stringListSchema,
       deny: stringListSchema,
       delegatedToolPolicy: z

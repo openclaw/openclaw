@@ -35,6 +35,7 @@ type SpawnAuthorityReceipt = Pick<
 
 type InheritedSessionToolPolicy = Pick<
   SessionEntry,
+  | "inheritedBlockedTelegramAccounts"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
   | "delegatedOperatorSource"
@@ -42,6 +43,20 @@ type InheritedSessionToolPolicy = Pick<
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
 >;
+
+/** A spawn may accumulate posting restrictions; it cannot shed the parent session's limit. */
+export function blockedTelegramSenders(
+  parent: Pick<SessionEntry, "inheritedBlockedTelegramAccounts"> | undefined,
+  occurrence?: { blockedTelegramAccounts?: Iterable<string> },
+): Set<string> | undefined {
+  if (!parent?.inheritedBlockedTelegramAccounts && !occurrence?.blockedTelegramAccounts) {
+    return undefined;
+  }
+  return new Set([
+    ...(parent?.inheritedBlockedTelegramAccounts ?? []),
+    ...(occurrence?.blockedTelegramAccounts ?? []),
+  ]);
+}
 
 /** Keep the frozen requester policy and its provenance together across session generations. */
 export function preserveSessionInheritedToolPolicy(
@@ -60,20 +75,31 @@ export function preserveSessionInheritedToolPolicy(
     ...(entry?.delegatedOperatorSource
       ? { delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource) }
       : {}),
+    ...(entry?.inheritedBlockedTelegramAccounts
+      ? { inheritedBlockedTelegramAccounts: entry.inheritedBlockedTelegramAccounts }
+      : {}),
     ...(entry?.inheritedToolAllow ? { inheritedToolAllow: [...entry.inheritedToolAllow] } : {}),
     ...(entry?.inheritedToolDeny ? { inheritedToolDeny: [...entry.inheritedToolDeny] } : {}),
   };
 }
 
 /** A logical child retains its original constraints through reset and stale full-row writes. */
-export function preserveSessionDelegatedOperatorSource<T extends SessionEntry>(
+export function preserveSessionDelegationConstraints<T extends SessionEntry>(
   next: T,
   previous: SessionEntry | undefined,
 ): T {
-  if (previous?.delegatedOperatorSource === undefined) {
+  if (!previous?.delegatedOperatorSource && !previous?.inheritedBlockedTelegramAccounts) {
     return next;
   }
-  return { ...next, delegatedOperatorSource: previous.delegatedOperatorSource };
+  return {
+    ...next,
+    ...(previous.delegatedOperatorSource && {
+      delegatedOperatorSource: previous.delegatedOperatorSource,
+    }),
+    ...(previous.inheritedBlockedTelegramAccounts && {
+      inheritedBlockedTelegramAccounts: previous.inheritedBlockedTelegramAccounts,
+    }),
+  };
 }
 
 /**

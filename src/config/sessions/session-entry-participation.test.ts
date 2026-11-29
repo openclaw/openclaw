@@ -24,11 +24,13 @@ test("retains delegated source bindings through stale replacements, reset, and c
   store.replace({
     inheritedToolPolicyVersion: 1,
     inheritedToolAllow: ["read", "exec"],
+    inheritedBlockedTelegramAccounts: ["foreign"],
     delegatedOperatorSource,
   });
   const initial = (await store.entry())!;
   const publicEntry = projectPublicSessionEntry(initial);
   expect(publicEntry).not.toHaveProperty("delegatedOperatorSource");
+  expect(publicEntry).not.toHaveProperty("inheritedBlockedTelegramAccounts");
   expect(projectPublicSessionEntryPatch(initial)).not.toHaveProperty("delegatedOperatorSource");
   expect(projectExecutionSessionEntry(initial).delegatedOperatorSource).toEqual(
     delegatedOperatorSource,
@@ -81,6 +83,7 @@ test("retains delegated source bindings through stale replacements, reset, and c
   });
   expect(await store.entry()).toMatchObject({
     label: "ordinary bookkeeping",
+    inheritedBlockedTelegramAccounts: ["foreign"],
     delegatedOperatorSource,
   });
 });

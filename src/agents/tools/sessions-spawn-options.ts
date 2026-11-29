@@ -15,6 +15,7 @@ export type SessionsSpawnToolOptions = {
   agentSessionKey?: string;
   /** Trusted parent invocation fact, not a model-facing spawn parameter. */
   senderIsOwner?: boolean;
+  blockedTelegramAccounts?: ReadonlySet<string>;
   requesterTurnRunId?: string;
   /** Separate key used only for completion routing (registerSubagentRun requesterSessionKey). */
   completionOwnerKey?: string;

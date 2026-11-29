@@ -57,7 +57,9 @@ Visible spawned sessions (`visible: true`) are interactive sessions and do not
 get these built-in denies at any depth. Configured `tools.subagents.tools`
 entries, inherited sender restrictions, sandbox, and channel policies still
 apply to them, and their own `sessions_spawn` calls remain subject to the spawn
-depth and child limits.
+depth and child limits. A visible session spawned by a chatless cron run inherits its
+Telegram posting limits, as do its visible descendants. Existing sessions keep
+the policy recorded when they were created.
 
 `sessions_history` remains a bounded recall view without secret masking here too — it
 is neither a raw transcript dump nor a prose-only rendering.
