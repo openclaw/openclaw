@@ -1,8 +1,10 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { AgentSelectOption } from "../../components/agent-select-types.ts";
 import "../../components/agent-select-registration.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
+import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { listSelectableAgents, normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
@@ -15,6 +17,8 @@ import {
   focusFormField,
   errorIdForField,
   inputIdForField,
+  CronInput,
+  CronSelect,
   FieldRow,
 } from "./view-fields.tsx";
 import { describeScriptCopy } from "./view-job-status.tsx";
@@ -135,6 +139,53 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
           </Show>
           <fieldset class="cron-editor-section" disabled={formDisabled()}>
             <AgentRow {...props} disabled={formDisabled()} />
+            <CronSelect
+              {...props}
+              field="deliveryMode"
+              label={t("cron.form.deliveryModeLabel")}
+              value={selectedDeliveryMode()}
+              errorKey="deliveryMode"
+              options={[
+                ...(selectedDeliveryMode() === ""
+                  ? [{ value: "", label: t("cron.form.selectDeliveryMode"), disabled: true }]
+                  : []),
+                ...(supportsAnnounce()
+                  ? [
+                      {
+                        value: "announce",
+                        label:
+                          props.form.deliveryTarget === "owner"
+                            ? t("cron.form.ownerTarget")
+                            : t("cron.form.announceDefault"),
+                      },
+                    ]
+                  : []),
+                { value: "webhook", label: t("cron.form.webhookPost") },
+                { value: "none", label: t("cron.form.noneInternal") },
+              ]}
+            />
+            {selectedDeliveryMode() === "announce" && props.form.deliveryTarget !== "owner" ? (
+              <CronInput
+                {...props}
+                field="deliveryTo"
+                label={t("cron.form.to")}
+                help={t("cron.form.toHelp")}
+                list="cron-delivery-to-suggestions"
+                placeholder={t("cron.form.toPlaceholder")}
+              />
+            ) : undefined}
+            {selectedDeliveryMode() === "webhook" ? (
+              <CronInput
+                {...props}
+                field="deliveryTo"
+                label={t("cron.form.webhookUrl")}
+                required
+                help={t("cron.form.webhookHelp")}
+                errorKey="deliveryTo"
+                list="cron-delivery-to-suggestions"
+                placeholder={t("cron.form.webhookPlaceholder")}
+              />
+            ) : undefined}
             <ConversationFields {...props} />
           </fieldset>
         </div>
@@ -143,7 +194,6 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
             {...props}
             mode={props.mode}
             isAgentTurn={isAgentTurn()}
-            supportsAnnounce={supportsAnnounce()}
             selectedDeliveryMode={selectedDeliveryMode()}
           />
           {blockedByValidation() ? (
@@ -258,6 +308,7 @@ function PromptBlock(
     phoneLayout: boolean;
   },
 ) {
+  const [previewOpen, setPreviewOpen] = createSignal(false);
   const lockedPayloadLabel = () =>
     props.form.payloadKind === "script" ? t("cron.form.script") : t("cron.form.command");
   const promptLabel = () =>
@@ -348,6 +399,26 @@ function PromptBlock(
             </span>
           </>
         )}
+        {props.isAgentTurn && props.form.payloadText.trim() ? (
+          <SettingsDisclosure
+            class="cron-prompt__preview"
+            quiet
+            title={t("cron.form.promptPreview")}
+            open={previewOpen()}
+            onToggle={(event) => setPreviewOpen(event.currentTarget.open)}
+          >
+            {previewOpen() ? (
+              <div
+                class="cron-prompt-preview"
+                role="region"
+                aria-label={t("cron.form.promptPreview")}
+                tabindex="0"
+              >
+                <MarkdownHtml class="chat-text" markdown={props.form.payloadText} />
+              </div>
+            ) : undefined}
+          </SettingsDisclosure>
+        ) : undefined}
         {payloadError() ? (
           <div id={errorIdForField("payloadText")} class="cron-help cron-error" role="alert">
             {t(payloadError() ?? "")}

@@ -287,8 +287,8 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
         setState((draft) => {
           draft.conversations = [];
           draft.error = t("cron.form.recipientSuggestionsUnavailable", {
-            advanced: t("cron.form.advanced"),
-            results: t("cron.form.advancedResults"),
+            recipient: t("cron.form.to"),
+            sendResults: t("cron.form.deliveryModeLabel"),
             details: formatUiError(error),
           });
         });
