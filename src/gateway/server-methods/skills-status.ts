@@ -6,6 +6,7 @@ import {
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { resolveNodeExecEligibilityAsync } from "../../agents/exec-defaults.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { prepareWorkspaceSkillStatus } from "../../skills/discovery/status.js";
 import { ensureSkillsWatcher, refreshSkillsDiscovery } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
@@ -45,7 +46,10 @@ export const handleSkillsStatus = defineValidatedGatewayHandler(
   "skills.status",
   validateSkillsStatusParams,
   async ({ params, respond, context, client, signal, hasCurrentClientAuthority }) => {
-    const agentId = params.agentId ?? tryResolveAmbientOwnerAgentId(context.getRuntimeConfig());
+    const agentId =
+      params.agentId ??
+      parseAgentSessionKey(params.sessionKey)?.agentId ??
+      tryResolveAmbientOwnerAgentId(context.getRuntimeConfig());
     const resolved = resolveSkillsAgentWorkspace({ ...params, agentId }, context);
     if (!resolved.ok) {
       respond(false, undefined, resolved.error);
