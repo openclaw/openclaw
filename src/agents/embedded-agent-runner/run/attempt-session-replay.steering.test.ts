@@ -132,7 +132,7 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
           expect(sessionManager.getLeafEntry()?.id).toBe(entries.at(-1)!.id);
         });
       } finally {
-        followUp.finishPendingInput!("interrupted", "failed");
+        followUp.finishPendingInput!("interrupted");
       }
     },
     { interruptedTurn: false, toolProgress: true, compactedInput: true, admittedReceipt: true },
