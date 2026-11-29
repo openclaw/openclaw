@@ -103,10 +103,20 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
       const source = expectDefined(frontmatter.at(keyLine - 1), "frontmatter key source line");
       const match = FRONTMATTER_KEY_LINE_RE.exec(source);
       if (match !== null) {
+        const spelling = FRONTMATTER_KEY_SPELLING_RE.exec(source);
+        const rawSpelling = expectDefined(spelling?.[1], "frontmatter key spelling");
+        const quoted = rawSpelling.startsWith('"') || rawSpelling.startsWith("'");
+        const sourceKey = quoted ? unquote(rawSpelling) : rawSpelling;
         const capture = expectDefined(match[1], "frontmatter value capture").trim();
+        // Address a quoted key by its YAML value, so `"title"` and `title` are one key.
+        // Plain keys keep the spelling that is in the file, so `TRUE:` stays `TRUE`.
+        // Keys the source editor cannot locate stay unresolved instead of being rewritten.
+        const address = typeof key.value === "string" ? key.value : sourceKey;
+        if (!EDITABLE_FRONTMATTER_KEY_RE.test(address)) {
+          continue;
+        }
         entries.push({
-          // Address a quoted key by its YAML value, so `"title"` and `title` are one key.
-          key: String(key.value),
+          key: address,
           value: isScalar(value)
             ? scalarText(value)
             : isCollection(value) && value.flow && value.range
@@ -149,6 +159,10 @@ const FRONTMATTER_KEY_LINE_RE =
   /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/;
 const FRONTMATTER_KEY_SPELLING_RE =
   /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[a-zA-Z_][a-zA-Z0-9_-]*)\s*:/;
+
+// The source editor locates a key line by its first colon, so only identifier-shaped
+// addresses round-trip safely. A quoted key such as "a:b" stays unresolved.
+const EDITABLE_FRONTMATTER_KEY_RE = /^[a-zA-Z0-9_-]+$/;
 
 // Reparse the key line plus its indented continuation: unquote("|") parses to
 // "", dropping block scalars and block collections when the document has errors.

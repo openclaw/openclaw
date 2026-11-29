@@ -9,6 +9,23 @@ import { resolveMdOcPath } from "./resolve.js";
 import { guardSentinel } from "./sentinel.js";
 import { sourceLineEnding, sourceLineOffset } from "./source.js";
 
+// A plain key such as `TRUE:` parses to a non-string scalar, so the string lookup
+// misses while the file still spells it that way. Fall back to the key's source text.
+function lookupFrontmatterValue(doc: ReturnType<typeof parseDocument>, key: string): unknown {
+  const direct = doc.get(key, true);
+  if (isNode(direct) && direct.range) {
+    return direct;
+  }
+  const contents = doc.contents as { items?: Array<{ key?: unknown; value?: unknown }> } | null;
+  for (const item of contents?.items ?? []) {
+    const keyNode = item.key as { source?: string } | undefined;
+    if (keyNode?.source === key) {
+      return item.value;
+    }
+  }
+  return direct;
+}
+
 export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
   guardSentinel(newValue, formatOcPath(path));
   if (path.section === "[frontmatter]") {
@@ -22,10 +39,11 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const prefix = /^[^:\r\n]*:[ \t]*/.exec(source)?.[0];
     // YAML owns the selected value's extent, including block scalars and maps.
     // Normalize lone CR without changing offsets into the original source.
-    const value = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+    const sourceDoc = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
       prettyErrors: false,
       logLevel: "silent",
-    }).get(existing.key, true);
+    });
+    const value = lookupFrontmatterValue(sourceDoc, existing.key);
     if (prefix === undefined || !isNode(value) || !value.range) {
       throw new OcPathEditError("unresolved");
     }

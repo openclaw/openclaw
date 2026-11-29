@@ -165,6 +165,22 @@ describe("setOcPath", () => {
     expect(result.raw).toBe('---\n"title": new\n---\nBody\n');
   });
 
+  it("leaves a quoted key containing a colon unresolved instead of corrupting it", () => {
+    const raw = '---\n"a:b": original\n---\nBody\n';
+    expect(() => edit(raw, "[frontmatter]/a:b", "new")).toThrow(
+      expect.objectContaining({ reason: "unresolved" }),
+    );
+    expect(raw).toBe('---\n"a:b": original\n---\nBody\n');
+  });
+
+  it("addresses a plain key by the spelling in the file", () => {
+    const result = edit("---\nTRUE: original\n---\nBody\n", "[frontmatter]/TRUE", "new");
+    expect(result.raw).toBe("---\nTRUE: new\n---\nBody\n");
+    expect(() => edit("---\nTRUE: original\n---\nBody\n", "[frontmatter]/true", "new")).toThrow(
+      expect.objectContaining({ reason: "unresolved" }),
+    );
+  });
+
   it("rejects substring-embedded sentinel on item kv", () => {
     expect(() =>
       edit(
