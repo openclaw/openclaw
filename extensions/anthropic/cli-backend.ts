@@ -17,7 +17,7 @@ import {
   classifyClaudeCliErrorCode,
   parseClaudeCliJsonlEvent,
   parseClaudeCliJsonlLifecycleEvent,
-  validateClaudeCompactionOutput,
+  createClaudeCompactionValidator,
 } from "./cli-output.js";
 import {
   normalizeClaudeBackendConfig,
@@ -235,7 +235,14 @@ export function buildAnthropicCliBackend(
       // Live turns send OpenClaw's prompt as Claude Code's replacement system prompt;
       // the resumed compaction process must too, or its prefix misses their cache.
       systemPromptFileArg: "--system-prompt-file",
-      validateOutput: validateClaudeCompactionOutput,
+      createJsonlValidator: createClaudeCompactionValidator,
+      validateOutput(rawOutput) {
+        const validator = createClaudeCompactionValidator();
+        for (const line of rawOutput.split("\n")) {
+          validator.observeLine(line);
+        }
+        return validator.finish();
+      },
     },
     // Anthropic routes direct anthropic-messages calls on subscription OAuth
     // tokens to metered extra-usage billing (or rejects them without balance);

@@ -203,11 +203,17 @@ export async function executeCliProcess(params: {
     runParams.executionMode !== "side-question"
       ? createCliContextPublisher(runParams.publishContext)
       : undefined;
+  const manualCompaction =
+    runParams.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
+  const compactionValidator = hasJsonlOutput
+    ? manualCompaction?.createJsonlValidator?.()
+    : undefined;
   const streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
+        onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
@@ -658,13 +664,13 @@ export async function executeCliProcess(params: {
     );
   }
   if (runParams.controlOperation === "compact") {
-    const manualCompaction = context.backendResolved.manualCompaction;
     if (!manualCompaction) {
       throw new Error(
         `CLI backend ${context.backendResolved.id} does not support manual compaction`,
       );
     }
-    const validation = manualCompaction.validateOutput(readStdout());
+    const validation =
+      compactionValidator?.finish() ?? manualCompaction.validateOutput(readStdout());
     if (!validation.ok) {
       throw createCliFailoverError(validation.reason, "unknown", failoverContext);
     }

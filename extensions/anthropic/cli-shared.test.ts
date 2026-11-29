@@ -150,7 +150,10 @@ describe("Claude CLI adapter equivalence", () => {
       "/compact keep operator decisions",
     );
     expect(manualCompaction?.input).toBe("arg");
-    expect(validate([compactingStatus, compactResult, compactBoundary], "")).toEqual({ ok: true });
+    expect(validate([compactingStatus, compactResult, compactBoundary], "")).toEqual({
+      ok: true,
+      resumeCheckpointId: null,
+    });
     expect(
       validate([
         compactResult,
@@ -165,8 +168,8 @@ describe("Claude CLI adapter equivalence", () => {
         { type: "result", subtype: "success", result: "Not enough messages to compact." },
       ]),
     ).toEqual({ ok: true, compacted: false });
-    expect(validate([compactResult])).toEqual({ ok: true });
-    expect(validate([compactBoundary])).toEqual({ ok: true });
+    expect(validate([compactResult])).toEqual({ ok: true, resumeCheckpointId: null });
+    expect(validate([compactBoundary])).toEqual({ ok: true, resumeCheckpointId: null });
     expect(validate([compactingStatus, { type: "system", subtype: "local_command" }])).toEqual({
       ok: false,
       reason: "Claude CLI did not confirm that native compaction ran.",

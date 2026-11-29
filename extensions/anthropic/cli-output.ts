@@ -168,42 +168,49 @@ function parseClaudeJsonlRecord(line: string): Record<string, unknown> | null {
   }
 }
 
-export function validateClaudeCompactionOutput(rawOutput: string) {
+export function createClaudeCompactionValidator() {
   let confirmed = false;
   let afterBoundary = false;
   let failed = false;
-  for (const line of rawOutput.split("\n")) {
-    const event = parseClaudeJsonlRecord(line);
-    if (!event || event.parent_tool_use_id) {
-      continue;
-    }
-    // The boundary itself resumes *before* the summary. Pin the synthetic user row that follows it.
-    if (
-      afterBoundary &&
-      event.type === "user" &&
-      event.isSynthetic === true &&
-      event.isReplay === false &&
-      typeof event.uuid === "string" &&
-      event.uuid.trim()
-    ) {
-      return { ok: true as const, resumeCheckpointId: event.uuid.trim() };
-    }
-    if (
-      failed &&
-      event.type === "result" &&
-      event.subtype === "success" &&
-      event.result === "Not enough messages to compact."
-    ) {
-      return { ok: true as const, compacted: false };
-    }
-    failed ||=
-      event.type === "system" && event.subtype === "status" && event.compact_result === "failed";
-    afterBoundary = event.type === "system" && event.subtype === "compact_boundary";
-    confirmed ||= afterBoundary || event.compact_result === "success";
-  }
-  return confirmed
-    ? { ok: true as const }
-    : { ok: false as const, reason: "Claude CLI did not confirm that native compaction ran." };
+  let skipped = false;
+  let checkpoint: string | null = null;
+  return {
+    observeLine(line: string) {
+      const event = parseClaudeJsonlRecord(line);
+      if (!event || event.parent_tool_use_id) {
+        return;
+      }
+      // The boundary itself resumes before the summary. The following synthetic user row includes it.
+      if (
+        afterBoundary &&
+        event.type === "user" &&
+        event.isSynthetic === true &&
+        event.isReplay === false &&
+        typeof event.uuid === "string" &&
+        event.uuid.trim()
+      ) {
+        checkpoint = event.uuid.trim();
+      }
+      if (failed && event.type === "result" && event.subtype === "success") {
+        skipped = event.result === "Not enough messages to compact.";
+      }
+      failed ||=
+        event.type === "system" && event.subtype === "status" && event.compact_result === "failed";
+      afterBoundary = event.type === "system" && event.subtype === "compact_boundary";
+      if (afterBoundary) {
+        checkpoint = null;
+      }
+      confirmed ||= afterBoundary || event.compact_result === "success";
+    },
+    finish() {
+      if (skipped) {
+        return { ok: true as const, compacted: false };
+      }
+      return confirmed
+        ? { ok: true as const, resumeCheckpointId: checkpoint }
+        : { ok: false as const, reason: "Claude CLI did not confirm that native compaction ran." };
+    },
+  };
 }
 
 function readClaudeTokenCount(value: unknown): number | undefined {

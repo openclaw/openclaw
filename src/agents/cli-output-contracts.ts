@@ -45,8 +45,8 @@ export type CliOutput = {
    */
   rawFinalText?: string;
   sessionId?: string;
-  /** Backend-owned transcript row that can safely anchor a later resumed fork. */
-  resumeCheckpointId?: string;
+  /** Safe native fork checkpoint. A control operation can explicitly invalidate it with null. */
+  resumeCheckpointId?: string | null;
   usage?: CliUsage;
   /**
    * Terminal cumulative turn usage for persisted transcript accounting and turn diagnostics;
@@ -144,6 +144,7 @@ export type CliJsonlStreamingParserOptions = {
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;

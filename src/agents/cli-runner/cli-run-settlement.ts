@@ -709,7 +709,8 @@ export function buildCliRunResult(params: {
         ...(output.usage ? { lastCallUsage: output.usage } : {}),
         ...(output.diagnosticUsage ? { diagnosticUsage: output.diagnosticUsage } : {}),
         ...output.nativeCompaction,
-        ...(persistedCliSessionId
+        ...(persistedCliSessionId &&
+        (runParams.controlOperation !== "compact" || output.resumeCheckpointId !== undefined)
           ? {
               cliSessionBinding: buildCliSessionBinding(
                 context,
