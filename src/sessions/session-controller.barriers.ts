@@ -152,12 +152,7 @@ export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
       sessionKey: string;
       abort: () => boolean;
       /** Arms producer-owned transcript settlement when the producer starts. */
-      producer?: {
-        abortSignal: AbortSignal;
-        completed: Promise<unknown>;
-        /** The next turn waits for this settlement, as for any owner handoff. */
-        fenceSuccessor: (settlement: Promise<unknown>) => void;
-      };
+      producer?: { abortSignal: AbortSignal; completed: Promise<unknown> };
     }
   | undefined {
   const operation = controllerStorage.operationsByUpstreamAbortSignal.get(signal);
@@ -181,17 +176,7 @@ export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
     // A retained selector must never cancel the operation that replaced this owner.
     abort: () => isCurrent() && operation.abortByUser(),
     producer: producerCompleted
-      ? {
-          abortSignal: operation.abortSignal,
-          completed: producerCompleted,
-          fenceSuccessor: (settlement) =>
-            registerReplyOperationSuccessorBarrier({
-              operation,
-              sessionId,
-              sessionKeys: [sessionKey],
-              start: () => settlement,
-            }),
-        }
+      ? { abortSignal: operation.abortSignal, completed: producerCompleted }
       : undefined,
   };
 }

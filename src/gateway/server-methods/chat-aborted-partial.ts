@@ -148,7 +148,8 @@ export function armAbortedPartialFallback(params: {
   producer: {
     abortSignal: AbortSignal;
     completed: Promise<unknown>;
-    fenceSuccessor?: (save: Promise<unknown>) => void;
+    /** Lets the producer's owner join the save into its own terminal settlement. */
+    onSave?: (save: Promise<unknown>) => void;
   };
 }): void {
   const { context, runId, entry, producer } = params;
@@ -229,8 +230,9 @@ export function armAbortedPartialFallback(params: {
         return warning;
       });
       entry.adapter.abortedPartialSave = save;
+      // The source settles only after this save, so reset, delete and the next turn wait for it.
       trackSessionControllerSourceWork(entry.input, save);
-      producer.fenceSuccessor?.(save);
+      producer.onSave?.(save);
     } catch (error) {
       // Saving the partial is never a prerequisite for cancellation.
       context.logGateway.warn(`chat.abort partial capture failed: ${formatErrorMessage(error)}`);

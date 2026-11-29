@@ -264,7 +264,8 @@ export function dispatchAgentRunFromGateway(params: {
       producer: {
         abortSignal: operation.abortSignal,
         completed: producerCompletion.promise,
-        fenceSuccessor: (save) => {
+        // The dispatch's terminal settlement includes the stopped reply's save.
+        onSave: (save) => {
           terminalSettlement = Promise.all([terminalSettlement, save]).then(() => undefined);
         },
       },
