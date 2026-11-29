@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
+import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import * as profileReads from "../../state/user-profile-reads.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { prepareUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
@@ -82,20 +84,33 @@ describe("resolveTransientCronRetryDecision", () => {
     });
   });
 
-  it("keeps a due one-shot pending until the profile catalog is ready", async () => {
+  it("keeps a due one-shot pending while its owner profile store is unavailable", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const job = makeJob("at");
       job.ownerProfileId = ensureProfileForEmail("scheduled-owner@example.test").id;
       const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
 
+      const readProfile = profileReads.prepareCurrentUserProfileIdentity;
+      using _ = vi
+        .spyOn(profileReads, "prepareCurrentUserProfileIdentity")
+        .mockImplementationOnce(async (...args) => {
+          // Maintenance starts after queue preparation and releases the store before the retry.
+          const maintenance = acquireStateDatabaseSchemaLease(resolveOpenClawStateSqlitePath());
+          try {
+            return await readProfile(...args);
+          } finally {
+            maintenance.release();
+          }
+        });
       await executeAndApply(job, { runIsolatedAgentJob });
 
       expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+      expect(job.state.lastError).toContain("profile catalog is not ready");
       expect(job.enabled).toBe(true);
+      expect(job.schedule).toEqual({ kind: "at", at: new Date(startedAt).toISOString() });
       const retryAt = job.state.nextRunAtMs!;
       expect(retryAt).toBeGreaterThan(endedAt);
 
-      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalogForTest()).release };
       await executeAndApply(job, { runIsolatedAgentJob }, retryAt);
 
       expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
