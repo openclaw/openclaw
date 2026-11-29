@@ -218,9 +218,11 @@ finishes and the carrier acknowledges playback. This prevents the model from
 filling the audio queue faster than the listener can hear it.
 
 Statements remain interruptible. When the listener speaks, the unfinished
-statement pauses while the voice agent handles the interruption. The agent uses
-`openclaw_statement` to resume when appropriate or discard the remainder when
-asked to stop. Resume repeats the last unacknowledged short passage rather than
+statement pauses while the voice agent handles the interruption. Asking a question does not restart playback after the answer. To resume, say a
+standalone cue such as **“go ahead”**, **“continue”**, or **“keep reading”**.
+The host checks the final caller transcript before accepting the agent’s resume
+request; these cues are English even if the statement itself is not.
+Ask the agent to stop entirely to discard the remainder. Resume repeats the last unacknowledged short passage rather than
 skipping words the listener may not have heard. It is not word-exact seek/resume.
 The host supplies new prepared statements; the control tool cannot start or replace
 them. Host-supplied passages are spoken directly, not routed back through the tool.

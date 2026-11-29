@@ -879,9 +879,7 @@ export class RealtimeCallHandler {
       interruptResponseOnInputAudio,
       instructions: handlesAgentConsult
         ? `${sessionInstructions}\n\nUse native agent delegation for OpenClaw work. To end the current call, say out loud that you are hanging up and delegate; the OpenClaw agent acts on the transcript. Other custom realtime function tools are unavailable in this session.`
-        : supportsStatements
-          ? `${sessionInstructions}\n\n${READING_TOOL.description}`
-          : sessionInstructions,
+        : sessionInstructions,
       tools: handlesAgentConsult
         ? []
         : supportsStatements
@@ -1004,6 +1002,7 @@ export class RealtimeCallHandler {
             rawPartial: state.partial?.raw,
             final: text,
           });
+          reading?.callerTranscript(transcript);
           const buffer = state.partial ?? { text: transcript };
           buffer.text = transcript;
           state.partial = undefined;

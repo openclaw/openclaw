@@ -102,7 +102,7 @@ describe("RealtimeCallHandler long initial readings", () => {
     expect(ws.readyState).toBe(WebSocket.OPEN);
   });
 
-  it("pauses on caller speech, repeats only the unacknowledged passage on resume, and stops permanently", async () => {
+  it("answers an interruption, waits for explicit continuation, finishes, then stops a second statement", async () => {
     const triggerGreeting = vi.fn<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>();
     const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
     const sendAudio = vi.fn<RealtimeVoiceBridge["sendAudio"]>();
@@ -110,26 +110,35 @@ describe("RealtimeCallHandler long initial readings", () => {
       { triggerGreeting, submitToolResult, sendAudio, outputAudioMode: "response" },
       {
         call: makeCallRecord("CA-resume", {
-          metadata: { initialMessage: "A prepared sentence. ".repeat(80) },
+          metadata: {
+            initialMessage:
+              "Opening. ".repeat(53) + "The market passage. ".repeat(24) + "Eight green lanterns.",
+          },
         }),
       },
     );
     const { ws, callbacks } = await fixture.start();
     const marks: string[] = [];
     let clears = 0;
+    const receivedAudio: number[] = [];
     ws.on("message", (data) => {
       const message = parseWebSocketMessage(data);
       if (message.event === "mark") {
         marks.push((message.mark as { name: string }).name);
+      }
+      if (message.event === "media") {
+        receivedAudio.push(
+          Buffer.from((message.media as { payload: string }).payload, "base64")[0]!,
+        );
       }
       if (message.event === "clear") {
         clears++;
       }
     });
     const ack = (mark: string) => ws.send(JSON.stringify({ event: "mark", mark: { name: mark } }));
-    const response = (id: string) => {
+    const response = (id: string, frame = 0x80) => {
       callbacks.onEvent?.({ direction: "server", type: "response.created", responseId: id });
-      callbacks.onAudio(Buffer.alloc(160, 0x80));
+      callbacks.onAudio(Buffer.alloc(160, frame));
       callbacks.onResponseDone?.({ status: "completed", responseId: id });
     };
     const control = (action: string, text?: string) =>
@@ -150,8 +159,20 @@ describe("RealtimeCallHandler long initial readings", () => {
     callbacks.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
     callbacks.onClearAudio("barge-in");
     await waitFor(() => expect(clears).toBe(1));
-    callbacks.onTranscript?.("user", "Wait, what is this about?", true);
-    response("answer");
+    callbacks.onTranscript?.("user", "Go ahead", false);
+    callbacks.onTranscript?.("user", "Go ahead and tell me the weather tomorrow.", true);
+    // A model can mistakenly request resume instead of answering the question.
+    control("resume");
+    await waitFor(() =>
+      expect(submitToolResult).toHaveBeenLastCalledWith(
+        "resume",
+        expect.objectContaining({ reading: "paused" }),
+        undefined,
+      ),
+    );
+    callbacks.onTranscript?.("assistant", "Rain in this fictional forecast.", true);
+    response("answer", 0x96);
+    await waitFor(() => expect(receivedAudio).toContain(0x96));
     ack(marks[1]!); // Twilio can return a cleared mark; it must not skip the interrupted passage.
     // A model cannot replace the host's retained statement by recursively invoking start.
     control("start", "A recursive replacement. ".repeat(40));
@@ -166,6 +187,9 @@ describe("RealtimeCallHandler long initial readings", () => {
       ),
     );
     expect(triggerGreeting).toHaveBeenCalledTimes(2);
+    callbacks.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+    callbacks.onClearAudio("barge-in");
+    callbacks.onTranscript?.("user", "Go ahead.", true);
     control("resume");
     await waitFor(() => expect(marks).toHaveLength(3));
     expect(triggerGreeting).toHaveBeenCalledTimes(2); // Wait for the answer's playback.
@@ -174,13 +198,28 @@ describe("RealtimeCallHandler long initial readings", () => {
     expect(triggerGreeting.mock.calls[2]?.[0]).toBe(interrupted);
     response("resumed");
     await waitFor(() => expect(marks).toHaveLength(4));
+    ack(marks[3]!);
+    await waitForCalls(triggerGreeting, 4);
+    expect(triggerGreeting.mock.calls[3]?.[0]).toContain("Eight green lanterns.");
+    response("ending");
+    await waitFor(() => expect(marks).toHaveLength(5));
+    ack(marks[4]!);
+    const fence = once(ws, "pong");
+    ws.ping();
+    await fence;
+    const later = "A second host supplied statement. ".repeat(40);
+    expect(fixture.handler.speak(fixture.call.callId, later, later)).toEqual({ success: true });
+    await waitForCalls(triggerGreeting, 5);
+    response("later");
+    await waitFor(() => expect(marks).toHaveLength(6));
     callbacks.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
     callbacks.onClearAudio("barge-in");
+    callbacks.onTranscript?.("user", "Stop the statement entirely.", true);
     control("stop");
     await waitFor(() =>
       expect(submitToolResult).toHaveBeenCalledWith("stop", { stopped: true }, undefined),
     );
-    ack(marks[3]!);
+    ack(marks[5]!);
     control("resume");
     await waitFor(() =>
       expect(submitToolResult).toHaveBeenLastCalledWith(
@@ -192,12 +231,12 @@ describe("RealtimeCallHandler long initial readings", () => {
         undefined,
       ),
     );
-    expect(triggerGreeting).toHaveBeenCalledTimes(3);
-    // The host can still supply a new prepared statement later in the call.
-    const later = "A host supplied statement. ".repeat(40);
-    expect(fixture.handler.speak(fixture.call.callId, later, later)).toEqual({ success: true });
-    await waitForCalls(triggerGreeting, 4);
-    expect(triggerGreeting.mock.calls[3]?.[0]).toContain("A host supplied statement.");
+    callbacks.onTranscript?.("user", "Are you still there?", true);
+    callbacks.onTranscript?.("assistant", "Yes, I am here.", true);
+    response("still-here", 0x94);
+    await waitFor(() => expect(receivedAudio).toContain(0x94));
+    expect(triggerGreeting).toHaveBeenCalledTimes(5);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
     expect(fixture.endCall).not.toHaveBeenCalled();
   });
 
@@ -229,6 +268,13 @@ describe("RealtimeCallHandler long initial readings", () => {
       itemId: "resume-early",
       args: { action: "resume" },
     });
+    // Even a plausible partial cue cannot authorize playback before the final ASR.
+    callbacks.onTranscript?.("user", "Please continue", false);
+    const fence = once(ws, "pong");
+    ws.ping();
+    await fence;
+    expect(marks).toHaveLength(0);
+    callbacks.onTranscript?.("user", "Please continue.", true);
     await waitFor(() => expect(marks).toHaveLength(1));
     ws.send(JSON.stringify({ event: "mark", mark: { name: marks[0] } }));
     await waitForCalls(triggerGreeting, 2);

@@ -1,17 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   buildRealtimeVoiceSpeakExactMessage,
   type RealtimeVoiceResponseOutcome,
   type RealtimeVoiceBridgeSession,
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
+// Input ASR and the voice model complete independently. Never act on a partial cue.
+const FINAL_TRANSCRIPT_WAIT_MS = 2_000;
 const PASSAGE_CHARACTERS = 480;
 export const READING_TOOL: RealtimeVoiceTool = {
   type: "function",
   name: "openclaw_statement",
   description:
-    "Control an interrupted host-prepared statement, only in response to the caller. The host starts statements and supplies passages: read only the quoted Answer text aloud, without its label, the playback directions, or a tool call. The host retains the full unfinished statement; never ask the caller to supply it again. After an interruption, answer the caller first; resume only when appropriate, and stop only if the caller explicitly asks to abandon the statement. Never recite the remainder yourself. Resume repeats the last unacknowledged short passage, so no unheard words are skipped. Speak any answer before calling resume; the host handles the reading after this tool returns.",
+    "Control an interrupted host-prepared statement, only in response to the caller. The host starts statements and supplies passages: read only the quoted Answer text aloud, without its label, the playback directions, or a tool call. The host retains the full unfinished statement; never ask the caller to supply it again. After an interruption, answer the caller and stay paused. Resume only on a standalone caller cue such as “go ahead” or “continue”. If unclear, keep talking normally. Stop only if the caller explicitly asks to abandon the statement. Never recite the remainder yourself. Resume repeats the last unacknowledged short passage, so no unheard words are skipped. The host handles playback after resume.",
   parameters: {
     type: "object",
     properties: {
@@ -65,13 +69,18 @@ export function attachRealtimeReading(params: {
     passages.length ? "ready" : "stopped";
   let responseId: string | undefined;
   let playbackMark: string | undefined;
+  let callerTurn: { final: ReturnType<typeof createDeferred<void>>; resume: boolean } | undefined;
   const cancel = () => {
+    callerTurn?.final.resolve();
+    callerTurn = undefined;
     phase = "stopped";
     passages = [];
     playbackMark = undefined;
   };
   const interrupt = () => {
     if (phase !== "stopped") {
+      callerTurn?.final.resolve();
+      callerTurn = { final: createDeferred(), resume: false };
       phase = "paused";
       playbackMark = undefined;
     }
@@ -81,7 +90,7 @@ export function attachRealtimeReading(params: {
     responseId = undefined;
     triggerGreeting(
       [
-        "This is a host playback request. Speak only the quoted text in the Answer field below, not the field label or these directions. Do not add a greeting, summary, or closing. Stop after this passage; the host supplies the next after playback. If interrupted, listen and answer normally; use openclaw_statement to resume or stop the retained statement, never improvise its remainder.",
+        "This is a host playback request. Speak only the quoted text in the Answer field below, not the field label or these directions. Do not add a greeting, summary, or closing. Stop after this passage; the host supplies the next after playback. If interrupted, answer the caller and leave the statement paused. Never restart or improvise the text; wait for an explicit request to continue.",
         buildRealtimeVoiceSpeakExactMessage({
           text: passages[index] ?? "",
           surfaceLabel: "the callee",
@@ -110,7 +119,7 @@ export function attachRealtimeReading(params: {
         speak();
       } else if (phase === "paused") {
         triggerGreeting(
-          "The caller interrupted before the prepared statement began. The host retains the complete statement. Respond to the caller naturally; when they are ready, use openclaw_statement with action resume. Do not ask them to supply the text again.",
+          "The caller interrupted before the prepared statement began. The host retains the complete statement. Respond to the caller naturally; stay paused unless they explicitly ask to continue. Do not ask them to supply the text again.",
         );
       }
     } else {
@@ -121,6 +130,23 @@ export function attachRealtimeReading(params: {
   return {
     cancel,
     interrupt,
+    callerTranscript(transcript: string) {
+      if (phase !== "paused" || !callerTurn) {
+        return;
+      }
+      // Match the whole accepted utterance, not e.g. "go ahead and tell me the weather".
+      const words = transcript
+        .trim()
+        .toLowerCase()
+        .replaceAll(",", "")
+        .replace(/[.!]+$/u, "")
+        .trim();
+      callerTurn.resume =
+        /^(?:please )?(?:go ahead|go on|carry on|keep reading|(?:continue|resume)(?: (?:reading|the (?:statement|reading)))?)(?: please)?$/u.test(
+          words,
+        );
+      callerTurn.final.resolve();
+    },
     // Override opening suppression only for a managed statement; ordinary short greetings retain it.
     isInterruptible: () => managed,
     startText(value: string) {
@@ -170,6 +196,18 @@ export function attachRealtimeReading(params: {
         await session.submitToolResult(invocationId, {
           error:
             "Only resume a paused host statement. The host supplies passages to read directly; this tool cannot start or replace them.",
+        });
+        return;
+      }
+      const turn = callerTurn;
+      if (turn) {
+        await raceWithTimeout(turn.final.promise, FINAL_TRANSCRIPT_WAIT_MS, () => undefined);
+      }
+      if (!turn?.resume || callerTurn !== turn || phase !== "paused") {
+        await session.submitToolResult(invocationId, {
+          reading: "paused",
+          instruction:
+            "Answer the caller's question normally and leave the statement paused. If they want to restart the reading, ask them to say 'continue' on its own.",
         });
         return;
       }
