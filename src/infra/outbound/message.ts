@@ -456,56 +456,53 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     };
   }
 
-  try {
-    const result = await callMessageGateway<{ messageId: string }>({
-      gateway: params.gateway,
-      method: "send",
-      onPlatformSendDispatch: params.onPlatformSendDispatch,
-      assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-      params: {
-        to: params.to,
-        message: params.content,
-        mediaUrl,
-        mediaUrls: mirrorMediaUrls.length ? mirrorMediaUrls : mediaUrls,
-        buffer: shouldForwardBuffer ? params.buffer : undefined,
-        filename: shouldForwardBuffer ? params.filename : undefined,
-        contentType: shouldForwardBuffer ? params.contentType : undefined,
-        asVoice: params.asVoice,
-        gifPlayback: params.gifPlayback,
-        accountId: params.accountId,
-        agentId: params.agentId,
-        channel,
-        replyToId: reply?.replyToId,
-        threadId: params.threadId != null ? String(params.threadId) : undefined,
-        forceDocument: params.forceDocument,
-        silent: params.silent,
-        parseMode: params.parseMode,
-        sessionKey: params.requesterSessionKey,
-        idempotencyKey: await resolveGatewayIdempotencyKey(params.idempotencyKey),
-      },
-    });
-
-    return { ...baseResult, result };
-  } catch (error) {
-    if (
-      isGatewayProtocolResponseError(error) &&
-      error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
-      !error.retryable
-    ) {
-      const details = asNullableRecord(error.details);
+  return await callMessageGateway<{ messageId: string }>({
+    gateway: params.gateway,
+    method: "send",
+    onPlatformSendDispatch: params.onPlatformSendDispatch,
+    assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
+    params: {
+      to: params.to,
+      message: params.content,
+      mediaUrl,
+      mediaUrls: mirrorMediaUrls.length ? mirrorMediaUrls : mediaUrls,
+      buffer: shouldForwardBuffer ? params.buffer : undefined,
+      filename: shouldForwardBuffer ? params.filename : undefined,
+      contentType: shouldForwardBuffer ? params.contentType : undefined,
+      asVoice: params.asVoice,
+      gifPlayback: params.gifPlayback,
+      accountId: params.accountId,
+      agentId: params.agentId,
+      channel,
+      replyToId: reply?.replyToId,
+      threadId: params.threadId != null ? String(params.threadId) : undefined,
+      forceDocument: params.forceDocument,
+      silent: params.silent,
+      parseMode: params.parseMode,
+      sessionKey: params.requesterSessionKey,
+      idempotencyKey: await resolveGatewayIdempotencyKey(params.idempotencyKey),
+    },
+  }).then(
+    (result): MessageSendResult => ({ ...baseResult, result }),
+    (error: unknown): MessageSendResult => {
+      // The send RPC reports a hook cancel as an error so older clients never read it as sent.
+      const details =
+        isGatewayProtocolResponseError(error) && error.gatewayCode === ErrorCodes.INVALID_REQUEST
+          ? asNullableRecord(error.details)
+          : null;
       if (
-        details?.deliveryStatus === "suppressed" &&
-        details.suppressionReason === "cancelled_by_message_sending_hook"
+        details?.deliveryStatus !== "suppressed" ||
+        details.suppressionReason !== "cancelled_by_message_sending_hook"
       ) {
-        return {
-          ...baseResult,
-          deliveryStatus: details.deliveryStatus,
-          suppressionReason: details.suppressionReason,
-        };
+        throw error;
       }
-    }
-    throw error;
-  }
+      return {
+        ...baseResult,
+        deliveryStatus: "suppressed",
+        suppressionReason: "cancelled_by_message_sending_hook",
+      };
+    },
+  );
 }
 
 export async function sendPoll(params: MessagePollParams): Promise<MessagePollResult> {
