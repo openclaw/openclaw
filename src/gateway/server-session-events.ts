@@ -259,6 +259,40 @@ export function createTranscriptUpdateBroadcastHandler(params: {
         // A reset requests history reconciliation, not delivery of each collapsed
         // message. Keep its source fallback until history actually replaces it.
         return pending.coalesced ? false : published;
+      } catch (error) {
+        // A rejected publication cannot prove delivery: invalidate history so followers
+        // refetch the durable transcript. The caller still logs and keeps the source fallback.
+        // Pending assistant errors keep their deferral; marker-only legacy updates name no session.
+        if (sessionKey && agentScope && !isPendingAssistantError(pending.update.message)) {
+          try {
+            const { connIds, broadcastKeys } = resolveSessionEventAudience(
+              params,
+              sessionKey,
+              agentScope,
+            );
+            params.broadcastToConnIds(
+              "sessions.changed",
+              {
+                sessionKey,
+                ...(agentScope[0] ? { agentId: agentScope[0] } : {}),
+                phase: "message",
+                ts: Date.now(),
+              },
+              connIds,
+              {
+                ...resolvePrivateSessionEventBroadcastScope(sessionKey, agentScope),
+                sessionEventSubscriptionKeys: broadcastKeys,
+              },
+            );
+          } catch (invalidationError) {
+            throw new AggregateError(
+              [error, invalidationError],
+              "Transcript history invalidation failed after a rejected publication",
+              { cause: invalidationError },
+            );
+          }
+        }
+        throw error;
       } finally {
         keyReady.resolve(undefined);
       }
@@ -294,6 +328,26 @@ export function createTranscriptUpdateBroadcastHandler(params: {
     });
     return task;
   };
+}
+
+function resolveSessionEventAudience(
+  params: {
+    sessionEventSubscribers: SessionEventSubscribers;
+    sessionMessageSubscribers: SessionMessageSubscribers;
+  },
+  sessionKey: string,
+  [, routingAgentId, compatibilityOwnerAgentId]: SessionEventAgentScope,
+) {
+  const connIds = new Set(params.sessionEventSubscribers.getAll());
+  const broadcastKeys = routingAgentId
+    ? resolveSessionSubscriptionKeys(sessionKey, routingAgentId, compatibilityOwnerAgentId)
+    : [sessionKey];
+  for (const broadcastKey of broadcastKeys) {
+    for (const connId of params.sessionMessageSubscribers.get(broadcastKey)) {
+      connIds.add(connId);
+    }
+  }
+  return { connIds, broadcastKeys };
 }
 
 async function handleTranscriptUpdateBroadcast(
@@ -389,15 +443,7 @@ async function handleTranscriptUpdateBroadcast(
     }
   }
   const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = agentScope;
-  const connIds = new Set(params.sessionEventSubscribers.getAll());
-  const broadcastKeys = routingAgentId
-    ? resolveSessionSubscriptionKeys(sessionKey, routingAgentId, compatibilityOwnerAgentId)
-    : [sessionKey];
-  for (const broadcastKey of broadcastKeys) {
-    for (const connId of params.sessionMessageSubscribers.get(broadcastKey)) {
-      connIds.add(connId);
-    }
-  }
+  const { connIds, broadcastKeys } = resolveSessionEventAudience(params, sessionKey, agentScope);
   if (connIds.size === 0) {
     if (
       !hasSessionChangeReceivers(connIds) ||
