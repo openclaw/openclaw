@@ -48,6 +48,7 @@ import {
   resolveRegisteredAgentIdForDir,
   unregisterResolvedAgentDir,
 } from "./agent-dir-registry.js";
+import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import { overlayExternalAuthProfiles } from "./auth-profiles/external-auth-runtime.js";
 import { listExternalCliSyncProviderIds } from "./auth-profiles/external-cli-sync.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
@@ -59,8 +60,10 @@ import { preserveResolvedSecretBackedCredentials } from "./auth-profiles/store.j
 import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
 import { parseModelCatalogJson } from "./model-catalog-json.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
+import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog-context.js";
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
+import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
 import type { PreparedModelCatalogWorkerData } from "./prepared-model-catalog-worker.pool.js";
 import type {
@@ -340,8 +343,28 @@ async function runCatalogRequest(
     const discoveryPluginIds = [...(discoveryScope?.keys() ?? [])].filter((id) =>
       pluginMetadataSnapshot.byPluginId.has(id),
     );
-    const { plannedPluginIds } = prepared;
-    const discoveryPlan = discoveryPluginIds.every((id) => plannedPluginIds.has(id))
+    // A lightweight catalog entry covers listing, not renewal of its selected account.
+    // Expiry can change between requests on a worker whose catalog plan is already warm.
+    const mayNeedOAuthOwner =
+      value.sourceConfigForSecrets.models?.mode !== "replace" &&
+      Object.values(authStore.profiles).some(
+        (profile) =>
+          profile.type === "oauth" && !profile.oauthRef && !hasUsableOAuthCredential(profile),
+      );
+    const ownedProviderIds = new Set(
+      discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
+    );
+    const { plannedPluginIds, pluginIds: registeredPluginIds } = prepared;
+    const retainedProviders = prepared.pluginGeneration.preparedStaticProviderCatalog?.providers;
+    const coveredRefs = prepared.staticProviderIds;
+    const uncoveredOAuthScope =
+      mayNeedOAuthOwner &&
+      exactAgentFacts.providerIds
+        .map(normalizeProviderId)
+        .some((ref) => ownedProviderIds.has(ref) && !coveredRefs.has(ref));
+    const needsPlan =
+      uncoveredOAuthScope || discoveryPluginIds.some((id) => !plannedPluginIds.has(id));
+    const discoveryPlan = !needsPlan
       ? undefined
       : await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
           planRuntimePluginDiscovery({
@@ -352,29 +375,43 @@ async function runCatalogRequest(
             onlyPluginIds: discoveryPluginIds,
           }),
         );
+    const runtimePluginIds =
+      discoveryPlan?.kind === "runtime" ? [...(discoveryPlan.pluginIds ?? discoveryPluginIds)] : [];
+    if (mayNeedOAuthOwner && discoveryScope) {
+      const oauthOwners = await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
+        listCatalogOAuthRuntimeOwners({
+          providers: discoveryPlan?.providers ?? retainedProviders ?? [],
+          providerIds: exactAgentFacts.providerIds,
+          discoveryScope,
+          registered: registeredPluginIds,
+          config: value.sourceConfigForSecrets,
+          manifests: pluginMetadataSnapshot.byPluginId,
+          authStore,
+          resolveProviderAuth: createProviderAuthResolver(
+            env,
+            authStore,
+            config,
+            value.sourceConfigForSecrets,
+            value.input.workspaceDir,
+          ),
+        }),
+      );
+      runtimePluginIds.push(...oauthOwners);
+    }
     let catalogGeneration = prepared.pluginGeneration;
-    if (discoveryPlan?.kind === "runtime") {
-      // Keep newly observed owners in this bounded metadata generation. Alternating agents
-      // must not reconstruct each other's registrations or retry recorded load failures.
-      const pluginIds = [
-        ...new Set([...prepared.pluginIds, ...(discoveryPlan.pluginIds ?? discoveryPluginIds)]),
-      ].toSorted();
-      if (pluginIds.length > prepared.pluginIds.size) {
-        acquiredGeneration = await prepareWorkerGeneration(
-          value,
-          prepared.config,
-          prepared,
-          pluginIds,
-        );
-        catalogGeneration = acquiredGeneration.pluginGeneration;
-        pluginGenerationScope.pluginRegistry = catalogGeneration.pluginRegistry;
-      }
+    // Grow only for newly required owners; retain registrations and recorded load failures.
+    if (runtimePluginIds.some((id) => !registeredPluginIds.has(id))) {
+      acquiredGeneration = await prepareWorkerGeneration(
+        value,
+        prepared.config,
+        prepared,
+        [...new Set([...registeredPluginIds, ...runtimePluginIds])].toSorted(),
+      );
+      catalogGeneration = acquiredGeneration.pluginGeneration;
+      pluginGenerationScope.pluginRegistry = catalogGeneration.pluginRegistry;
     }
     const staticOwner = acquiredGeneration ?? prepared;
     await beginDiscovery();
-    const ownedProviderIds = new Set(
-      discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
-    );
     const staticProviderIds = new Set([
       ...staticOwner.staticProviderIds,
       ...exactAgentFacts.providerIds
