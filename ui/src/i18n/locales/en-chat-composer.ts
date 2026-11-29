@@ -256,7 +256,6 @@ const catalog = {
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
-      selected: "Notify or invite: {names}",
       invite: "Guest invitations require the session creator or an admin.",
       remove: "Remove mention",
       restoreFailed:

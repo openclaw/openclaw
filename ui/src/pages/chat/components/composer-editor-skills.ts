@@ -8,6 +8,7 @@ import {
   type ComposerSkillReference,
 } from "../../../lib/chat/skill-references.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
+import "../../../styles/chat/composer-skill-reference.css";
 
 class SkillChip extends WidgetType {
   constructor(
@@ -165,34 +166,6 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   ],
 });
 
-const skillTheme = EditorView.theme({
-  ".chat-composer-skill > svg": {
-    display: "inline-block",
-    width: "1em",
-    height: "1em",
-    marginInlineEnd: "0.22em",
-    verticalAlign: "calc((1cap - 1em) / 2)",
-    pointerEvents: "none",
-    userSelect: "none",
-    WebkitUserSelect: "none",
-  },
-  ".chat-composer-skill": {
-    display: "inline-block",
-    boxSizing: "border-box",
-    maxWidth: "100%",
-    lineHeight: "normal",
-    borderRadius: "var(--radius-sm)",
-    padding: "0 0.2em",
-    background: "var(--person-reference-bg)",
-    color: "var(--chat-text-link, var(--link))",
-    fontWeight: "550",
-    overflowWrap: "anywhere",
-    cursor: "default",
-    userSelect: "text",
-    WebkitUserSelect: "text",
-  },
-});
-
 export function composerSkillExtension(input: HTMLTextAreaElement) {
   return [
     skillDecorations,
@@ -213,6 +186,5 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
       /^[-a-zA-Z0-9_:]/u,
       () => !input.disabled && !input.readOnly,
     ),
-    skillTheme,
   ];
 }
