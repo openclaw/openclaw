@@ -634,7 +634,7 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it("restores the draft after traversing CRLF history with hydrated member evidence", () => {
+it("restores the draft after traversing CRLF history with a mention directory", () => {
   const { state, view } = mountOwnedComposer({ draft: "Unsent draft" });
   state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Recent input", ts: 2 }];
   state.chatMessages = [{ role: "user", content: "Older\r\ninput", timestamp: 1 }];
@@ -643,7 +643,6 @@ it("restores the draft after traversing CRLF history with hydrated member eviden
       client: state.client!,
       ownerKey: "owner",
       params: { sessionKey: state.sessionKey },
-      members: [],
     },
     onHistoryKeydown: state.handleChatInputHistoryKey,
   });
