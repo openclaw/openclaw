@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnly } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
@@ -134,8 +135,12 @@ function isRecordedRetainedConflict(env: NodeJS.ProcessEnv, sourcePath: string):
     return false;
   }
   try {
-    const recorded = JSON.parse(facts.receipt.reportJson) as Record<string, unknown>;
-    if (recorded.decision !== "canonical-preserved" || recorded.removesSource !== false) {
+    const recorded: unknown = JSON.parse(facts.receipt.reportJson);
+    if (
+      !isRecord(recorded) ||
+      recorded.decision !== "canonical-preserved" ||
+      recorded.removesSource !== false
+    ) {
       return false;
     }
   } catch {

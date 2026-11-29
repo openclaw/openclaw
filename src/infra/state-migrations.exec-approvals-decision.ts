@@ -111,6 +111,7 @@ export function decideLegacyExecApprovals(
   let receiptImportedSameSource = false;
   if (params.receipt?.sourceSha256 === params.snapshot.sha256) {
     try {
+      // SAFETY: only an optional decision field is read and compared to string literals.
       const report = JSON.parse(params.receipt.reportJson) as { decision?: unknown };
       receiptImportedSameSource =
         report.decision === "legacy-imported" ||
