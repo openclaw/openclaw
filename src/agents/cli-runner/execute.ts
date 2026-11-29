@@ -203,6 +203,7 @@ export async function executePreparedCliRun(
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
         localRoots: getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
+        config: params.config,
         images: params.images,
         imageOrder: params.imageOrder,
         mediaImageLayout: params.mediaImageLayout,
@@ -647,8 +648,6 @@ export async function executePreparedCliRun(
     }
     await finishForkSuccessorPersistence();
     if (forkResumeClaimed && !forkSuccessorObserved) {
-      await params.restoreCliSessionFork?.();
-      forkResumeClaimed = false;
       throw new Error("forked CLI session did not report a successor session id");
     }
   } catch (error) {
@@ -663,16 +662,6 @@ export async function executePreparedCliRun(
         "CLI turn failed and its fork successor could not be persisted",
         { cause: error },
       );
-    }
-    if (forkResumeClaimed && !forkSuccessorObserved) {
-      try {
-        await params.restoreCliSessionFork?.();
-      } catch (restoreError) {
-        // A stale restoration must not erase the turn's terminal or persistence failure.
-        failure = new AggregateError([failure, restoreError], formatErrorMessage(failure), {
-          cause: failure,
-        });
-      }
     }
     throw failure;
   } finally {

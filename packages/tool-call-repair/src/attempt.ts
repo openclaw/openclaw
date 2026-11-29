@@ -257,7 +257,7 @@ function unwrapToolCallTag(text: string): string | undefined {
   return text.slice(open[0].length, text.length - close.length).trim();
 }
 
-function resolveStructuredCallName(
+function findStructuredCallName(
   text: string,
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
 ): string | undefined {
@@ -266,11 +266,11 @@ function resolveStructuredCallName(
   if (detection?.toolName) {
     return detection.toolName;
   }
-  const callBlock = parseStandalonePlainTextToolCallBlocks(body)?.find((block) =>
-    hasToolName(block.name),
+  const block = parseStandalonePlainTextToolCallBlocks(body)?.find((call) =>
+    hasToolName(call.name),
   );
-  if (callBlock) {
-    return callBlock.name;
+  if (block) {
+    return block.name;
   }
   const invoke =
     /^<(invoke|tool_call|function_call)\s+name=["']([^"']+)["']\s*>[\s\S]*<\/\1>$/i.exec(body);
@@ -342,8 +342,8 @@ function splitTrailingFence(text: string): { prefix: string; body: string } | un
   return undefined;
 }
 
-/** Identifies a non-executable near miss for correction, never for tool dispatch. */
-export function resolvePlainTextToolCallAttemptName(
+/** Identifies a non-executable near miss; this must never be used to dispatch a tool. */
+export function findPlainTextToolCallName(
   text: string,
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
   selectToolName?: PlainTextToolCallNameMatcher["hasExactName"],
@@ -352,13 +352,13 @@ export function resolvePlainTextToolCallAttemptName(
   if (!trimmed || trimmed.length > 256_000) {
     return undefined;
   }
-  // Narrow the selected call without narrowing which action announcements are valid.
-  const matchesCallName = selectToolName
+  // Validate announcements against every offered name, even when selecting a later call.
+  const matches = selectToolName
     ? (name: string) => hasToolName(name) && selectToolName(name)
     : hasToolName;
-  const name = resolveStructuredCallName(trimmed, matchesCallName);
-  if (name) {
-    return name;
+  const toolName = findStructuredCallName(trimmed, matches);
+  if (toolName) {
+    return toolName;
   }
   const fence = splitTrailingFence(trimmed);
   const trailing = /^([^\n]+)\n\s*((?:<|\{|\[|Action\s*:)[\s\S]*)$/i.exec(trimmed);
@@ -379,5 +379,5 @@ export function resolvePlainTextToolCallAttemptName(
   if (!body || (prefix && !toolLabel && !hasToolName(announcedTool ?? "") && !fileAnnouncement)) {
     return undefined;
   }
-  return resolveStructuredCallName(body.trim(), matchesCallName);
+  return findStructuredCallName(body.trim(), matches);
 }

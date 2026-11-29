@@ -246,6 +246,58 @@ describe("attempt result projection", () => {
     ).toBe(available ? true : undefined);
   });
 
+  it("detects a rendered tool call without rewriting its source", () => {
+    const call = '{"name":"write","arguments":{"path":"proof.txt","content":"OK"}}';
+    const text = `</think>\n\n${call}\n</tool_call>`;
+    const assistant = textAssistant(text);
+    const result = completeResult({
+      currentAttemptCompletedAssistant: assistant,
+      allowedToolNames: ["read", "write"],
+      toolMetas: [{ toolName: "read", replaySafe: true, isError: false }],
+    });
+
+    expect(result.textToolCallAttempt).toBe(true);
+    expect(result.textToolCallName).toBe("write");
+    expect(assistant.content).toEqual([{ type: "text", text }]);
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(
+          `Here is an example:\n\`\`\`xml\n${text}\n\`\`\``,
+        ),
+        allowedToolNames: ["write"],
+      }).textToolCallAttempt,
+    ).toBeUndefined();
+  });
+
+  it("preserves an example split across Responses commentary and final-answer items", () => {
+    const commentary = "Here is an example";
+    const example =
+      '```json\n{"name":"write","arguments":{"path":"proof.txt","content":"OK"}}\n```';
+    const assistant = textAssistant("", {
+      api: "openai-responses",
+      content: [
+        {
+          type: "text",
+          text: commentary,
+          textSignature: JSON.stringify({ v: 1, id: "comment", phase: "commentary" }),
+        },
+        {
+          type: "text",
+          text: example,
+          textSignature: JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }),
+        },
+      ],
+    });
+    const result = completeResult({
+      currentAttemptCompletedAssistant: assistant,
+      assistantTexts: [commentary, example],
+      allowedToolNames: ["write"],
+    });
+
+    expect(result.textToolCallAttempt).toBeUndefined();
+    expect(result.preparedTerminalReply?.text).toBe(example);
+  });
+
   function deferredTextFixture() {
     const fixture = createResultFixture({
       currentAttemptCompletedAssistant: textAssistant(
@@ -292,6 +344,14 @@ describe("attempt result projection", () => {
     },
   );
 
+  it("names the deferred target when only the rendered call is recognized", () => {
+    const fixture = deferredTextFixture();
+    fixture.settled.currentAttemptCompletedAssistant = textAssistant(
+      '</think>\n\n{"name":"web_fetch","arguments":{}}\n</tool_call>',
+    );
+    expect(textRetryInstruction(fixture)).toContain('id set to "web_fetch"');
+  });
+
   it.each([
     '[{"name":"read","arguments":{}},{"name":"web_fetch","arguments":{}}]',
     '[{"name":"web_fetch","arguments":{}},{"name":"read","arguments":{}}]',
@@ -306,6 +366,7 @@ describe("attempt result projection", () => {
     plan.liveAllowedToolNames.add("read");
     // Direct OpenClaw tools remain capabilities too; this is not a deferred-only set.
     plan.capabilityToolNames.add("read");
+    expect(completeFixture(fixture).textToolCallName).toBe("web_fetch");
     const instruction = textRetryInstruction(fixture);
     expect(instruction).toContain("dispatch_action");
     expect(instruction).toContain('id set to "web_fetch"');
@@ -364,6 +425,15 @@ describe("attempt result projection", () => {
       "direct exposure",
       ({ input }) =>
         input.prepared.toolCatalog.toolSearchRunPlan.visibleAllowedToolNames.add("web_fetch"),
+    ],
+    [
+      "direct-by-name on-demand exposure",
+      ({ input }) => {
+        registerHeadlessToolSearchCatalog({
+          catalogRef: input.prepared.toolBase.toolSearchCatalogRef,
+          tools: [{ ...createStubTool("web_fetch"), catalogMode: "on-demand" }],
+        });
+      },
     ],
     [
       "directory mode",
