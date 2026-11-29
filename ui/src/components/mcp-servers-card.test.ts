@@ -231,7 +231,6 @@ it.each(["initial", "load", "patch refusal"])(
     expect(harness.patch.mock.calls[0]?.[0].raw).toEqual(configWith({ local: { enabled: false } }));
     expect(card.querySelector('[role="alert"]')).toBeNull();
     expect(local.getAttribute("aria-disabled")).toBe("true");
-    expect(actionButton(card, "Add server").disabled).toBe(true);
     expect(enabledSwitch(card, "other").getAttribute("aria-disabled")).toBe("true");
     completion.resolve(true);
     await waitForFast(() => {

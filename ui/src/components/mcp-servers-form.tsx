@@ -10,6 +10,7 @@ registerMcpEnglish();
 
 export function McpServersForm(props: {
   busy: boolean;
+  submitDisabled?: boolean;
   disabled: boolean;
   blockedReason: string | null;
   autofocus?: boolean;
@@ -100,7 +101,7 @@ export function McpServersForm(props: {
           type="submit"
           class="btn btn--sm primary"
           title={props.blockedReason ?? ""}
-          disabled={disabled()}
+          disabled={disabled() || props.submitDisabled}
         >
           {props.busy ? t("mcpServers.adding") : t("mcpServers.add")}
         </button>

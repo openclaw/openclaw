@@ -67,8 +67,7 @@ type McpServerMessage = { kind: "error" | "success"; text: string };
 type McpServerMutation = Parameters<typeof patchMcpServers>[1] & {
   successText: string;
   present?: () => void;
-  /** Report the failure beside the control that asked, instead of above the list. */
-  onError?: (message: string) => void;
+  source: "row" | "form";
 };
 
 function quoteShellArg(value: string): string {
@@ -351,7 +350,8 @@ export function McpServersCard(props: McpServersCardProps) {
     formError: string | null;
     expanded: string | null;
   }>({ message: null, formOpen: false, formError: null, expanded: null });
-  const [busy, setBusy] = createOptimistic(false);
+  const [saving, setSaving] = createOptimistic<McpServerMutation["source"] | null>(null);
+  const busy = () => saving() !== null;
   const [toolsRead, setToolsRead] = createSignal<McpToolsRead | null>(null);
   // Admission must be synchronous even before Solid publishes the busy state.
   let mutationPending = false;
@@ -464,7 +464,7 @@ export function McpServersCard(props: McpServersCardProps) {
     void login.runner.startMcpLogin(server.name);
   };
   const performMutation = action(function* (options: McpServerMutation) {
-    setBusy(true);
+    setSaving(options.source);
     options.present?.();
     yield patchMcpServers(context.runtimeConfig, options);
   });
@@ -477,9 +477,7 @@ export function McpServersCard(props: McpServersCardProps) {
       draft.message = null;
     });
     const result = performMutation(options);
-    if (!options.onError) {
-      void setCompletion(result);
-    }
+    void setCompletion(options.source === "row" ? result : undefined);
     try {
       await result;
       setView((draft) => {
@@ -487,7 +485,9 @@ export function McpServersCard(props: McpServersCardProps) {
       });
       return true;
     } catch (error) {
-      options.onError?.(formatUiError(error));
+      if (options.source === "form") {
+        setFormError(formatUiError(error));
+      }
       return false;
     } finally {
       mutationPending = false;
@@ -513,7 +513,7 @@ export function McpServersCard(props: McpServersCardProps) {
         buildPatch: (servers) => buildAddMcpServerPatch(servers, form.name, target),
         note: `mcp settings: add server ${form.name}`,
         successText: t("mcpServers.addedSuccess", { name: form.name }),
-        onError: setFormError,
+        source: "form",
       })
     ) {
       setView((draft) => {
@@ -523,6 +523,7 @@ export function McpServersCard(props: McpServersCardProps) {
   };
   const toggleServer = (name: string, enabled: boolean, present: () => void) =>
     mutate({
+      source: "row",
       present,
       buildPatch: (servers) => buildToggleMcpServerPatch(servers, name, enabled),
       note: `mcp settings: ${enabled ? "enable" : "disable"} server ${name}`,
@@ -547,6 +548,7 @@ export function McpServersCard(props: McpServersCardProps) {
         return;
       }
       await mutate({
+        source: "row",
         buildPatch: (servers) => buildRemoveMcpServerPatch(servers, name),
         note: `mcp settings: remove server ${name}`,
         successText: t("mcpServers.removedSuccess", { name }),
@@ -575,11 +577,9 @@ export function McpServersCard(props: McpServersCardProps) {
                 type="button"
                 class="btn btn--sm"
                 title={mutationBlockedReason() ?? ""}
-                disabled={disabled()}
+                disabled={!canMutate()}
                 onClick={() => {
-                  setCompletion(undefined);
                   setView((draft) => {
-                    draft.message = null;
                     draft.formError = null;
                     draft.formOpen = true;
                   });
@@ -674,7 +674,7 @@ export function McpServersCard(props: McpServersCardProps) {
           prop:initialFocus={() => addNameInput ?? null}
           label={t("mcpServers.add")}
           onModal-cancel={(event) => {
-            if (busy()) {
+            if (saving() === "form") {
               event.preventDefault();
             } else {
               closeForm();
@@ -689,7 +689,8 @@ export function McpServersCard(props: McpServersCardProps) {
               onNameRef={(element) => {
                 addNameInput = element;
               }}
-              busy={busy()}
+              busy={saving() === "form"}
+              submitDisabled={busy()}
               disabled={!canMutate()}
               blockedReason={mutationBlockedReason()}
               autofocus

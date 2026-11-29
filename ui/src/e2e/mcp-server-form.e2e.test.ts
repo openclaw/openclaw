@@ -34,10 +34,25 @@ suite.define(() => {
       await page.getByText("Saving…", { exact: true }).waitFor();
       expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(true);
       expect(await signIn.count()).toBe(0);
+      await toggle.press("Space");
+      await card.getByRole("button", { name: "Add server", exact: true }).click();
+      const form = page.locator(".mcp-server-form");
+      const name = form.getByRole("textbox", { name: "Name", exact: true });
+      const target = form.getByRole("textbox", { name: "URL or command" });
+      const submit = form.getByRole("button", { name: "Add server", exact: true });
+      await name.fill("handbook");
+      await target.fill("https://handbook.example.invalid/mcp");
+      expect(await submit.isDisabled()).toBe(true);
+      await target.press("Enter");
+      expect(await gateway.getRequests("config.patch")).toHaveLength(1);
       await gateway.rejectDeferred("config.patch", {
         code: "UNAVAILABLE",
         message: "Configuration could not be saved.",
       });
+      await expect.poll(() => submit.isEnabled()).toBe(true);
+      expect(await name.inputValue()).toBe("handbook");
+      expect(await target.inputValue()).toBe("https://handbook.example.invalid/mcp");
+      await form.getByRole("button", { name: "Cancel" }).click();
       await card.getByRole("alert").waitFor();
       expect(await toggle.isChecked()).toBe(false);
       await gateway.deferNext("config.patch");
