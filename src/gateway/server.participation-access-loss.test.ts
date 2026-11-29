@@ -1,6 +1,7 @@
 import type { ServerResponse } from "node:http";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
 type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
@@ -125,25 +126,44 @@ it("stops only the removed person's runs in that session, keeps partial output a
       );
 
       await fixture.sender.request(
-        "session.members.remove",
-        { agentId: "main", sessionKey: removedFrom, identityId: fixture.carol.id },
+        "sessions.messages.subscribe",
+        { key: removedFrom, agentId: "main" },
         { signal },
       );
-
-      expect(aborted(fixture, "hold-carol-removed")).toMatchObject({
-        stopReason: "access-removed",
-        message: { content: [{ type: "text", text: "partial hold-carol-removed" }] },
-      });
+      const operation = findSessionControllerOperationByRunId("hold-carol-removed");
+      assert.isDefined(operation);
+      const release = operation.retainExecution();
+      try {
+        await fixture.sender.request(
+          "session.members.remove",
+          { agentId: "main", sessionKey: removedFrom, identityId: fixture.carol.id },
+          { signal },
+        );
+        expect(aborted(fixture, "hold-carol-removed")).toMatchObject({
+          stopReason: "access-removed",
+          message: { content: [{ type: "text", text: "partial hold-carol-removed" }] },
+        });
+      } finally {
+        release();
+      }
+      const notice = "Stopped 1 run started by Carol: their access to this session changed.";
+      await until(
+        () =>
+          fixture.events.sender.some(
+            ({ event, payload }) =>
+              event === "session.message" && JSON.stringify(payload).includes(notice),
+          ),
+        "access-change notice",
+      );
       const history = await fixture.sender.request<{ messages: unknown[] }>(
         "chat.history",
         { agentId: "main", sessionKey: removedFrom, limit: 50 },
         { signal },
       );
       const transcript = JSON.stringify(history.messages);
-      expect(transcript).toContain("partial hold-carol-removed");
-      expect(transcript).toContain(
-        "Stopped 1 run started by Carol: their access to this session changed.",
-      );
+      const partial = "partial hold-carol-removed";
+      expect(transcript).toContain(partial);
+      expect(transcript.indexOf(notice)).toBeGreaterThan(transcript.indexOf(partial));
 
       expect(aborted(fixture, "hold-carol-kept")).toBeUndefined();
       expect(aborted(fixture, "hold-owner")).toBeUndefined();
