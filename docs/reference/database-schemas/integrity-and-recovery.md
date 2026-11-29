@@ -701,9 +701,9 @@ invalidates a copy of a complete WAL family (main, WAL, and index present) and
 another commit follows within as long as that copy took, or the writer moves the
 family through every copy attempt, that path takes one read transaction instead. Only a
 live connection commits, so the index is current and its 96-byte commit header
-stays unchanged. The follow-up commit is read from the index header and WAL with
-plain reads; a rebuilt index resets only its change counter and checksum, so it
-never counts as a commit. Explicit inherited snapshots and offline maintenance/recovery remain
+stays unchanged. The follow-up commit is read from the index commit header with
+plain reads. Spilled uncommitted frames, a truncating checkpoint, and a rebuilt
+index (which resets only its change counter and checksum) never count as a commit. Explicit inherited snapshots and offline maintenance/recovery remain
 byte-neutral whenever no writer is active. Snapshot failures
 remain errors with their original diagnostics; they never become empty inventory.
 Migration publication rechecks the current generation inside the same native

@@ -4,12 +4,14 @@ import { hasErrnoCode } from "./errno.js";
 import { MAX_SNAPSHOT_ATTEMPTS, waitForSnapshotRetrySync } from "./sqlite-snapshot-policy.js";
 
 const WAL_INDEX_HEADER_COPY_BYTES = 48;
-const WAL_HEADER_BYTES = 32;
+// mxFrame, nPage, aFrameCksum and aSalt of the first header copy (native byte order).
+const COMMIT_FIELDS = [16, 40] as const;
+const FRAME_COUNT = [16, 20] as const;
 
-function readPrefix(pathname: string, length: number) {
+function readIndexHeader(pathname: string): Buffer | undefined {
   let descriptor: number;
   try {
-    descriptor = fs.openSync(pathname, "r");
+    descriptor = fs.openSync(`${pathname}-shm`, "r");
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
@@ -17,34 +19,29 @@ function readPrefix(pathname: string, length: number) {
     throw error;
   }
   try {
-    const bytes = Buffer.alloc(length);
-    const read = fs.readSync(descriptor, bytes, 0, length, 0);
-    return { bytes: bytes.subarray(0, read), size: fs.fstatSync(descriptor).size };
+    const header = Buffer.alloc(WAL_INDEX_HEADER_COPY_BYTES * 2);
+    const read = fs.readSync(descriptor, header, 0, header.length, 0);
+    // A torn header (the two copies differ) is no observation.
+    const first = header.subarray(0, WAL_INDEX_HEADER_COPY_BYTES);
+    return read === header.length && first.equals(header.subarray(WAL_INDEX_HEADER_COPY_BYTES))
+      ? first
+      : undefined;
   } finally {
     fs.closeSync(descriptor);
   }
 }
 
 /**
- * Only a commit changes the WAL index frame count, page count, frame checksum or
- * salts, or the WAL length and header. A native open that rebuilds an abandoned
- * index resets iChange and the header checksum but none of these. A torn index
- * header (the two copies differ) is no observation.
+ * Only a commit publishes new commit fields with frames in the WAL. A cache spill
+ * writes frames without publishing them, a truncating checkpoint resets the frame
+ * count to zero, and a native open that rebuilds an abandoned index resets only
+ * iChange and the header checksum, so none of them count.
  */
-function readCommitSignature(pathname: string): string | undefined {
-  const index = readPrefix(`${pathname}-shm`, WAL_INDEX_HEADER_COPY_BYTES * 2)?.bytes;
-  const wal = readPrefix(`${pathname}-wal`, WAL_HEADER_BYTES);
-  if (
-    !index ||
-    !wal ||
-    index.length !== WAL_INDEX_HEADER_COPY_BYTES * 2 ||
-    !index
-      .subarray(0, WAL_INDEX_HEADER_COPY_BYTES)
-      .equals(index.subarray(WAL_INDEX_HEADER_COPY_BYTES))
-  ) {
-    return undefined;
-  }
-  return `${index.subarray(16, 40).toString("hex")}:${wal.size}:${wal.bytes.toString("hex")}`;
+function isCommit(before: Buffer, after: Buffer): boolean {
+  return (
+    !after.subarray(...COMMIT_FIELDS).equals(before.subarray(...COMMIT_FIELDS)) &&
+    after.subarray(...FRAME_COUNT).some((byte) => byte !== 0)
+  );
 }
 
 /**
@@ -57,11 +54,11 @@ function observeSqliteWalCommit(
   wait: (step: number) => void,
   pending: () => boolean,
 ): boolean {
-  let before = readCommitSignature(pathname);
+  let before = readIndexHeader(pathname);
   for (let step = 0; ; step += 1) {
     wait(Math.min(step, MAX_SNAPSHOT_ATTEMPTS - 2));
-    const current = readCommitSignature(pathname);
-    if (before !== undefined && current !== undefined && current !== before) {
+    const current = readIndexHeader(pathname);
+    if (before && current && isCommit(before, current)) {
       return true;
     }
     before ??= current;

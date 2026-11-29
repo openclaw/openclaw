@@ -92,6 +92,36 @@ it("does not mistake another opener's index rebuild for a commit", () => {
   expect(rebuilt.equals(index)).toBe(false);
 });
 
+it("does not count WAL frames a writer spilled without committing", () => {
+  const source = abandonedFamily();
+  const wait = vi.fn((step: number) => {
+    if (step === 0) {
+      // Spilled frames grow the WAL but publish nothing in the index header.
+      fs.appendFileSync(`${source}-wal`, Buffer.alloc(4096 + 24, 1));
+    }
+  });
+  expect(observe(source, wait)).toBe(false);
+});
+
+it("does not count a truncating checkpoint as a commit", () => {
+  const source = abandonedFamily();
+  const index = fs.readFileSync(`${source}-shm`).subarray(0, 48);
+  const wait = vi.fn((step: number) => {
+    if (step === 0) {
+      const child = spawnSync(process.execPath, [
+        "-e",
+        `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]); db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); process.kill(process.pid, "SIGKILL");`,
+        source,
+      ]);
+      expect(child.signal).toBe("SIGKILL");
+    }
+  });
+  expect(observe(source, wait)).toBe(false);
+  const reset = fs.readFileSync(`${source}-shm`).subarray(0, 48);
+  expect(reset.subarray(16, 40).equals(index.subarray(16, 40))).toBe(false); // the header moved
+  expect(reset.readUInt32LE(16)).toBe(0); // with no frames left to publish
+});
+
 it("never counts a torn index header as evidence", () => {
   const source = abandonedFamily();
   flipByte(`${source}-shm`, 48 + 16); // the second header copy no longer matches the first
