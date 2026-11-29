@@ -5,6 +5,7 @@ import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -75,7 +76,8 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
-    wake: () => pumpSessionControllerMailbox(mailbox),
+    // A retiring turn can wake the mailbox; its writer belongs to neither the queue nor its successor.
+    wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
       return mailbox.entries.flatMap((input) =>
