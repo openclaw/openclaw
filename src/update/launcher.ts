@@ -234,8 +234,6 @@ if (!gatewayRun) {
       const exitCode = code ?? (signal ? 1 : 0);
       if (stopping) process.exit(exitCode);
       const current = readTrial();
-      // 78 refuses the configuration: terminal for a serving release, a failed candidate in a trial.
-      if (exitCode === 78 && current?.phase !== "trial") process.exit(78);
       if (exitCode === 78 && current?.phase === "trial") rollback(current, "new build refused the configuration (exit 78)");
       if (budgetExpired && current?.phase === "trial") rollback(current, budgetReason);
       let delay = 0;

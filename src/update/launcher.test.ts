@@ -84,6 +84,7 @@ async function fixture(newSource: string, oldSource = "console.log('OLD'); ready
         if (delay < 1) return schedule(callback, delay, ...args);
         const timer = schedule(() => {}, 2147483647);
         timers.set(timer, { at: now + delay, run: () => callback(...args) });
+        console.log("TIMER " + delay);
         return timer;
       };
       globalThis.clearTimeout = (timer) => { timers.delete(timer); cancel(timer); };
@@ -375,11 +376,23 @@ describe("resident update launcher", () => {
     },
   );
 
-  it("propagates terminal exit 78 without restarting", async () => {
-    const { prefix, launcher } = await fixture("process.exit(78);");
+  it("restarts a serving release exiting 78 after 1, 2 and 5 seconds", async () => {
+    const { prefix, launcher, clock } = await fixture("console.log('START'); process.exit(78);");
     await switchLink("releases/new/openclaw", prefix);
-    const run = start(launcher);
-    expect((await run.exited)[0]).toBe(78);
+    const run = start(launcher, undefined, clock);
+    let starts = 1;
+    for (const delay of [1000, 2000, 5000]) {
+      await output(run.child, `TIMER ${delay}\n`, run.stdout);
+      run.child.stdin.write(
+        JSON.stringify({ advance: delay - 1, label: `before-${delay}` }) + "\n",
+      );
+      await output(run.child, `CLOCK before-${delay}`, run.stdout);
+      expect(run.stdout().match(/START/g)).toHaveLength(starts);
+      run.child.stdin.write(JSON.stringify({ advance: 1, label: `after-${delay}` }) + "\n");
+      const nextDelay = delay === 1000 ? 2000 : delay === 2000 ? 5000 : 10000;
+      await output(run.child, `TIMER ${nextDelay}\n`, run.stdout);
+      expect(run.stdout().match(/START/g)).toHaveLength(++starts);
+    }
   });
 
   it("rolls back a trial whose new build refuses the configuration with exit 78", async () => {
