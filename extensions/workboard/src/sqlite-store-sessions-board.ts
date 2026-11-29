@@ -1,5 +1,6 @@
 import {
   createDefaultWorkboardSessionsBoardSpec,
+  normalizeWorkboardSessionsBoardSpec,
   patchWorkboardSessionsBoardSpec,
   type WorkboardSessionPlacement,
   type WorkboardSessionsBoard,
@@ -59,10 +60,33 @@ export class WorkboardSqliteSessionsBoardStore {
     return { ...board, kind: "sessions", sessions: board.sessions };
   }
 
-  update(boardId: string, patch: unknown): WorkboardSessionsBoard {
+  update(
+    boardId: string,
+    patch: unknown,
+    editableSessionKeys?: readonly string[],
+  ): WorkboardSessionsBoard {
     return runSqliteImmediateTransactionSync(this.db, () => {
       const current = this.get(boardId);
-      const sessions = patchWorkboardSessionsBoardSpec(current.sessions, patch);
+      let sessions = patchWorkboardSessionsBoardSpec(current.sessions, patch);
+      if (editableSessionKeys) {
+        const editable = new Set(editableSessionKeys);
+        const scope = { ...sessions.scope };
+        let preserved = false;
+        // Merge against the live stored spec, including references added by another writer.
+        for (const field of ["includeSessionKeys", "hiddenSessionKeys"] as const) {
+          const desired = new Set(scope[field]);
+          for (const key of current.sessions.scope?.[field] ?? []) {
+            if (!editable.has(key) && !desired.has(key)) {
+              desired.add(key);
+              preserved = true;
+              scope[field] = [...desired];
+            }
+          }
+        }
+        if (preserved) {
+          sessions = normalizeWorkboardSessionsBoardSpec({ ...sessions, scope });
+        }
+      }
       const updatedAt = Math.max(Date.now(), current.updatedAt + 1);
       executeSqliteQuerySync(
         this.db,

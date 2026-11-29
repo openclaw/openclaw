@@ -132,13 +132,31 @@ describe("workboard tools", () => {
       const move = expectDefined(tools.get("workboard_sessions_board_move"), "Sessions board move");
       await expect(read.execute("none", {})).rejects.toThrow("No Sessions board exists");
       const create = expectDefined(tools.get("workboard_board_create"), "Board create");
-      expect(Value.Check(create.parameters, { id: "sessions", kind: "sessions" })).toBe(true);
-      await create.execute("create", { id: "sessions", name: "My sessions", kind: "sessions" });
+      const initialScope = {
+        includeSessionKeys: ["agent:main:mobile"],
+        group: "Mobile",
+        projectId: "app",
+        titleContains: "iOS",
+      };
+      const createInput = {
+        id: "sessions",
+        name: "My sessions",
+        kind: "sessions",
+        scope: initialScope,
+      };
+      expect(Value.Check(create.parameters, createInput)).toBe(true);
+      await create.execute("create", createInput);
       expect(readPayload(await read.execute("one", {}))).toMatchObject({
-        board: { id: "sessions", kind: "sessions" },
+        board: {
+          id: "sessions",
+          kind: "sessions",
+          sessions: { scope: { ...initialScope, includeSessionKeys: [] } },
+        },
         sessions: [],
       });
       const scope = {
+        ...initialScope,
+        includeSessionKeys: [],
         includeArchived: true,
         includeAutomation: true,
         includeHome: true,
@@ -152,8 +170,9 @@ describe("workboard tools", () => {
         expect(Value.Check(update.parameters, { scope: { [field]: "true" } })).toBe(false);
       }
       await update.execute("update-one", { scope });
+      const savedScope = { ...scope, includeSessionKeys: initialScope.includeSessionKeys };
       await expect(store.getSessionsBoard("sessions")).resolves.toMatchObject({
-        sessions: { scope },
+        sessions: { scope: savedScope },
       });
       const columns = [
         {
@@ -172,7 +191,7 @@ describe("workboard tools", () => {
       ).toBe(false);
       await update.execute("update-any-of", { columns });
       await expect(store.getSessionsBoard("sessions")).resolves.toMatchObject({
-        sessions: { columns, scope },
+        sessions: { columns, scope: savedScope },
       });
       await store.upsertBoard({ id: "another", kind: "sessions" });
       for (const [tool, input] of [
@@ -193,7 +212,7 @@ describe("workboard tools", () => {
       );
       await expect(read.execute("invalid", { boardId: 42 })).rejects.toThrow();
       await expect(store.getSessionsBoard("sessions")).resolves.toMatchObject({
-        sessions: { scope },
+        sessions: { scope: savedScope },
       });
     } finally {
       await sessionsBoard.stop();

@@ -200,11 +200,17 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     boardId: string,
     patch: unknown,
     assertCurrent?: () => void,
+    editableSessionKeys?: readonly string[],
   ): Promise<WorkboardSessionsBoard> {
     return this.enqueueMutation(
       () =>
         this.trackMutation(
-          () => this.sessionsBoardStore.update(normalizeBoardIdRequired(boardId), patch),
+          () =>
+            this.sessionsBoardStore.update(
+              normalizeBoardIdRequired(boardId),
+              patch,
+              editableSessionKeys,
+            ),
           () => true,
           true,
         ),

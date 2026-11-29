@@ -35,6 +35,8 @@ import type { SelectionRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionVisibility } from "./session-sharing.js";
 import { prepareProjectedSessionList, selectSessionEntries } from "./session-utils-list.js";
+import { withGatewaySessionStoreTarget } from "./session-utils-store-lookup.js";
+import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 
 const SESSION_FACTS_LIMIT = 40;
 const selectedPrFacts = new WeakMap<SessionRowProjection, Map<string, SelectedPrFacts>>();
@@ -86,7 +88,7 @@ function trustedScope() {
 
 /** The published exact-key API retains its bounded acquisition and response contract. */
 export async function readTrustedPluginSessionFacts(
-  params: { sessionKeys: readonly string[] },
+  params: { sessionKeys: readonly string[]; confirmAbsence?: boolean },
   resolveGatewayContext?: GatewayContextResolver,
 ): Promise<RuntimeSessionFactsResult> {
   if (
@@ -113,7 +115,12 @@ export async function readTrustedPluginSessionFacts(
     },
     async (resolved, assertCurrent) => {
       const projection = requireSessionRowProjection(resolved.context);
-      return withReadySessionRows(
+      const config = resolved.context.getRuntimeConfig();
+      const {
+        sessions,
+        candidates,
+        cfg: preparedConfig,
+      } = await withReadySessionRows(
         projection,
         (cfg) =>
           keys.flatMap((key) => {
@@ -124,22 +131,58 @@ export async function readTrustedPluginSessionFacts(
           withAgentRosterFactsBatch(read.state.cfg, () => {
             assertCurrent();
             const facts = prepareFactsRead(resolved, read);
-            const sessions = keys.flatMap((key) => {
+            const unresolved: Array<{ key: string; agentId: string }> = [];
+            const selected = keys.flatMap((key) => {
               const requested = resolveRequestedSessionAgentId(read.state.cfg, key);
-              const record = requested.ok
-                ? read.describe({ key, agentId: requested.agentId })
-                : undefined;
+              if (!requested.ok) {
+                if (params.confirmAbsence) {
+                  throw new Error("Session facts are unavailable; retry the request.");
+                }
+                return [];
+              }
+              const query = { key, agentId: requested.agentId };
+              const record = read.describe(query);
+              if (!record && params.confirmAbsence && facts.canConfirmAbsence) {
+                unresolved.push(query);
+              }
               return (record && facts.read(record)?.facts) ?? [];
             });
             facts.finish();
-            return {
-              sessions,
-              ...(sessions.some((row) => row.pullRequestsUnavailable)
-                ? { warnings: ["Pull-request state is unavailable for some sessions."] }
-                : {}),
-            };
+            return { sessions: selected, candidates: unresolved, cfg: read.state.cfg };
           }),
       );
+      const [first, ...relatedKeys] = candidates;
+      // A projection miss can also mean an unprepared row. Only the store owner can
+      // confirm absence, and a restricted caller must not learn which misses exist.
+      const confirmedAbsentSessionKeys = first
+        ? await withGatewaySessionStoreTarget(
+            { ...first, cfg: preparedConfig, relatedKeys, projection: "list" },
+            (target, _membership, assertSourceCurrent, related) => {
+              assertSourceCurrent();
+              assertCurrent();
+              if (resolved.context.getRuntimeConfig() !== config) {
+                throw new Error("Session facts are unavailable; retry the request.");
+              }
+              return [target, ...related].flatMap(({ store, storeKeys }, index) => {
+                const entry = findCanonicalStoreMatch(store, storeKeys)?.entry;
+                if (!entry) {
+                  return [candidates[index]!.key];
+                }
+                if (!entry.incognito && resolveSessionVisibility(entry) !== "draft") {
+                  throw new Error("Session facts are unavailable; retry the request.");
+                }
+                return [];
+              });
+            },
+          )
+        : undefined;
+      return {
+        sessions,
+        ...(sessions.some((row) => row.pullRequestsUnavailable)
+          ? { warnings: ["Pull-request state is unavailable for some sessions."] }
+          : {}),
+        ...(confirmedAbsentSessionKeys?.length ? { confirmedAbsentSessionKeys } : {}),
+      };
     },
   );
 }
@@ -250,19 +293,26 @@ export async function withTrustedPluginSessionFacts<T>(
           roster.revision !== projectionState.revision ||
           at > (roster.selected.activityExpiresAt ?? Infinity)
         ) {
-          const opts = { ...select, limit: Number.MAX_SAFE_INTEGER };
+          const { sessionKeys, titleContains, ...listOptions } = select;
+          const opts = {
+            ...listOptions,
+            ...(titleContains ? { search: titleContains, searchTitlesOnly: true } : {}),
+            limit: Number.MAX_SAFE_INTEGER,
+          };
           const { prepared, filters, presentation } = prepareProjectedSessionList({
             projection,
             opts,
+            candidateKeys: sessionKeys && new Set(sessionKeys),
             context,
             client: resolved.client,
             now: at,
             metadataPrepared: true,
             visibility: authority?.visibility,
           });
-          const selected = presentation.select(opts, () =>
-            withAgentRosterFactsBatch(prepared.cfg, () => selectSessionEntries(filters)),
-          );
+          const selectEntries = () =>
+            withAgentRosterFactsBatch(prepared.cfg, () => selectSessionEntries(filters));
+          // The ordinary list cache has no exact-key dimension. The plugin read scope does.
+          const selected = sessionKeys ? selectEntries() : presentation.select(opts, selectEntries);
           const targets = new Map<string, SelectionRow>();
           const bySessionId = new Map<string, Set<string>>();
           for (const [key] of selected.entries) {

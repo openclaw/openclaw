@@ -20,6 +20,11 @@ import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import {
+  presentWorkboardBoard,
+  presentWorkboardBoards,
+  sessionReferenceKeys,
+} from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
@@ -444,9 +449,11 @@ export function registerWorkboardGatewayMethods(params: {
       since.epoch === result.revision.epoch &&
       since.revision === result.revision.revision &&
       since.boardId === result.revision.boardId &&
-      since.sessionKey === result.revision.sessionKey
+      since.sessionKey === result.revision.sessionKey &&
+      // Session grants can change independently of the card-store revision.
+      !result.boards.some((board) => sessionReferenceKeys(board).length)
       ? { unchanged: true, revision: result.revision }
-      : result;
+      : { ...result, boards: await presentWorkboardBoards(api.runtime.gateway, result.boards) };
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
@@ -522,10 +529,17 @@ export function registerWorkboardGatewayMethods(params: {
   register("workboard.cards.dispatchWithOptions", WRITE_SCOPE, (request) =>
     dispatchCards(request, { supportsMaxStarts: true }),
   );
-  register("workboard.boards.list", READ_SCOPE, () => store.listBoards());
+  register("workboard.boards.list", READ_SCOPE, async () => ({
+    boards: await presentWorkboardBoards(api.runtime.gateway, (await store.listBoards()).boards),
+  }));
   register("workboard.boards.upsert", WRITE_SCOPE, async (request) => {
     await resolveGatewayWorkspaceMutationAccess(request, request.params);
-    return { board: await store.upsertBoard(request.params) };
+    return {
+      board: await presentWorkboardBoard(
+        api.runtime.gateway,
+        await store.upsertBoard(request.params),
+      ),
+    };
   });
   const sessionsBoard = () => {
     if (!params.sessionsBoard) {
@@ -575,7 +589,10 @@ export function registerWorkboardGatewayMethods(params: {
     ),
   );
   register("workboard.boards.archive", WRITE_SCOPE, async ({ params: input }) => ({
-    board: await store.archiveBoard(input.id, input.archived),
+    board: await presentWorkboardBoard(
+      api.runtime.gateway,
+      await store.archiveBoard(input.id, input.archived),
+    ),
   }));
   register("workboard.boards.delete", WRITE_SCOPE, ({ params: input }) =>
     store.deleteBoard(input.id),
