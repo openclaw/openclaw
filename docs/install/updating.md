@@ -432,6 +432,12 @@ On Windows, the task supervisor starts without the Gateway's config or state
 bootstrap. Only its child opens the state databases; the waiting supervisor must
 not retain a connection or admission descriptor across a release switch.
 
+Outside an update trial, a format-5 launcher returns the Gateway's exit status
+when the Gateway reports invalid arguments. For example, `openclaw gateway run
+--port typo` prints the port error once and exits 1. A missing `--password-file`
+is not an argument error: the launcher retries, so the Gateway can start once
+the file is available. Unexpected exits still restart.
+
 The Gateway's launcher IPC listener does not keep the child process alive. Once
 Gateway cleanup settles, the child exits naturally so the resident launcher can
 start the pending release, including after a rollback. Stop and readiness messages

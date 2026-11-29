@@ -72,6 +72,7 @@ import {
   INVALID_BIND,
   INVALID_TAILSCALE,
   INVALID_WS_LOG,
+  refuseGatewayRunOption,
 } from "./run-flag-checks.js";
 import {
   createConfiguredGatewayHealthProbe,
@@ -299,8 +300,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   // operator explicitly allows them for this run.
   const ambientEnvTriggers = opts.ambientChannels || opts.devAmbientChannels ? "allow" : "suppress";
   if (opts.reset && !devMode) {
-    defaultRuntime.error("Use --reset with --dev.");
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, "Use --reset with --dev.");
     return;
   }
   setVerbose(Boolean(opts.verbose));
@@ -317,8 +317,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     wsLogRaw !== "compact" &&
     wsLogRaw !== "full"
   ) {
-    defaultRuntime.error(INVALID_WS_LOG);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_WS_LOG);
   }
   setGatewayWsLogStyle(wsLogStyle);
 
@@ -440,8 +439,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   await hooks.refreshManagedProxy?.(cfg.proxy);
   const portOverride = parseTcpPort(opts.port);
   if (opts.port !== undefined && portOverride === null) {
-    defaultRuntime.error(formatInvalidPortOption("--port"));
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, formatInvalidPortOption("--port"));
     return;
   }
   const launchPortEnv = {
@@ -572,15 +570,13 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const authModeRaw = toOptionString(opts.auth);
   const authMode = parseEnumOption(authModeRaw, GATEWAY_AUTH_MODES);
   if (authModeRaw && !authMode) {
-    defaultRuntime.error(INVALID_AUTH);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_AUTH);
     return;
   }
   const tailscaleRaw = toOptionString(opts.tailscale);
   const tailscaleMode = parseEnumOption(tailscaleRaw, GATEWAY_TAILSCALE_MODES);
   if (tailscaleRaw && !tailscaleMode) {
-    defaultRuntime.error(INVALID_TAILSCALE);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_TAILSCALE);
     return;
   }
   const effectiveTailscaleMode = tailscaleMode ?? cfg.gateway?.tailscale?.mode ?? "off";
@@ -591,8 +587,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     passwordRaw = await resolveGatewayPasswordOption(opts);
   } catch (err) {
     defaultRuntime.error(formatErrorMessage(err));
-    defaultRuntime.exit(1);
-    return;
+    return defaultRuntime.exit(1);
   }
   if (toOptionString(opts.password)) {
     defaultRuntime.error(

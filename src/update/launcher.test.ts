@@ -376,6 +376,16 @@ describe("resident update launcher", () => {
     },
   );
 
+  it("exits once for a usage error from the serving release", async () => {
+    const { prefix, launcher } = await fixture(
+      "console.log('START'); process.send({ type: 'openclaw.usage-error', exitCode: 2 }, () => process.exit(2));",
+    );
+    await switchLink("releases/new/openclaw", prefix);
+    const run = start(launcher);
+    expect(await run.exited).toEqual([2, null]);
+    expect(run.stdout().match(/START/g)).toHaveLength(1);
+  });
+
   it("restarts a serving release exiting 78 after 1, 2 and 5 seconds", async () => {
     const { prefix, launcher, clock } = await fixture("console.log('START'); process.exit(78);");
     await switchLink("releases/new/openclaw", prefix);
