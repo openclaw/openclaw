@@ -64,3 +64,16 @@ export function writeOpenAiResponsesText(
   ];
   writeOpenAiResponsesSse(response, events);
 }
+
+/**
+ * OpenClaw's hidden completion check follows a final reply. A scripted model
+ * with nothing left to advance answers it silently instead of repeating itself.
+ */
+export function isCompletionCheckRequest(body: string): boolean {
+  const parsed: unknown = JSON.parse(body);
+  const input =
+    parsed && typeof parsed === "object" && "input" in parsed && Array.isArray(parsed.input)
+      ? (parsed.input as unknown[])
+      : [];
+  return JSON.stringify(input.at(-1)).includes("Continue unfinished work from the current results");
+}
