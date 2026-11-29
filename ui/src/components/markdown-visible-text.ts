@@ -1,7 +1,9 @@
 import type { MarkdownIt, Token } from "markdown-it";
 import { ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE } from "../../../packages/markdown-core/src/assistant-transcript.js";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
+import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
+import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
@@ -22,6 +24,7 @@ const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   prepared?: ChatMessageRenderPreparation;
   assistant?: boolean;
+  userSkillCommands?: readonly SlashCommandDef[];
 };
 const visibleTexts = new WeakMap<
   object,
@@ -29,6 +32,7 @@ const visibleTexts = new WeakMap<
     markdown: string;
     document: boolean;
     assistant: boolean;
+    userSkillCommands: VisibleTextOptions["userSkillCommands"];
     texts: readonly string[];
   }
 >();
@@ -44,6 +48,7 @@ function collectVisibleText(
         collectVisibleText(token.children ?? [], parts, trees);
         break;
       case "text":
+      case "skill_reference":
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
@@ -105,7 +110,8 @@ export function markdownVisibleTexts(
     cached &&
     cached.markdown === markdown &&
     cached.document === document &&
-    cached.assistant === assistant
+    cached.assistant === assistant &&
+    cached.userSkillCommands === options.userSkillCommands
   ) {
     return cached.texts;
   }
@@ -137,6 +143,7 @@ export function markdownVisibleTexts(
         mode: options.mode,
         humanMentions,
         assistantTranscriptRoleHeaders: assistant,
+        skillReferences: transcriptSkillReferences(markdown, options.userSkillCommands),
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
@@ -161,6 +168,7 @@ export function markdownVisibleTexts(
       markdown,
       document,
       assistant,
+      userSkillCommands: options.userSkillCommands,
       texts,
     });
   }

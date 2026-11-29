@@ -55,7 +55,7 @@ import {
   type TuiChatSubmitBlock,
   type TuiChatSubmitSnapshot,
 } from "./tui-submit-state.js";
-import type { AgentSummary, GatewayStatusSummary } from "./tui-types.js";
+import type { GatewayStatusSummary } from "./tui-types.js";
 
 const TERMINAL_CHAT_SEND_FAILURE_MESSAGE = "Chat failed before the run started; try again.";
 
@@ -309,26 +309,26 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const openAgentSelector = async () => {
     const request = beginPickerRequest();
-    const refreshed = await refreshAgents(() => request === pickerRequest);
-    if (request !== pickerRequest) {
-      return;
-    }
-    if (!refreshed) {
-      tui.requestRender();
-      return;
-    }
-    const selectableAgents = state.agents.filter((agent) => agent.kind !== "system");
-    if (selectableAgents.length === 0) {
+    const { isCurrent } = captureTuiSessionIncarnation(state);
+    const ownsPicker = () => request === pickerRequest && isCurrent();
+    const selector = createSearchableSelectList([], 9);
+    selector.setItems([], "Loading agents...");
+    openSelector(selector, setAgent, request);
+    if ((await refreshAgents(ownsPicker)) && ownsPicker()) {
+      const selectableAgents = state.agents.filter((agent) => agent.kind !== "system");
+      if (selectableAgents.length > 0) {
+        const items = selectableAgents.map((agent) => ({
+          value: agent.id,
+          label: agent.name ? `${agent.id} (${agent.name})` : agent.id,
+          description: agent.id === state.agentDefaultId ? "default" : "",
+        }));
+        selector.setItems(items);
+        tui.requestRender();
+        return;
+      }
       chatLog.addSystem("no agents found");
-      tui.requestRender();
-      return;
     }
-    const items = selectableAgents.map((agent: AgentSummary) => ({
-      value: agent.id,
-      label: agent.name ? `${agent.id} (${agent.name})` : agent.id,
-      description: agent.id === state.agentDefaultId ? "default" : "",
-    }));
-    openSelector(createSearchableSelectList(items, 9), setAgent, request);
+    selector.onCancel?.();
   };
 
   const openSessionSelector = async () => {
@@ -759,9 +759,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
-      // Queued client runs can terminalize before the followup executes, so
-      // local run ids are not a complete stop target inventory.
-      await abortActive({ preferActive: true });
+      // /stop is the whole-session Stop, as in channels and the Control UI; Esc and
+      // /abort stop only the current turn.
+      await abortActive({ wholeSession: true });
     },
     settings: openSettings,
     question: async () => {
@@ -812,7 +812,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
     if (isTuiSlashStopCommand(text) || (hasTrackedAbortTarget() && isAbortRequestText(text))) {
-      await abortActive({ preferActive: true });
+      await abortActive({ wholeSession: true });
       return;
     }
     // The Gateway owns queue policy. TUI only serializes pending RPC admission;

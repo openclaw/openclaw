@@ -6,6 +6,7 @@ import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractTextCached, readTranscriptMediaEntries } from "../../lib/chat/message-extract.ts";
 import {
@@ -80,6 +81,7 @@ export function appendCanvasBlockToAssistantMessage(
 export function createChatSearchMatcher(
   query: string,
   recovery?: ChatMessageRecovery,
+  skillCommands?: readonly SlashCommandDef[],
 ): (message: unknown) => boolean {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const phrase = normalizedQuery && phraseQueryPattern(query);
@@ -118,6 +120,7 @@ export function createChatSearchMatcher(
           mode: "document",
           prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
           assistant: role === "assistant",
+          userSkillCommands: role === "user" ? skillCommands : undefined,
         }).some(phraseMatches)
       );
     }
@@ -128,6 +131,7 @@ export function createChatSearchMatcher(
     return markdownVisibleTexts(message, prepared.displayMarkdown, {
       prepared,
       assistant: prepared.normalizedMessage.role === "assistant",
+      userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
     }).some(phraseMatches);
   };
 }

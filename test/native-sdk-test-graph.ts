@@ -15,12 +15,14 @@ export function trackNativeSdkTestGraph(root: string): void {
     return;
   }
   const source = pathToFileURL(path.join(root, "src") + path.sep).href;
+  const packages = pathToFileURL(path.join(root, "packages") + path.sep).href;
   const sdk = new URL("plugin-sdk/", source).href;
   const parameter = "openclaw-test-sdk";
   registerHooks({
     resolve(specifier, context, nextResolve) {
       const result = nextResolve(specifier, context);
-      if (!result.url.startsWith(source)) {
+      // SDK facades can reach the same host module directly or through a workspace package.
+      if (!result.url.startsWith(source) && !result.url.startsWith(packages)) {
         return result;
       }
       const parent = context.parentURL;

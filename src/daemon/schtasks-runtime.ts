@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { findVerifiedGatewayListenerPidsOnPort } from "../infra/gateway-processes.js";
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import {
@@ -20,6 +21,8 @@ import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
 } from "../process/windows-command.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { sleep } from "../utils.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
@@ -636,8 +639,9 @@ async function resolveListenerBackedScheduledTaskRuntime(
     };
   }
   const timeoutMs = Math.max(1, Math.ceil(inspectionDeadlineMs - performance.now()));
+  const serviceEnv = mergeGatewayServiceEnv(env, observed.command);
   const owner = await readActiveGatewayLockIdentity({
-    env: mergeGatewayServiceEnv(env, observed.command),
+    env: serviceEnv,
     includeEmbedded: true,
     requireInspection: true,
     timeoutMs,
@@ -645,6 +649,19 @@ async function resolveListenerBackedScheduledTaskRuntime(
   });
   if (performance.now() >= inspectionDeadlineMs) {
     throw new Error("Scheduled Task inspection deadline expired.");
+  }
+  // Older Gateways see maintenance's sidecar as an embedded agent. It is not a
+  // serving process when the inspector holds that exact offline maintenance owner.
+  if (
+    owner?.pid === process.pid &&
+    owner.port === undefined &&
+    owner.ownerId &&
+    getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance
+  ) {
+    const held = captureGatewayStateOwner(resolveOpenClawStateSqlitePath(serviceEnv));
+    if (held?.role === "sqlite-maintenance" && held.ownerId === owner.ownerId) {
+      return null;
+    }
   }
   // Live file custody prevents a stopped claim, but does not attest Scheduler ownership.
   // Embedded/startup owners may not have published their listener port yet.
