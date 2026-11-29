@@ -3,6 +3,7 @@ import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
 import * as historyWorker from "../config/sessions/session-history-worker-runtime.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { waitForSessionEvent } from "./session-message-event.test-support.js";
 import { rpcReq, writeSessionStore } from "./test-helpers.server.js";
@@ -137,3 +138,46 @@ test.for(["by-id", "count"] as const)(
     }
   },
 );
+
+test("delivers a count-path session update when the store topology changes", async ({ signal }) => {
+  const { storePath } = await createSessionStoreDir();
+  const target = {
+    agentId: "main",
+    sessionId: "sess-main",
+    sessionKey: "agent:main:main",
+    storePath,
+  };
+  await writeSessionStore({
+    entries: { main: { sessionId: target.sessionId, updatedAt: Date.now() } },
+    storePath,
+  });
+  const message = {
+    role: "user",
+    content: [{ type: "text", text: "prompt during store discovery" }],
+    timestamp: Date.now(),
+  };
+  await persistSessionTranscriptTurn(target, {
+    messages: [{ eventId: "msg-topology", message }],
+    updateMode: "none",
+  });
+  const { ws } = await openClient({ scopes: ["operator.read"] });
+  await using cleanup = { [Symbol.asyncDispose]: () => closeGatewayTestWebSocket(ws) };
+  void cleanup;
+  await rpcReq(ws, "sessions.messages.subscribe", { key: "main" });
+
+  const nextMessage = waitForSessionEvent(
+    ws,
+    "session.message",
+    { sessionKey: target.sessionKey },
+    signal,
+  );
+  // Pending store discovery must not cost the sequence-less update its live delivery.
+  sessionChanges.emit({ all: true, scope: "stores" });
+  emitSessionTranscriptUpdate({ target, message });
+
+  expect((await nextMessage).payload).toMatchObject({
+    sessionKey: target.sessionKey,
+    messageSeq: 1,
+    message,
+  });
+});
