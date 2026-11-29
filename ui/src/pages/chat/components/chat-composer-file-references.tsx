@@ -75,7 +75,7 @@ export function ComposerFileReferences(props: ComposerFileReferenceControlsProps
         />
         {t("chat.fileReferences.enable")}
       </label>
-      <Show when={(props.composer.getFileReferences?.() ?? props.composer.fileReferences)?.length}>
+      <Show when={props.composer.fileReferences?.length}>
         <ChatLazyBoundary>
           <ComposerFileReferenceConversion composer={props.composer} state={props.state} />
         </ChatLazyBoundary>

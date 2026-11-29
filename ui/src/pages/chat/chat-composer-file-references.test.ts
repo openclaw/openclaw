@@ -5,7 +5,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { prepareFileReferenceDestination } from "../../lib/chat/file-reference-destination.ts";
 import { composerFileReferenceFixture } from "../../lib/chat/file-references.test-support.ts";
-import { fileReferenceText } from "../../lib/chat/file-references.ts";
+import { type ComposerFileReference, fileReferenceText } from "../../lib/chat/file-references.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -87,17 +87,16 @@ it("requires explicit conversion before goal editing can borrow and restore the 
   const reference = composerFileReferenceFixture;
   const draft = fileReferenceText(reference.reference);
   const goal = createSessionGoalFixture("goal-with-reference", "Revise this objective");
+  // The real pane supplies a synchronous, nonreactive getter alongside its draft projection.
+  let liveReferences: readonly ComposerFileReference[] = [];
   const { container, props } = renderComposerFixture({
     draft: "reference file src/example.ts end reference",
-    fileReferences: [],
-    currentSessionId: "goal-session",
-    selectedSession: {
-      key: "main",
-      sessionId: "goal-session",
-      kind: "direct",
-      updatedAt: 1,
-      goal,
+    getFileReferences: () => liveReferences,
+    onDraftChange: (_text, _mentions?, references?: readonly ComposerFileReference[]) => {
+      liveReferences = references ?? liveReferences;
     },
+    currentSessionId: "goal-session",
+    selectedSession: { key: "main", sessionId: "goal-session", kind: "direct", updatedAt: 1, goal },
     onGoalAction: vi.fn(),
     onGoalDraftModeChange: vi.fn(),
     onGoalSubmit: vi.fn(async () => true),
@@ -135,8 +134,8 @@ it("requires explicit conversion before goal editing can borrow and restore the 
     expect(convert()?.textContent).toContain("Convert file references to plain text"),
   );
   convert()!.click();
-  await waitForSolid(() => expect(props.fileReferences).toEqual([]));
-  expect(props.draft).toBe(draft);
+  await waitForSolid(() => expect(convert()).toBeNull());
+  expect(props).toMatchObject({ draft, fileReferences: [] });
   const editor = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-content")!)!;
   for (const [change, fileReferences] of [
     [undo, [reference]],
