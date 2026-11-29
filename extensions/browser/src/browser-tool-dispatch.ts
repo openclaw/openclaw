@@ -60,6 +60,7 @@ import {
 } from "./browser/constants.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
+import { isConfirmedBrowserRead, recordBrowserRead } from "./browser/read-evidence.js";
 
 type BrowserActRequest = Parameters<typeof browserAct>[1];
 type BrowserActResponse = Awaited<ReturnType<typeof browserAct>>;
@@ -316,15 +317,17 @@ export async function executeBrowserTabAction(context: {
         ? "Page text was truncated. Retry with a narrower selector."
         : undefined,
     });
-    return textResult(wrapped.text, {
-      ...(result.onlyRead === true && !params.dashboard ? { onlyRead: true } : {}),
-      ok: result.ok,
-      text: wrapped.text,
-      targetId: result.targetId,
-      url: result.url,
-      truncated: result.truncated || wrapped.truncated,
-      externalContent: { untrusted: true, source: "browser", kind: "text", wrapped: true },
-    });
+    return recordBrowserRead(
+      textResult(wrapped.text, {
+        ok: result.ok,
+        text: wrapped.text,
+        targetId: result.targetId,
+        url: result.url,
+        truncated: result.truncated || wrapped.truncated,
+        externalContent: { untrusted: true, source: "browser", kind: "text", wrapped: true },
+      }),
+      target === undefined && !params.dashboard && isConfirmedBrowserRead(result),
+    );
   }
 
   /** Apply settings in order and pin later changes to the first resolved tab. */

@@ -261,6 +261,10 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
     const instance =
       getPluginInstance(record) ??
       new PluginInstance(record.id, { record, registry: state.registry });
+    const runtime =
+      registrationMode === "cli-metadata"
+        ? createUnavailableRuntime(registrationMode, record.id)
+        : resolvePluginRuntime(record, registrationMode);
     const api = buildPluginApi({
       id: record.id,
       name: record.name,
@@ -272,10 +276,7 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
       registrationMode,
       config: params.config,
       pluginConfig: params.pluginConfig,
-      runtime:
-        registrationMode === "cli-metadata"
-          ? createUnavailableRuntime(registrationMode, record.id)
-          : resolvePluginRuntime(record, registrationMode),
+      runtime,
       logger: {
         info: registryParams.logger.info,
         warn: registryParams.logger.warn,
@@ -336,10 +337,10 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
                     message: `tool promptGuidance blocked by plugins.entries.${record.id}.hooks.allowPromptModification=false`,
                   });
                   const { promptGuidance: _blocked, ...rest } = options;
-                  bound.registerTool(tool, rest);
+                  bound.registerTool(tool, rest, runtime);
                   return;
                 }
-                bound.registerTool(tool, options);
+                bound.registerTool(tool, options, runtime);
               },
               registerAgentToolResultMiddleware: (handler, options) => {
                 bound.registerAgentToolResultMiddleware(handler, options, params.hookPolicy);

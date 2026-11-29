@@ -8,10 +8,11 @@ import { bindPluginRuntimeArtifactSelection } from "./plugin-runtime-artifact-bi
 import { resolvePluginRuntimeArtifactSelection } from "./plugin-runtime-artifact-selection.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { createPluginRuntime } from "./runtime/index.js";
-import type { OpenClawPluginToolContext } from "./tool-types.js";
+import type { OpenClawPluginToolContext, OpenClawPluginHostTool } from "./tool-types.js";
 
 export type MockRegistryToolEntry = {
   pluginId: string;
+  hostTool?: OpenClawPluginHostTool;
   optional: boolean;
   origin?: "bundled" | "global" | "workspace" | "config";
   source: string;
@@ -143,6 +144,19 @@ export function createToolRegistry(
   registry.tools = entries.map((entry, index) => {
     const record = registry.plugins[index]!;
     const api = builder.createApi(record, { config: {}, registrationMode });
+    if (entry.hostTool) {
+      const declaration = entry.hostTool;
+      record.contracts = { tools: entry.names };
+      runPluginRegisterSyncInRegistry(
+        () => api.registerTool(declaration, { name: entry.names[0] }),
+        api,
+        builder.registry,
+        record.id,
+      );
+      const registered = builder.registry.tools.at(-1);
+      assert(registered, "expected a host tool registration");
+      return registered;
+    }
     runPluginRegisterSyncInRegistry(() => {}, api, builder.registry, entry.pluginId);
     const instance = getPluginInstance(record);
     assert(instance, "expected the registry API's plugin instance");

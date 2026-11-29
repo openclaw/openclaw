@@ -1,3 +1,4 @@
+import { recordBrowserRead } from "../read-evidence.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import type { BrowserResponse } from "./types.js";
 
@@ -16,12 +17,18 @@ export function snapshotResponder(
   head: { format: string; targetId: string; url: string },
   onlyRead: () => boolean,
 ) {
-  return (snapshot: Record<string, unknown>) =>
-    res.json({
-      ok: true,
-      ...head,
-      ...snapshot,
-      // Last, so nothing read from the page can claim it.
-      onlyRead: onlyRead() || undefined,
-    });
+  return (snapshot: Record<string, unknown>) => {
+    const confirmed = onlyRead();
+    res.json(
+      recordBrowserRead(
+        {
+          ok: true,
+          ...head,
+          ...snapshot,
+          onlyRead: confirmed || undefined,
+        },
+        confirmed,
+      ),
+    );
+  };
 }

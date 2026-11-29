@@ -10,6 +10,7 @@ import {
 import type { OpenClawPluginApi } from "./runtime-api.js";
 import setupPlugin from "./setup-api.js";
 import { BrowserToolOutputSchema } from "./src/browser-tool.schema.js";
+import { getHostToolOperation } from "./tool-operations-api.js";
 
 const tabBinding = { kind: "tab", tabId: 7, target: "host", profile: "chrome", targetId: "t7" };
 
@@ -69,10 +70,12 @@ function toolProperties(tool: ReturnType<typeof createTool>) {
 function createTool(context: OpenClawPluginToolContext) {
   const { api, registerTool } = createApi();
   registerBrowserPlugin(api);
-  const factory = registerTool.mock.calls[0]?.[0];
-  assert(typeof factory === "function", "expected browser plugin to register a tool factory");
-  const tool = factory(context);
-  assert(tool && !Array.isArray(tool), "expected browser plugin to return a single tool");
+  expect(registerTool.mock.calls[0]).toEqual([
+    { hostOperation: "packaged" },
+    { name: "browser", workspaceAccess: false },
+  ]);
+  const tool = getHostToolOperation("browser", api.runtime)?.create(context);
+  assert(tool, "expected the browser host operation");
   return tool;
 }
 

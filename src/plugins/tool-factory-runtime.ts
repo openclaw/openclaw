@@ -1,11 +1,6 @@
-import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 /** Invokes current-context plugin tool factories and reports one assembly's timings. */
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  isBrowserReadReceiptAction,
-  markToolReadCompleted,
-} from "../agents/tool-effect-receipt.js";
-import { isToolResultError } from "../agents/tool-result-error.js";
+import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { withoutToolReadReceipt } from "../agents/tool-effect-receipt.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -18,6 +13,7 @@ import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { bindHostToolExecution } from "./tool-host-operation.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
@@ -54,6 +50,7 @@ export function bindPluginToolCallbacks(
   tool: AnyAgentTool,
   assertInvocationCurrent?: () => void,
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
+  hostExecute?: AnyAgentTool["execute"],
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
@@ -72,8 +69,6 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
-  const bundledBrowser =
-    entry.pluginId === "browser" && entry.origin === "bundled" && tool.name === "browser";
   const prepare = tool.prepareArguments;
   const executeBound = async (...args: Parameters<AnyAgentTool["execute"]>) => {
     const [toolCallId, params, signal, onUpdate] = args;
@@ -91,25 +86,19 @@ export function bindPluginToolCallbacks(
       () =>
         invoke(() => {
           const execute = (executionSignal?: AbortSignal) =>
-            tool.execute(toolCallId, params, executionSignal, onUpdate);
+            hostExecute
+              ? hostExecute(toolCallId, params, executionSignal, onUpdate)
+              : tool.execute(toolCallId, params, executionSignal, onUpdate);
           return signal ? runWithTrackedCancellation(signal, execute) : execute();
         }),
       registry,
     );
-    const result = bindPluginInlineViewInvocation(rawResult, entry.pluginId, tool.name, toolCallId);
-    if (bundledBrowser && !signal?.aborted) {
-      const action = asOptionalRecord(params)?.action;
-      const details = asOptionalRecord(result.details);
-      if (
-        isBrowserReadReceiptAction(action) &&
-        details?.onlyRead === true &&
-        !isToolResultError(result)
-      ) {
-        const { onlyRead: _onlyRead, ...visibleDetails } = details;
-        return markToolReadCompleted({ ...result, details: visibleDetails });
-      }
-    }
-    return result;
+    return bindPluginInlineViewInvocation(
+      hostExecute ? rawResult : withoutToolReadReceipt(rawResult),
+      entry.pluginId,
+      tool.name,
+      toolCallId,
+    );
   };
   const callbacks = {
     execute: executeBound,
@@ -229,7 +218,11 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
         resultCount: failed || !resolved ? 0 : Array.isArray(resolved) ? resolved.length : 1,
         optional: entry.optional,
       });
-      return { resolved, failed };
+      const hostExecute =
+        resolved && !Array.isArray(resolved)
+          ? bindHostToolExecution(entry, resolved, ctx.runId)
+          : undefined;
+      return { resolved, failed, hostExecute };
     },
     report() {
       const last = factoryTimings.at(-1);

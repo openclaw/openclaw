@@ -8,11 +8,7 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
-import {
-  buildToolEffectReceipt,
-  isBrowserReadReceiptAction,
-  readToolEffectReceipt,
-} from "./tool-effect-receipt.js";
+import { buildToolEffectReceipt, settleToolEffectReceipt } from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { readToolResultDetails } from "./tool-result-error.js";
@@ -46,7 +42,6 @@ export function createToolTerminalObserver(
   let failedDispatchTarget: string | undefined;
 
   return (observation) => {
-    let effectReceipt = readToolEffectReceipt(observation.result);
     const trackedExecutionStarted = observation.toolCallId
       ? consumeTrackedToolExecutionStarted(observation.toolCallId, runId)
       : undefined;
@@ -56,30 +51,32 @@ export function createToolTerminalObserver(
     const executionPrevented = observation.toolCallId
       ? peekPreExecutionBlockedToolCall(observation.toolCallId, runId)
       : false;
-    const executionStarted =
-      (trackedExecutionStarted ?? observation.executionStarted ?? true) &&
-      !executionPrevented &&
-      effectReceipt?.state !== "not_started";
     const executedArguments = asRecord(trackedArguments) ?? asRecord(observation.arguments);
+    const entered =
+      (trackedExecutionStarted ?? observation.executionStarted ?? true) && !executionPrevented;
     const mutation = observation.ownerMutation
       ? buildToolMutationState(observation.toolName, executedArguments, {
           ownerKey: observation.ownerMutation.ownerKey,
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    // A nested read cannot vouch for its dispatcher, and middleware can still fail the call.
-    if (
-      effectReceipt?.state === "read_completed" &&
-      (!executionStarted ||
-        observation.toolName !== "browser" ||
-        !isBrowserReadReceiptAction(executedArguments?.action) ||
-        observation.outcome !== "success" ||
-        mutation.mutatingAction)
-    ) {
-      effectReceipt = undefined;
-    }
+    const effectReceipt = settleToolEffectReceipt(
+      observation.result,
+      observation.toolCallId
+        ? {
+            runId,
+            toolName: observation.toolName,
+            toolCallId: observation.toolCallId,
+            arguments: executedArguments,
+            successfulRead:
+              entered && observation.outcome === "success" && !mutation.mutatingAction,
+          }
+        : undefined,
+    );
+    const executionStarted = entered && effectReceipt?.state !== "not_started";
     const replaySafe =
-      effectReceipt?.state === "read_completed" || (observation.replaySafe ?? mutation.replaySafe);
+      effectReceipt?.state === "read_completed" ||
+      (effectReceipt?.state !== "uncertain" && (observation.replaySafe ?? mutation.replaySafe));
     const details = readToolResultDetails(observation.result);
     // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =

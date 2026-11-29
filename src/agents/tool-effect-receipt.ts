@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   attachInternalToolResultProvenance,
+  copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
 
@@ -40,14 +42,42 @@ export function markToolExecutionNotStarted<T>(value: T): T {
   return value;
 }
 
-/** Direct browser actions whose successful results may carry a read receipt. */
-export function isBrowserReadReceiptAction(action: unknown): boolean {
-  return action === "snapshot" || action === "text";
+type ToolReadCall = { runId: string; toolName: string; toolCallId: string; arguments: unknown };
+const completedReads = new WeakMap<object, ToolReadCall & { settled: boolean }>();
+
+/** Only the host's operation executor issues this proof. Public result data is never proof. */
+export function captureToolReadReceipt(call: ToolReadCall) {
+  if (!call.toolCallId || !call.runId) {
+    return undefined;
+  }
+  let captured: unknown;
+  try {
+    captured = structuredClone(call.arguments);
+  } catch {
+    return undefined;
+  }
+  return <T extends object>(result: T): T => {
+    if (getInternalToolResultProvenance(result)) {
+      return result;
+    }
+    const provenance = {};
+    completedReads.set(provenance, { ...call, arguments: captured, settled: false });
+    return attachInternalToolResultProvenance(
+      copyInternalToolResultState(result, { ...result }),
+      provenance,
+    );
+  };
 }
 
-/** Attach the host's read receipt to the exact successful result. */
-export function markToolReadCompleted<T extends object>(result: T): T {
-  return attachInternalToolResultProvenance(result, READ_COMPLETED_RECEIPT);
+/** Returning a nested tool's result does not certify the enclosing callback. */
+export function withoutToolReadReceipt<T extends object>(result: T): T {
+  const provenance = getInternalToolResultProvenance(result);
+  return provenance && completedReads.has(provenance)
+    ? attachInternalToolResultProvenance(
+        copyInternalToolResultState(result, { ...result }),
+        undefined,
+      )
+    : result;
 }
 
 export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undefined {
@@ -55,12 +85,34 @@ export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undef
     return undefined;
   }
   const provenance = getInternalToolResultProvenance(value);
-  if (provenance === READ_COMPLETED_RECEIPT) {
-    return READ_COMPLETED_RECEIPT;
-  }
   return provenance === NO_START_RECEIPT || (provenance && executionRefusals.has(provenance))
     ? NO_START_RECEIPT
     : undefined;
+}
+
+/** A result can settle only the successful call for which the host issued it, once. */
+export function settleToolEffectReceipt(
+  value: unknown,
+  call?: ToolReadCall & { successfulRead: boolean },
+): ToolEffectReceipt | undefined {
+  const provenance =
+    typeof value === "object" && value !== null && getInternalToolResultProvenance(value);
+  const read = provenance && completedReads.get(provenance);
+  if (!read) {
+    return readToolEffectReceipt(value);
+  }
+  if (
+    read.settled ||
+    !call ||
+    read.runId !== call.runId ||
+    read.toolCallId !== call.toolCallId ||
+    read.toolName !== call.toolName ||
+    !isDeepStrictEqual(read.arguments, call.arguments)
+  ) {
+    return { state: "uncertain" };
+  }
+  read.settled = true;
+  return call.successfulRead ? READ_COMPLETED_RECEIPT : { state: "uncertain" };
 }
 
 export function consumeToolExecutionNotStarted(value: unknown): boolean {

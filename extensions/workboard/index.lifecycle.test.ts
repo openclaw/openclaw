@@ -123,7 +123,9 @@ function registerGeneration(
               ? factory({})
               : "create" in factory
                 ? factory.create({ assertInvocationCurrent: () => {} })
-                : factory) ?? [],
+                : "execute" in factory
+                  ? factory
+                  : []) ?? [],
         ),
       async [Symbol.asyncDispose]() {
         void gatewayStop({}, {});

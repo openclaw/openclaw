@@ -44,6 +44,7 @@ import type {
 import { defaultSlotIdForKey } from "./slots.js";
 import { normalizePluginToolContractNames, normalizePluginToolNames } from "./tool-contracts.js";
 import { normalizePluginToolMatcher } from "./tool-hook-matcher.js";
+import { bindHostToolRegistration, resolveHostToolOperation } from "./tool-host-operation.js";
 import { inspectOpenDictionaryToolSchemas } from "./tool-schema-diagnostics.js";
 import {
   isPluginHookAgentTrigger,
@@ -340,8 +341,9 @@ export function createPluginRegistrars(state: PluginRegistryState) {
 
   const registerTool = (
     record: PluginRecord,
-    tool: AnyAgentTool | OpenClawPluginToolFactory | OpenClawPluginToolFactory<2>,
+    input: Parameters<OpenClawPluginApi["registerTool"]>[0],
     opts?: OpenClawPluginToolOptions,
+    runtime?: OpenClawPluginApi["runtime"],
   ) => {
     if (pluginsWithChannelRegistrationConflict.has(record.id)) {
       return;
@@ -358,6 +360,24 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       );
       return;
     }
+    let selected: AnyAgentTool | OpenClawPluginToolFactory | OpenClawPluginToolFactory<2>;
+    let hostOperation: ReturnType<typeof resolveHostToolOperation>;
+    if (typeof input !== "function" && "hostOperation" in input) {
+      const name = opts?.name;
+      if (!runtime || typeof name !== "string" || !declaredNames.has(name) || opts?.names?.length) {
+        reportRegistrationError(record, "a host operation requires one declared tool name");
+        return;
+      }
+      hostOperation = resolveHostToolOperation(record, name, input, runtime);
+      if (!hostOperation) {
+        reportRegistrationError(record, `unsupported host tool operation for ${name}`);
+        return;
+      }
+      selected = hostOperation.create;
+    } else {
+      selected = input;
+    }
+    const tool = selected;
     const names = [...(opts?.names ?? []), ...(opts?.name ? [opts.name] : [])];
     const optional = opts?.optional === true;
     const versioned = typeof tool !== "function" && "contextVersion" in tool;
@@ -437,7 +457,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       return result;
     };
     getPluginInstance(record)?.admitFactory(inspectedFactory, "tool");
-    registry.tools.push({
+    const entry = {
       ...createRegistration(record, {
         factory: inspectedFactory,
         ...(versioned ? { contextVersion: 2 as const } : {}),
@@ -450,7 +470,11 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       }),
       // Host-owned membership must not re-enter the callable wrapper's graph walk.
       declaredNames,
-    });
+    };
+    if (hostOperation) {
+      bindHostToolRegistration(entry, hostOperation);
+    }
+    registry.tools.push(entry);
   };
 
   const registerHook = (

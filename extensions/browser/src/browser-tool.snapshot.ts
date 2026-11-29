@@ -1,8 +1,3 @@
-/**
- * Owns the model-facing snapshot result shape (untrusted-content wrapping,
- * caps, dialog states) and attaches fresh page state to actions that changed
- * the page document so the model does not need a follow-up snapshot call.
- */
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { imageResultFromFile } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -31,6 +26,12 @@ import {
   DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
 } from "./browser/constants.js";
 import { finalizeRoleSnapshot, findRoleSnapshotLineRef } from "./browser/pw-role-snapshot.js";
+/**
+ * Owns the model-facing snapshot result shape (untrusted-content wrapping,
+ * caps, dialog states) and attaches fresh page state to actions that changed
+ * the page document so the model does not need a follow-up snapshot call.
+ */
+import { isConfirmedBrowserRead, recordBrowserRead } from "./browser/read-evidence.js";
 import { neutralizeMediaDirectives } from "./browser/vision.js";
 
 const BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS = {
@@ -275,10 +276,12 @@ export async function executeSnapshotAction(params: {
   }
   await params.onTabActivity?.(readStringValue(snapshot.targetId) ?? targetId);
   // A dashboard, a preceding action, or a refused first request may already have changed state.
-  const readEvidence =
-    input.action === "snapshot" && !input.dashboard && !refsFallback && snapshot.onlyRead === true
-      ? { onlyRead: true }
-      : {};
+  const confirmedRead =
+    target === undefined &&
+    input.action === "snapshot" &&
+    !input.dashboard &&
+    !refsFallback &&
+    isConfirmedBrowserRead(snapshot);
   // The receipt is for the host; ARIA results print the whole response for the model.
   delete snapshot.onlyRead;
   const identity = { format: snapshot.format, targetId: snapshot.targetId, url: snapshot.url };
@@ -309,7 +312,7 @@ export async function executeSnapshotAction(params: {
     text: string,
     details: Record<string, unknown>,
   ): Promise<AgentToolResult<unknown>> => {
-    const resultDetails = { ...details, ...readEvidence, text };
+    const resultDetails = { ...details, text };
     if (labels && snapshot.format === "ai" && snapshot.imagePath) {
       return await imageResultFromFile({
         label: "browser:snapshot",
@@ -320,7 +323,7 @@ export async function executeSnapshotAction(params: {
         imageSanitization: resolveRuntimeImageSanitization(getConfig),
       });
     }
-    return textResult(text, resultDetails);
+    return recordBrowserRead(textResult(text, resultDetails), confirmedRead);
   };
   const query = normalizeOptionalString(input.query);
   if (query && !snapshot.blockedByDialog) {
@@ -396,14 +399,16 @@ export async function executeSnapshotAction(params: {
     kind: "snapshot",
     payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : snapshot,
   });
-  return textResult(wrapped.wrappedText, {
-    ...wrapped.safeDetails,
-    ...readEvidence,
-    ...identity,
-    ...(snapshot.format === "ai"
-      ? dialogState
-      : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
-  });
+  return recordBrowserRead(
+    textResult(wrapped.wrappedText, {
+      ...wrapped.safeDetails,
+      ...identity,
+      ...(snapshot.format === "ai"
+        ? dialogState
+        : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
+    }),
+    confirmedRead,
+  );
 }
 
 /**

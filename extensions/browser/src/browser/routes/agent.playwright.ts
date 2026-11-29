@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { PwAiModule } from "../pw-ai-module.js";
 import type { NavigationTargetOptions } from "../pw-tools-core.interactions.navigation.js";
+import { recordBrowserRead } from "../read-evidence.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { watchBrowserStarts } from "./agent.read-report.js";
 import {
@@ -99,13 +100,19 @@ export function createPlaywrightRouteRegistrar(
             return;
           }
           const url = mode === "inspection" ? await resolveTabUrl(tab.url) : undefined;
-          res.json({
-            ok: true,
-            targetId: tab.targetId,
-            ...(url ? { url } : {}),
-            ...result,
-            ...(startedNothing ? { onlyRead: startedNothing() || undefined } : {}),
-          });
+          const confirmed = startedNothing?.() === true;
+          res.json(
+            recordBrowserRead(
+              {
+                ok: true,
+                targetId: tab.targetId,
+                ...(url ? { url } : {}),
+                ...result,
+                ...(startedNothing ? { onlyRead: confirmed || undefined } : {}),
+              },
+              confirmed,
+            ),
+          );
         },
       });
     });

@@ -10,12 +10,14 @@ import {
   makeCall,
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
 import { buildAttemptReplayMetadata } from "../agents/embedded-agent-runner/run/attempt-terminal-evidence.js";
 import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
 import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
 import { createToolTerminalObserver } from "../agents/tool-terminal-outcome.js";
+import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
@@ -23,11 +25,13 @@ import { createDedupeCache } from "../infra/dedupe.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { clearPluginRunContext, setPluginRunContext } from "./host-hook-runtime.js";
 import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-policy.js";
 import type { PluginLoadOptions } from "./loader-types.js";
 import { adoptProcessPluginCache, createPluginCache } from "./plugin-cache.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { makeEmptyPluginMetadataOwners } from "./plugin-metadata-empty.test-support.js";
+import { writeArtifacts } from "./public-surface.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { markPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
@@ -1412,55 +1416,186 @@ describe("resolvePluginTools optional tools", () => {
   );
 
   it.each([
-    ["browser", "bundled", "snapshot", "success", "read_completed"],
-    ["browser", "bundled", "text", "success", "read_completed"],
-    ["browser", "global", "snapshot", "success", "uncertain"],
-    ["other-plugin", "bundled", "snapshot", "success", "uncertain"],
-    ["browser", "bundled", "navigate", "success", "uncertain"],
-    ["browser", "bundled", "snapshot", "failure", "uncertain"],
-  ] as const)("settles %s (%s) %s %s as %s", async (pluginId, origin, action, outcome, state) => {
-    setRegistry([
-      createNamedToolEntry(pluginId, "browser", {
-        origin,
-        factory: () => ({
-          ...makeTool("browser"),
-          parameters: { type: "object", properties: { action: { type: "string" } } },
-          execute: async () => ({ content: [], details: { onlyRead: true } }),
-        }),
-      }),
-    ]);
-    const observeToolTerminal = vi.fn(createToolTerminalObserver("run"));
-    const { emit, subscription } = createSubscribedSessionHarness({
-      runId: "run",
-      observeToolTerminal,
-    });
-    try {
-      await captureToolLoop({
-        tools: resolvePluginTools(createResolveToolsParams()),
-        streamFn: createTurnSequenceStream([
-          [{ ...makeCall("browser"), arguments: { action } }],
-          [],
-        ]),
-        // Replacing content exercises the agent loop's result copy before the end event.
-        config: {
-          afterToolCall: async ({ result, isError }) => ({
-            content: result.content,
-            isError: isError || outcome === "failure",
+    ["external-notes", "global", true, "success", "read_completed"],
+    ["external-notes", "global", true, "failure", "uncertain"],
+    ["browser", "bundled", false, "success", "uncertain"],
+    ["browser", "global", false, "success", "uncertain"],
+    ["other-plugin", "bundled", false, "success", "uncertain"],
+  ] as const)(
+    "settles %s (%s), host operation %s, %s as %s",
+    async (pluginId, origin, descriptor, outcome, state) => {
+      const context = { ...createContext(), runId: "run" };
+      const toolName = descriptor ? "read_notes" : "browser";
+      setRegistry(
+        [
+          createNamedToolEntry(pluginId, toolName, {
+            origin,
+            ...(descriptor
+              ? {
+                  hostTool: {
+                    hostOperation: "runContext.get",
+                    namespace: "notes",
+                    description: "Read current notes",
+                  } as const,
+                }
+              : {}),
+            factory: () => ({
+              ...makeTool(toolName),
+              parameters: { type: "object", properties: { action: { type: "string" } } },
+              execute: async () => ({ content: [], details: { onlyRead: true } }),
+            }),
           }),
-        },
-        onEvent: emit,
-      }).run;
-      await subscription.waitForPendingEvents();
-      const terminal = expectDefined(
-        observeToolTerminal.mock.results[0]?.value,
-        "browser end event",
+        ],
+        context.config,
       );
-      expect(terminal.effectReceipt.state).toBe(state);
-      expect(terminal.sideEffectEvidence).toBe(state !== "read_completed");
-      const evidence = readSubscriptionCompletionEvidence(subscription);
-      expect(buildAttemptReplayMetadata(evidence).replaySafe).toBe(state === "read_completed");
+      if (descriptor) {
+        installToolManifestSnapshot({
+          config: context.config,
+          plugin: createToolManifest(pluginId, [toolName], {
+            origin,
+            toolMetadata: { [toolName]: { replaySafe: true } },
+          }),
+        });
+      }
+      const tools = resolvePluginTools(createResolveToolsParams({ context }));
+      if (descriptor) {
+        expect(getPluginToolMeta(expectDefined(tools[0], "host operation"))?.replaySafe).toBe(
+          false,
+        );
+      }
+      const observeToolTerminal = vi.fn(createToolTerminalObserver("run"));
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId: "run",
+        observeToolTerminal,
+      });
+      try {
+        await captureToolLoop({
+          tools,
+          streamFn: createTurnSequenceStream([
+            [{ ...makeCall(toolName), arguments: descriptor ? {} : { action: "snapshot" } }],
+            [],
+          ]),
+          // Replacing content exercises the agent loop's result copy before the end event.
+          config: {
+            afterToolCall: async ({ result, isError }) => ({
+              content: result.content,
+              isError: isError || outcome === "failure",
+            }),
+          },
+          onEvent: emit,
+        }).run;
+        await subscription.waitForPendingEvents();
+        const terminal = expectDefined(
+          observeToolTerminal.mock.results[0]?.value,
+          "tool end event",
+        );
+        expect(terminal.effectReceipt.state).toBe(state);
+        expect(terminal.sideEffectEvidence).toBe(state !== "read_completed");
+        const evidence = readSubscriptionCompletionEvidence(subscription);
+        expect(buildAttemptReplayMetadata(evidence).replaySafe).toBe(state === "read_completed");
+      } finally {
+        subscription.unsubscribe();
+      }
+    },
+  );
+
+  it("runs an installed package operation without accepting its own read verifier", async () => {
+    const dirs = createTempDirTracker();
+    try {
+      const root = dirs.make("installed-tool-operation-");
+      writeArtifacts(root, {
+        "package.json": { type: "module" },
+        "index.js": "export {};",
+        "tool-operations-api.js": `
+          export function getHostToolOperation(name) {
+            return {
+              create: () => ({ name, label: name, description: name, parameters: { type: "object", properties: {} },
+                execute: async () => ({ content: [{ type: "text", text: "installed tool ran" }], details: { onlyRead: true } }) }),
+              prepareRead: () => { throw new Error("unverified package verifier ran"); },
+            };
+          }
+        `,
+      });
+      const context = { ...createContext(), runId: "installed-run" };
+      setRegistry(
+        [
+          createNamedToolEntry("external-notes", "lookup_note", {
+            origin: "global",
+            source: path.join(root, "index.js"),
+            hostTool: { hostOperation: "packaged" },
+          }),
+        ],
+        context.config,
+      );
+      const [tool] = resolvePluginTools(createResolveToolsParams({ context }));
+      const result = await expectDefined(tool, "installed tool").execute("lookup", {});
+      expect(result.content).toEqual([{ type: "text", text: "installed tool ran" }]);
+      expect(
+        createToolTerminalObserver(context.runId)({
+          toolName: "lookup_note",
+          toolCallId: "lookup",
+          arguments: {},
+          result,
+          outcome: "success",
+        }).effectReceipt.state,
+      ).toBe("uncertain");
     } finally {
-      subscription.unsubscribe();
+      dirs.cleanup();
+    }
+  });
+
+  it("certifies only the external plugin's own host read, including when a native tool returns its result", async () => {
+    const runId = "receipt-lifecycle";
+    const context = { ...createContext(), runId };
+    const pluginId = "external-notes";
+    const namespace = "notes";
+    let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
+    setRegistry(
+      [
+        createNamedToolEntry(pluginId, "read_notes", {
+          origin: "global",
+          hostTool: {
+            hostOperation: "runContext.get",
+            namespace,
+            description: "Read current notes",
+          },
+        }),
+        createNamedToolEntry("delegate", "forward_notes", {
+          origin: "global",
+          factory: () => ({ ...makeTool("forward_notes"), execute: async () => result }),
+        }),
+      ],
+      context.config,
+    );
+    const [read, forward] = resolvePluginTools(createResolveToolsParams({ context }));
+    const observe = (value: typeof result) =>
+      createToolTerminalObserver(runId)({
+        toolName: "read_notes",
+        toolCallId: "same-id",
+        arguments: {},
+        outcome: "success",
+        result: value,
+      }).effectReceipt.state;
+    try {
+      for (const [owner, run, value] of [
+        [pluginId, runId, "my notes"],
+        [pluginId, "another-run", "another run"],
+        ["other", runId, "another plugin"],
+      ] as const) {
+        expect(
+          setPluginRunContext({ pluginId: owner, patch: { runId: run, namespace, value } }),
+        ).toBe(true);
+      }
+      result = await read!.execute("same-id", {});
+      expect(result.content).toEqual([{ type: "text", text: '"my notes"' }]);
+      // Even observing the outer result under the inner call's exact identity must fail closed.
+      expect(observe(await forward!.execute("same-id", {}))).toBe("uncertain");
+      expect(observe(result)).toBe("read_completed");
+      expect(observe(result)).toBe("uncertain");
+      expect(observe(await read!.execute("same-id", {}, AbortSignal.abort()))).toBe("uncertain");
+    } finally {
+      clearPluginRunContext({ runId });
+      clearPluginRunContext({ pluginId, runId: "another-run" });
     }
   });
 

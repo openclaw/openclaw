@@ -416,7 +416,7 @@ export function registerBrowserAgentSnapshotRoutes(
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
           // Labels write an image.
           const head = { format: plan.format, targetId: tab.targetId, url: tab.url };
-          const onlyRead = () => !plan.labels && startedNothing();
+          const onlyRead = () => !plan.labels && !usesChromeMcp && startedNothing();
           const jsonSnapshot = snapshotResponder(res, head, onlyRead);
           const snapshotOptions = {
             interactive: plan.interactive,

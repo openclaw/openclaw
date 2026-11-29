@@ -50,6 +50,7 @@ import {
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
+import { isConfirmedBrowserRead, recordBrowserRead } from "./browser/read-evidence.js";
 import { withBrowserRequestScope } from "./browser/request-scope.js";
 import {
   touchSessionBrowserTab,
@@ -702,6 +703,7 @@ export function createBrowserTool(
       } catch (error) {
         return userHasControlResult(error);
       }
+      const confirmedRead = isConfirmedBrowserRead(result);
       if (!baseUrl && !proxyRequest) {
         // Host-local routes share operator-control state with the Browser panel.
         result = await withOperatorControlNote(result, profile ?? resolvedBrowser.defaultProfile);
@@ -710,7 +712,7 @@ export function createBrowserTool(
         // Dashboard presentation owns this tab; ordinary preview metadata would steal its panel.
         return { ...result, details: { ...asNullableRecord(result.details), browserDashboard } };
       }
-      return [
+      const output = [
         "open",
         "focus",
         "navigate",
@@ -726,6 +728,7 @@ export function createBrowserTool(
       ].includes(action)
         ? withBrowserTabDetails(result, tabIdentity)
         : result;
+      return recordBrowserRead(output, confirmedRead);
     },
   };
 }
