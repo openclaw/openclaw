@@ -48,6 +48,7 @@ import {
 import { deliverBlockReply } from "./block-reply-delivery.js";
 import {
   createFollowupPayloadPreparer,
+  resolveFollowupPayloadContext,
   resolveFollowupDeliveryPayloads,
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
@@ -55,10 +56,7 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
-import {
-  resolveFollowupReplyAnchor,
-  resolveFollowupSourceMessageId,
-} from "./queue/delivery-context.js";
+import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
@@ -73,24 +71,6 @@ import {
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 import { createTypingSignaler } from "./typing-mode.js";
 import { buildWaitingStatusPayload } from "./waiting-status.js";
-
-function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
-  return {
-    cfg: turn.config,
-    // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
-    implicitReplyToId:
-      !turn.queued.originatingReplyToId && resolveFollowupSourceMessageId(turn.queued)
-        ? resolveFollowupReplyAnchor(turn.queued)
-        : undefined,
-    messageProvider: turn.queued.run.messageProvider,
-    originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
-    originatingChannel: turn.queued.originatingChannel,
-    originatingChatType: turn.queued.originatingChatType,
-    originatingReplyToMode: turn.queued.originatingReplyToMode,
-    originatingTo: turn.queued.originatingTo,
-    originatingThreadId: turn.queued.originatingThreadId,
-  };
-}
 
 /** Resolves one final queued delivery action without performing transport I/O. */
 export async function resolveFollowupDeliveryDecision(params: {
@@ -490,12 +470,16 @@ export async function deliverFollowupDecision(params: {
     if (enqueued) {
       return { kind: "source-retry" as const };
     }
-    payloads = resolveFollowupDeliveryPayloads({
-      ...resolveFollowupPayloadContext(turn),
-      payloads: [createMissingReplyNotice()],
-    });
+    payloads = [createMissingReplyNotice()];
   } else {
     payloads = decision.payloads;
+  }
+  // Neither progress blocks nor a failed retry's notice went through terminal preparation.
+  if (params.kind === "block" || decision.kind === "retry-source-delivery") {
+    payloads = resolveFollowupDeliveryPayloads({
+      ...resolveFollowupPayloadContext(turn),
+      payloads,
+    });
   }
   const runId = params.runId;
   const kind = params.kind ?? "final";

@@ -6,6 +6,11 @@ import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import {
+  resolveFollowupReplyAnchor,
+  resolveFollowupSourceMessageId,
+} from "./queue/delivery-context.js";
+import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
 import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
@@ -34,6 +39,24 @@ type FollowupDeliveryOptions = {
   sentTexts?: string[];
   onDeliveredTerminalDuplicate?: () => void;
 };
+
+export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
+  return {
+    cfg: turn.config,
+    // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
+    implicitReplyToId:
+      !turn.queued.originatingReplyToId && resolveFollowupSourceMessageId(turn.queued)
+        ? resolveFollowupReplyAnchor(turn.queued)
+        : undefined,
+    messageProvider: turn.queued.run.messageProvider,
+    originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
+    originatingChannel: turn.queued.originatingChannel,
+    originatingChatType: turn.queued.originatingChatType,
+    originatingReplyToMode: turn.queued.originatingReplyToMode,
+    originatingTo: turn.queued.originatingTo,
+    originatingThreadId: turn.queued.originatingThreadId,
+  };
+}
 
 /** One threading budget for every deliverable batch of a queued answer. */
 export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
