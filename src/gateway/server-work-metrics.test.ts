@@ -129,7 +129,6 @@ it("bounds live projection over idle history through admission, progress, drain,
     );
     const releaseReply = await claimRpcSourceForTest(replySource, { executionStarted: false });
     const reply = expectDefined(replySource.input.claim?.operation, "admitted reply turn");
-    reply.markWaitingForGlobalLane();
     const queued = createRpcSourceForTest(
       {},
       {
@@ -190,11 +189,16 @@ it("bounds live projection over idle history through admission, progress, drain,
       setDiagnosticsEnabledForProcess(true);
       notifyGatewayWorkMetricsChanged();
       const liveWork = { agentRuns: 1, chatRuns: 1, queuedTurns: 1 };
-      await read(1, 1, liveWork);
-      releaseWait?.();
-      reply.markGlobalLaneWaitEnded();
-      markReplyOperationExecutionStarted(reply);
+      // The controller-owned native operation has no registered RPC source.
       await read(2, 0, liveWork);
+      reply.markWaitingForGlobalLane();
+      notifyGatewayWorkMetricsChanged();
+      await read(1, 1, liveWork);
+      reply.markGlobalLaneWaitEnded();
+      notifyGatewayWorkMetricsChanged();
+      await read(2, 0, liveWork);
+      releaseWait?.();
+      markReplyOperationExecutionStarted(reply);
       requestRpcSourceCancellation(queued, new Error("queued turn stopped"));
       await queued.input.settlement.promise;
       await read(2, 0, { ...liveWork, queuedTurns: 0 });
