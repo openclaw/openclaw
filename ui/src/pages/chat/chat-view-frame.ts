@@ -154,6 +154,7 @@ export type ChatProps = Omit<
     onResolveSessionSuggestion?: (
       suggestion: SessionSuggestion,
       resolution: SessionSuggestionResolution,
+      beforeHide?: (composer: HTMLTextAreaElement | null) => void,
     ) => void;
     detailsEnabled?: boolean;
     hideComposerSessionCards?: boolean;
