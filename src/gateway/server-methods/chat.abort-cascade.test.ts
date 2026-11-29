@@ -321,70 +321,76 @@ describe("descendant cascade ownership", () => {
     );
   });
 
-  it("lets an invited member's run-less Stop cancel their own turn's children only", async () => {
-    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
-    const { id: memberId } = ensureProfileForEmail("stopping-member@example.test");
-    const { id: otherId } = ensureProfileForEmail("other-member@example.test");
-    const startedBy = (runId: string, profileId: string, connId: string) => {
-      const run = mainRun({ connId });
-      run.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
-        profileId,
-        scopes: ["operator.write"],
+  it.for(["run-less", "exact-run"] as const)(
+    "lets an invited member's %s Stop cancel their own turn's children only",
+    async (scope) => {
+      await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+      const { id: memberId } = ensureProfileForEmail("stopping-member@example.test");
+      const { id: otherId } = ensureProfileForEmail("other-member@example.test");
+      const startedBy = (runId: string, profileId: string, connId: string) => {
+        const run = mainRun({ connId });
+        run.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
+          profileId,
+          scopes: ["operator.write"],
+        });
+        return [runId, run] as const;
+      };
+      const own = startedBy("member-turn", memberId, "member-conn");
+      const other = startedBy("other-turn", otherId, "other-conn");
+      for (const [requesterTurnRunId] of [own, other]) {
+        const childKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
+        await writeSession(childKey, `${requesterTurnRunId}-child`);
+        await registerDescendant(`${requesterTurnRunId}-child`, childKey, { requesterTurnRunId });
+      }
+      const respond = await stop({
+        context: createChatAbortContext({ sources: [own, other] }),
+        request:
+          scope === "run-less"
+            ? { sessionKey: mainIdentity.sessionKey }
+            : { sessionKey: mainIdentity.sessionKey, runId: "member-turn" },
+        client: {
+          connId: "member-conn-2",
+          connect: { role: "operator", scopes: ["operator.write"] },
+          authenticatedUserProfile: { profileId: memberId },
+          internal: { authenticatedOperator: true },
+        } as never,
+        handler: (options) =>
+          handleChatAbortRequestWithLifecycle({
+            ...options,
+            sessionMutationAuthorization: {
+              participationCeiling: {
+                kind: "send",
+                profileId: memberId,
+                sessionKey: mainIdentity.sessionKey,
+                tools: [],
+                permission: "workspace",
+              },
+              admittedTarget: mainIdentity,
+              assertCurrent: () => {},
+              assertTargetCurrent: () => {},
+            } as never,
+          }),
       });
-      return [runId, run] as const;
-    };
-    const own = startedBy("member-turn", memberId, "member-conn");
-    const other = startedBy("other-turn", otherId, "other-conn");
-    for (const [requesterTurnRunId] of [own, other]) {
-      const childKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
-      await writeSession(childKey, `${requesterTurnRunId}-child`);
-      await registerDescendant(`${requesterTurnRunId}-child`, childKey, { requesterTurnRunId });
-    }
-    const respond = await stop({
-      context: createChatAbortContext({ sources: [own, other] }),
-      request: { sessionKey: mainIdentity.sessionKey },
-      client: {
-        connId: "member-conn-2",
-        connect: { role: "operator", scopes: ["operator.write"] },
-        authenticatedUserProfile: { profileId: memberId },
-        internal: { authenticatedOperator: true },
-      } as never,
-      handler: (options) =>
-        handleChatAbortRequestWithLifecycle({
-          ...options,
-          sessionMutationAuthorization: {
-            participationCeiling: {
-              kind: "send",
-              profileId: memberId,
-              sessionKey: mainIdentity.sessionKey,
-              tools: [],
-              permission: "workspace",
-            },
-            admittedTarget: mainIdentity,
-            assertCurrent: () => {},
-            assertTargetCurrent: () => {},
-          } as never,
-        }),
-    });
 
-    expect(requireLastRespondCall(respond)).toMatchObject([
-      true,
-      { aborted: true, runIds: ["member-turn"] },
-    ]);
-    expect(own[1].input.abortSignal.aborted).toBe(true);
-    expect(other[1].input.abortSignal.aborted).toBe(false);
-    expect(
-      await getSubagentRunByChildSessionKey("agent:main:subagent:child-of-member-turn"),
-    ).toMatchObject({ endedReason: "subagent-killed" });
-    expect(
-      (await getSubagentRunByChildSessionKey("agent:main:subagent:child-of-other-turn"))?.execution
-        .endedAt,
-    ).toBeUndefined();
-    consumeSelectedSystemEventEntries(
-      mainIdentity.sessionKey,
-      peekSystemEventEntries(mainIdentity.sessionKey),
-    );
-  });
+      expect(requireLastRespondCall(respond)).toMatchObject([
+        true,
+        { aborted: true, runIds: ["member-turn"] },
+      ]);
+      expect(own[1].input.abortSignal.aborted).toBe(true);
+      expect(other[1].input.abortSignal.aborted).toBe(false);
+      expect(
+        await getSubagentRunByChildSessionKey("agent:main:subagent:child-of-member-turn"),
+      ).toMatchObject({ endedReason: "subagent-killed" });
+      expect(
+        (await getSubagentRunByChildSessionKey("agent:main:subagent:child-of-other-turn"))
+          ?.execution.endedAt,
+      ).toBeUndefined();
+      consumeSelectedSystemEventEntries(
+        mainIdentity.sessionKey,
+        peekSystemEventEntries(mainIdentity.sessionKey),
+      );
+    },
+  );
 
   it("does not describe access-loss cancellation as an explicit Stop", async () => {
     const childKey = "agent:main:subagent:access-loss-child";

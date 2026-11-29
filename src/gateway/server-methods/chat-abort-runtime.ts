@@ -338,7 +338,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
       plan.abort();
       for (const runId of custody ? [...result.runIds] : []) {
         const next = await abortControlledSubagents({
-          cfg: params.context.getRuntimeConfig(),
+          cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
           sessionKey: params.sessionKey,
           agentId: params.agentId,
           sessionId: params.sessionId,

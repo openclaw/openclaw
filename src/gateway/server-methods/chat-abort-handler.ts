@@ -483,9 +483,6 @@ export async function handleChatAbortRequestWithLifecycle(
           // The settle producer can still own the registry operation needed for
           // descendant cleanup. Cancel its captured source before entering that owner.
           await applyParentStop();
-          if (requester.participationOnly) {
-            return { stopped: 0, failed: 0 };
-          }
           descendants = await abortControlledSubagents({
             cfg: abortCfg,
             sessionKey: activeIdentity.sessionKey,
@@ -596,7 +593,6 @@ export async function handleChatAbortRequestWithLifecycle(
     cfg: abortCfg,
     runId,
     active,
-    participationOnly: requester.participationOnly,
     userInitiated: params.userInitiated,
     lifecycleRevision:
       selectedSession.ok && selectedSession.value.entry?.sessionId === sessionId
