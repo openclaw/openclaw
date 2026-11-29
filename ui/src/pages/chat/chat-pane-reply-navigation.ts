@@ -7,6 +7,7 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { ChatPaneSession } from "./chat-pane-session.ts";
 import { persistedMessageEntryId } from "./chat-thread-items.ts";
 import type { ReplyMessageStatus } from "./components/chat-reply-preview.ts";
+import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -128,6 +129,11 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       }
       if (!isCurrent()) {
         return;
+      }
+      // Files can select a loaded message that the transcript filter has removed from its row index.
+      const search = getTranscriptState(this.presentationId).search;
+      if (search.snapshot.open && search.snapshot.query.trim()) {
+        search.close();
       }
       await this.awaitDomCommit();
       if (isCurrent()) {
