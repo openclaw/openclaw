@@ -41,7 +41,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     WorkboardSessionsBoardRead["sessions"][number],
     "key" | "sessionId" | "columnId"
   >;
-  let writing: { move?: Move } | undefined;
+  let writing: { move?: Move; rowRevision?: WorkboardSessionsBoardRevision } | undefined;
   let draggedKey: string | undefined;
   let dropColumn: string | undefined;
   let peopleFilter = "everyone";
@@ -150,24 +150,31 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           const sessions = new Map(
             (more ? (previous?.sessions ?? []) : []).map((session) => [session.key, session]),
           );
-          for (const session of page.sessions) {
-            sessions.set(session.key, session);
-          }
-          // A refresh restores the loaded window, while Load more requests just one page.
-          if (!more) {
-            while (page.nextCursor && sessions.size < (previous?.sessions.length ?? 0)) {
-              page = await host.request<
-                WorkboardSessionsBoardRead & { revision: WorkboardSessionsBoardRevision }
-              >("workboard.sessionsBoard.read", { boardId: id, view, after: page.nextCursor });
-              if (!current(id, receipt)) {
-                return false;
+          const move = writing?.move;
+          let rowRevision = more ? writing?.rowRevision : undefined;
+          for (;;) {
+            for (const session of page.sessions) {
+              sessions.set(session.key, session);
+              if (move && session.key === move.key && session.sessionId === move.sessionId) {
+                rowRevision = page.revision;
               }
-              for (const session of page.sessions) {
-                sessions.set(session.key, session);
-              }
+            }
+            // A refresh restores the loaded window, while Load more requests just one page.
+            if (more || !page.nextCursor || sessions.size >= (previous?.sessions.length ?? 0)) {
+              break;
+            }
+            page = await host.request<
+              WorkboardSessionsBoardRead & { revision: WorkboardSessionsBoardRevision }
+            >("workboard.sessionsBoard.read", { boardId: id, view, after: page.nextCursor });
+            if (!current(id, receipt)) {
+              return false;
             }
           }
           snapshot = { ...result, sessions: [...sessions.values()], nextCursor: page.nextCursor };
+          if (writing?.move) {
+            // Cursors read fresh projections. Publish the target row's clock only with its window.
+            writing.rowRevision = rowRevision;
+          }
         }
         if (!more) {
           revision = result.revision;
@@ -337,23 +344,32 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
       }
       return write(
         async (id, receipt) => {
-          const { placement } = await host.request<WorkboardSessionsBoardMoveResult>(
-            "workboard.sessionsBoard.move",
-            {
+          const { placement, revision: moveRevision } =
+            await host.request<WorkboardSessionsBoardMoveResult>("workboard.sessionsBoard.move", {
               boardId: id,
               sessionKey,
               columnId,
-            },
-          );
+            });
+          // Settle an overlapping scoped read before deciding whether the move adds newer facts.
+          if (current(id, receipt) && pending) {
+            await pending;
+          }
+          const readRevision = writing?.rowRevision ?? revision;
           if (
             !current(id, receipt) ||
             !snapshot ||
             placement?.key !== row.key ||
-            placement.sessionId !== row.sessionId
+            placement.sessionId !== row.sessionId ||
+            (readRevision &&
+              (!moveRevision ||
+                moveRevision.epoch !== readRevision.epoch ||
+                moveRevision.boardId !== readRevision.boardId ||
+                moveRevision.revision <= readRevision.revision))
           ) {
             return;
           }
-          // Only apply the confirmed placement; the scoped read owns membership and facts.
+          // Move and read share the board clock, not the scoped read's conditional token.
+          // Only update placement; the scoped read owns membership and facts.
           snapshot = {
             ...snapshot,
             sessions: snapshot.sessions.map((entry) =>
