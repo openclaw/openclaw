@@ -1370,6 +1370,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
 
         const settlement = withinTest(releaseAndWait(), signal);
         await expect(settlement).rejects.toThrow(/Command timed out:/u);
+        await expect(settlement).rejects.toThrow(
+          /watchdog fired: \S+Z; child exit observed: \S+Z/u,
+        );
         await expect(settlement).rejects.toMatchObject({
           message: expect.stringMatching(
             /\nstderr tail:\n.{0,300}stderr sentinel 😀\nstdout tail:\n.{0,300}stdout sentinel 😀$/su,
