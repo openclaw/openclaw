@@ -12,7 +12,7 @@ import {
 import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { messageHasToolResultShape } from "../../gateway/chat-display-projection.canvas.js";
+import { isToolResultEnvelope } from "../../gateway/chat-display-projection.canvas.js";
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   markChatHistoryDisplayTruncated,
@@ -173,7 +173,7 @@ function sanitizeHistoryMessage(
       delete entry["__openclaw"];
     }
   }
-  const visibleTextMaxChars = messageHasToolResultShape(entry)
+  const visibleTextMaxChars = isToolResultEnvelope(entry)
     ? SESSIONS_HISTORY_TEXT_MAX_CHARS
     : maxChars;
   const sanitizeText = (text: string, fieldMaxChars = visibleTextMaxChars) => {
@@ -603,7 +603,10 @@ export function createSessionsHistoryTool(opts?: {
         ? rawMessages
         : stripToolMessages(rawMessages, { allResultRoles: conversationOnly });
       const sanitizedMessages = selectedMessages.map((message) =>
-        sanitizeHistoryMessage(message, { maxChars, stripToolAndSignatureBlocks: conversationOnly }),
+        sanitizeHistoryMessage(message, {
+          maxChars,
+          stripToolAndSignatureBlocks: conversationOnly,
+        }),
       );
       const contentTruncated =
         sanitizedMessages.some((entry) => entry.truncated) || pending?.truncated === true;

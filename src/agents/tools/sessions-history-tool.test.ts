@@ -64,6 +64,18 @@ function historyFixture(
   return { tool, requests };
 }
 
+async function projectedHistoryFixture(source: unknown) {
+  const { sanitizeChatHistoryMessage } =
+    await import("../../gateway/chat-display-projection.sanitize.js");
+  return historyFixture((request) => {
+    if (request.method !== "chat.history") {
+      return {};
+    }
+    const { maxChars } = request.params as { maxChars?: number };
+    return { messages: [sanitizeChatHistoryMessage(source, maxChars).message] };
+  });
+}
+
 function createHistoryToolWithMessage(content: unknown, sessionLinkBase?: string) {
   return historyFixture(
     (request) =>
@@ -515,7 +527,7 @@ it("preserves the anchor and user text while stripping structured tool blocks", 
     content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
     __openclaw: { id: "tool-only" },
   };
-  const text = { type: "text", text: "Keep this user message" };
+  const text = { type: "text", text: "v".repeat(6000) };
   const result = { type: "tool_result", tool_use_id: "call", content: "hidden" };
   const { tool } = historyFixture({
     messages: [
@@ -531,6 +543,7 @@ it("preserves the anchor and user text while stripping structured tool blocks", 
       sessionKey: "main",
       messageId: "tool-only",
       conversationOnly: true,
+      maxChars: 16_000,
     }),
   );
   expect(details.messages).toEqual([
@@ -867,19 +880,14 @@ it("marks a locally split source-row group incomplete rather than silently skipp
 it.each(["input_text", "output_text"])(
   "expands supported visible %s through real display projection",
   async (type) => {
-    const { sanitizeChatHistoryMessage } =
-      await import("../../gateway/chat-display-projection.sanitize.js");
-    const source = { role: "assistant", content: [{ type, text: "v".repeat(6000) }] };
-    const { tool } = historyFixture((request) =>
-      request.method === "chat.history"
-        ? {
-            messages: [
-              sanitizeChatHistoryMessage(source, (request.params as { maxChars?: number }).maxChars)
-                .message,
-            ],
-          }
-        : {},
-    );
+    const source = {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "call", content: "ok" },
+        { type, text: "v".repeat(6000) },
+      ],
+    };
+    const { tool } = await projectedHistoryFixture(source);
     const details = readHistoryDetails(
       await tool.execute("visible-variant", { sessionKey: "main", maxChars: 64000 }),
     );
@@ -889,22 +897,11 @@ it.each(["input_text", "output_text"])(
 );
 
 it("keeps reasoning-variant thinking at the existing upstream preview bound", async () => {
-  const { sanitizeChatHistoryMessage } =
-    await import("../../gateway/chat-display-projection.sanitize.js");
   const source = {
     role: "assistant",
     content: [{ type: "reasoning", thinking: "r".repeat(50000) }],
   };
-  const { tool } = historyFixture((request) =>
-    request.method === "chat.history"
-      ? {
-          messages: [
-            sanitizeChatHistoryMessage(source, (request.params as { maxChars?: number }).maxChars)
-              .message,
-          ],
-        }
-      : {},
-  );
+  const { tool } = await projectedHistoryFixture(source);
   const normal = readHistoryDetails(
     await tool.execute("reasoning-default", { sessionKey: "main" }),
   );
@@ -944,8 +941,6 @@ it.each([
 });
 
 it("does not shrink reasoning and tool previews when visible text is shortened", async () => {
-  const { sanitizeChatHistoryMessage } =
-    await import("../../gateway/chat-display-projection.sanitize.js");
   const source = {
     role: "assistant",
     content: [
@@ -955,16 +950,7 @@ it("does not shrink reasoning and tool previews when visible text is shortened",
       { type: "toolCall", partialJson: "a".repeat(6000), text: "c".repeat(6000) },
     ],
   };
-  const { tool } = historyFixture((request) =>
-    request.method === "chat.history"
-      ? {
-          messages: [
-            sanitizeChatHistoryMessage(source, (request.params as { maxChars?: number }).maxChars)
-              .message,
-          ],
-        }
-      : {},
-  );
+  const { tool } = await projectedHistoryFixture(source);
   const normal = readHistoryDetails(await tool.execute("normal-previews", { sessionKey: "main" }));
   const shortened = readHistoryDetails(
     await tool.execute("shortened-visible", { sessionKey: "main", maxChars: 100 }),
@@ -976,23 +962,12 @@ it("does not shrink reasoning and tool previews when visible text is shortened",
 });
 
 it("preserves nested tool-result content at the upstream preview bound", async () => {
-  const { sanitizeChatHistoryMessage } =
-    await import("../../gateway/chat-display-projection.sanitize.js");
   const source = {
     role: "custom",
     customType: "openclaw.nested-tool.v1",
     content: [{ type: "toolResult", content: [{ type: "text", text: "n".repeat(20000) }] }],
   };
-  const { tool } = historyFixture((request) =>
-    request.method === "chat.history"
-      ? {
-          messages: [
-            sanitizeChatHistoryMessage(source, (request.params as { maxChars?: number }).maxChars)
-              .message,
-          ],
-        }
-      : {},
-  );
+  const { tool } = await projectedHistoryFixture(source);
   const normal = readHistoryDetails(
     await tool.execute("normal-nested-preview", { sessionKey: "main", includeTools: true }),
   );
