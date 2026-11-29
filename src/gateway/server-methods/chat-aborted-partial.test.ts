@@ -82,7 +82,7 @@ it.each([
       await save;
       const message = expect.objectContaining({
         role: "assistant",
-        content: [{ type: "text", text: run.text }],
+        openclawDisplayContent: [{ type: "text", text: run.text }],
       });
       expect(await loadTranscriptEvents(run.scope)).toEqual(
         retained ? expect.arrayContaining([expect.objectContaining({ message })]) : run.before,
