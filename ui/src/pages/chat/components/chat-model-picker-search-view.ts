@@ -14,25 +14,23 @@ type SearchMatch = { row: ChatModelSearchRow; rank: number };
 
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
-function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
+function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
+  const reference = normalizeSearch(row.reference);
+  if (reference === query && reference.includes("/")) return 0;
   const name = normalizeSearch(row.name);
-  if (name.startsWith(query)) {
-    return 0;
-  }
-  if (name.includes(query)) {
-    return 1;
-  }
-  if (row.keywords && normalizeSearch(row.keywords).includes(query)) {
-    return 2;
-  }
+  if (name.startsWith(query)) return 1;
+  if (name.includes(query)) return 2;
+  const keywords = normalizeSearch(row.keywords ?? "");
+  if (keywords.includes(query)) return 3;
   const providerLabel = normalizeSearch(row.providerLabel);
-  if (providerLabel.startsWith(query)) {
-    return 3;
+  if (providerLabel.startsWith(query)) return 4;
+  if (providerLabel.includes(query)) return 5;
+  if (reference.includes(query)) return 6;
+  if (terms.length > 1) {
+    const text = [name, keywords, providerLabel, reference].join(" ");
+    if (terms.every((term) => text.includes(term))) return 7;
   }
-  if (providerLabel.includes(query)) {
-    return 4;
-  }
-  return normalizeSearch(row.reference).includes(query) ? 5 : null;
+  return null;
 }
 
 /** The retained lazy panel owns ranking, disclosure, row focus, and shortcuts. */
@@ -74,12 +72,13 @@ export function createChatModelSearchView(
   const matches = createMemo(
     () => {
       const term = normalizeSearch(query().trim());
+      const terms = term.split(/\s+/u);
       // Keep text relevance primary; split each tier so recommended matches win
       // ties across providers without changing the unfiltered browsing order.
-      const buckets = Array.from({ length: term ? 12 : 1 }, (): ChatModelSearchRow[] => []);
+      const buckets = Array.from({ length: term ? 16 : 1 }, (): ChatModelSearchRow[] => []);
       for (const row of read().rows) {
         const score = term
-          ? modelMatchRank(row, term)
+          ? modelMatchRank(row, term, terms)
           : (
                 row.provider
                   ? providerOpen(row.provider) &&
