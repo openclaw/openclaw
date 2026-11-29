@@ -377,14 +377,15 @@ suite.define(() => {
           files: [{ kind: "modified", name, path: `/workspace/${name}` }],
         });
       const catalog = { sessionKey: "agent:main:main", agentId: "main" };
+      const assistantOutputs = { ...catalog, messageRole: "assistant" };
       const rootListing = { ...catalog, path: "", search: "" };
       const listRequests = async () =>
         (await gateway.getRequests("sessions.files.list")).map(({ params }) => params);
-      const catalogRequests = () =>
-        gateway.getRequests("artifacts.list", catalog, { exactParams: true });
+      const catalogRequests = async () =>
+        (await gateway.getRequests("artifacts.list")).map(({ params }) => params);
       await page.goto(`${suite.server.baseUrl}chat`);
+      await expect.poll(catalogRequests).toEqual([assistantOutputs]);
       expect(await listRequests()).toHaveLength(0);
-      expect(await catalogRequests()).toHaveLength(0);
       expect(await page.locator(".workspace-desktop:visible").count()).toBe(0);
 
       await openChatSidePanelType(page, "Files");
@@ -393,7 +394,7 @@ suite.define(() => {
       await page.getByText("Project files").waitFor({ timeout: 10_000 });
       await waitForFile("package.json");
       expect(await listRequests()).toEqual([rootListing]);
-      expect(await catalogRequests()).toHaveLength(1);
+      expect(await catalogRequests()).toEqual([assistantOutputs, catalog]);
       expect(
         await page.locator(".workspace-desktop").evaluate((element) => {
           return window.innerWidth - element.getBoundingClientRect().right;

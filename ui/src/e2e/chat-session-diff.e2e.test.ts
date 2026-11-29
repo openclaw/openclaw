@@ -679,10 +679,11 @@ suite.define(() => {
     await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
     await expect.poll(() => filenames.allTextContents()).toEqual(["app.ts", "notes.md"]);
 
+    const rootListing = { sessionKey, agentId: "main", path: "", search: "" };
+    const fileReads = async () =>
+      (await gateway.getRequests("sessions.files.list")).map(({ params }) => params);
     await openChatSidePanelType(page, "Files");
-    await expect
-      .poll(() => gateway.getRequests("sessions.files.list", { sessionKey }))
-      .toHaveLength(1);
+    await expect.poll(fileReads).toEqual([rootListing]);
     await gateway.setMethodResponse("sessions.files.list", {
       sessionKey,
       root: boundDiff.root,
@@ -690,13 +691,11 @@ suite.define(() => {
       browser: { path: "", entries: [{ kind: "file", name: "notes.md", path: "notes.md" }] },
     });
     await gateway.emitGatewayEvent("sessions.changed", projectEvent);
-    await expect
-      .poll(() => gateway.getRequests("sessions.files.list", { sessionKey }))
-      .toHaveLength(2);
     await page
       .locator(".workspace-desktop")
       .getByRole("button", { name: "notes.md", exact: true })
       .waitFor();
+    expect(await fileReads()).toEqual([rootListing, rootListing]);
   });
 
   it("refreshes an open Review after checkout creation without listing workspace files", async () => {
