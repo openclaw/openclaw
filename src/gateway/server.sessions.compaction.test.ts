@@ -642,7 +642,7 @@ test("sessions.compact preserves accepted queued follow-up work", async () => {
   }
 });
 
-test("sessions.compact preserves summary-elided queued follow-up work", async () => {
+test("sessions.compact preserves overflowed queued follow-up work", async () => {
   const { sessionKey, sessionId, storePath } = await createCompactionSession(
     "sess-compact-elided-followup-queue",
   );
@@ -667,19 +667,17 @@ test("sessions.compact preserves summary-elided queued follow-up work", async ()
     ).toBe(true);
   }
   const queue = getExistingFollowupQueue(sessionKey)!;
-  expect(queue.summaryElisions).toHaveLength(1);
-  const elidedSource = queue.summaryElisions[0]!.entries[0]!.source;
-  expect(elidedSource.controllerInput).toBeDefined();
+  expect(queue.summarySources).toHaveLength(2);
+  const overflowedSource = queue.summarySources[0]!;
+  expect(overflowedSource.controllerInput).toBeDefined();
 
   const { ws } = await openClient();
   try {
     const compacted = await rpcReq(ws, "sessions.compact", { key: "main" });
 
     expect(compacted.ok).toBe(true);
-    expect(
-      getExistingFollowupQueue(sessionKey)?.summaryElisions[0]?.entries.map(({ source }) => source),
-    ).toContain(elidedSource);
-    expect(elidedSource.controllerInput?.retirementRequested).not.toBe(true);
+    expect(getExistingFollowupQueue(sessionKey)?.summarySources).toContain(overflowedSource);
+    expect(overflowedSource.controllerInput?.retirementRequested).not.toBe(true);
     expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledOnce();
     expectNoSessionQueueCleanup();
   } finally {
