@@ -1,7 +1,80 @@
 import type { ServerResponse } from "node:http";
-import { expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+import type * as ChatInject from "./server-methods/chat-inject.js";
+
+// Holds the background access-loss notice at one step so a test can order it around a reset:
+// `wait` before the notice task starts, `inject` after it took its hold on the conversation.
+const { noticeGate, gated, settles } = vi.hoisted(() => {
+  const gate = {
+    at: undefined as "wait" | "inject" | undefined,
+    hold: undefined as Promise<void> | undefined,
+    reached: false,
+    settled: false,
+  };
+  return {
+    noticeGate: gate,
+    gated: async <T>(step: "wait" | "inject", run: () => Promise<T>) => {
+      // One-shot: armed just before the access removal, so it holds that notice's step only.
+      if (gate.at === step) {
+        gate.at = undefined;
+        gate.reached = true;
+        await gate.hold;
+      }
+      return await run();
+    },
+    settles: async <T>(run: () => Promise<T>) => {
+      try {
+        return await run();
+      } finally {
+        gate.settled = gate.reached;
+      }
+    },
+  };
+});
+vi.mock("./chat-abort-lifecycle-internal.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof ChatAbortLifecycle>();
+  return {
+    ...actual,
+    waitForChatAbortAcknowledgment: async <T>(settlement: Promise<T>) =>
+      await gated("wait", () => actual.waitForChatAbortAcknowledgment(settlement)),
+  };
+});
+vi.mock("./server-methods/chat-inject.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof ChatInject>();
+  return {
+    ...actual,
+    injectGatewayAssistantMessage: async (
+      ...args: Parameters<typeof actual.injectGatewayAssistantMessage>
+    ) =>
+      // Only the host-authored notice is literal; other injects pass through unobserved.
+      args[1].literal
+        ? await settles(() => gated("inject", () => actual.injectGatewayAssistantMessage(...args)))
+        : await actual.injectGatewayAssistantMessage(...args),
+  };
+});
+// A notice that the conversation's reset retired ends at its lease instead of the inject. Only a
+// rejected acquire ends it; a granted lease still has to reach the inject, which settles it there.
+vi.mock("../config/sessions/transcript-lease.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof TranscriptLease>();
+  return {
+    ...actual,
+    acquireTranscriptLease: async (...args: Parameters<typeof actual.acquireTranscriptLease>) => {
+      try {
+        return await actual.acquireTranscriptLease(...args);
+      } catch (error) {
+        if (args[2]?.exact === "lifecycle") {
+          noticeGate.settled = noticeGate.reached;
+        }
+        throw error;
+      }
+    },
+  };
+});
 
 type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
 type ChatEvent = { runId?: string; state?: string; stopReason?: string };
@@ -125,25 +198,44 @@ it("stops only the removed person's runs in that session, keeps partial output a
       );
 
       await fixture.sender.request(
-        "session.members.remove",
-        { agentId: "main", sessionKey: removedFrom, identityId: fixture.carol.id },
+        "sessions.messages.subscribe",
+        { key: removedFrom, agentId: "main" },
         { signal },
       );
-
-      expect(aborted(fixture, "hold-carol-removed")).toMatchObject({
-        stopReason: "access-removed",
-        message: { content: [{ type: "text", text: "partial hold-carol-removed" }] },
-      });
+      const operation = findSessionControllerOperationByRunId("hold-carol-removed");
+      assert.isDefined(operation);
+      const release = operation.retainExecution();
+      try {
+        await fixture.sender.request(
+          "session.members.remove",
+          { agentId: "main", sessionKey: removedFrom, identityId: fixture.carol.id },
+          { signal },
+        );
+        expect(aborted(fixture, "hold-carol-removed")).toMatchObject({
+          stopReason: "access-removed",
+          message: { content: [{ type: "text", text: "partial hold-carol-removed" }] },
+        });
+      } finally {
+        release();
+      }
+      const notice = "Stopped 1 run started by Carol: their access to this session changed.";
+      await until(
+        () =>
+          fixture.events.sender.some(
+            ({ event, payload }) =>
+              event === "session.message" && JSON.stringify(payload).includes(notice),
+          ),
+        "access-change notice",
+      );
       const history = await fixture.sender.request<{ messages: unknown[] }>(
         "chat.history",
         { agentId: "main", sessionKey: removedFrom, limit: 50 },
         { signal },
       );
       const transcript = JSON.stringify(history.messages);
-      expect(transcript).toContain("partial hold-carol-removed");
-      expect(transcript).toContain(
-        "Stopped 1 run started by Carol: their access to this session changed.",
-      );
+      const partial = "partial hold-carol-removed";
+      expect(transcript).toContain(partial);
+      expect(transcript.indexOf(notice)).toBeGreaterThan(transcript.indexOf(partial));
 
       expect(aborted(fixture, "hold-carol-kept")).toBeUndefined();
       expect(aborted(fixture, "hold-owner")).toBeUndefined();
@@ -169,6 +261,155 @@ it("stops only the removed person's runs in that session, keeps partial output a
         ),
       ).rejects.toThrow();
       expect(fixture.providerRequests).toHaveLength(requests);
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  Object.assign(noticeGate, { at: undefined, hold: undefined, reached: false, settled: false });
+});
+
+const STOPPED_CAROL = "Stopped 1 run started by Carol: their access to this session changed.";
+
+/** Keeps the run's producer executing after Stop, which holds back its own partial-reply save. */
+function retainProducer(runId: string) {
+  const operation = findSessionControllerOperationByRunId(runId);
+  assert.isDefined(operation);
+  return operation.retainExecution();
+}
+
+async function historyText(fixture: Fixture, signal: AbortSignal, sessionKey: string) {
+  const history = await fixture.sender.request<{ messages: unknown[] }>(
+    "chat.history",
+    { agentId: "main", sessionKey, limit: 50 },
+    { signal },
+  );
+  return JSON.stringify(history.messages);
+}
+
+it("removes access at once when the stopped producer does not finish, and posts the notice at the Stop bound", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Stuck producer");
+      await startHeld(fixture, signal, "invited", sessionKey, "hold-stuck");
+      await until(() => replies.held("hold-stuck"), "streaming run");
+
+      const release = retainProducer("hold-stuck");
+      try {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+        await expect(
+          fixture.sender.request(
+            "session.members.remove",
+            { agentId: "main", sessionKey, identityId: fixture.carol.id },
+            { signal },
+          ),
+        ).resolves.toMatchObject({ ok: true });
+        expect(aborted(fixture, "hold-stuck")).toBeDefined();
+        const requests = fixture.providerRequests.length;
+        await expect(
+          fixture.invited.request(
+            "chat.send",
+            { agentId: "main", sessionKey, message: "still here?", idempotencyKey: "stuck-next" },
+            { signal },
+          ),
+        ).rejects.toThrow();
+        expect(fixture.providerRequests).toHaveLength(requests);
+        expect(await historyText(fixture, signal, sessionKey)).not.toContain(STOPPED_CAROL);
+
+        // No injectable clock reaches the Stop acknowledgment bound
+        // (SESSION_CONTROLLER_DRAIN_TIMEOUT_MS, 15 s); fake setTimeout jumps to it.
+        await vi.advanceTimersByTimeAsync(15_000);
+        await vi.waitFor(
+          async () =>
+            expect(await historyText(fixture, signal, sessionKey)).toContain(STOPPED_CAROL),
+          { timeout: 10_000 },
+        );
+      } finally {
+        release();
+      }
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
+it.for([
+  { order: "before the notice task starts", at: "wait" as const },
+  { order: "after the notice holds the conversation", at: "inject" as const },
+])(
+  "keeps the access-loss notice out of a conversation reset $order",
+  async ({ at }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const replies = holdReplies(fixture);
+        const sessionKey = await sharedSession(fixture, signal, `Reset ${at}`);
+        await startHeld(fixture, signal, "invited", sessionKey, `hold-reset-${at}`);
+        await until(() => replies.held(`hold-reset-${at}`), "streaming run");
+
+        // The retained producer sends the notice to its background task; the gate holds it there.
+        const notice = Promise.withResolvers<void>();
+        Object.assign(noticeGate, { at, hold: notice.promise });
+        const release = retainProducer(`hold-reset-${at}`);
+        try {
+          await fixture.sender.request(
+            "session.members.remove",
+            { agentId: "main", sessionKey, identityId: fixture.carol.id },
+            { signal },
+          );
+        } finally {
+          release();
+        }
+        try {
+          await until(() => noticeGate.reached, "access-loss notice waiting");
+          await fixture.sender.request(
+            "sessions.reset",
+            { agentId: "main", key: sessionKey },
+            { signal },
+          );
+        } finally {
+          notice.resolve();
+        }
+        await until(() => noticeGate.settled, "access-loss notice settled");
+
+        // Reset keeps the transcript id; the notice describes the conversation it retired.
+        expect(await historyText(fixture, signal, sessionKey)).not.toContain(STOPPED_CAROL);
+      },
+      { maxInvitedAccess: "send" },
+    );
+  },
+);
+
+it("deletes a session on the first call while its reply is streaming", async ({ signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Deleted while streaming");
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-deleted");
+      await until(() => replies.held("hold-deleted"), "streaming run");
+
+      // Delete stops the reply; the stopped run then saves its partial and usage. That
+      // save must not make delete refuse its own session as "changed before deletion".
+      await expect(
+        fixture.sender.request(
+          "sessions.delete",
+          { agentId: "main", key: sessionKey, deleteTranscript: true },
+          { signal },
+        ),
+      ).resolves.toMatchObject({ ok: true, deleted: true });
+      expect(aborted(fixture, "hold-deleted")).toBeDefined();
+      const list = await fixture.sender.request<{ sessions: Array<{ key: string }> }>(
+        "sessions.list",
+        { agentId: "main" },
+        { signal },
+      );
+      expect(list.sessions.map((session) => session.key)).not.toContain(sessionKey);
     },
     { maxInvitedAccess: "send" },
   );
