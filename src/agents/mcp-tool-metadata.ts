@@ -7,6 +7,7 @@ import {
   type jsonSchemaValidator,
 } from "@modelcontextprotocol/client";
 import {
+  getPublishedRuntimeToolInputSchema,
   publishRuntimeToolInputSchema,
   wasToolSchemaTruncated,
 } from "@openclaw/ai/internal/tool-schema";
@@ -48,6 +49,7 @@ export function normalizeMcpToolCatalog(
   tools: readonly Tool[],
   schemaValidator: jsonSchemaValidator,
   classify: (toolName: string) => McpToolCatalogDisposition = () => "include",
+  previousInputSchemas?: ReadonlyMap<string, unknown>,
 ): {
   tools: Tool[];
   deniedTools: Tool[];
@@ -96,7 +98,25 @@ export function normalizeMcpToolCatalog(
       excludedTools.push(tool);
       continue;
     }
-    const input = publishRuntimeToolInputSchema(tool.inputSchema, "inputSchema");
+    const previous = getPublishedRuntimeToolInputSchema(previousInputSchemas?.get(toolName));
+    let input;
+    if (previous) {
+      // The fresh wire schema must match declaration order and values. JSON can
+      // parse an overflowing number that stringify would silently encode as null.
+      try {
+        let finite = true;
+        const json = JSON.stringify(tool.inputSchema, (_key, value: unknown) => {
+          finite &&= typeof value !== "number" || Number.isFinite(value);
+          return value;
+        });
+        if (finite && json === previous.json) {
+          input = previous.projection;
+        }
+      } catch {
+        // The publisher handles serialization failures and schema depth limits.
+      }
+    }
+    input ??= publishRuntimeToolInputSchema(tool.inputSchema, "inputSchema");
     if (input.violations.length === 0 && !wasToolSchemaTruncated(input.schema)) {
       // SAFETY: the publisher preserves the admitted MCP object-schema contract.
       tool.inputSchema = input.schema as Tool["inputSchema"];
