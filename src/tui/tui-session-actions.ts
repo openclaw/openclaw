@@ -14,6 +14,7 @@ import {
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
+import { describeBackgroundSubagents } from "./tui-background-subagents.js";
 import {
   formatPrimitiveString,
   extractTextFromMessage,
@@ -715,6 +716,11 @@ export function createSessionActions(context: SessionActionContext) {
         (result.aborted || (!state.activeChatRunId && !submit.hasPendingSubmit(state)))
       ) {
         setActivityStatus(result.aborted ? "aborted" : "idle");
+      }
+      const notice =
+        result.aborted && !opts.local && (await describeBackgroundSubagents(client, target));
+      if (notice && isCurrentAbort()) {
+        chatLog.addSystem(notice);
       }
     } catch (err) {
       if (!isCurrentAbort()) {
