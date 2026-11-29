@@ -304,6 +304,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-history-worker.integration.test.ts",
   "src/gateway/session-involvement.test.ts",
   "src/gateway/session-lifecycle-incognito.test.ts",
+  "src/gateway/session-lifecycle-run-failure-policy.test.ts",
   "src/gateway/session-lifecycle-run-failure.test.ts",
   "src/gateway/session-lifecycle-source-authority.test.ts",
   "src/gateway/session-lifecycle-state.persistence.test.ts",
@@ -686,6 +687,7 @@ export const gatewayMethodsTestInclude = [
 export const gatewayServerIsolatedTestFiles = [
   // Real Gateway startup requires the host-owned shared-state broker.
   "src/gateway/operator-admission.table.test.ts",
+  "src/gateway/cli-context-usage.gateway.integration.test.ts",
   // Real provider and subagent lifecycle registrations must survive the whole scenario.
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",

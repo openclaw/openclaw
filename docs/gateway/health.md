@@ -531,6 +531,8 @@ produced the snapshot; it does not mean every delivery queue is clear. Check
 `deliveryQueues.ingressPressure` for durable inbound lanes that may be blocking later
 events. The field is omitted when no pressured lanes are found.
 
+For outbound and session queues, `deliveryQueues.failed` keeps the total count and oldest failure time, including receipts. When a queue has retained failure receipts, `retainedCount` is their share of the total and `oldestUnresolvedAt` is the oldest remaining failure time, if known. Health and status report receipts as history, not as work queued for retry. A receipt prevents a duplicate send; it does not confirm that the original message arrived.
+
 Ingress pressure uses conservative built-in diagnostic thresholds, not authoritative
 retry or claim policy for any plugin. A durable lane appears only when an active pending
 or claimed row has either reached at least eight attempts and has a recorded delivery
