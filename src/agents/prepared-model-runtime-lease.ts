@@ -6,6 +6,7 @@ import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metad
 import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { resolveDefaultAgentId } from "./agent-scope-config.js";
 import {
   getPreparedSharedAuthStoreOwnership,
   prepareSharedAuthStoreOwnership,
@@ -13,6 +14,7 @@ import {
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import {
   getPreparedModelFullCatalogAuth,
+  getPreparedModelRuntimeAuthStore,
   getPreparedModelRuntimePolicyConfigReader,
 } from "./prepared-model-runtime-auth.js";
 import {
@@ -94,13 +96,14 @@ function effectiveAuthIdentityMatches(
   if (!isDeepStrictEqual(candidateAuthData, targetAuthData)) {
     return false;
   }
-  const candidateCatalogAuth = getPreparedModelFullCatalogAuth(candidate);
-  const targetCatalogAuth = getPreparedModelFullCatalogAuth(target);
-  if (candidateCatalogAuth || targetCatalogAuth) {
-    return isDeepStrictEqual(
-      candidateCatalogAuth?.authStore?.profiles,
-      targetCatalogAuth?.authStore?.profiles,
-    );
+  const publishedCatalog = candidate.readFullModelCatalog?.() ?? candidate.modelCatalog;
+  const candidateCatalogAuth = getPreparedModelFullCatalogAuth(publishedCatalog);
+  const candidateProfiles =
+    candidateCatalogAuth?.authStore?.profiles ??
+    getPreparedModelRuntimeAuthStore(candidate)?.profiles;
+  const targetProfiles = getPreparedModelRuntimeAuthStore(target)?.profiles;
+  if (candidateProfiles !== undefined || targetProfiles !== undefined) {
+    return isDeepStrictEqual(candidateProfiles, targetProfiles);
   }
   return true;
 }
@@ -129,7 +132,31 @@ function resolveInheritedCatalogOwner(
       modelCatalogConfigFingerprint(candidate.input.config) === expectedConfig &&
       effectiveAuthIdentityMatches(candidate.snapshot, snapshot),
   );
-  return candidates.length === 1 ? candidates[0] : undefined;
+  if (candidates.length === 1) {
+    return candidates[0];
+  }
+  if (!inheritedAuthDir && candidates.length > 1) {
+    try {
+      const defaultAgentId = resolveDefaultAgentId(owner.input.config);
+      const defaultCandidates = candidates.filter(
+        (candidate) => candidate.input.agentId === defaultAgentId,
+      );
+      if (defaultCandidates.length === 1) {
+        return defaultCandidates[0];
+      }
+    } catch {
+      // Multiple configured agents without an explicit default still share the
+      // same verified credentials and provider config; prefer one with a
+      // published catalog deterministically.
+    }
+    const publishedCandidates = candidates
+      .filter((candidate) => candidate.snapshot?.readFullModelCatalog?.() !== undefined)
+      .toSorted((left, right) =>
+        (left.input.agentId ?? "").localeCompare(right.input.agentId ?? ""),
+      );
+    return publishedCandidates[0];
+  }
+  return undefined;
 }
 
 function createPreparedModelRuntimeAdmissionClaim(context: PreparedModelRuntimeLeaseContext) {
