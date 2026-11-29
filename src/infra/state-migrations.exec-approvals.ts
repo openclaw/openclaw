@@ -10,7 +10,7 @@ import {
   openOpenClawStateDatabaseForDoctor,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
-import { readFileDescriptorBoundedSync } from "./boundary-file-read.js";
+import { openRootFileSync, readFileDescriptorBoundedSync } from "./boundary-file-read.js";
 import { openClientCredentialCustodyAsync } from "./client-credential-store.js";
 import { parsePersistedExecApprovals, resolveExecApprovalsPath } from "./exec-approvals-config.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
@@ -54,6 +54,12 @@ import { runUpdateSqliteMigrationAsync } from "./update-doctor-migration-context
 
 export const DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 export const MAX_LEGACY_EXEC_APPROVALS_BYTES = 4 * 1024 * 1024;
+// One admission policy for every reader of the legacy file: Doctor's claim and boot planning.
+const LEGACY_SOURCE_READ = {
+  hardlinks: "reject",
+  maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
+  symlinks: "reject",
+} as const;
 const MIGRATION_KIND = "legacy-exec-approvals-json";
 const TARGET_TABLE = "exec_approvals_config";
 
@@ -96,7 +102,7 @@ export function detectLegacyExecApprovals(params: {
   }
   // A retained conflict is this step's recorded outcome, not pending work. A new
   // or changed file, a claim, or a canonical change that alters the decision replans it.
-  return isRecordedRetainedConflict(env, sourcePath)
+  return isRecordedRetainedConflict(env, params.stateDir, sourcePath)
     ? {
         ...detection,
         hasLegacy: false,
@@ -109,11 +115,15 @@ export function detectLegacyExecApprovals(params: {
     : { ...detection, hasLegacy: true };
 }
 
-function isRecordedRetainedConflict(env: NodeJS.ProcessEnv, sourcePath: string): boolean {
+function isRecordedRetainedConflict(
+  env: NodeJS.ProcessEnv,
+  stateDir: string,
+  sourcePath: string,
+): boolean {
   if (pathMayExistSync(`${sourcePath}${DOCTOR_CLAIM_SUFFIX}`)) {
     return false;
   }
-  const snapshot = readRetainedSourceSnapshotSync(sourcePath);
+  const snapshot = readRetainedSourceSnapshotSync(stateDir, sourcePath);
   let facts: LegacyExecApprovalsFacts | undefined;
   try {
     facts =
@@ -155,32 +165,28 @@ function isRecordedRetainedConflict(env: NodeJS.ProcessEnv, sourcePath: string):
   return current.decision === "canonical-preserved" && !current.removeSource;
 }
 
-/** Planning read only: anything the claim reader would refuse is planned for it. */
-function readRetainedSourceSnapshotSync(sourcePath: string): LegacySourceSnapshot | undefined {
-  let fd: number | undefined;
+/** Planning read through Doctor's admission policy; any refusal plans the step for Doctor. */
+function readRetainedSourceSnapshotSync(
+  stateDir: string,
+  sourcePath: string,
+): LegacySourceSnapshot | undefined {
+  const opened = openRootFileSync({
+    absolutePath: sourcePath,
+    rootPath: stateDir,
+    boundaryLabel: "exec approvals",
+    maxBytes: LEGACY_SOURCE_READ.maxBytes,
+    rejectHardlinks: LEGACY_SOURCE_READ.hardlinks === "reject",
+    rejectSymlinks: LEGACY_SOURCE_READ.symlinks === "reject",
+  });
+  if (!opened.ok) {
+    return undefined;
+  }
   try {
-    const linkStat = fs.lstatSync(sourcePath);
-    if (!linkStat.isFile() || linkStat.nlink !== 1) {
-      return undefined;
-    }
-    // A path swapped for a link or FIFO after lstat is neither followed nor waited on.
-    const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
-    fd = fs.openSync(sourcePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    const stat = fs.fstatSync(fd, { bigint: true });
-    if (
-      !stat.isFile() ||
-      stat.nlink !== 1n ||
-      stat.size > BigInt(MAX_LEGACY_EXEC_APPROVALS_BYTES)
-    ) {
-      return undefined;
-    }
-    // Bounded: a writer may grow the file after the size check; overflow plans the step.
-    const buffer = readFileDescriptorBoundedSync(fd, MAX_LEGACY_EXEC_APPROVALS_BYTES);
+    const buffer = readFileDescriptorBoundedSync(opened.fd, LEGACY_SOURCE_READ.maxBytes);
     return decodeLegacySourceSnapshot({
       buffer,
-      dev: stat.dev,
-      ino: stat.ino,
-      mtimeMs: Number(stat.mtimeMs),
+      ...opened.exactIdentity,
+      mtimeMs: opened.stat.mtimeMs,
       raw: buffer.toString("utf8"),
       sha256: createHash("sha256").update(buffer).digest("hex"),
       size: buffer.byteLength,
@@ -189,9 +195,7 @@ function readRetainedSourceSnapshotSync(sourcePath: string): LegacySourceSnapsho
   } catch {
     return undefined;
   } finally {
-    if (fd !== undefined) {
-      fs.closeSync(fd);
-    }
+    (opened.close ?? (() => fs.closeSync(opened.fd)))();
   }
 }
 
@@ -204,7 +208,7 @@ async function readLegacySourceSnapshot(
     stateRoot,
     stateDir,
     sourcePath,
-    maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
+    maxBytes: LEGACY_SOURCE_READ.maxBytes,
     label: "exec approvals",
   });
   return decodeLegacySourceSnapshot(snapshot);
@@ -242,11 +246,7 @@ export async function prepareLegacyExecApprovals(params: {
     return undefined;
   }
   try {
-    const stateRoot = await root(params.stateDir, {
-      hardlinks: "reject",
-      maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
-      symlinks: "reject",
-    });
+    const stateRoot = await root(params.stateDir, LEGACY_SOURCE_READ);
     const sourceRelative = path.relative(params.stateDir, sourcePath);
     const claimRelative = path.relative(params.stateDir, claimPath);
     const linked = await inspectLegacyMigrationLinkedMove(stateRoot, sourceRelative, claimRelative);
@@ -254,7 +254,7 @@ export async function prepareLegacyExecApprovals(params: {
     if (linked) {
       const opened = await stateRoot.read(sourceRelative, {
         hardlinks: "allow",
-        maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
+        maxBytes: LEGACY_SOURCE_READ.maxBytes,
         symlinks: "reject",
       });
       const current = await inspectLegacyMigrationLinkedMove(
@@ -603,9 +603,7 @@ export async function migrateLegacyExecApprovals(params: {
     run: async (env) => {
       const stateRoot = await root(params.stateDir, {
         allowDrvfsRenameRecovery: true,
-        hardlinks: "reject",
-        maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
-        symlinks: "reject",
+        ...LEGACY_SOURCE_READ,
       });
       const legacyResult = await migrateWithExclusiveStateOwnership({
         ...params,

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -482,10 +483,37 @@ it("plans a retained conflict when its receipt cannot be read", async () => {
   expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
 });
 
-it("plans a legacy file above the step's read limit", async () => {
-  await retainConflict();
-  await fsp.appendFile(sourcePath, " ".repeat(4 * 1024 * 1024));
+// Boot planning and Doctor's claim read the legacy file under one policy. Each source here holds
+// the retained bytes, so a planning reader that admitted it would skip the step Doctor refuses.
+it.each([
+  { name: "symlink", posixOnly: true },
+  { name: "hard link", posixOnly: false },
+  { name: "over-limit file", posixOnly: false },
+  { name: "directory", posixOnly: false },
+  { name: "FIFO", posixOnly: true },
+])("plans what Doctor's reader refuses: $name", async ({ name, posixOnly }) => {
+  if (posixOnly && process.platform === "win32") {
+    return;
+  }
+  const legacy = await retainConflict();
+  const copy = path.join(stateDir, "retained-copy.json");
+  await fsp.rename(sourcePath, copy);
+  if (name === "symlink") {
+    await fsp.symlink(copy, sourcePath);
+  } else if (name === "hard link") {
+    await fsp.link(copy, sourcePath);
+  } else if (name === "over-limit file") {
+    await fsp.writeFile(sourcePath, legacy + " ".repeat(4 * 1024 * 1024));
+  } else if (name === "directory") {
+    await fsp.mkdir(sourcePath);
+  } else {
+    execFileSync("mkfifo", [sourcePath]);
+  }
   expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+  const doctor = await migrate();
+  expect(doctor.changes).toEqual([]);
+  expect(doctor.warnings.join("\n")).not.toContain("Conflicting legacy exec approvals remain");
+  expect(await fsp.readFile(copy, "utf8")).toBe(legacy);
 });
 
 it.each([
