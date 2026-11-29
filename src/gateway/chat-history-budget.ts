@@ -26,6 +26,7 @@ const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024; // keep history
 export const getMaxChatHistoryMessagesBytes = () => DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES;
 
 export const CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES = 128 * 1024;
+export const CHAT_HISTORY_ACTIVITY_FRAMING_BYTES = 13;
 const CHAT_HISTORY_OVERSIZED_PLACEHOLDER = "[chat.history omitted: message too large]";
 const CHAT_HISTORY_UNAVAILABLE_SENTINEL =
   "[chat.history unavailable: chat history too large to display; the full history is preserved on disk]";
@@ -77,11 +78,7 @@ export function createChatHistoryByteCounter(
   return {
     messageBytes,
     framingBytes: (messages: unknown[]) =>
-      messages.some((message) => activity?.has(message)) ? 13 : 0,
-    messagesBytes: (messages: unknown[]) =>
-      (messages.some((message) => activity?.has(message)) ? 15 : 2) +
-      messages.reduce<number>((bytes, message) => bytes + messageBytes(message), 0) +
-      Math.max(0, messages.length - 1),
+      messages.some((message) => activity?.has(message)) ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0,
   };
 }
 
