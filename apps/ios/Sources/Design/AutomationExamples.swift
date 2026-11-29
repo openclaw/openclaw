@@ -140,22 +140,28 @@ struct AutomationExamplesSection: View {
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
 
     var body: some View {
+        // The intro lives in the section header so it can start on the large title's edge;
+        // a row of its own would be clipped by the card's rounded corner.
         Section {
-            Text("Your agent can run tasks for you on a schedule, even while you’re away.")
-                .font(OpenClawType.body).foregroundStyle(OpenClawBrand.textSecondary)
-                // Lines up with the large navigation title, not with the card text below.
-                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
-                .listRowBackground(Color.clear)
-        }
-        if !self.examples.isEmpty {
-            Section {
-                ForEach(self.examples) { example in
-                    Button { self.open(example) } label: { self.row(example) }
-                        .accessibilityIdentifier("automation-example-" + example.id)
+            ForEach(self.examples) { example in
+                Button { self.open(example) } label: { self.row(example) }
+                    .accessibilityIdentifier("automation-example-" + example.id)
+            }
+        } header: {
+            VStack(alignment: .leading, spacing: 22) {
+                Text("Your agent can run tasks for you on a schedule, even while you’re away.")
+                    .font(OpenClawType.body).foregroundStyle(OpenClawBrand.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !self.examples.isEmpty {
+                    Text("Start with an example").font(OpenClawType.footnote)
+                        .foregroundStyle(OpenClawBrand.textSecondary)
+                        .padding(.leading, 20)
                 }
-            } header: {
-                Text("Start with an example").font(OpenClawType.footnote)
-            } footer: {
+            }
+            .textCase(nil)
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 7, trailing: 0))
+        } footer: {
+            if !self.examples.isEmpty {
                 Text("Tap an example to edit it. Nothing runs until you save.").font(OpenClawType.footnote)
             }
         }

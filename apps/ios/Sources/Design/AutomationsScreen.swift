@@ -30,7 +30,16 @@ struct AutomationsScreen: View {
         }
         .navigationTitle("Automations")
         .toolbar {
-            if let header { ToolbarItem(placement: .topBarLeading) { OpenClawSidebarControlButton(action: header) } }
+            if let header {
+                // A 44pt glass circle like the detail's Close button; the toolbar's own glass would add padding
+                // and turn it into a capsule.
+                ToolbarItem(placement: .topBarLeading) {
+                    OpenClawSidebarControlButton(action: header)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
         }
         .task(id: self.retry) {
             let client = await AutomationGateway.connected(self.app, gatewayID: self.gatewayID)
