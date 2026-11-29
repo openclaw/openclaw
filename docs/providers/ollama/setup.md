@@ -83,6 +83,11 @@ sidebarTitle: "Setup"
     models and then smaller models. If none qualifies, it tries the `gemma4`
     suggested model.
 
+    You can select a Cloud tag such as `gemma4:cloud` even when the daemon doesn't
+    list it. Setup asks the daemon for the selected model's capabilities without
+    pulling it. If the daemon doesn't report capabilities, OpenClaw uses its
+    bundled Cloud catalog for image support. Unrecognized tags then default to text only.
+
     A local model advertised as embedding-only cannot be selected as the chat
     default. Setup reports an error and leaves the existing configuration intact;
     reset preflight also rejects an explicitly selected embedding-only model or
