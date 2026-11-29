@@ -260,7 +260,7 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
       sourceRecorder: params.sourceRecorder,
       authority,
     },
-    params.onAnswerProcessed,
+    { onAnswerProcessed: params.onAnswerProcessed },
   );
 }
 
@@ -296,11 +296,16 @@ export function capturePendingChannelQuestion(sessionKey: string, scope: string)
       "sessionKey" | "channelAnswerScope"
     >,
     assertCurrent: () => Promise<void>,
+    settleBeforeCreator?: () => void,
   ) =>
     pendingAgentQuestions.get(key) === captured &&
-    claimPreparedPendingAgentQuestionAnswer(
+    claimQuestionAnswer(
       { ...params, sessionKey: key, channelAnswerScope: scope },
-      assertCurrent,
+      {
+        assertPreparedCurrent: assertCurrent,
+        onAnswerProcessed: settleBeforeCreator,
+        onSourcePersistenceFailed: settleBeforeCreator,
+      },
     );
 }
 
@@ -309,13 +314,16 @@ export async function claimPreparedPendingAgentQuestionAnswer(
   params: Parameters<typeof claimPendingAgentQuestionAnswer>[0],
   assertPreparedCurrent: () => Promise<void>,
 ): Promise<boolean> {
-  return claimQuestionAnswer(params, undefined, assertPreparedCurrent);
+  return claimQuestionAnswer(params, { assertPreparedCurrent });
 }
 
 async function claimQuestionAnswer(
   params: Parameters<typeof claimPendingAgentQuestionAnswer>[0],
-  onAnswerProcessed?: () => void,
-  assertPreparedCurrent?: () => Promise<void>,
+  options: {
+    onAnswerProcessed?: () => void;
+    assertPreparedCurrent?: () => Promise<void>;
+    onSourcePersistenceFailed?: () => void;
+  } = {},
 ): Promise<boolean> {
   const sessionKey = params.sessionKey?.trim();
   const state = readClaimableQuestion(sessionKey);
@@ -359,27 +367,29 @@ async function claimQuestionAnswer(
     // Secret answers never create transcript custody. Only commit source bytes
     // the caller already staged; ordinary callbacks retain their shipped behavior.
     if (state.kind !== "secret" || stagedSource) {
-      if (sourceRecorder) {
-        try {
+      try {
+        if (sourceRecorder) {
           await sourceRecorder.persistApproved();
           if (stagedSource && !sourceRecorder.hasPersisted()) {
             throw new Error("staged question source was not committed");
           }
-        } catch (error) {
-          if (stagedSource) {
-            throw new QuestionDispatchRefusedError("Question answer source was not persisted", {
-              cause: error,
-            });
-          }
-          throw error;
+        } else {
+          await params.persist?.();
         }
-      } else {
-        await params.persist?.();
+      } catch (error) {
+        // A failed ACP source write must reject while its asking turn is still open.
+        options.onSourcePersistenceFailed?.();
+        if (stagedSource) {
+          throw new QuestionDispatchRefusedError("Question answer source was not persisted", {
+            cause: error,
+          });
+        }
+        throw error;
       }
     }
-    if (assertPreparedCurrent) {
+    if (options.assertPreparedCurrent) {
       try {
-        await assertPreparedCurrent();
+        await options.assertPreparedCurrent();
         reservation.assertCurrent();
       } catch (error) {
         throw new PreparedQuestionAnswerRefusedError(error);
@@ -418,7 +428,7 @@ async function claimQuestionAnswer(
           rejection.code === "INVALID_REQUEST" &&
           rejection.reason === "QUESTION_INVALID_ANSWER"
         ) {
-          onAnswerProcessed?.();
+          options.onAnswerProcessed?.();
         }
         throw error;
       }
@@ -436,7 +446,7 @@ async function claimQuestionAnswer(
       consumed = answer.status === "answered" && answer.resolutionId === resolutionId;
     }
     if (consumed) {
-      onAnswerProcessed?.();
+      options.onAnswerProcessed?.();
     }
     return consumed;
   } finally {

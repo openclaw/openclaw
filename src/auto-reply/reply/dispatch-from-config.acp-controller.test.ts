@@ -1,7 +1,9 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
+  nextEventLoopTurn,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
@@ -195,7 +197,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     sessionBindingMocks.resolveByConversation.mockReset().mockReturnValue(null);
   });
 
-  it.for(["accepted", "persistence-failed"] as const)(
+  it.for(["accepted", "persistence-failed", "closed"] as const)(
     "settles a bound channel answer without replay: %s",
     async (outcome, { signal }) => {
       const { dispatchInboundMessageWithRoutedChannelDispatcher } = await import("../dispatch.js");
@@ -252,6 +254,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       });
       acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
       const answerSettled = vi.fn();
+      const errors: string[] = [];
       const dispatches: Promise<unknown>[] = [];
       const send = (
         body: string,
@@ -279,6 +282,9 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
           replyOptions: { userTurnTranscriptRecorder: recorder },
           dispatcherOptions: {
             deliver: async (payload) => {
+              if (payload.isError && payload.text) {
+                errors.push(payload.text);
+              }
               if (payload.text?.includes("Red")) {
                 promptDelivered.resolve();
               }
@@ -307,6 +313,23 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         await Promise.allSettled(dispatches);
       });
       await withinTest(promptDelivered.promise, signal);
+      if (outcome === "closed") {
+        const { id } = expectDefined(broker.list().questions[0], "open ACP question");
+        const resolve = broker.resolve.bind(broker);
+        vi.spyOn(broker, "resolve").mockImplementationOnce((params) => {
+          resolve({ id, cancel: true });
+          return resolve(params);
+        });
+        const answer = send("1");
+        await withinTest(response.promise, signal);
+        await nextEventLoopTurn();
+        expect(errors).toEqual([]);
+        release.resolve();
+        await withinTest(Promise.all([first, answer]), signal);
+        expect(errors).toEqual(["The question is no longer available for this answer."]);
+        expect(started).toEqual(["ask"]);
+        return;
+      }
       if (outcome === "persistence-failed") {
         const recorder = createUserTurnTranscriptRecorder({
           input: { text: "1" },
