@@ -46,6 +46,7 @@ type RunBridgeRequest = typeof import("./code-mode-bridge.js").runBridgeRequest;
 
 export type CodeModeBridgeDispatchState = {
   started: boolean;
+  catalogCalls?: number;
   workerId?: string;
 };
 
@@ -536,6 +537,14 @@ export function createPendingBridgeStates(
     params.signal.addEventListener("abort", onAbort, { once: true });
     if (params.signal.aborted) {
       onAbort();
+    }
+    if (params.bridgeDispatch.catalogCalls !== undefined) {
+      // Each of these dispatches is owned by exactly one nested tool lifecycle.
+      if (["callValue", "skillsRead", "skillsSearch"].includes(request.method)) {
+        params.bridgeDispatch.catalogCalls++;
+      } else {
+        params.bridgeDispatch.catalogCalls = undefined;
+      }
     }
     if (request.method !== "sleep") {
       params.bridgeDispatch.started = true;
