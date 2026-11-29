@@ -332,8 +332,10 @@ describe("cron stream trigger composition", () => {
   });
 
   it("passes a batch to a script payload without a gate and persists its state", async () => {
+    // Script state commits only after the whole run succeeds, including its default announce delivery.
     const runScriptJob = vi.fn(async () => ({
       status: "ok" as const,
+      delivered: true,
       stateChanged: true,
       state: { revision: 2 },
     }));
