@@ -148,13 +148,17 @@ export async function prepareSessionMutationFacts(
           // The original registry cursor classifies this transition after physical qualification.
           return;
         }
+        // An absent row can still be bound to its configured per-agent database.
+        const hasBoundOwner =
+          facts?.target != null ||
+          (routing.perAgent && routing.retired.size === 0 && facts?.sourceAgentId === agentId);
         if (
           beforeDiscovery ||
-          (facts?.target &&
+          (hasBoundOwner &&
             typeof change.scope === "object" &&
             change.scope.agentId &&
             change.scope.agentId !== agentId &&
-            change.scope.agentId !== facts.sourceAgentId)
+            change.scope.agentId !== facts?.sourceAgentId)
         ) {
           return;
         }
