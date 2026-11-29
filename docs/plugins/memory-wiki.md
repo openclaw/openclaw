@@ -389,6 +389,12 @@ supplements.
 
 ## Configuration
 
+If your config still contains `ingest.maxConcurrentJobs`, `ingest.allowUrlIngest`,
+`render.preserveHumanBlocks`, or `obsidian.openAfterWrites`, run `openclaw doctor --fix`.
+Doctor backs up the config and removes those settings. Ingest still reads local
+files, writes to the same vault still wait for each other, regeneration keeps
+handwritten notes, and writing a page does not open Obsidian.
+
 Put config under `plugins.entries.memory-wiki.config`:
 
 ```json5
@@ -408,7 +414,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             enabled: true,
             useOfficialCli: true,
             vaultName: "OpenClaw Wiki",
-            openAfterWrites: false,
           },
           bridge: {
             enabled: false,
@@ -424,8 +429,6 @@ Put config under `plugins.entries.memory-wiki.config`:
           },
           ingest: {
             autoCompile: true,
-            maxConcurrentJobs: 1,
-            allowUrlIngest: true,
           },
           search: {
             backend: "shared",
@@ -435,7 +438,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             includeCompiledDigestPrompt: false,
           },
           render: {
-            preserveHumanBlocks: true,
             createBacklinks: true,
             createDashboards: true,
           },

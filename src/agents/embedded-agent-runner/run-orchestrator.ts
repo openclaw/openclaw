@@ -53,10 +53,6 @@ import {
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
 import {
-  PreparedModelRuntimeInitialRunAdmissionError,
-  PreparedModelRuntimeOwnerNotPublishedError,
-} from "../prepared-model-runtime.errors.js";
-import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
 } from "../prepared-model-runtime.js";
@@ -349,23 +345,10 @@ async function runEmbeddedAgentForSession(
                   ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
                 }
               : {}),
-          })
-            .catch((error: unknown) => {
-              // A refreshed generation may already have executed tools. Only the first
-              // acquisition can prove that this candidate never entered execution.
-              if (
-                !refreshed &&
-                error instanceof PreparedModelRuntimeOwnerNotPublishedError &&
-                error.admissionBlocked
-              ) {
-                throw new PreparedModelRuntimeInitialRunAdmissionError(error);
-              }
-              throw error;
-            })
-            .finally(() => {
-              noteLaneTaskProgress();
-              laneController.setLaneTaskDeadline(undefined);
-            });
+          }).finally(() => {
+            noteLaneTaskProgress();
+            laneController.setLaneTaskDeadline(undefined);
+          });
           preparedRuntimeResource = preparedModelRuntimeLease;
           startupStages.mark("prepared-runtime");
           let preparedSnapshotBorrow:
@@ -584,7 +567,10 @@ async function runEmbeddedAgentForSession(
                   return runPrepared();
                 }),
               );
-            if (!params.pluginGeneration) {
+            // Detached runs, such as queued follow-ups and session events, inherit no generation.
+            // Bind the one this run admitted so model setup reads its published routes, not
+            // transport-less native catalog rows. Isolated probes keep their independent snapshot.
+            if (!params.pluginGeneration && isolatedReadOnly) {
               return await runWithPreparedRuntime();
             }
             preparedSnapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(

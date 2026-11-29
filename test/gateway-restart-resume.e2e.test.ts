@@ -13,6 +13,7 @@ import { readSessionEntrySummariesInWorker } from "../src/config/sessions/sessio
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";
 import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
+import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
 import { readSqliteCleanCloseSeal } from "../src/infra/sqlite-clean-close-seal.js";
 import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
@@ -28,6 +29,7 @@ import {
   readRestartSession,
   restartEnv,
   restartProviderServer,
+  restartResumeEnv,
   restartToolNames,
   writeRestartPlugin,
   writeRestartJsonText,
@@ -38,8 +40,7 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-const RESUME =
-  "The Gateway restarted while you were working. Resume your work: check the current state of anything that was in progress (files, processes, subagents, external actions) before repeating it, then continue.";
+const RESUME = "The Gateway restarted while you were working.";
 const SHELL_CHECKPOINT = "no saved terminal result";
 const shellCases = [
   { cycle: 30, effect: "committed", expected: "Verified the file; no repeat." },
@@ -267,18 +268,11 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
               expect(input).toContain(
                 effect === "unknown" ? `/tool/${cycle}/tool` : shellEffectFile(cycle),
               );
-              tool(
-                effect === "unknown" ? "process" : "read",
-                effect === "unknown" ? { action: "list" } : { path: file },
-              );
+              tool("read", {
+                path: effect === "unknown" ? path.join(shellWorkspace, INDEPENDENT_FILE) : file,
+              });
             } else if (restarting && typeof toolOutput.output === "string") {
               const result = toolOutput.output;
-              if (effect === "unknown" && !issued.has(`independent:${cycle}`)) {
-                expect(result).toMatch(/No running|No active|No sessions/i);
-                issued.add(`independent:${cycle}`);
-                tool("read", { path: path.join(shellWorkspace, INDEPENDENT_FILE) });
-                return;
-              }
               expect(result).toContain(
                 effect === "unknown"
                   ? INDEPENDENT_CONTENT
@@ -490,7 +484,10 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         const row = db
           .prepare("SELECT run_id, payload_json FROM subagent_runs WHERE requester_session_key = ?")
           .get(sessionKey);
-        assert(row && typeof row.payload_json === "string", "Spawn must persist the child");
+        assert(
+          row && typeof row.run_id === "string" && typeof row.payload_json === "string",
+          "Spawn must persist the child",
+        );
         const payload = asRecord(JSON.parse(row.payload_json));
         return { runId: row.run_id, ...asRecord(payload.parentCompletion ?? payload) };
       } finally {
@@ -561,11 +558,17 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
             call.name === "parent" &&
             call.current.includes(
               killSignal === "SIGKILL"
-                ? "Its run did not survive the restart"
+                ? "Remote work may still be running or may have finished"
                 : "status: error: Gateway stopped",
             ),
         );
         expect(notices).toHaveLength(1);
+        if (killSignal === "SIGKILL") {
+          const statuses = notices[0]?.input.match(/run=[\w-]+; status=[\w-]+; execution=[\w-]+;/g);
+          expect(statuses).toContain(
+            `run=${original.runId}; status=interrupted; execution=unknown;`,
+          );
+        }
         expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(1);
       },
       () => client?.stopAndWait(),
@@ -587,7 +590,7 @@ it.skipIf(process.platform === "win32")(
       name: "gateway-kill-resume",
       signal,
       config: restartResumeConfig(model),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     let phase = "initial startup";
     onTestFailed(() => {
@@ -782,6 +785,10 @@ it.skipIf(process.platform === "win32")(
         await instance.startGateway();
         phase = "partial-shutdown connect";
         client = await connectRestartClient(instance, {}, signal);
+        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+          pid: instance.child?.pid,
+          port: instance.port,
+        });
         phase = "partial-shutdown resume provider admission";
         await provider.wait("resume:1:stream");
         provider.release(1);
@@ -1030,7 +1037,7 @@ it.skipIf(process.platform === "win32")(
               }>("chat.history", { sessionKey: key(cycle, "stream") });
               expect(JSON.stringify(history.messages)).toContain(
                 cycle === 0
-                  ? "The Gateway restarted, but this run could not resume."
+                  ? "I did not resume this run after the Gateway restarted."
                   : "RESUMED_1_stream",
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
@@ -1501,8 +1508,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(model),
       env: {
-        ...restartEnv,
-        OPENCLAW_NO_RESPAWN: "1",
+        ...restartResumeEnv,
         OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
       },
@@ -1729,6 +1735,9 @@ it.skipIf(process.platform === "win32").for([true, false])(
           assert(child?.pid, "Owned Gateway process unavailable");
           const closed = once(child, "close");
           const shutdownLogStart = (await readFile(logPath, "utf8")).length;
+          expect(
+            readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore),
+          ).not.toHaveProperty("resumeAfterRestart");
           provider.restart();
           const started = Date.now();
           if (mode === "managed") {
@@ -1842,26 +1851,20 @@ it.skipIf(process.platform === "win32").for([true, false])(
             /terminal session persistence failed|input completion persistence failed|failed to settle pending agent input|failed to release worktree run lease|Shared-state worker is retiring|PLUGIN_STATE_OPEN_FAILED/,
           );
           const markerSummary = shutdownLogs.indexOf("shutdown restart resume:");
-          const cleanCloseLine = shutdownLogs.split("\n").find((line) => {
-            if (!line.includes("agent database clean-close receipt:")) {
-              return false;
-            }
-            // Interim lease releases and other stores do not prove this store was sealed.
-            const receipt = asRecord(asRecord(JSON.parse(line))["1"]);
-            return receipt.path === sessionStore && receipt.receipt === "written";
-          });
-          const cleanClose =
-            cleanCloseLine === undefined ? -1 : shutdownLogs.indexOf(cleanCloseLine);
-          expect(markerSummary, shutdownLogs).toBeGreaterThan(-1);
-          expect(cleanClose, shutdownLogs).toBeGreaterThan(markerSummary);
-          expect(
-            readSqliteCleanCloseSeal(sessionStore, await stat(sessionStore, { bigint: true })),
-          ).toBeDefined();
-          // Reservation observations cover every store and arrive after settlement.
+          const closingDatabases = shutdownLogs.indexOf(
+            "restart trace: restart.close.agent-databases.begin ",
+          );
           const allDatabasesClosed = shutdownLogs.indexOf(
             "restart trace: restart.close.agent-databases ",
           );
-          expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(cleanClose);
+          expect(markerSummary, shutdownLogs).toBeGreaterThan(-1);
+          expect(closingDatabases, shutdownLogs).toBeGreaterThan(markerSummary);
+          expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(closingDatabases);
+          // Identical close receipts can be silent. Only the seal certifies this store's final bytes.
+          expect(
+            readSqliteCleanCloseSeal(sessionStore, await stat(sessionStore, { bigint: true })),
+            `Expected a valid clean-close seal for ${sessionStore}`,
+          ).toBeDefined();
           expect(shutdownLogs).not.toMatch(
             /shutdown failed in|agent-databases resources remain after grace/,
           );
