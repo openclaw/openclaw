@@ -150,8 +150,8 @@ eligible root requester from its persisted run identity in the immediately prece
 Gateway lifetime. Children do not resume independently. If the worker marked a
 saved answer as final for that run before the crash, its waiting parent receives
 the answer even if the registry still showed the child running. If reading the
-child's transcript fails, the Gateway retries the read once. Without a confirmed
-answer, the requester gets an interruption notice, not partial output. The retry
+child's transcript fails, the Gateway retries the read once. For ordinary launches
+without a confirmed answer, the requester gets an interruption notice. The retry
 does not rerun the child or send a second completion. Recovery does not delete
 the visible transcript it checked. An explicit `cleanup: "delete"` still applies
 to the child session. An ordinary steer still cleans up the previous run's
@@ -160,6 +160,23 @@ The terminal notice waits for fresh requester authority after startup; it cannot
 use the previous Gateway's retired custody.
 
 An external worker can keep running or finish while the Gateway is down.
+If the local transcript has no confirmed answer, a new managed Codex worker
+on a configured remote WebSocket with server-owned authentication can recover
+the original turn. The Gateway verifies the launch and connection. The history
+must show one turn with one final text answer. Reasoning, labeled commentary
+and successful dynamic tool calls may precede it. Native shell commands and
+other unsupported items can prevent verification. The Gateway saves only
+the verified answer locally and checks the original writer before completing
+the run. The task is never repeated. Older launches without a recovery record
+follow the ordinary interruption path.
+
+Once remote recovery claims a launch, an unverifiable result leaves the worker
+pending indefinitely, even when deletion was requested. After three checks,
+further remote checks wait at least five minutes between attempts until the
+next restart. Restore access to the original connection. Settle pending
+workers before rolling back. Older Gateways can lose the recovery record
+when rewriting a session.
+
 In the parent chat, check `/subagents info <runId>` and
 `/subagents log <runId> 20`. If the result is missing, check the original
 worker and any changes it made before repeating the task. A stopped
