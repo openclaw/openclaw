@@ -616,7 +616,7 @@ export async function assertPendingMigrationsAdmitted(params: {
     .join(", ");
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `This update must migrate ${stores}, which needs exclusive access to the state, but a Gateway (PID ${owner.pid}) still owns it and this update does not stop that Gateway. Stop it through its service manager, or press Ctrl+C in its terminal, then rerun ${formatCliCommand("openclaw update", params.env)}. No package replacement was attempted.`,
+    `A Gateway (PID ${owner.pid}) still owns the state and this update does not stop that Gateway. Stop it through its service manager, or press Ctrl+C in its terminal, then rerun ${formatCliCommand("openclaw update", params.env)}. No package replacement was attempted. Database: ${stores}`,
   );
 }
 
@@ -649,6 +649,6 @@ export async function assertNodeServiceReleasesUpdateState(params: {
   const pid = runtime.pid ? ` (PID ${runtime.pid})` : "";
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `This update's Doctor needs exclusive access to ${resolveOpenClawStateSqlitePath(params.env)}, but the node host service${pid} keeps it open and updates do not stop node services. Run ${formatCliCommand("openclaw node stop", params.env)}, rerun ${formatCliCommand("openclaw update", params.env)}, then run ${formatCliCommand("openclaw node start", params.env)}. Nothing was stopped or replaced.`,
+    `The node host service${pid} keeps the state database open and updates do not stop node services. Run ${formatCliCommand("openclaw node stop", params.env)}, rerun ${formatCliCommand("openclaw update", params.env)}, then run ${formatCliCommand("openclaw node start", params.env)}. Nothing was stopped or replaced. Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
   );
 }
