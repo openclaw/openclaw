@@ -1,8 +1,9 @@
+/// <reference lib="es2024.collection" />
 /// <reference lib="es2024.object" />
 
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo, createUniqueId } from "solid-js";
-import type { AgentsListResult, SessionsListResult } from "../../api/types.ts";
+import type { SessionsListResult } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -30,11 +31,7 @@ import type {
 export type DashboardRow = SessionsListResult["sessions"][number];
 
 /** An agent author without a label of its own reads as the agent's name. */
-export function dashboardAuthor(
-  row: DashboardRow,
-  fallbackAgentId: string,
-  agents: AgentsListResult["agents"],
-) {
+function dashboardAuthor(row: DashboardRow, { fallbackAgentId, agents }: DashboardsRouteData) {
   const actor = row.createdActor ?? row.owner?.actor;
   const id = actor?.id?.trim() || row.agentId?.trim() || fallbackAgentId;
   const agent =
@@ -49,6 +46,49 @@ export function dashboardAuthor(
   return { id, label, avatar };
 }
 
+export type DashboardAuthorOption = ReturnType<typeof dashboardAuthor> & {
+  count: number;
+  displayName: string;
+};
+
+/** Resolve display names against the whole gallery, not the currently filtered rows. */
+export function dashboardAuthors(data: DashboardsRouteData | undefined, selfId?: string) {
+  const authors = new Map<string, DashboardAuthorOption>();
+  const bySession = new Map<string, DashboardAuthorOption>();
+  if (data?.result) {
+    for (const row of data.result.sessions) {
+      const actor = dashboardAuthor(row, data);
+      let author = authors.get(actor.id);
+      if (!author) {
+        author = {
+          ...actor,
+          displayName: actor.id === selfId ? t("dashboardsPage.you") : actor.label,
+          count: 0,
+        };
+        authors.set(actor.id, author);
+      }
+      author.count++;
+      bySession.set(row.key, author);
+    }
+  }
+  const options = [...authors.values()];
+  const byName = Map.groupBy(options, (author) => author.displayName.normalize("NFC"));
+  for (const group of byName.values()) {
+    if (group.length < 2) {
+      continue;
+    }
+    for (const author of group) {
+      // A projected profile ID can differ from its stored actor alias. Keep the latter for selection.
+      const identity = author.avatar.identity;
+      const id = identity?.type === "profile" ? identity.id : author.id;
+      if (author.displayName !== id) {
+        author.displayName = `${author.displayName} · ${id}`;
+      }
+    }
+  }
+  return { options, bySession };
+}
+
 type DashboardGroup = { key: string; label?: JSX.Element; rows: DashboardRow[] };
 
 function startOfDay(time: number) {
@@ -58,10 +98,9 @@ function startOfDay(time: number) {
 }
 
 export function dashboardGroups(
-  data: DashboardsRouteData,
+  bySession: ReadonlyMap<string, DashboardAuthorOption>,
   rows: DashboardRow[],
   group: DashboardGalleryFilters["group"],
-  selfId: string | undefined,
 ): DashboardGroup[] {
   if (group === "updated") {
     const today = startOfDay(Date.now());
@@ -82,7 +121,7 @@ export function dashboardGroups(
   if (group === "author") {
     const groups = new Map<string, DashboardGroup>();
     for (const row of rows) {
-      const author = dashboardAuthor(row, data.fallbackAgentId, data.agents);
+      const author = bySession.get(row.key)!;
       const known = groups.get(author.id);
       if (known) {
         known.rows.push(row);
@@ -92,8 +131,12 @@ export function dashboardGroups(
           label: (
             <>
               {renderSessionOwnerChip(author.avatar, "row")}
-              <span title={author.label}>
-                {author.id === selfId ? t("dashboardsPage.you") : author.label}
+              <span
+                title={
+                  author.displayName === t("dashboardsPage.you") ? author.label : author.displayName
+                }
+              >
+                {author.displayName}
               </span>
             </>
           ),
@@ -107,6 +150,7 @@ export function dashboardGroups(
 }
 
 type DashboardEntryProps = {
+  author: DashboardAuthorOption;
   data: DashboardsRouteData;
   row: DashboardRow;
   handlers: DashboardGalleryHandlers;
@@ -167,9 +211,6 @@ export function DashboardEntry(props: DashboardEntryProps) {
         })
       : null,
   );
-  const author = () => dashboardAuthor(props.row, props.data.fallbackAgentId, props.data.agents);
-  const authorName = () =>
-    author().id === props.gatewaySnapshot?.selfUser?.id ? t("dashboardsPage.you") : author().label;
   const title = createMemo(() => resolveSessionDisplayName(props.row.key, props.row));
   const running = () => props.row.status === "running";
   const prefix = () => (props.variant === "row" ? "dashboard-row" : "dashboard-card");
@@ -198,9 +239,9 @@ export function DashboardEntry(props: DashboardEntryProps) {
   );
   const authorLine = () => (
     <>
-      {renderSessionOwnerChip(author().avatar, "row")}
+      {renderSessionOwnerChip(props.author.avatar, "row")}
       <HoverMarquee
-        content={authorName()}
+        content={props.author.displayName}
         class="dashboard-card__author-name"
         options={{ stationary: true, host: () => entry }}
       />

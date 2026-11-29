@@ -170,6 +170,19 @@
   mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
 }
 
+/* The distinguishing part can be at the very end of a profile ID. */
+.dashboards-authors__row--qualified {
+  min-height: 32px;
+  height: auto;
+}
+
+.dashboards-authors__row--qualified .dashboards-authors__name {
+  padding-block: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  mask-image: none;
+}
+
 .dashboards-authors__name b {
   font-weight: 650;
 }

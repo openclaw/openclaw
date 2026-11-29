@@ -25,6 +25,8 @@ core feature, owned by the thread, stored with the agent, and they survive
 
 Open `/dashboards` to browse dashboard-enabled threads as a card gallery. Search
 by thread or author, filter by author, and sort by recent activity or title.
+When authors share a display name, the gallery shows their IDs beside the name
+so you can choose the right one and see which filter is active.
 Search ignores case and matches canonically equivalent composed and decomposed
 Unicode text without rewriting titles, author labels, previews, or session keys.
 Stored sessions without a matching task URL remain visible as previews without an open link.

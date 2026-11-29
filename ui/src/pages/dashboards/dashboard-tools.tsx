@@ -7,23 +7,12 @@ import { Popover } from "../../components/solid/popover.tsx";
 import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import type { SessionCreatedActor } from "../../lib/session-owner.ts";
 import { foldSearchText as fold, matchFoldedQuery } from "../../lib/text-match.ts";
+import type { DashboardAuthorOption } from "./dashboard-entry.tsx";
 import type { DashboardGalleryFilters, DashboardGalleryHandlers } from "./gallery-filters.ts";
-
-export type DashboardAuthorOption = {
-  id: string;
-  label: string;
-  avatar: SessionCreatedActor;
-  count: number;
-};
 
 // The author search earns its place only once the list is long.
 const AUTHOR_SEARCH_MIN = 8;
-
-function authorDisplayName(author: { id: string; label: string }, selfId?: string) {
-  return author.id === selfId ? t("dashboardsPage.you") : author.label;
-}
 
 // Phone already has the app-wide search magnifier in its topbar, so page search stays a field there.
 const PHONE_QUERY = "(max-width: 768px)";
@@ -120,10 +109,7 @@ export function DashboardAuthorFilter(props: {
     const byCount = (left: DashboardAuthorOption, right: DashboardAuthorOption) =>
       right.count - left.count || left.label.localeCompare(right.label);
     const matching = props.authors.filter(
-      (author) =>
-        !q ||
-        fold(author.label).includes(q) ||
-        (author.id === props.selfId && fold(t("dashboardsPage.you")).startsWith(q)),
+      (author) => !q || fold(author.label).includes(q) || fold(author.displayName).includes(q),
     );
     const self = matching.filter((author) => author.id === props.selfId);
     const picked = matching
@@ -216,6 +202,7 @@ export function DashboardAuthorFilter(props: {
                 class={[
                   "dashboards-authors__row",
                   {
+                    "dashboards-authors__row--qualified": author().displayName !== author().label,
                     "dashboards-authors__row--after-pinned":
                       index() === rows().pinned && index() > 0,
                   },
@@ -231,9 +218,9 @@ export function DashboardAuthorFilter(props: {
                   }}
                 />
                 <SessionOwnerChip owner={author().avatar} size="row" />
-                <span class="dashboards-authors__name">
+                <span class="dashboards-authors__name" title={author().displayName}>
                   <AuthorName
-                    name={authorDisplayName(author(), props.selfId)}
+                    name={author().displayName}
                     query={author().id === props.selfId ? "" : query()}
                   />
                 </span>
@@ -250,7 +237,6 @@ export function DashboardAuthorFilter(props: {
 /** The applied filter: one author by name, several collapse to a count. */
 export function DashboardAuthorChip(props: {
   authors: readonly DashboardAuthorOption[];
-  selfId?: string;
   filters: DashboardGalleryFilters;
   handlers: DashboardGalleryHandlers;
 }) {
@@ -269,8 +255,8 @@ export function DashboardAuthorChip(props: {
               <>
                 <span class="dashboards-chip__prefix">{t("dashboardsPage.authorIs")}</span>
                 <SessionOwnerChip owner={picked()[0]!.avatar} size="row" />
-                <span class="dashboards-chip__name">
-                  {authorDisplayName(picked()[0]!, props.selfId)}
+                <span class="dashboards-chip__name" title={picked()[0]!.displayName}>
+                  {picked()[0]!.displayName}
                 </span>
               </>
             }

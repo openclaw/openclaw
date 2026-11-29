@@ -34,16 +34,12 @@ import "../../styles/dashboards.css";
 import { DashboardDisplayMenu } from "./dashboard-display-menu.tsx";
 import {
   DashboardEntry,
-  dashboardAuthor,
+  dashboardAuthors,
+  type DashboardAuthorOption,
   dashboardGroups,
   type DashboardRow,
 } from "./dashboard-entry.tsx";
-import {
-  DashboardAuthorChip,
-  DashboardAuthorFilter,
-  DashboardSearch,
-  type DashboardAuthorOption,
-} from "./dashboard-tools.tsx";
+import { DashboardAuthorChip, DashboardAuthorFilter, DashboardSearch } from "./dashboard-tools.tsx";
 import type {
   DashboardGalleryFilters,
   DashboardGalleryHandlers,
@@ -52,21 +48,15 @@ import type {
 
 registerDashboardsEnglish();
 
-function dashboardAuthors(data: DashboardsRouteData): DashboardAuthorOption[] {
-  const authors = new Map<string, DashboardAuthorOption>();
-  for (const row of data.result?.sessions ?? []) {
-    const author = dashboardAuthor(row, data.fallbackAgentId, data.agents);
-    const known = authors.get(author.id);
-    authors.set(author.id, known ? { ...known, count: known.count + 1 } : { ...author, count: 1 });
-  }
-  return [...authors.values()];
-}
-
-function visibleDashboardRows(data: DashboardsRouteData, filters: DashboardGalleryFilters) {
+function visibleDashboardRows(
+  data: DashboardsRouteData,
+  filters: DashboardGalleryFilters,
+  bySession: ReadonlyMap<string, DashboardAuthorOption>,
+) {
   const query = foldSearchCase(filters.query.trim().toLocaleLowerCase()).normalize("NFC");
   return (data.result?.sessions ?? [])
     .filter((row) => {
-      const author = dashboardAuthor(row, data.fallbackAgentId, data.agents);
+      const author = bySession.get(row.key)!;
       if (filters.ownerIds.length > 0 && !filters.ownerIds.includes(author.id)) {
         return false;
       }
@@ -75,6 +65,7 @@ function visibleDashboardRows(data: DashboardsRouteData, filters: DashboardGalle
         [
           resolveSessionDisplayName(row.key, row),
           author.label,
+          author.displayName,
           row.lastMessagePreview,
           row.key,
         ].some((value) =>
@@ -96,6 +87,7 @@ function visibleDashboardRows(data: DashboardsRouteData, filters: DashboardGalle
 function DashboardGrid(props: {
   data: DashboardsRouteData;
   groups: ReturnType<typeof dashboardGroups>;
+  bySession: ReadonlyMap<string, DashboardAuthorOption>;
   view: DashboardGalleryFilters["view"];
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
@@ -366,6 +358,7 @@ function DashboardGrid(props: {
           variant={props.view === "list" ? "row" : "card"}
           data={props.data}
           row={card.row}
+          author={props.bySession.get(card.row.key)!}
           handlers={props.handlers}
           gatewaySnapshot={props.gatewaySnapshot}
           contentRef={bindContent}
@@ -520,20 +513,21 @@ function DashboardsEmpty(props: { handlers: DashboardGalleryHandlers }) {
 
 function DashboardList(props: {
   data: DashboardsRouteData;
+  authors: ReturnType<typeof dashboardAuthors>;
   filters: DashboardGalleryFilters;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
   const rows = createMemo(() => props.data.result?.sessions ?? []);
-  const authors = createMemo(() => dashboardAuthors(props.data));
-  const visibleRows = createMemo(() => visibleDashboardRows(props.data, props.filters));
+  const visibleRows = createMemo(() =>
+    visibleDashboardRows(props.data, props.filters, props.authors.bySession),
+  );
   return (
     <Show when={!(props.data.error && !props.data.result)}>
       <Show when={rows().length > 0} fallback={<DashboardsEmpty handlers={props.handlers} />}>
         <section class="dashboards-gallery" aria-label={t("tabs.dashboards")}>
           <DashboardAuthorChip
-            authors={authors()}
-            selfId={props.gatewaySnapshot?.selfUser?.id}
+            authors={props.authors.options}
             filters={props.filters}
             handlers={props.handlers}
           />
@@ -551,12 +545,8 @@ function DashboardList(props: {
           >
             <DashboardGrid
               data={props.data}
-              groups={dashboardGroups(
-                props.data,
-                visibleRows(),
-                props.filters.group,
-                props.gatewaySnapshot?.selfUser?.id,
-              )}
+              bySession={props.authors.bySession}
+              groups={dashboardGroups(props.authors.bySession, visibleRows(), props.filters.group)}
               view={props.filters.view}
               handlers={props.handlers}
               gatewaySnapshot={props.gatewaySnapshot}
@@ -628,6 +618,9 @@ export function DashboardsView(props: {
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
+  const authors = createMemo(() =>
+    dashboardAuthors(props.data, props.gatewaySnapshot?.selfUser?.id),
+  );
   const readiness = () => {
     latest(props.readReady);
     return null;
@@ -640,22 +633,20 @@ export function DashboardsView(props: {
         docsUrl="https://docs.openclaw.ai/web/dashboards"
         class="dashboards-header"
         actions={
-          <Show when={props.data?.result?.sessions.length ? props.data : undefined}>
-            {(data) => (
-              <div class="dashboards-tools">
-                <DashboardSearch
-                  query={props.filters.query}
-                  onQueryChange={(query) => props.handlers.onFilterChange({ query })}
-                />
-                <DashboardAuthorFilter
-                  authors={dashboardAuthors(data())}
-                  selfId={props.gatewaySnapshot?.selfUser?.id}
-                  filters={props.filters}
-                  handlers={props.handlers}
-                />
-                <DashboardDisplayMenu filters={props.filters} handlers={props.handlers} />
-              </div>
-            )}
+          <Show when={props.data?.result?.sessions.length}>
+            <div class="dashboards-tools">
+              <DashboardSearch
+                query={props.filters.query}
+                onQueryChange={(query) => props.handlers.onFilterChange({ query })}
+              />
+              <DashboardAuthorFilter
+                authors={authors().options}
+                selfId={props.gatewaySnapshot?.selfUser?.id}
+                filters={props.filters}
+                handlers={props.handlers}
+              />
+              <DashboardDisplayMenu filters={props.filters} handlers={props.handlers} />
+            </div>
           </Show>
         }
       />
@@ -693,6 +684,7 @@ export function DashboardsView(props: {
               {(data) => (
                 <DashboardList
                   data={data()}
+                  authors={authors()}
                   filters={props.filters}
                   handlers={props.handlers}
                   gatewaySnapshot={props.gatewaySnapshot}

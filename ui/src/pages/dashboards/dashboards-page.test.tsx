@@ -336,6 +336,44 @@ it("matches all sigma forms in the gallery and its author picker", async () => {
   }
 });
 
+it("keeps matching author names distinct after narrowing the gallery", async () => {
+  patchSettings({ dashboardsDisplay: { group: "author", sort: "title", view: "list" } });
+  const data = routeData(
+    ...["east", "west"].map((region) =>
+      row(region, region, {
+        createdActor: {
+          type: "human",
+          id: `${region}@example.invalid`,
+          label: "Jordan Lee",
+          identity: { type: "profile", id: `actor-${region}` },
+        },
+      }),
+    ),
+  );
+  const { container } = await mountDashboard(undefined, data);
+  container.querySelector<HTMLButtonElement>('button[aria-label="Filter by author"]')!.click();
+  const west = await waitForSolid(() => {
+    const label = [...document.querySelectorAll(".dashboards-authors__row")].find((item) =>
+      item.textContent?.includes("Jordan Lee · actor-west"),
+    );
+    expect(label).toBeDefined();
+    return label!;
+  });
+  expect(document.querySelector(".dashboards-authors__list")?.textContent).not.toContain(
+    "@example.invalid",
+  );
+  west.querySelector("input")!.click();
+  flush();
+  expect(cardTitles(container)).toEqual(["west"]);
+  for (const selector of [
+    ".dashboards-chip__name",
+    ".dashboards-group__heading > span",
+    ".dashboard-card__author-name",
+  ]) {
+    expect(container.querySelector(selector)?.textContent).toBe("Jordan Lee · actor-west");
+  }
+});
+
 it("filters dashboard cards, sorts them by title, and groups them by last update", async () => {
   const today = new Date(2025, 1, 8).getTime();
   vi.spyOn(Date, "now").mockReturnValue(today);
