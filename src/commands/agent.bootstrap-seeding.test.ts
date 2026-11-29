@@ -4,6 +4,7 @@ import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./agent-command.test-mocks.js";
 import { prepareAgentCommandExecution } from "../agents/command/prepare.js";
+import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import type * as WorkspaceModule from "../agents/workspace.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
@@ -127,31 +128,20 @@ describe("agent command bootstrap seeding", () => {
     },
   );
 
-  it.for([
-    {
-      name: "a seeded workspace keeps only project files",
-      oneShotCliRun: false,
-      survivors: ["README.md"],
-    },
-    { name: "a one-shot workspace is emptied", oneShotCliRun: true, survivors: [] },
-  ])(
-    "still refuses to reseed a recently attested workspace when $name",
-    async ({ oneShotCliRun, survivors }) => {
-      await withTempHome(async (home) => {
-        const workspace = path.join(home, "project");
-        writeFiles(workspace, { "README.md": "# task\n" });
-        await prepareTurn(home, workspace, "first", oneShotCliRun);
-        for (const entry of fs.readdirSync(workspace)) {
-          if (!survivors.includes(entry)) {
-            fs.rmSync(path.join(workspace, entry), { recursive: true, force: true });
-          }
-        }
+  it("keeps an initialized workspace's setup state through a later one-shot turn", async () => {
+    await withTempHome(async (home) => {
+      const workspace = path.join(home, "project");
+      writeFiles(workspace, { "README.md": "# task\n" });
+      await prepareTurn(home, workspace, "first", false);
+      const seeded = await readWorkspaceStateSnapshot(workspace);
 
-        await expect(prepareTurn(home, workspace, "second", false)).rejects.toMatchObject({
-          code: actualWorkspace.WORKSPACE_VANISHED_ERROR_CODE,
-        });
-        expect(fs.readdirSync(workspace).toSorted()).toEqual(survivors);
-      });
-    },
-  );
+      await prepareTurn(home, workspace, "one-shot", true);
+      await prepareTurn(home, workspace, "persistent", false);
+
+      const current = await readWorkspaceStateSnapshot(workspace);
+      expect(current.setup).toEqual(seeded.setup);
+      expect(current.attestation?.generatedHashes).toEqual(seeded.attestation?.generatedHashes);
+      expect(await actualWorkspace.isWorkspaceBootstrapPending(workspace)).toBe(true);
+    });
+  });
 });

@@ -635,14 +635,12 @@ async function ensureAgentWorkspaceOwned(
     existing.every((exists) => !exists) && !(await hasWorkspaceUserContentEvidence(dir));
 
   if (isBrandNewWorkspace) {
+    // Only an initialized workspace can vanish; skip-bootstrap runs attest without initializing.
     const initialized = hasWorkspaceSetupStateMarker(initialState.setup);
-    if (recentAttestation) {
-      // A skip-bootstrap run attests surviving content without initializing the
-      // workspace. Only an initialized or emptied workspace has vanished.
-      if (initialized || !(await hasSkipBootstrapWorkspaceContentEvidence(dir))) {
-        throw new WorkspaceVanishedError({ workspaceDir: dir });
-      }
-    } else {
+    if (initialized && (recentAttestation || recentSetupState)) {
+      throw new WorkspaceVanishedError({ workspaceDir: dir });
+    }
+    if (!recentAttestation) {
       reseedingExpiredWorkspaceState = initialized;
       // A wiped workspace can leave its directory (or only .git) behind. Clear
       // expired SQLite evidence before deciding whether setup already completed.
@@ -748,11 +746,12 @@ async function ensureAgentWorkspaceOwned(
 
   if (!state.bootstrapSeededAt && !state.setupCompletedAt && !bootstrapExists) {
     // If USER/IDENTITY diverged from templates, or if user-content indicators
-    // exist, treat setup as complete and avoid recreating BOOTSTRAP.
+    // exist, treat setup as complete and avoid recreating BOOTSTRAP. Without
+    // setup state any attestation came from a no-seed run, so its hashes never
+    // describe seeded files and are not consulted.
     if (
       await workspaceProfileLooksConfigured({
         dir,
-        generatedHashes: setupSnapshot.attestation?.generatedHashes,
         // A preexisting Git repository is user evidence. Git metadata left by
         // an expired, wiped OpenClaw workspace is not completion evidence.
         includeGitEvidence: !reseedingExpiredWorkspaceState,
