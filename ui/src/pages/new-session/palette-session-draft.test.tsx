@@ -242,7 +242,7 @@ describe("PaletteSessionDraft", () => {
     await select("local", "registered");
     await select("runtime:agentsapi");
     expect(setting(host, "workspace")?.textContent).toContain("Hosted workspace");
-    expect(setting(host, "workspace")?.textContent).toContain("OpenAI (Agents API)");
+    expect(setting(host, "workspace")?.getAttribute("aria-label")).toContain("OpenAI (Agents API)");
     expect(setting(host, "worktree")).toBeNull();
     await select("local", "registered");
     expect(setting(host, "workspace")?.textContent).toContain("Local project");
@@ -327,6 +327,28 @@ describe("PaletteSessionDraft", () => {
     expect(host.draft.message).toBe("");
   });
 
+  it.each([
+    { status: "started", message: "Session started" },
+    { status: "idle", message: "Session created" },
+  ] as const)("confirms $status session creation", async ({ status, message }) => {
+    const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const { host, create } = await mount();
+    create.mockResolvedValue({
+      key: "agent:main:dashboard:created",
+      initialRun: { status },
+    });
+    host.draft.setMessage("Start a new session");
+    await vi.waitFor(() => expect(host.draft.canSubmit).toBe(true));
+    await host.draft.submit();
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      message,
+      dedupeKey: "session-create:main:agent:main:dashboard:created",
+      severity: "success",
+      actionLabel: "Open session",
+      onAction: expect.any(Function),
+    });
+  });
+
   it.each(["unchanged", "connection", "account"] as const)(
     "settles one released creation when its owner is %s",
     async (change) => {
@@ -387,7 +409,11 @@ describe("PaletteSessionDraft", () => {
       // The destination session owns the rejected prompt and its retry.
       expect(host.draft.message).toBe("");
       const notice = showToast.mock.calls.at(-1)?.[0];
-      expect(notice?.message).toContain("Initial turn rejected");
+      expect(notice).toMatchObject({
+        message: "Session created, but couldn't start: Initial turn rejected",
+        dedupeKey: "session-create:main:agent:main:dashboard:rejected",
+        severity: "error",
+      });
       context.gateway.snapshot.phase = "reconnecting";
       publish();
       context.gateway.snapshot.client = createDraftFixture().context.gateway.snapshot.client;
@@ -827,13 +853,7 @@ describe("palette-only remembered settings", () => {
     "leaves workspace-search composition keys untouched: %j",
     async (composition) => {
       const { host } = await mountPreferences();
-      setting(host, "trigger")!.click();
       expectDefined(setting(host, "workspace"), "workspace picker").click();
-      await host.updateComplete;
-      expectDefined(
-        host.querySelector<HTMLButtonElement>(".header-search__toggle"),
-        "workspace search toggle",
-      ).click();
       await host.updateComplete;
       const search = expectDefined(
         host.querySelector<HTMLInputElement>(".palette-session-settings__search"),

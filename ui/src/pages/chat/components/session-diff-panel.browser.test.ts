@@ -20,6 +20,146 @@ const root = "/workspace/investigating-why-a-pr-was-not-merged";
 afterEach(() => document.body.replaceChildren());
 
 describe.runIf(browserMode)("Review layout", () => {
+  it.each([true, false])(
+    "shows a long filename in the diff heading with mobile=%s",
+    async (mobile) => {
+      const { userEvent } = await import("vitest/browser");
+      const name =
+        "coastal-observation-register.compatibilityverificationforportablemonitoringstationsacrossallregionaldeployments";
+      const mounted = mountSolid(() =>
+        createComponent(SessionDiffPanel, {
+          mobile,
+          desktop: !mobile,
+          owner: null,
+          execNode: null,
+          loadFileText: null,
+          openFile: null,
+          revealFile: null,
+          loader: async () => ({
+            sessionKey: "main",
+            additions: 1,
+            deletions: 0,
+            files: [
+              { path: "src/" + name, status: "added", additions: 1, deletions: 0 },
+              { path: "src/chat.ts", status: "modified", additions: 1, deletions: 0 },
+              { path: "src/map.png", status: "added", additions: 1, deletions: 0 },
+            ],
+          }),
+        }),
+      );
+      const panel = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
+      panel.style.cssText = "display:flex;position:fixed;top:0;left:0;width:390px;height:500px";
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__filename")?.textContent).toBe(name),
+      );
+      const label = panel.querySelector<HTMLElement>(".session-diff__filename")!;
+      expect(label.title).toBe(name);
+      const stem = label.querySelector(".session-diff__basename bdi")!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(stem);
+      expect(new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size).toBe(1);
+      range.setStart(stem, stem.textContent!.lastIndexOf("-") + 1);
+      const suffix = range.getBoundingClientRect();
+      const bounds = label.getBoundingClientRect();
+      expect(suffix.width).toBeGreaterThan(0);
+      expect(suffix.left).toBeGreaterThanOrEqual(bounds.left - 1);
+      expect(suffix.right).toBeLessThanOrEqual(bounds.right + 1);
+      for (const short of ["chat.ts", "map.png"]) {
+        const extension = panel.querySelector<HTMLElement>(
+          `.session-diff__filename[title="${short}"] .session-diff__extension`,
+        )!;
+        range.selectNodeContents(extension);
+        expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+          extension.getBoundingClientRect().right + 1,
+        );
+      }
+      const toggle = panel.querySelector<HTMLButtonElement>(".session-diff__file-toggle")!;
+      const initial = toggle.getAttribute("aria-expanded");
+      await userEvent.click(toggle);
+      await waitForSolid(() => expect(toggle.getAttribute("aria-expanded")).not.toBe(initial));
+      await userEvent.keyboard("{Enter}");
+      await waitForSolid(() => expect(toggle.getAttribute("aria-expanded")).toBe(initial));
+    },
+  );
+
+  it("identifies a selected file in the compact tree and in the reading pane", async () => {
+    const { page, userEvent } = await import("vitest/browser");
+    await page.viewport(1180, 820);
+    const name =
+      "coastal-observation-register.compatibilityverificationforportablemonitoringstationsacrossallregionaldeployments";
+    const mounted = mountSolid(() =>
+      createComponent(SessionDiffPanel, {
+        desktop: true,
+        mobile: false,
+        owner: null,
+        execNode: null,
+        loadFileText: null,
+        openFile: null,
+        revealFile: null,
+        loader: async () => ({
+          sessionKey: "main",
+          additions: 1,
+          deletions: 0,
+          files: [
+            {
+              path: "src/" + name,
+              oldPath: "archive/previous-observation-register.csv",
+              status: "renamed",
+              additions: 3,
+              deletions: 2,
+              patch: "@@ -1 +1 @@\n-old\n+new",
+            },
+            { path: "src/chat.ts", status: "modified", additions: 1, deletions: 1 },
+            { path: "src/map.png", status: "added", additions: 1, deletions: 0 },
+          ],
+        }),
+      }),
+    );
+    const host = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
+    host.style.cssText = "display:flex;position:fixed;top:0;left:0;width:480px;height:600px";
+    await waitForSolid(() => expect(host.querySelector(".session-diff__filename")).not.toBeNull());
+    await userEvent.click(
+      host.querySelector<HTMLButtonElement>('[aria-label="Changed files tree"]')!,
+    );
+    const leaf = host.querySelector<HTMLButtonElement>(
+      '.session-diff__tree-row[title="src/' + name + '"]',
+    )!;
+    await userEvent.click(leaf);
+
+    await waitForSolid(() =>
+      expect(host.querySelector(".session-diff__file-toggle")).toBe(document.activeElement),
+    );
+    expect(host.querySelector<HTMLElement>(".session-diff__filename")!.offsetWidth).toBeGreaterThan(
+      0,
+    );
+    const selected = host.querySelector<HTMLElement>(".session-diff__filename")!;
+    expect(selected.title).toBe(name);
+    const stem = selected.querySelector("bdi")!.firstChild!;
+    const range = document.createRange();
+    range.selectNodeContents(stem);
+    expect(new Set(Array.from(range.getClientRects(), (r) => r.top)).size).toBe(1);
+    expect(host.querySelector('[title="src/chat.ts"]')?.textContent).toContain("chat.ts");
+    expect(host.querySelector('[title="src/map.png"]')?.textContent).toContain("map.png");
+    for (const shortName of ["chat.ts", "map.png"]) {
+      const ext = host.querySelector<HTMLElement>(
+        `.session-diff__filename[title="${shortName}"] .session-diff__extension`,
+      )!;
+      range.selectNodeContents(ext);
+      expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+        ext.getBoundingClientRect().right + 1,
+      );
+    }
+    const selectedToggle = host.querySelector<HTMLButtonElement>(".session-diff__file-toggle")!;
+    const expanded = selectedToggle.getAttribute("aria-expanded");
+    await userEvent.keyboard("{Enter}");
+    await waitForSolid(() =>
+      expect(selectedToggle.getAttribute("aria-expanded")).not.toBe(expanded),
+    );
+    expect(leaf.querySelector<HTMLElement>(".session-diff__basename")!.offsetWidth).toBeGreaterThan(
+      16,
+    );
+  });
+
   it.each([false, true])("contains complete split lines with mobile=%s", async (mobile) => {
     const { page, userEvent } = await import("vitest/browser");
     await page.viewport(1200, 800);
@@ -539,9 +679,10 @@ describe.runIf(browserMode)("Review layout", () => {
     await waitForSolid(() =>
       expect(panel.querySelector(".session-diff-mobile__rail")).not.toBeNull(),
     );
-    const view = panel.querySelector<HTMLButtonElement>(
-      ".session-diff-mobile__rail .session-diff__toolbar-icon",
-    )!;
+    const view = panel.querySelector<HTMLButtonElement>('[aria-label="Change view options"]')!;
+    await userEvent.hover(view);
+    await expect.poll(() => view.style.getPropertyValue("anchor-name")).not.toBe("");
+    const tooltipAnchor = view.style.getPropertyValue("anchor-name");
     await userEvent.click(view);
     await waitForSolid(() =>
       expect(panel.querySelector(".session-diff-menu__surface")?.matches(":popover-open")).toBe(
@@ -549,27 +690,46 @@ describe.runIf(browserMode)("Review layout", () => {
       ),
     );
     const surface = panel.querySelector<HTMLElement>(".session-diff-menu__surface")!;
-    const bounds = surface.getBoundingClientRect();
-    expect(bounds.top).toBeGreaterThanOrEqual(0);
-    expect(bounds.left).toBeGreaterThanOrEqual(0);
-    expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight);
-    expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
+    const menuBounds = surface.getBoundingClientRect();
+    expect(menuBounds.top).toBeGreaterThanOrEqual(0);
+    expect(menuBounds.left).toBeGreaterThanOrEqual(0);
+    expect(menuBounds.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(menuBounds.right).toBeLessThanOrEqual(window.innerWidth);
+    const baseRef =
+      "release/regional-calibration-and-extended-verification-for-portable-monitoring-stations";
+    const headRef =
+      "feature/field-survey/regional-calibration/portable-monitoring-stations/verify-observation-receipts-before-autumn-deployment";
     pending.resolve({
       sessionKey: "main",
       root,
-      branch,
-      baseRef: "main",
+      branch: headRef,
+      baseRef,
       additions: 1,
       deletions: 0,
       files: [{ path: "added.ts", status: "added", additions: 1, deletions: 0 }],
     });
     await waitForSolid(() => expect(panel.querySelector(".session-diff__file")).not.toBeNull());
-    expect(panel.querySelector(".session-diff-mobile__rail .session-diff__toolbar-icon")).toBe(
-      view,
-    );
+    expect(panel.querySelector('[aria-label="Change view options"]')).toBe(view);
     await userEvent.keyboard("{Escape}");
     await waitForSolid(() => expect(panel.querySelector("openclaw-session-diff-menu")).toBeNull());
     expect(document.activeElement).toBe(view);
+    expect(view.style.getPropertyValue("anchor-name")).toBe(tooltipAnchor);
+    const refs = Array.from(
+      panel.querySelectorAll<HTMLElement>(".session-diff-mobile__branch > span > *"),
+    );
+    expect(refs.map((ref) => ref.textContent)).toEqual([baseRef, headRef]);
+    for (const ref of refs) {
+      expect(ref.title).toBe(ref.textContent);
+      const text = ref.querySelector("bdi")!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      expect(new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size).toBe(1);
+      range.setStart(text, text.textContent!.lastIndexOf("-") + 1);
+      const rect = range.getBoundingClientRect();
+      const bounds = ref.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(bounds.left - 1);
+      expect(rect.right).toBeLessThanOrEqual(bounds.right + 1);
+    }
     await userEvent.click(view);
     await waitForSolid(() =>
       expect(panel.querySelector(".session-diff-menu__surface")?.matches(":popover-open")).toBe(
@@ -579,6 +739,6 @@ describe.runIf(browserMode)("Review layout", () => {
     await userEvent.click(panel.querySelector<HTMLButtonElement>('[data-value="sync"]')!);
     await waitForSolid(() => expect(openPage).toHaveBeenCalledTimes(1));
     expect(panel.querySelector("openclaw-session-diff-menu")).toBeNull();
-    expect(view.style.getPropertyValue("anchor-name")).toBe("");
+    expect(view.style.getPropertyValue("anchor-name")).toBe(tooltipAnchor);
   });
 });
