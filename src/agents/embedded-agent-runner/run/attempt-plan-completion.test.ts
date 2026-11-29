@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProgressCardPutResult } from "../../../../packages/gateway-protocol/src/index.js";
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import type { Context, Model } from "../../../llm/types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
@@ -176,10 +175,9 @@ it.each([
         const check = context.messages.findLast(
           (message) =>
             message.role === "user" &&
-            JSON.stringify(message.content).includes("Continue remaining assigned work"),
+            JSON.stringify(message.content).includes("Continue unfinished work"),
         );
         expect(check).toBeDefined();
-        expect(JSON.stringify(check?.content)).toContain(SILENT_REPLY_TOKEN);
         return respond(model, [toolCall("remaining-repair", "repair")], "toolUse");
       },
       "Both repairs verified.",
@@ -204,7 +202,7 @@ it.each([
 );
 
 it("advances tool work without requiring a plan or Goal", async () => {
-  const repair = vi.fn(async () => ({
+  const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
     details: {},
   }));
@@ -220,13 +218,17 @@ it("advances tool work without requiring a plan or Goal", async () => {
   });
   mockTurns(
     [toolCall("first", "repair")],
-    "Review finished; one repair remains.",
-    [toolCall("remaining", "repair")],
+    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
+    (model, context) => {
+      const reminder = JSON.stringify(context.messages.at(-1)?.content);
+      expect(reminder).toContain("If nothing can advance");
+      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
+    },
     "Verified.",
   );
-  await session.prompt("Repair both failures.");
+  await session.prompt("Check deployment approval and fix the independent failure.");
   await prepared.subscription.waitForPendingEvents();
-  expect(repair).toHaveBeenCalledTimes(2);
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first", "independent-repair"]);
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
 });
 

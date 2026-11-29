@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { MessageInjectionClosedError } from "../../../auto-reply/reply/message-injection-authority.js";
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { captureAgentRunLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
   getAgentRunContext,
@@ -307,7 +306,8 @@ function prepareStream(
               {
                 customType: "openclaw.plan-completion-check",
                 display: false,
-                content: `Continue remaining assigned work from the current results. Reconcile uncertain actions before retrying. If the outcome or blocker is already reported, reply ${SILENT_REPLY_TOKEN}.`,
+                content:
+                  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
               },
               { deliverAs: "followUp" },
             );
