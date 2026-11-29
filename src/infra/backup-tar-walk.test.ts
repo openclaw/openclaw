@@ -268,7 +268,7 @@ it("refuses a long archive path with a newline that node-tar cannot read back", 
   expect(chunks).toEqual([]);
   await collectArchive(source, chunks, {
     onEntry: (_source, header) => {
-      header.path = "short\nname";
+      header.path = "café\n.txt";
     },
   });
   expect(chunks.length).toBeGreaterThan(0);
