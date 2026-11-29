@@ -38,6 +38,8 @@ struct AutomationsScreen: View {
             self.client = client
             self.resolved = true
         }
+        // Automations keeps the brand red for destructive actions and failures only.
+        .tint(Color.primary)
     }
 }
 
@@ -58,7 +60,7 @@ private struct AutomationList: View {
             if !self.introduced, self.gateway.canManage, !self.jobs.isEmpty {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: "clock.arrow.circlepath").font(.title2).foregroundStyle(.tint)
+                        Image(systemName: "clock.arrow.circlepath").font(.title2).foregroundStyle(Color.secondary)
                             .accessibilityHidden(true)
                         Text("Put a task on a schedule").font(OpenClawType.headline)
                         Text("Choose what your agent should do and when.")
@@ -95,19 +97,20 @@ private struct AutomationList: View {
                 Button { self.selected = job } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "clock.arrow.circlepath")
-                            .foregroundStyle(.secondary).accessibilityHidden(true)
+                            .foregroundStyle(Color.secondary).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: job.displayName ?? job.name).font(OpenClawType.headline)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(Color.primary)
                             if let schedule = job
                                 .timing(ChatInfoAutomationSchedule())
                             {
-                                Text(verbatim: schedule).font(OpenClawType.subheadMedium).foregroundStyle(.secondary)
+                                Text(verbatim: schedule).font(OpenClawType.subheadMedium)
+                                    .foregroundStyle(Color.secondary)
                             }
                             if let status = job
                                 .status
                             {
-                                Text(verbatim: status).font(OpenClawType.footnote).foregroundStyle(.secondary)
+                                Text(verbatim: status).font(OpenClawType.footnote).foregroundStyle(Color.secondary)
                             }
                         }
                         Spacer()
@@ -137,7 +140,7 @@ private struct AutomationList: View {
             NavigationStack { AutomationDetail(
                 gateway: self.gateway,
                 id: job.id,
-                changed: { Task { await self.load() } }) }
+                changed: { Task { await self.load() } }) }.tint(Color.primary)
         }
     }
 

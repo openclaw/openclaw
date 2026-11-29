@@ -22,7 +22,7 @@ struct AutomationDetail: View {
                     if let key = job.instructionsKey,
                        let text = job.payload[key]?.stringValue { Text(verbatim: text).font(OpenClawType.body) }
                     Label { Text(verbatim: job.scheduleLabel).font(OpenClawType.body) } icon: {
-                        Image(systemName: "clock")
+                        Image(systemName: "clock").foregroundStyle(Color.secondary)
                     }
                 }
                 Section {
@@ -37,7 +37,8 @@ struct AutomationDetail: View {
                                     params)
                                 self.changed()
                             }
-                        })) { Text("Active").font(OpenClawType.body) }.disabled(self.busy || job.configRevision == nil)
+                        })) { Text("Active").font(OpenClawType.body) }.tint(Color(uiColor: .systemGreen))
+                            .disabled(self.busy || job.configRevision == nil)
                         Button { self.run(job) } label: {
                             Text("Run now").font(OpenClawType.body)
                         }
@@ -75,6 +76,7 @@ struct AutomationDetail: View {
         }
         .task { self.reload() }
         .interactiveDismissDisabled(self.busy)
+        .tint(Color.primary)
         .sheet(item: self.$editing) { job in
             AutomationEditor(gateway: self.gateway, job: job, agentID: nil) { self.job = $0
                 self.changed()

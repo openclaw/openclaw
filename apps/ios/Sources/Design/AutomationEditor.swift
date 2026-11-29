@@ -58,13 +58,13 @@ struct AutomationEditor: View {
                         { value in
                             Text(verbatim: value.title).font(OpenClawType.body).tag(value)
                         }
-                    } label: { Text("Repeat").font(OpenClawType.body) }
+                    } label: { Text("Repeat").font(OpenClawType.body) }.tint(Color.secondary)
                     if self.draft.frequency == .weekly {
                         Picker(selection: self.$draft.weekday) {
                             ForEach(0..<7, id: \.self) { day in
                                 Text(verbatim: Calendar.current.weekdaySymbols[day]).font(OpenClawType.body).tag(day)
                             }
-                        } label: { Text("Day").font(OpenClawType.body) }
+                        } label: { Text("Day").font(OpenClawType.body) }.tint(Color.secondary)
                     }
                     if self.draft.frequency != .existing {
                         HStack {
@@ -120,7 +120,7 @@ struct AutomationEditor: View {
                             Text(self.original.target == "current" ? "Current chat" : "Existing chat")
                                 .font(OpenClawType.body).tag(self.original.target)
                         }
-                    } label: { Text("Run in").font(OpenClawType.body) }
+                    } label: { Text("Run in").font(OpenClawType.body) }.tint(Color.secondary)
                         .disabled(self.job != nil && self.job?.payload["kind"]?.stringValue != "agentTurn" || self.job?
                             .payloadSource != nil)
                 }
@@ -156,6 +156,7 @@ struct AutomationEditor: View {
                 }
             }
             .interactiveDismissDisabled(self.saving || self.original != self.draft)
+            .tint(Color.primary)
             .alert("Discard changes?", isPresented: self.$discard) {
                 Button(role: .cancel) {} label: { Text("Keep editing").font(OpenClawType.body) }
                 Button(role: .destructive) { self.dismiss() } label: { Text("Discard").font(OpenClawType.body) }
@@ -170,8 +171,11 @@ struct AutomationEditor: View {
         format.timeZone = self.draft.zone
         return Button { withAnimation { self.expanded = self.expanded == component ? nil : component } } label: {
             Text(self.draft.date, format: format).font(OpenClawType.subheadMedium)
-                .foregroundStyle(self.expanded == component ? OpenClawBrand.accent : Color.primary)
-                .padding(.horizontal, 9).padding(.vertical, 5).background(.quaternary, in: Capsule())
+                .foregroundStyle(Color.primary)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(
+                    Color(uiColor: self.expanded == component ? .systemFill : .tertiarySystemFill),
+                    in: Capsule())
         }.buttonStyle(.borderless).accessibilityIdentifier(component == .time ? "automation.time" : "automation.date")
     }
 
