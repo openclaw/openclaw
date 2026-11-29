@@ -17,10 +17,17 @@ import { readGatewayServiceLoadState } from "./service-load-state.js";
 const spawnSync = vi.hoisted(() => vi.fn());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-vi.mock("node:child_process", async () => ({
-  ...(await vi.importActual<typeof import("node:child_process")>("node:child_process")),
-  spawnSync,
-}));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawnSync: (...args: Parameters<typeof actual.spawnSync>) =>
+      path.win32.basename(args[0]).toLowerCase() === "powershell.exe" &&
+      args[1]?.includes("-EncodedCommand")
+        ? spawnSync(...args)
+        : actual.spawnSync(...args),
+  };
+});
 
 vi.mock("./gateway-service-probe-hosts.js", () => ({
   resolveGatewayServiceProbeHosts: async () => ["127.0.0.1"],
