@@ -37,6 +37,7 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const [candidateArg, artifactsArg, driverTag = "latest"] = process.argv.slice(2);
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
+const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
 const linkedRoot = process.env.OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT === "1";
 // An install-cli.sh-shaped prefix (`tools/node-v<version>` beside a `tools/node` link) is one
@@ -552,10 +553,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       render: { ...retainedWikiConfig.render, preserveHumanBlocks: false },
       obsidian: { ...retainedWikiConfig.obsidian, openAfterWrites: true },
     };
-    const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
-    beforeUpdate.plugins.entries ??= {};
-    beforeUpdate.plugins.entries["memory-wiki"] = { config: legacyWikiConfig };
-    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, `${JSON.stringify(beforeUpdate)}\n`);
+    if (scopedRestore) {
+      const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      beforeUpdate.plugins.entries ??= {};
+      beforeUpdate.plugins.entries["memory-wiki"] = { config: legacyWikiConfig };
+      fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, `${JSON.stringify(beforeUpdate)}\n`);
+    }
     let update;
     let updateFailure;
     const sqliteBefore = legacySqlite ? inspectPublishedDriverSqlite(state, 0) : undefined;
@@ -613,16 +616,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(recorded.phase, "finished");
     assert.equal(recorded.status, "succeeded");
     assert.equal(result.after?.version, build.version);
-    assert.deepEqual(
-      readJson(env.OPENCLAW_CONFIG_PATH + ".pre-update").plugins.entries["memory-wiki"].config,
-      legacyWikiConfig,
-      "Update backup lost the original Memory Wiki settings",
-    );
-    assert.deepEqual(
-      readJson(env.OPENCLAW_CONFIG_PATH).plugins.entries["memory-wiki"].config,
-      retainedWikiConfig,
-      "Update must remove only the retired Memory Wiki settings",
-    );
     assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
     // it installed against the release budget those updaters still need. The budget refuses a
@@ -691,7 +684,17 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Second maintenance repeated conversion",
       );
     }
-    if (process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1") {
+    if (scopedRestore) {
+      assert.deepEqual(
+        readJson(env.OPENCLAW_CONFIG_PATH + ".pre-update").plugins.entries["memory-wiki"].config,
+        legacyWikiConfig,
+        "Update backup lost the original Memory Wiki settings",
+      );
+      assert.deepEqual(
+        readJson(env.OPENCLAW_CONFIG_PATH).plugins.entries["memory-wiki"].config,
+        retainedWikiConfig,
+        "Update must remove only the retired Memory Wiki settings",
+      );
       await run("stop-before-scoped-restore", path.join(bin, "systemctl"), [
         "--user",
         "stop",
