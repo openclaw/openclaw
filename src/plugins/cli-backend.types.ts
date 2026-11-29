@@ -417,8 +417,7 @@ export type CliBackendRuntimeArtifactPolicy = Readonly<{
 }>;
 
 type CliCompactionValidation =
-  | { ok: true; compacted?: true; resumeCheckpointId?: string | null }
-  | { ok: true; compacted: false; reason?: string }
+  | { ok: true; compacted?: boolean; resumeCheckpointId?: string | null; reason?: string }
   | { ok: false; reason: string };
 
 /** Complete backend-owned contract for in-place native session compaction. */
