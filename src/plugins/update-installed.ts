@@ -34,7 +34,7 @@ import {
   PLUGIN_INSTALL_ERROR_CODE,
   resolvePluginInstallDir,
 } from "./install.js";
-import { buildNpmResolutionInstallFields, recordPluginInstall } from "./installs.js";
+import { buildNpmResolutionInstallFields, identity, recordPluginInstall } from "./installs.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import type { PackageManifest } from "./manifest.js";
 import {
@@ -636,6 +636,7 @@ async function runInstalledPluginUpdate(
       retainPluginInstallTransaction(params, result);
       if (resolvedPluginId !== pluginId) {
         installOwnerMigrations[pluginId] = resolvedPluginId;
+        changed = true;
         next = migratePluginConfigId(next, pluginId, resolvedPluginId);
       }
 
@@ -681,7 +682,7 @@ async function runInstalledPluginUpdate(
           version: nextVersion,
         }),
       );
-      changed = true;
+      changed ||= identity(record) !== identity(next.plugins?.installs?.[resolvedPluginId]);
     }
     completedCanonicalUpdates.add(pluginId);
 

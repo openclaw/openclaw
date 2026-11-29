@@ -259,6 +259,8 @@ The Gateway's `update.run` and `openclaw update` both use one path:
    readiness, then reloads changed plugins through the existing runtime lifecycle.
    Changes only to resolution, installation, or capability acceptance timestamps
    do not reload a plugin or request an already-current update's Gateway restart.
+   Peer-link repairs and removal of stale managed packages still request that restart,
+   even when no installed-plugin record is added or changed.
    A pending trial defers this work. The first plugin result and next command appear
    in matching update details while that plugin step is unsettled; later boots do
    not rewrite the recorded result. Failures otherwise use the Gateway warning log.
