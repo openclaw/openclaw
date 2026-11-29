@@ -116,7 +116,7 @@ it.runIf(process.platform === "linux")(
       "setInterval(() => {}, 1_000); console.log(process.ppid, process.pid);",
     );
     await line;
-    const [anchor, command] = output.stdout.trim().split(" ").map(Number);
+    const [anchor, command] = output.stdout.trim().split(" ").map(Number) as [number, number];
     expect(existsSync(`/proc/${anchor}/cmdline`)).toBe(true);
     try {
       // A stopped anchor can read neither cancellation nor its escalation.
