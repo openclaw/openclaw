@@ -167,8 +167,6 @@ pub(crate) struct ChatSendResult {
     pub(crate) run_id: String,
     pub(crate) status: String,
     pub(crate) gateway_generation: GatewayGeneration,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) recovered_messages: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -824,7 +822,6 @@ impl GatewayClient {
             run_id: ack.run_id,
             status: ack.status,
             gateway_generation: generation,
-            recovered_messages: None,
         })
     }
 
@@ -4245,7 +4242,6 @@ esac
             run_id: "run-1".to_string(),
             status: "started".to_string(),
             gateway_generation: GatewayGeneration(1),
-            recovered_messages: None,
         };
         assert_eq!(
             serde_json::to_value(result).expect("serialized chat send result"),
