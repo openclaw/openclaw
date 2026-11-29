@@ -92,6 +92,9 @@ it("bundled skill payload includes all skill entrypoints, references and upstrea
       expect(files.has(`skills/${name}/scripts/slack-read-normalize.mjs`)).toBeTruthy();
       expect(files.has(`skills/${name}/scripts/gmail-read.mjs`)).toBeTruthy();
       expect(files.has(`skills/${name}/scripts/gmail-normalize.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/scripts/composio-cli.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/scripts/gcal-read.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/scripts/gcal-normalize.mjs`)).toBeTruthy();
       expect(files.has(`skills/${name}/references/scribe-runs.md`)).toBeTruthy();
     }
   }

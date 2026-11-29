@@ -12,6 +12,7 @@ import {
   scribeLabel,
   scribeSetup,
   setupIdempotencyKey,
+  settingsSummary,
   setupPrompt,
 } from "./scribes-catalog.js";
 import { detectSources, loadScribes, statusFromText, type ScribeJob } from "./scribes-state.js";
@@ -168,8 +169,59 @@ describe("scribes catalog", () => {
     });
   });
 
+  it("writes a Calendar prompt that names the calendars, upcoming meetings, run amounts and the read-only reader", () => {
+    const runMessage = runPrompt(
+      scribeSetup("calendar", "ongoing", defaultOptions("calendar"), "America/Los_Angeles"),
+    );
+    expect(runMessage).toContain(
+      [
+        "- Calendar events: the Google Calendar account linked in Composio, from the last 7 days, leaving out declined, cancelled, focus time, out-of-office and solo events.",
+        "- Upcoming meetings: also prepare a page for each meeting in the next 2 days, with what Knowledge knows about the people in it.",
+        "- Other calendars: not read; only the primary calendar.",
+        "- Each run: ingest 12 events, triaging at most 60.",
+      ].join("\n"),
+    );
+    expect(runMessage).toContain(
+      'Follow "Learn from Calendar" in the "Scribe runs" section of the knowledge-source-ingest skill',
+    );
+    expect(runMessage).toContain(
+      "Read Google Calendar only through the skill's gcal-read.mjs script",
+    );
+    expect(runMessage).toContain("never create, change, answer or delete an event.");
+    expect(checkRunMessage("calendar", runMessage)).toEqual({
+      state: "current",
+      options: { since: "7d", upcoming: true, others: false },
+    });
+    const once = setupPrompt(
+      scribeSetup("calendar", "once", { since: "30d", upcoming: false, others: true }, "UTC"),
+    );
+    expect(once).toContain("Runs once, now, in this turn.");
+    expect(once).toContain(
+      "- Upcoming meetings: not prepared; only meetings that have ended are read.",
+    );
+    expect(once).toContain(
+      "- Other calendars: also read the other calendars shown in Google Calendar",
+    );
+    expect(once).not.toContain("Each run:");
+    expect(scribeById("calendar")!.plugin).toMatchObject({
+      id: "composio",
+      catalogPath: "composio/composio",
+    });
+    expect(settingsSummary({ since: "7d", upcoming: true, others: false })).toBe(
+      "Your primary calendar, upcoming meetings prepared",
+    );
+  });
+
   // Every choice of each scribe with editable settings, as the start dialog offers them.
   const editableChoices = [
+    ...(["7d", "30d", "today"] as const).flatMap((since) =>
+      [true, false].flatMap((upcoming) =>
+        [false, true].map((others) => ({
+          id: "calendar" as const,
+          options: { since, upcoming, others },
+        })),
+      ),
+    ),
     ...(["active", "all"] as const).flatMap((scope) =>
       (["30d", "90d", "all", "today"] as const).map((since) => ({
         id: "conversations" as const,
@@ -212,7 +264,7 @@ describe("scribes catalog", () => {
     // A changed digest means existing scribes' run messages no longer read as generated, so the
     // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
     // in scribes-catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("99594f4913f9a95a6043db03a03328e51e5dc1de6782b2e27ac8d266370d758c");
+    expect(digest).toBe("c72751b765a34db652b47ecc8ef124a085f978277fa3a3ddd008acf2761cfacb");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -509,6 +561,7 @@ describe("scribes state", () => {
       ["claim-consolidation", "on", "s-review", "job-review"],
       ["conversations", "available", undefined, undefined],
       ["granola", "available", undefined, undefined],
+      ["calendar", "available", undefined, undefined],
       ["mail", "available", undefined, undefined],
       ["memory", "done", "s-memory", undefined],
       ["slack", "available", undefined, undefined],

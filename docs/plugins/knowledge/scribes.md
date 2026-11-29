@@ -6,6 +6,7 @@ read_when:
   - You want Granola meetings ingested into Knowledge automatically
   - You want Knowledge to learn from your Slack channels
   - You want Knowledge to learn from your Gmail through Composio
+  - You want Knowledge to keep meeting pages from your Google Calendar
   - A scribe shows Failing or Session not found on the Scribes tab
   - A scribe shows New run instructions after you update OpenClaw
   - A scheduled Learn from Slack run fails because the automation has no recorded creator origin
@@ -28,6 +29,7 @@ which can be started again.
 | Scribe                  | Runs            | Options                                                                          | Skill                           |
 | ----------------------- | --------------- | -------------------------------------------------------------------------------- | ------------------------------- |
 | Knowledge Consolidation | Ongoing         | Weekly or nightly                                                                | `knowledge-claim-consolidation` |
+| Learn from Calendar     | Once or ongoing | Starting 7 days, 30 days, or today; upcoming meetings; other calendars           | `knowledge-source-ingest`       |
 | Learn from chat history | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
 | Learn from Granola      | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
 | Learn from Mail         | Once or ongoing | Starting 7 days, 30 days, or today; threads you wrote in                         | `knowledge-source-ingest`       |
@@ -68,6 +70,16 @@ which can be started again.
   `Knowledge scribe checkpoint · Learn from Granola`, so an interrupted run
   resumes. Defaults are your meetings (recorded by you or with you invited)
   from the last 7 days.
+- **Learn from Calendar** reads Google Calendar, read-only, through the
+  [Composio CLI](#composio-and-google-calendar), and keeps a meeting page for
+  each meeting worth remembering, with its attendees, time, place, and
+  calendar. A meeting that already has a page (from Learn from Granola) gets
+  the calendar details instead of a second page. Ongoing runs check on
+  weekdays at 7 AM and 5 PM in your time zone. It keeps a checkpoint page,
+  `Knowledge scribe checkpoint · Learn from Calendar`, with each event it
+  triaged and its outcome, so an event is read again only when it changes.
+  Defaults are the last 7 days of your primary calendar, with upcoming meetings
+  prepared.
 - **Learn from Mail** reads Gmail, read-only, through the
   [Composio CLI](#composio-and-gmail), picks the threads worth remembering, and
   saves their decisions, commitments in both directions, and news, updating the
@@ -171,6 +183,59 @@ prose. **Also threads you wrote in** (on by default) also lists threads with
 mail you sent, so your own requests and promises are read even before anyone
 replies; your replies in threads you received are read either way.
 
+### Composio and Google Calendar
+
+Learn from Calendar reads Google Calendar through the same
+[Composio CLI](#composio-and-gmail) as Learn from Mail. Run
+`composio link googlecalendar` on the Gateway host before starting it. The
+Scribes tab shows the Composio plugin's state the same way, and every run
+checks the CLI's sign-in and the Google Calendar link first, stopping with
+`Scribe status: failed` and the reason when one is missing.
+
+The scribe reads Google Calendar only with the skill's `gcal-read.mjs` script,
+which runs three read-only Composio tools: `GOOGLECALENDAR_GET_CALENDAR`,
+`GOOGLECALENDAR_LIST_CALENDARS` and `GOOGLECALENDAR_EVENTS_LIST`. It never
+creates, changes, answers, or deletes an event. Each run works in a private
+temporary folder and removes it when it ends.
+
+Each run decides which events get a meeting page in two steps:
+
+1. **Prefilter.** Events you declined, cancelled events, focus time, out of
+   office, working location, birthdays, bookings Gmail added, events with
+   nobody else invited, all-day notices marked free, and events with 50 or
+   more other attendees are skipped.
+2. **Triage.** For each remaining event, the scribe asks the agent's
+   [decision model](/concepts/decision-models) whether it is a meeting worth
+   remembering (a one-on-one, a meeting with people outside your
+   organization, an interview, a planning or decision meeting, a social
+   meeting) or calendar noise (a hold, a broadcast you only watch, a routine
+   status meeting with no agenda), and what kind of event it is. The request
+   holds the title, time, attendees, their answers, and a short excerpt of the
+   description with passcodes removed. Without a decision model, or when its
+   answer is unavailable, the scribe's own model applies the same criteria.
+
+Each meeting page is titled with the event title and its date, and keyed by
+the source `gcal:<calendar id>/<event id>`. Its retained original is a
+redacted record of the event: passcodes, PINs, and link query strings are
+removed. Attendees are matched to person pages by their `email:<address>`
+alias, and each attendee who accepted a held meeting gets an `attended`
+relationship to it, so their Timeline shows when and how often you meet.
+
+A meeting page that already fits the event is enriched instead of duplicated:
+one whose time falls within the event (from 30 minutes before its start to
+its end), that has the event's title or at least one of its other
+attendees, and that belongs to no other calendar event. When two pages fit equally well, the scribe changes neither and
+records the event for review on its checkpoint page.
+
+With **Also prepare upcoming meetings** (on by default), meetings in the next
+2 days get a page with a **Before the meeting** section: what Knowledge knows
+about each attendee, when you last met, and what is open between you. Once the
+meeting ends, the page's status changes to held, that section is removed, and
+the attendees get their `attended` relationships. A meeting cancelled before
+it took place keeps its page, marked cancelled. **Also your other calendars**
+(off by default) also reads the other calendars shown in Google Calendar,
+leaving out holiday, birthday, and week-number calendars.
+
 ### The Slack plugin
 
 Learn from Slack reads with the bundled Slack channel plugin's `message`
@@ -273,8 +338,8 @@ Steps:
 ```
 
 To change when it runs, use **Change…** next to **Schedule** in the scribe's
-detail. Learn from chat history, Learn from Granola, Learn from Mail and Learn
-from Slack also have **Change…** next to **Settings**, which changes what they
+detail. Learn from Calendar, Learn from chat history, Learn from Granola, Learn
+from Mail and Learn from Slack also have **Change…** next to **Settings**, which changes what they
 read. To change
 anything else later runs do, edit the run message on the Automations page.
 
@@ -375,6 +440,10 @@ A scheduled Learn from Slack run works toward ingesting 6 channels with new
 messages, oldest checkpoint first, so every channel gets its turn; a one-time
 run ingests every channel. Channels without new messages don't count.
 
+A scheduled Learn from Calendar run works toward ingesting or merging 12
+events, oldest first, and triages at most 60; a one-time run triages and
+ingests every listed event.
+
 A scheduled Learn from Mail run works toward ingesting 10 threads, oldest
 change first, and triages at most 80; a one-time run triages and ingests every
 listed thread. Threads left for later are listed again on the next run.
@@ -387,21 +456,21 @@ verification still fails after a fix attempt.
 ## Controls
 
 Open a scribe for its schedule, settings, next and last run, model, failure
-alert, and recent runs. Learn from Granola, Learn from Mail and Learn from Slack also show their plugin's
+alert, and recent runs. Learn from Calendar, Learn from Granola, Learn from Mail and Learn from Slack also show their plugin's
 state as their source; for Slack, it also says whether the account has a bot token and a user token.
 
-| Control            | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Run now            | Requests a run of the automation. It can wait for scheduler capacity; acceptance is not a running-state report. If a run is already in progress, it does not start another.                                                                                                                                                                                                                                                                                                                          |
-| Disable / Enable   | Disables or enables scheduled runs. While an enabled automation is running, **Stop and disable** also requests cancellation. Enable schedules future runs; it does not resume a cancelled run. **Run now** remains an explicit override.                                                                                                                                                                                                                                                             |
-| Change…            | Next to **Schedule**: picks a schedule the start dialog offers, or a custom one (every day, weekdays or once a week, at one time), and a time zone. Saving changes the automation's schedule. It keeps the run message and other saved options, except that an unedited Knowledge Consolidation message takes the run amounts of the new schedule. A scribe still on an automation the agent created shows no **Change…** until it is upgraded.                                                      |
-| Change… (Settings) | Next to **Settings**, for Learn from chat history, Learn from Granola, Learn from Mail and Learn from Slack: changes which sessions, meetings, mail or Slack channels and direct messages later runs read. Saving generates the run message from the new settings on the same automation. When the run message was edited by hand, its settings can't be read: **Reset…** instead replaces it with the generated one for the default settings, after listing the lines that change.                  |
-| Remove automation… | Removes the automation and requests cancellation of any active run. The session is kept.                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Open session       | Opens the scribe's session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Open run           | In **Recent runs**: opens a run of an ongoing scribe on the Automations page, which keeps its chat history.                                                                                                                                                                                                                                                                                                                                                                                          |
-| Replace with new…  | For a scribe whose saved run message differs and carries replaced wording: lists the lines that change and saves the new message on the automation when you confirm.                                                                                                                                                                                                                                                                                                                                 |
-| Repair             | Gets the automation running again. For an archived session it restores the session and turns the automation back on. Otherwise it declares the automation again as yours in the scribe's session (a new one when the old one was deleted), keeping its schedule, run message (an unchanged earlier message becomes the new one) and options, and turns it on. Repairing an automation the agent created replaces it, so **Repair…** first asks for the same confirmation as **Upgrade automation…**. |
-| Start again…       | For a failing scribe without an automation: opens the start dialog and sends a new prompt in the same session.                                                                                                                                                                                                                                                                                                                                                                                       |
+| Control            | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Run now            | Requests a run of the automation. It can wait for scheduler capacity; acceptance is not a running-state report. If a run is already in progress, it does not start another.                                                                                                                                                                                                                                                                                                                                         |
+| Disable / Enable   | Disables or enables scheduled runs. While an enabled automation is running, **Stop and disable** also requests cancellation. Enable schedules future runs; it does not resume a cancelled run. **Run now** remains an explicit override.                                                                                                                                                                                                                                                                            |
+| Change…            | Next to **Schedule**: picks a schedule the start dialog offers, or a custom one (every day, weekdays or once a week, at one time), and a time zone. Saving changes the automation's schedule. It keeps the run message and other saved options, except that an unedited Knowledge Consolidation message takes the run amounts of the new schedule. A scribe still on an automation the agent created shows no **Change…** until it is upgraded.                                                                     |
+| Change… (Settings) | Next to **Settings**, for Learn from Calendar, Learn from chat history, Learn from Granola, Learn from Mail and Learn from Slack: changes which calendars, sessions, meetings, mail or Slack channels and direct messages later runs read. Saving generates the run message from the new settings on the same automation. When the run message was edited by hand, its settings can't be read: **Reset…** instead replaces it with the generated one for the default settings, after listing the lines that change. |
+| Remove automation… | Removes the automation and requests cancellation of any active run. The session is kept.                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Open session       | Opens the scribe's session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Open run           | In **Recent runs**: opens a run of an ongoing scribe on the Automations page, which keeps its chat history.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Replace with new…  | For a scribe whose saved run message differs and carries replaced wording: lists the lines that change and saves the new message on the automation when you confirm.                                                                                                                                                                                                                                                                                                                                                |
+| Repair             | Gets the automation running again. For an archived session it restores the session and turns the automation back on. Otherwise it declares the automation again as yours in the scribe's session (a new one when the old one was deleted), keeping its schedule, run message (an unchanged earlier message becomes the new one) and options, and turns it on. Repairing an automation the agent created replaces it, so **Repair…** first asks for the same confirmation as **Upgrade automation…**.                |
+| Start again…       | For a failing scribe without an automation: opens the start dialog and sends a new prompt in the same session.                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 Controls that change an automation need a Gateway administrator. Writes are
 rejected if the automation changed since the page read it; the page shows the

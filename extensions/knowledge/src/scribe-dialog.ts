@@ -1,6 +1,7 @@
 import { t } from "./i18n/index.js";
 /** Scribe dialogs: the start dialog with each scribe's options and prompt, and the turn-off confirmation. */
 import { button, choice, el } from "./page-dom.js";
+import { calendarFields } from "./scribe-calendar-fields.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
@@ -622,6 +623,11 @@ export function openStartDialog(input: StartDialogInput) {
     options = fields.options;
   } else if (scribe.id === "granola") {
     const fields = granolaFields(changed);
+    frame.body.append(...fields.nodes);
+    mode = fields.mode;
+    options = fields.options;
+  } else if (scribe.id === "calendar") {
+    const fields = calendarFields(changed);
     frame.body.append(...fields.nodes);
     mode = fields.mode;
     options = fields.options;

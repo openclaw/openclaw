@@ -46,7 +46,10 @@ time zone).
    preserve the page and dependent material without deleting or mass-rewriting
    it. Otherwise run the step-5 verification: record `done` only if it passes,
    or reconcile into that page ([speakers](speakers.md)) and finish steps 3–5;
-   never create a second page.
+   never create a second page. A page the Learn from Calendar scribe made for
+   the meeting's calendar event (its Source Context names a `gcal:` source
+   key) is this meeting's page too: add the Granola sections to it, keep its
+   calendar lines, and remove its `Before the meeting` section.
 5. **Ingest.** Oldest first, one meeting at a time, run steps 1–5 of this skill
    in full. A meeting you start, you finish: acquiring or digesting a meeting
    is not a stopping point. `pending` is only for reasons outside the run: the

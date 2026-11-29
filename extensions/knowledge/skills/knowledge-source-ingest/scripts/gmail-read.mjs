@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { composioReader, ReadError, reportFailure } from "./composio-cli.mjs";
 
 const USAGE =
   "Usage: node gmail-read.mjs check [--account ID]\n" +
@@ -27,6 +27,11 @@ const READS = Object.freeze({
   threads: "GMAIL_LIST_THREADS",
   thread: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID",
 });
+const { read, signedIn } = composioReader({
+  reads: READS,
+  notLinked: "gmail-not-linked",
+  failed: "gmail-error",
+});
 // Threads one list call asks for, and the most pages one listing reads.
 const PAGE_SIZE = 50;
 const MAX_PAGES = 40;
@@ -35,141 +40,9 @@ const FETCHES_AT_ONCE = 4;
 // Gmail IDs are hexadecimal; anything else is refused before the CLI sees it.
 const GMAIL_ID = /^[0-9a-f]{6,32}$/i;
 
-class ReadError extends Error {
-  constructor(problem, detail) {
-    super(detail);
-    this.problem = problem;
-  }
-}
-
-// The CLI saves large answers under its output and session folders, which default to the
-// system temporary folder. Both go in .composio under the working folder, so removing the
-// run's working folder also removes any answer an interrupted read left behind.
-const CLI_OUTPUT_DIR = path.resolve(".composio");
-
-// One CLI call without a shell. Resolves with exit code, stdout and stderr.
-const cli = (args) =>
-  new Promise((resolve, reject) => {
-    execFile(
-      "composio",
-      args,
-      {
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-        timeout: 15 * 60 * 1000,
-        env: {
-          ...process.env,
-          COMPOSIO_RUN_OUTPUT_DIR: CLI_OUTPUT_DIR,
-          COMPOSIO_SESSION_DIR: CLI_OUTPUT_DIR,
-        },
-      },
-      (error, stdout, stderr) => {
-        if (error && error.code === "ENOENT") {
-          reject(new ReadError("cli-missing", "The Composio CLI (composio) is not on PATH."));
-          return;
-        }
-        resolve({
-          code: error ? (typeof error.code === "number" ? error.code : 1) : 0,
-          stdout,
-          stderr,
-        });
-      },
-    );
-  });
-
-// The first line of what the CLI said, without the rest of its output.
-const firstLine = (text) =>
-  String(text ?? "")
-    .split("\n")
-    .map((line) => line.trim())
-    .find(Boolean)
-    ?.slice(0, 300) ?? "";
-
-const LINK_WORDS =
-  /\b(?:no (?:active )?connected account|not connected|composio link|connect(?:ion)? (?:required|not found)|link gmail)\b/i;
-const LOGIN_WORDS =
-  /\b(?:composio login|not (?:logged|signed) in|log in again|unauthori[sz]ed|api key)\b/i;
-
-// The CLI saves a large answer to a file and prints only where it is (storedInFile and
-// outputFilePath). Read the whole answer from that file, then remove the file and its folder,
-// which hold the owner's mail.
-async function storedAnswer(stored, slug) {
-  const file = stored.outputFilePath;
-  if (typeof file !== "string" || !path.isAbsolute(file)) {
-    throw new ReadError(
-      "gmail-error",
-      slug + ": the answer was saved to a file the CLI did not name",
-    );
-  }
-  let answer;
-  try {
-    answer = JSON.parse(await readFile(file, "utf8"));
-  } catch (error) {
-    throw new ReadError(
-      "gmail-error",
-      slug +
-        ": could not read the answer the CLI saved to a file (" +
-        String(error?.code ?? error) +
-        ")",
-    );
-  } finally {
-    await rm(file, { force: true });
-    await rmdir(path.dirname(file)).catch(() => {});
-  }
-  return answer;
-}
-
-// Run one allowlisted read and return its data. `tool` is a key of READS, never a slug.
-async function read(tool, input, account) {
-  const slug = READS[tool];
-  if (!slug) {
-    throw new ReadError("gmail-error", "Not a read this script runs: " + tool);
-  }
-  const args = ["execute", slug, "-d", JSON.stringify(input)];
-  if (account) {
-    args.push("--account", account);
-  }
-  const { code, stdout, stderr } = await cli(args);
-  let result;
-  try {
-    result = JSON.parse(stdout);
-  } catch {
-    result = undefined;
-  }
-  if (result?.storedInFile === true) {
-    result = await storedAnswer(result, slug);
-  }
-  const error =
-    typeof result?.error === "string" ? result.error : JSON.stringify(result?.error ?? "");
-  const said = firstLine(result?.error ? error : "") || firstLine(stderr) || firstLine(stdout);
-  if (code === 75) {
-    throw new ReadError("temporary", said || slug + " can safely run again");
-  }
-  if (code !== 0 || !result || result.successful === false) {
-    const problem = LINK_WORDS.test(said)
-      ? "gmail-not-linked"
-      : LOGIN_WORDS.test(said)
-        ? "signed-out"
-        : "gmail-error";
-    throw new ReadError(problem, slug + ": " + (said || "exit " + code));
-  }
-  if (!("data" in result) && "data_preview" in result) {
-    throw new ReadError("gmail-error", slug + ": the answer was too large and came back shortened");
-  }
-  const data = "data" in result ? result.data : result;
-  return data?.response_data ?? data;
-}
-
 // The connected Gmail address, after the CLI confirms it is signed in.
 async function check(account) {
-  // `composio whoami` exits 0 with nothing on stdout when signed out.
-  const whoami = await cli(["whoami"]);
-  if (whoami.code !== 0 || !whoami.stdout.trim()) {
-    throw new ReadError(
-      "signed-out",
-      "composio whoami reports no signed-in user; run composio login.",
-    );
-  }
+  await signedIn();
   const profile = await read("profile", { user_id: "me" }, account);
   const address = typeof profile?.emailAddress === "string" ? profile.emailAddress.trim() : "";
   if (!address.includes("@")) {
@@ -325,12 +198,5 @@ async function run(argv) {
 try {
   await run(process.argv.slice(2));
 } catch (error) {
-  process.stdout.write(
-    JSON.stringify({
-      ok: false,
-      problem: error instanceof ReadError ? error.problem : "gmail-error",
-      detail: error instanceof Error ? error.message : String(error),
-    }) + "\n",
-  );
-  process.exitCode = 2;
+  reportFailure(error, "gmail-error");
 }

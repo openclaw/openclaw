@@ -2,6 +2,7 @@
 import type { IconName } from "./ui-icons.js";
 
 export type ScribeId =
+  | "calendar"
   | "claim-consolidation"
   | "conversations"
   | "granola"
@@ -17,10 +18,16 @@ export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type SlackSince = "7d" | "30d" | "today";
 export type MailSince = "7d" | "30d" | "today";
+export type CalendarSince = "7d" | "30d" | "today";
 export type ReviewSchedule = typeof REVIEW_WEEKLY_SCHEDULE | typeof REVIEW_NIGHTLY_SCHEDULE;
 
 /** Dialog choices for each scribe; the prompts spell them out as settings. */
 export type ScribeOptions = {
+  /**
+   * `upcoming` also prepares pages for the next days' meetings; `others` also reads the other
+   * calendars shown in Google Calendar, not only the primary one.
+   */
+  calendar: { since: CalendarSince; upcoming: boolean; others: boolean; schedule?: string };
   "claim-consolidation": { schedule: ReviewSchedule };
   conversations: { scope: ConversationScope; since: ConversationSince; schedule?: string };
   granola: { meetings: GranolaMeetings; since: GranolaSince; schedule?: string };
@@ -83,6 +90,11 @@ export const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
 export const SLACK_SCHEDULE = "30 9,13,17 * * 1-5";
 /** Schedule an ongoing Mail scribe uses: weekdays at 8 AM, 12 PM and 4 PM. */
 export const MAIL_SCHEDULE = "0 8,12,16 * * 1-5";
+/**
+ * Schedule an ongoing Calendar scribe uses: weekdays at 7 AM (to prepare the day's meetings) and
+ * 5 PM (to learn from the ones that ended).
+ */
+export const CALENDAR_SCHEDULE = "0 7,17 * * 1-5";
 /** Default review schedule: Sundays at 3:45 AM in the operator's timezone. */
 export const REVIEW_WEEKLY_SCHEDULE = "45 3 * * 0";
 /** Nightly review schedule: 3:45 AM, after the default 3:30 AM maintenance relink. */
@@ -113,6 +125,26 @@ export const SCRIBES: readonly ScribeDefinition[] = [
     tone: "green",
     plugin: { id: "granola", name: "Granola", catalogPath: "openclaw/granola" },
     modes: ["ongoing", "once"],
+  },
+  {
+    id: "calendar",
+    title: "Learn from Calendar",
+    blurb:
+      "Reads your Google Calendar through Composio and keeps a meeting page for each meeting worth remembering, with who came, when and where, so Knowledge knows who you meet and how often. It adds the calendar details to a meeting Granola already recorded, and prepares upcoming meetings with what Knowledge knows about the people in them. It never creates, changes or answers events. Run it once, or keep it learning as meetings happen.",
+    skill: "knowledge-source-ingest",
+    icon: "calendarDays",
+    tone: "teal",
+    plugin: {
+      id: "composio",
+      name: "Composio",
+      catalogPath: "composio/composio",
+      checkedByRun: "the Composio CLI's sign-in and its Google Calendar link",
+    },
+    modes: ["ongoing", "once"],
+    cadence: "Once or ongoing",
+    startLabel: "Set up…",
+    dialogTitle: "Learn from Calendar",
+    submitLabel: "Start",
   },
   {
     id: "mail",
@@ -177,11 +209,13 @@ export const setupIdempotencyKey = (id: ScribeId, sessionKey: string, attempt: s
 
 /**
  * Default dialog choices: conservative (weekly review; active conversations, last 30 days; the
- * owner's Granola meetings, last 7 days; Gmail from the last 7 days with the owner's sent mail;
+ * owner's Granola meetings, last 7 days; the primary Google Calendar from the last 7 days with
+ * upcoming meetings prepared; Gmail from the last 7 days with the owner's sent mail;
  * Slack channels the bot is in, last 7 days, without the user token or direct messages).
  */
 export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
   const defaults: ScribeOptions = {
+    calendar: { since: "7d", upcoming: true, others: false, schedule: CALENDAR_SCHEDULE },
     "claim-consolidation": { schedule: REVIEW_WEEKLY_SCHEDULE },
     conversations: { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
     granola: { meetings: "mine", since: "7d", schedule: GRANOLA_SCHEDULE },
@@ -213,6 +247,7 @@ const SCHEDULE_WORDS: Record<string, string> = {
   [GRANOLA_SCHEDULE]: "weekdays at 10:00 AM, 2:00 PM and 6:00 PM",
   [SLACK_SCHEDULE]: "weekdays at 9:30 AM, 1:30 PM and 5:30 PM",
   [MAIL_SCHEDULE]: "weekdays at 8:00 AM, 12:00 PM and 4:00 PM",
+  [CALENDAR_SCHEDULE]: "weekdays at 7:00 AM and 5:00 PM",
 };
 const SINCE_WORDS: Record<ConversationSince, string> = {
   "30d": "from the last 30 days",
@@ -243,6 +278,21 @@ const MAIL_SENT_WORDS = {
   off: "list only threads with mail the owner received; the owner's replies in them are still read.",
   on: "also list threads with mail the owner sent, so their own requests and promises are read.",
 } as const;
+const CALENDAR_SINCE_WORDS: Record<CalendarSince, string> = {
+  "7d": "from the last 7 days",
+  "30d": "from the last 30 days",
+  today: "from today on (new meetings only)",
+};
+/** Days ahead an ongoing or once Calendar scribe prepares upcoming meetings for. */
+const CALENDAR_UPCOMING_DAYS = 2;
+const CALENDAR_UPCOMING_WORDS = {
+  off: "not prepared; only meetings that have ended are read.",
+  on: `also prepare a page for each meeting in the next ${CALENDAR_UPCOMING_DAYS} days, with what Knowledge knows about the people in it.`,
+} as const;
+const CALENDAR_OTHERS_WORDS = {
+  off: "not read; only the primary calendar.",
+  on: "also read the other calendars shown in Google Calendar, leaving out holiday and birthday calendars.",
+} as const;
 const SLACK_USER_TOKEN_WORDS = {
   off: "not used; read only channels the Slack bot is a member of.",
   on: "also read every channel the owner's Slack user token can access, when one is configured.",
@@ -259,6 +309,7 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
 
 /** Schedules Change schedule offers an ongoing scribe by name; any other is a custom one. */
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
+  calendar: [CALENDAR_SCHEDULE],
   "claim-consolidation": [REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE],
   conversations: [CONVERSATIONS_SCHEDULE],
   granola: [GRANOLA_SCHEDULE],
@@ -289,11 +340,18 @@ const SLACK_CHANNELS_PER_RUN = 6;
  */
 const MAIL_THREADS_PER_RUN = 10;
 const MAIL_TRIAGE_PER_RUN = 80;
+/**
+ * Calendar events one scheduled Learn from Calendar run ingests or merges, and the most it
+ * triages to find them, within the same ceiling.
+ */
+const CALENDAR_EVENTS_PER_RUN = 12;
+const CALENDAR_TRIAGE_PER_RUN = 60;
 /** How a settings line naming a scheduled run's amount begins. */
 const EACH_RUN = "Each run:";
 
-// The settings a scribe's work reads: conversations, Granola meetings, Gmail threads, Memory
-// files, Slack channels and how much a scheduled run takes on. Schedules are separate.
+// The settings a scribe's work reads: calendar events, conversations, Granola meetings, Gmail
+// threads, Memory files, Slack channels and how much a scheduled run takes on. Schedules are
+// separate.
 // `amounts: false` leaves them out, as for a consolidation automation on a custom schedule.
 function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
   const { options } = setup;
@@ -311,6 +369,18 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
   }
   if ("sources" in options) {
     return [`Memory files: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+  }
+  if ("upcoming" in options) {
+    return [
+      `Calendar events: the Google Calendar account linked in Composio, ${CALENDAR_SINCE_WORDS[options.since] ?? options.since}, leaving out declined, cancelled, focus time, out-of-office and solo events.`,
+      `Upcoming meetings: ${CALENDAR_UPCOMING_WORDS[options.upcoming ? "on" : "off"]}`,
+      `Other calendars: ${CALENDAR_OTHERS_WORDS[options.others ? "on" : "off"]}`,
+      ...(scheduled
+        ? [
+            `${EACH_RUN} ingest ${CALENDAR_EVENTS_PER_RUN} events, triaging at most ${CALENDAR_TRIAGE_PER_RUN}.`,
+          ]
+        : []),
+    ];
   }
   if ("sent" in options) {
     return [
@@ -342,6 +412,8 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
 
 // What the scribe does, and the skill that does the work.
 const PURPOSE: Record<ScribeId, string> = {
+  calendar:
+    "This scribe reads the owner's Google Calendar, read-only, through the Composio CLI, decides which events are meetings worth remembering (with the agent's decision model when one is set), and keeps a meeting page for each with its attendees, time, place and calendar, adding the calendar details to a meeting page Granola already made instead of a second page.",
   "claim-consolidation":
     "This scribe keeps Knowledge consolidated: it files each claim that names no page on the right page (creating pages for subjects that deserve one), retires duplicates and replaced claims, retires written Timelines, and reviews a few pages each run, folding outcomes into page State.",
   conversations:
@@ -357,6 +429,8 @@ const PURPOSE: Record<ScribeId, string> = {
 
 // The work step: the skill section that does it, applied to the settings.
 const WORK: Record<ScribeId, string> = {
+  calendar:
+    'Follow "Learn from Calendar" in the "Scribe runs" section of the knowledge-source-ingest skill, for the calendar events in the settings. Read Google Calendar only through the skill\'s gcal-read.mjs script; never create, change, answer or delete an event.',
   "claim-consolidation":
     'Follow every step of the "Scribe runs" section of the knowledge-claim-consolidation skill: link and retire unlinked claims, retire written Timelines, and review pages. Do each step even when no claim is left to link.',
   conversations:
@@ -372,6 +446,8 @@ const WORK: Record<ScribeId, string> = {
 
 // What the closing sentence counts after the work.
 const COUNTS: Record<ScribeId, string> = {
+  calendar:
+    "events listed, left out by the prefilter, triaged, skipped, ingested, merged into existing meeting pages and left for a later run, pages and claims written",
   "claim-consolidation":
     "claims examined, linked, superseded, withdrawn and left; Timelines retired and left; pages reviewed, changed and left unchanged",
   conversations: "conversations learned and skipped, claims and pages written",
@@ -389,7 +465,7 @@ const UNATTENDED = "Don't ask questions: nobody is watching this turn.";
  * Wording a run message is generated from; earlier releases generated some of it differently.
  * `work` and `counts` replace a scribe's current work step and closing counts; `rules` are a
  * scribe's extra closing rules after the failure rule; `amounts` adds how much a scheduled
- * consolidation, Granola, Mail or Slack run takes on to its settings.
+ * consolidation, Calendar, Granola, Mail or Slack run takes on to its settings.
  */
 type RunWording = {
   access: string;
@@ -531,6 +607,7 @@ const choicesOf = <K extends string>(table: Record<K, unknown>) =>
 // Every choice of the settings a run message spells out; a scribe without settings has one.
 /** The scribes whose settings an administrator can change once started: which sources they read. */
 export const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
+  "calendar",
   "conversations",
   "granola",
   "mail",
@@ -539,6 +616,12 @@ export const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
 
 /** The editable settings in the page's words, or undefined for a scribe without any. */
 export function settingsSummary(options: ScribeOptions[ScribeId]) {
+  if ("upcoming" in options) {
+    return [
+      options.others ? "All your calendars" : "Your primary calendar",
+      options.upcoming ? "upcoming meetings prepared" : "past meetings only",
+    ].join(", ");
+  }
   if ("scope" in options) {
     return options.scope === "all" ? "Active and archived conversations" : "Active conversations";
   }
@@ -558,6 +641,13 @@ export function settingsSummary(options: ScribeOptions[ScribeId]) {
 }
 
 function settingsChoices(id: ScribeId): ScribeOptions[ScribeId][] {
+  if (id === "calendar") {
+    return choicesOf(CALENDAR_SINCE_WORDS).flatMap((since) =>
+      [true, false].flatMap((upcoming) =>
+        [false, true].map((others) => ({ since, upcoming, others })),
+      ),
+    );
+  }
   if (id === "conversations") {
     return (["active", "all"] as const).flatMap((scope) =>
       choicesOf(SINCE_WORDS).map((since) => ({ scope, since })),
