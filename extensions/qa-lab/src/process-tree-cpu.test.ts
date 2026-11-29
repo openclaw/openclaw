@@ -150,7 +150,24 @@ describe("POSIX process tree metrics", () => {
     const unavailable = vi.fn();
     expect(readProcessTreeRssBytes(100, unavailable)).toBeNull();
     expect(unavailable).toHaveBeenCalledExactlyOnceWith("vmrss-unavailable pid=101");
-    expect(readFileSyncMock).toHaveBeenCalledWith("/proc/101/status", "utf8");
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+    expect(
+      readFileSyncMock.mock.calls.filter(([path]) => path === "/proc/101/status"),
+    ).toHaveLength(2);
+  });
+
+  it("rebuilds the tree once when a required child exits during RSS collection", () => {
+    usePsOutput("100 0 0");
+    spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: "100 0 0\n101 100 0" });
+    readFileSyncMock
+      .mockReturnValueOnce("VmRSS:\t1024 kB\n")
+      .mockReturnValueOnce("State:\tZ (zombie)\nThreads:\t2\n")
+      .mockReturnValueOnce("VmRSS:\t2048 kB\n");
+
+    const unavailable = vi.fn();
+    expect(readProcessTreeRssBytes(100, unavailable)).toBe(2_097_152);
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+    expect(unavailable).not.toHaveBeenCalled();
   });
 
   it("reports unreadable process memory as unavailable", () => {

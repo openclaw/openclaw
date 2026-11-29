@@ -272,11 +272,28 @@ export function readProcessTreeRssBytes(
   rootPid: number | null | undefined,
   onUnavailable?: (reason: string) => void,
 ): number | null {
-  return readProcessTreeMetric({
+  let unavailable: string | undefined;
+  const params = {
     rootPid,
     posixColumn: "rss=",
     parsePosixMetric: parsePsRssBytes,
     windowsMetric: "rssByPid",
-    onUnavailable,
+  } as const;
+  const rss = readProcessTreeMetric({
+    ...params,
+    onUnavailable: (reason) => {
+      unavailable = reason;
+    },
   });
+  if (
+    unavailable?.startsWith("vmrss-unavailable ") ||
+    unavailable?.startsWith("proc-status-unreadable ")
+  ) {
+    // A child can exit between ps and /proc. Rebuild membership, not just the failed read.
+    return readProcessTreeMetric({ ...params, onUnavailable });
+  }
+  if (unavailable !== undefined) {
+    onUnavailable?.(unavailable);
+  }
+  return rss;
 }
