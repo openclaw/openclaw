@@ -161,7 +161,7 @@ it.each(["compaction", "tool_execution"] as const)(
 
 it("names the run limit that fired and how to raise it", async () => {
   const { result } = await resolveTerminal({
-    terminal: { kind: "timeout", phase: "provider", source: "runtime", aborted: true },
+    terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
   });
   // The fixture's run deadline is 1 s (terminal-resolution.test-support.ts).
   const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
