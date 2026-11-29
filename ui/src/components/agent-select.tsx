@@ -35,31 +35,26 @@ defineSolidBridge<AgentSelectProps>(
   "openclaw-agent-select",
   (props, host) => {
     const options = createMemo(() => {
-      const firstId = new Map<string, string | undefined>();
-      const collisions = new Set<string>();
+      const targets = new Map<string, string | null | undefined>();
       for (const { label, agent } of props.options) {
-        // Inheriting the default and choosing it explicitly can target the same agent.
-        if (firstId.has(label) && firstId.get(label) !== agent?.id) {
-          collisions.add(label);
-        } else {
-          firstId.set(label, agent?.id);
-        }
+        // null means distinct targets, not two routes to the same default agent.
+        targets.set(
+          label,
+          targets.has(label) && targets.get(label) !== agent?.id ? null : agent?.id,
+        );
       }
-      return collisions.size === 0
-        ? props.options
-        : props.options.map((option) =>
-            collisions.has(option.label) && option.agent && option.label !== option.agent.id
-              ? { ...option, label: `${option.label} (${option.agent.id})` }
-              : option,
-          );
+      return props.options.map((option) => {
+        const { label, agent } = option;
+        return targets.get(label) === null && agent && label !== agent.id
+          ? { ...option, label: `${label} (${agent.id})` }
+          : option;
+      });
     });
     const selected = createMemo(() => options().find((option) => option.value === props.value));
-    const fallbackOption = createMemo<AgentSelectOption | undefined>(() =>
-      selected() || !props.value
-        ? undefined
-        : { value: props.value, label: props.value, agent: { id: props.value } },
-    );
-    const triggerOption = () => selected() ?? fallbackOption();
+    const triggerOption = createMemo<AgentSelectOption | undefined>(() => {
+      const value = props.value;
+      return selected() ?? (value ? { value, label: value, agent: { id: value } } : undefined);
+    });
     const mountedRows = new Set<Accessor<AgentSelectOption>>();
     let active = false;
     let targetsQueued = false;
@@ -114,27 +109,27 @@ defineSolidBridge<AgentSelectProps>(
       });
       return <AgentOptionAvatar option={avatarProps.option} avatar={avatar()} />;
     }
-    function OptionRow(row: {
-      option: Accessor<AgentSelectOption>;
-      attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>;
-    }) {
-      const isSelected = () => row.option().value === props.value;
+    function renderOption(
+      attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>,
+      option: Accessor<AgentSelectOption>,
+    ) {
+      const isSelected = () => option().value === props.value;
       onSettled(() => {
-        mountedRows.add(row.option);
+        mountedRows.add(option);
         notifyIdentityTargets();
         return () => {
-          mountedRows.delete(row.option);
+          mountedRows.delete(option);
           notifyIdentityTargets();
         };
       });
       return (
         <div
-          {...row.attributes()}
-          {...{ value: row.option().value }}
-          class={[row.attributes().class, "oc-menu-item", "agent-select__option"]}
+          {...attributes()}
+          {...{ value: option().value }}
+          class={[attributes().class, "oc-menu-item", "agent-select__option"]}
           data-agent-option=""
           data-selected={isSelected() ? "" : undefined}
-          aria-label={[row.option().label, row.option().description, row.option().badge]
+          aria-label={[option().label, option().description, option().badge]
             .filter(Boolean)
             .join(", ")}
         >
@@ -142,18 +137,18 @@ defineSolidBridge<AgentSelectProps>(
             {isSelected() ? "✓" : ""}
           </span>
           <span class="oc-menu-item__icon">
-            <Avatar option={row.option()} />
+            <Avatar option={option()} />
           </span>
           <span class="oc-menu-item__label">
             <span class="agent-select__option-copy">
               <span class="agent-select__option-heading">
-                <span class="agent-select__option-label">{row.option().label}</span>
-                <Show when={row.option().badge}>
-                  <span class="agent-select__badge">{row.option().badge}</span>
+                <span class="agent-select__option-label">{option().label}</span>
+                <Show when={option().badge}>
+                  <span class="agent-select__badge">{option().badge}</span>
                 </Show>
               </span>
-              <Show when={row.option().description}>
-                <span class="agent-select__option-description">{row.option().description}</span>
+              <Show when={option().description}>
+                <span class="agent-select__option-description">{option().description}</span>
               </Show>
             </span>
           </span>
@@ -196,10 +191,7 @@ defineSolidBridge<AgentSelectProps>(
           </span>
         </button>
       ),
-      option: (
-        attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>,
-        option: Accessor<AgentSelectOption>,
-      ) => <OptionRow option={option} attributes={attributes} />,
+      option: renderOption,
     };
     return (
       <div class={["agent-select", { "agent-select--compact": props.variant === "compact" }]}>
@@ -228,11 +220,7 @@ defineSolidBridge<AgentSelectProps>(
                 handle.elements().filter((element) => element.tabIndex >= 0),
               ),
             onChange: (value) => {
-              if (
-                !props.disabled &&
-                value !== props.value &&
-                props.options.some((option) => option.value === value && !option.disabled)
-              ) {
+              if (value !== props.value) {
                 props.onSelect(value);
               }
             },

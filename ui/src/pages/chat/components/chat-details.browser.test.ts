@@ -141,14 +141,17 @@ afterEach(() => {
 
 describe("chat Details presentation", () => {
   it("starts discovery without rendering an error in empty desktop Details", async () => {
-    const observe = vi.fn();
+    const discovered = Promise.withResolvers<void>();
+    const observe = vi.fn(() => discovered.resolve());
     const { element } = await fixture(
       props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
       600,
       false,
       "desktop",
     );
-    await expect.poll(() => observe.mock.calls.length).toBe(1);
+    // WebKit uses the deferred timer when idle callbacks are unavailable.
+    await discovered.promise;
+    expect(observe).toHaveBeenCalledTimes(1);
     expect(element.querySelector(".lazy-view-error")).toBeNull();
   });
 

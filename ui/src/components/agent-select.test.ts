@@ -156,6 +156,29 @@ it("retains agent row content while selection and roster details change", async 
   await waitForSolid(() => expect(element.querySelectorAll("[data-agent-option]")).toHaveLength(0));
 });
 
+it("qualifies names by distinct agent targets, not by option values", async () => {
+  const named = { label: "Scout", agent: { id: "east" } };
+  const aliases = [
+    { ...named, value: "", badge: "Default" },
+    { ...named, value: "east" },
+  ];
+  const picker = await createAgentSelect({ options: aliases, value: "" });
+  const trigger = picker.querySelector<HTMLButtonElement>(".agent-select__trigger")!;
+  expect(trigger.getAttribute("aria-label")).toBe("Scout, Default");
+  trigger.click();
+  const labels = () =>
+    [...picker.querySelectorAll("[data-agent-option]")].map((row) =>
+      row.getAttribute("aria-label"),
+    );
+  await waitForSolid(() => expect(labels()).toEqual(["Scout, Default", "Scout"]));
+
+  picker.options = [...aliases, { value: "west", label: "Scout", agent: { id: "west" } }];
+  await waitForSolid(() => {
+    expect(labels()).toEqual(["Scout (east), Default", "Scout (east)", "Scout (west)"]);
+    expect(trigger.getAttribute("aria-label")).toBe("Scout (east), Default");
+  });
+});
+
 it("keeps a failed avatar on its fallback until the image changes", async () => {
   const invalidAvatar = "data:image/gif;base64,bm90LWFuLWltYWdl";
   const replacementAvatar = "data:image/png;base64,cmVwbGFjZW1lbnQ=";
