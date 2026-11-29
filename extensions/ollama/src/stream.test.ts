@@ -200,6 +200,52 @@ describe("createOllamaStreamFn thinking events", () => {
   }
 
   it.each([
+    [200, "", false],
+    [404, "model 'ollama/qwen2.5:0.5b' not found", true],
+    [404, "route not found", false],
+    [404, "model 'other' not found", false],
+    [503, "model 'ollama/qwen2.5:0.5b' not found", false],
+  ] as const)(
+    "preserves the namespace and retries only an exact missing model (%i, %s)",
+    async (status, error, retry) => {
+      const release = vi.fn(async () => {});
+      if (status !== 200) {
+        fetchWithSsrFGuardMock.mockResolvedValueOnce({
+          response: Response.json({ error }, { status }),
+          release,
+        });
+      }
+      fetchWithSsrFGuardMock.mockResolvedValue({
+        response: new Response(
+          makeNdjsonBody([makeOllamaResponse({ content: "ok", done_reason: "stop" })]),
+        ),
+        release: vi.fn(async () => {}),
+      });
+      const model = {
+        ...STREAM_MODEL,
+        provider: "ollama-fast",
+        id: "ollama/qwen2.5:0.5b",
+        baseUrl: "http://localhost:11434",
+      };
+      const stream = await createOllamaStreamFn(model.baseUrl)(
+        model as never,
+        { messages: [] },
+        {},
+      );
+      const result = await stream.result();
+      const bodies = fetchWithSsrFGuardMock.mock.calls.map(([request]) =>
+        JSON.parse(request.init.body),
+      );
+      expect(bodies.map((body) => body.model)).toEqual(
+        retry ? [model.id, "qwen2.5:0.5b"] : [model.id],
+      );
+      expect(result.stopReason).toBe(retry || status === 200 ? "stop" : "error");
+      expect(release).toHaveBeenCalledTimes(status === 200 ? 0 : 1);
+      if (retry) expect(bodies[1]).toEqual({ ...bodies[0], model: "qwen2.5:0.5b" });
+    },
+  );
+
+  it.each([
     ["local", false, undefined, undefined, 16384],
     ["minimax-m3", true, undefined, undefined, 131072],
     ["local", false, -1, undefined, -1],

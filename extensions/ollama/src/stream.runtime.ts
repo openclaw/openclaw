@@ -13,7 +13,6 @@ import { createAssistantMessageEventStream, transformMessages } from "openclaw/p
 import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth";
-import { readProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import {
   createPlainTextToolCallCompatWrapper,
   notifyLlmRequestActivity,
@@ -27,7 +26,6 @@ import {
   parseTerminalToolCallArguments,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
   normalizeOptionalString,
@@ -48,6 +46,7 @@ import {
   isLikelyGarbledVisibleText,
   sanitizeOllamaFinalVisibleContent,
 } from "./sanitizers/visible-content.js";
+import { openOllamaChatResponse } from "./stream-chat-http.js";
 import {
   type OllamaThinkValue,
   resolveOllamaConfiguredNumCtx,
@@ -72,7 +71,6 @@ export const OLLAMA_NATIVE_BASE_URL = OLLAMA_DEFAULT_BASE_URL;
 
 const OLLAMA_STREAM_COOPERATIVE_YIELD_INTERVAL_MS = 12;
 const OLLAMA_STREAM_COOPERATIVE_YIELD_MAX_EVENTS = 64;
-const OLLAMA_STREAM_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 function throwIfOllamaStreamAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new Error("Request was aborted");
@@ -205,7 +203,7 @@ export function buildOllamaChatRequest(params: {
   stream?: boolean;
 }): OllamaChatRequest {
   return {
-    model: normalizeOllamaWireModelId(params.modelId, params.providerId),
+    model: normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
     messages: params.messages,
     stream: params.stream ?? true,
     ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
@@ -549,6 +547,7 @@ function createRawOllamaStreamFn(
           options: ollamaOptions,
           requestParams,
         });
+        const exactModel = body.model;
         const replacement = await options?.onPayload?.(body, model);
         const requestBody = replacement === undefined ? body : replacement;
         const headers: Record<string, string> = {
@@ -584,36 +583,26 @@ function createRawOllamaStreamFn(
             acquisitionDeadline?.signal,
           )
           .finally(acquisitionDeadline?.cleanup);
-        const guardedFetch = await fetchWithSsrFGuard({
-          url: chatUrl,
-          init: {
-            method: "POST",
-            headers,
-            body: serializedBody,
+        const { response, release, refreshTimeout } = await openOllamaChatResponse({
+          request: {
+            url: chatUrl,
+            init: { method: "POST", headers },
+            policy: ssrfPolicy,
+            ...(options?.signal ? { signal: options.signal } : {}),
+            timeoutMs: requestTimeoutMs,
+            auditContext: "ollama-stream.chat",
           },
-          policy: ssrfPolicy,
-          ...(options?.signal ? { signal: options.signal } : {}),
-          timeoutMs: requestTimeoutMs,
-          auditContext: "ollama-stream.chat",
+          body: serializedBody,
+          exactModel,
+          shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
+          onResponse: (received) =>
+            notifyProviderHttpResponse({ options, response: received, model }),
         }).catch((error: unknown) => {
           localServiceLease?.release();
           throw error;
         });
-        const { response, release, refreshTimeout } = guardedFetch;
 
         try {
-          await notifyProviderHttpResponse({ options, response, model });
-          if (!response.ok) {
-            const errorText = await readProviderResponseErrorText(
-              response,
-              OLLAMA_STREAM_ERROR_BODY_LIMIT_BYTES,
-              headers,
-            ).catch(() => "unknown error");
-            throw Object.assign(new Error(`${response.status} ${errorText}`), {
-              status: response.status,
-              body: errorText,
-            });
-          }
           if (!response.body) {
             throw new Error("Ollama API returned empty response body");
           }
