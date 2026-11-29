@@ -16,7 +16,8 @@ enum ClientCredentialStartup {
                   try identity != OpenClawClientCredentialStore.canonicalPath(executionRoot) else { throw source }
             // Native custody has unwound. Doctor verifies shared ownership before migrating this root.
             try await self.prepare(
-                root: identityRoot, configURL: identityRoot.appendingPathComponent("openclaw.json"),
+                root: identityRoot,
+                configURL: identityRoot.appendingPathComponent("openclaw.json"),
                 legacyIdentity: true)
             try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
         }
