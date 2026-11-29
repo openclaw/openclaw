@@ -410,7 +410,6 @@ internal class WearProxyController(
     // subagents, as the Control UI does. Keep the watch's acknowledgement shape.
     val result = requestObject("sessions.abort") { put("key", sessionKey) }
     return buildJsonObject {
-      copyString(result, "status", 64)
       put("aborted", (result["status"] as? JsonPrimitive)?.contentOrNull == "aborted")
     }
   }
