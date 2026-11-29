@@ -22,6 +22,7 @@ import {
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
 import type { ExternalizedBundledPluginBridge } from "./externalized-bundled-plugins.js";
@@ -374,6 +375,7 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
     name: parsed.name,
     baseUrl: params.baseUrl,
     timeoutMs: params.timeoutMs,
+    signal: resolveCommandProcessSignal(),
   }).catch(() => undefined);
   if (!detail?.package || detail.package.name !== parsed.name) {
     return undefined;

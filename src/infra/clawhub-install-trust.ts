@@ -369,6 +369,7 @@ async function fetchClawHubSubjectSecurity(params: {
   baseUrl?: string;
   token?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<ClawHubFetchedSubjectSecurity> {
   if (params.subject.kind === "plugin" || params.subject.kind === "template") {
     const security = await fetchClawHubPackageSecurity({
@@ -377,6 +378,7 @@ async function fetchClawHubSubjectSecurity(params: {
       baseUrl: params.baseUrl,
       token: params.token,
       timeoutMs: params.timeoutMs,
+      signal: params.signal,
     });
     return {
       security,
@@ -394,6 +396,7 @@ async function fetchClawHubSubjectSecurity(params: {
     baseUrl: params.baseUrl,
     token: params.token,
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
   });
   if (!item) {
     throw new Error(
@@ -418,6 +421,7 @@ export async function checkClawHubPackageTrust(params: {
   baseUrl?: string;
   token?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   logger?: ClawHubInstallLogger;
   mode?: "install" | "update";
   confirmOnUpdate?: boolean;
@@ -434,6 +438,7 @@ export async function checkClawHubPackageTrust(params: {
       baseUrl: params.baseUrl,
       token: params.token,
       timeoutMs: params.timeoutMs,
+      signal: params.signal,
     });
     const expectedFamily = params.subject.kind === "template" ? "template" : undefined;
     const expectedTemplateArtifact = expectedFamily ? params.expectedTemplateArtifact : undefined;
