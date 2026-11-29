@@ -104,7 +104,7 @@ async function ticketFor(
   }).ticket;
 }
 
-function request(name: string, init: { method?: string; ticket?: string } = {}) {
+function request(name: string, init: { method?: string; ticket?: string }) {
   const query = init.ticket ? `?bt=${encodeURIComponent(init.ticket)}` : "";
   const url = `${baseUrl}/__openclaw__/board/agent%3Amain%3Amain/${name}/index.html${query}`;
   return fetch(url, { method: init.method });
