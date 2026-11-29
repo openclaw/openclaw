@@ -28,7 +28,8 @@
   font-family: var(--font-body);
 }
 
-.workboard-heading__automation {
+.workboard-heading__automation,
+.workboard-heading__scope {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
@@ -37,7 +38,8 @@
   color: var(--muted);
 }
 
-.workboard-heading__automation-icon {
+.workboard-heading__automation-icon,
+.workboard-heading__scope-icon {
   display: inline-flex;
   align-self: center;
   flex: 0 0 auto;
@@ -46,13 +48,15 @@
 }
 
 .workboard-heading__automation-icon svg,
+.workboard-heading__scope-icon svg,
 .workboard-status-option svg,
 .workboard-list-group__chevron svg {
   width: var(--space-4);
   height: var(--space-4);
 }
 
-.workboard-heading__automation-name {
+.workboard-heading__automation-name,
+.workboard-heading__scope-name {
   display: inline-flex;
   align-items: baseline;
   min-width: 0;
@@ -65,6 +69,7 @@
 }
 
 .workboard-heading__automation-label,
+.workboard-heading__scope-label,
 .workboard-page-title > span,
 .workboard-truncate,
 .workboard-list-header > * {
@@ -74,13 +79,15 @@
   white-space: nowrap;
 }
 
-.workboard-heading__automation-name:hover {
+.workboard-heading__automation-name:hover,
+button.workboard-heading__scope-name:hover {
   color: var(--muted);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
-.workboard-heading__automation-name:focus-visible {
+.workboard-heading__automation-name:focus-visible,
+.workboard-heading__scope-name:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -2786,6 +2793,9 @@
   color: var(--text);
   font-size: 0.92rem;
   line-height: 1.65;
+  /* Reading text keeps macOS stem darkening; app chrome keeps the body's antialiased smoothing. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .workboard-detail__properties {
@@ -3039,6 +3049,9 @@ workboard-inline-text {
   font-size: 0.85rem;
   line-height: 1.55;
   cursor: text;
+  /* Same notes prose as .workboard-detail__description, in its editable state. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 /* The base role="button" rule turns selection off; the value opts back in. */
@@ -3154,21 +3167,15 @@ workboard-inline-text {
 }
 
 .workboard-detail__execution-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
 }
 
-.workboard-detail__execution-main > .workboard-detail__session-row {
-  grid-column: 1;
-  grid-row: 1;
-}
-
 .workboard-detail__execution-main > .workboard-detail__actions {
-  grid-column: 2;
-  grid-row: 1;
   align-self: start;
+  margin-inline-start: auto;
 }
 
 .workboard-detail .workboard-board-draft__automation > span {
@@ -3660,7 +3667,8 @@ workboard-inline-text {
     overflow-wrap: anywhere;
   }
 
-  .workboard-heading__automation {
+  .workboard-heading__automation,
+  .workboard-heading__scope {
     order: 1;
     flex: 1 1 100%;
     align-items: baseline;
@@ -3668,7 +3676,8 @@ workboard-inline-text {
     gap: var(--space-2) var(--space-3);
   }
 
-  .workboard-heading__automation-name {
+  .workboard-heading__automation-name,
+  .workboard-heading__scope-name {
     flex: 0 1 auto;
     max-width: 100%;
   }
@@ -3736,6 +3745,16 @@ workboard-inline-text {
     margin-block-end: var(--space-3);
     padding-block-end: var(--space-1);
     border-block-end: thin solid var(--border);
+  }
+
+  /* Sessions boards have two named filters, not the card board's trailing icon actions. */
+  .workboard-sessions .workboard-toolbar {
+    display: flex;
+  }
+
+  .workboard-sessions .workboard-toolbar > :not(.workboard-agent-filter) {
+    flex: 1 1 max-content;
+    min-inline-size: 0;
   }
 
   .workboard-toolbar:has(> .workboard-active-filters) {
@@ -4865,4 +4884,40 @@ workboard-inline-text {
     width: 16px;
     height: 16px;
   }
+}
+
+.workboard-label-choices {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.workboard-label-choices__list {
+  display: grid;
+  gap: 2px;
+  max-height: 168px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.workboard-label-choices__option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.workboard-label-choices__option:hover {
+  background: var(--bg-hover);
+}
+.workboard-label-choices__option > input {
+  flex: none;
+  accent-color: var(--accent);
+}
+.workboard-label-choices__option > span {
+  overflow-wrap: anywhere;
+}
+.workboard-label-choices__create {
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
