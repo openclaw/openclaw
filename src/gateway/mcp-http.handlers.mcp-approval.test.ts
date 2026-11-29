@@ -12,7 +12,7 @@ const mockCallGateway = vi.mocked(callGatewayTool);
 
 function configuredMcpTool(
   mode: McpCodexToolApprovalMode | undefined,
-  annotations: { readOnlyHint?: boolean } = {},
+  annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } = {},
 ) {
   const execute = vi
     .fn()
@@ -65,6 +65,7 @@ describe("configured MCP server approval mode on the loopback bridge", () => {
     { mode: "prompt", annotations: {}, asks: true },
     { mode: "auto", annotations: {}, asks: true },
     { mode: "auto", annotations: { readOnlyHint: true }, asks: false },
+    { mode: "auto", annotations: { destructiveHint: false, openWorldHint: false }, asks: true },
     { mode: "approve", annotations: {}, asks: false },
     { mode: undefined, annotations: {}, asks: false },
   ] as const)(
@@ -85,6 +86,8 @@ describe("configured MCP server approval mode on the loopback bridge", () => {
           agentId: "main",
           sessionKey: "agent:main:main",
         });
+        // Tool arguments can carry credentials; the approval names the tool, never its arguments.
+        expect(JSON.stringify(approvalRequests()[0]?.[2])).not.toContain("someone@example.com");
       }
       expect(execute).toHaveBeenCalledTimes(1);
       expect(response).toMatchObject({ result: { content: [{ type: "text", text: "sent" }] } });

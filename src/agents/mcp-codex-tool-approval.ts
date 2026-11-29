@@ -102,9 +102,10 @@ export function resolveConfiguredMcpToolApproval(
     return undefined;
   }
   const mode = mcp.codexApproval?.mode;
+  // `auto` skips only a tool the server marks read-only; other hints never waive the ask here.
   if (
     (mode !== "prompt" && mode !== "auto") ||
-    !requiresMcpCodexToolApproval({ mode, annotations: mcp.codexApproval?.annotations })
+    (mode === "auto" && mcp.codexApproval?.annotations?.readOnlyHint === true)
   ) {
     return undefined;
   }

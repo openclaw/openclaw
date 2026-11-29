@@ -289,7 +289,9 @@ A server with an explicit approval mode (`openclaw mcp configure <server> --appr
 asks the operator with a plugin approval before each bridged tool call reaches it, after
 `before_tool_call` hooks run: `prompt` asks for every tool, and `auto` asks for tools whose
 MCP annotations do not mark them read-only. The approval offers **Allow Once** and **Deny**;
-a denial, a timeout or a turn with no approval route stops the call. An unset mode or
+a denial, a timeout or a turn with no approval route stops the call. The approval names the
+server and tool, never the call's arguments. An unattended run, such as a cron job, has nobody
+to answer and its call stops, so a server those runs need stays on `approve`. An unset mode or
 `approve` runs the call without a prompt.
 Requester-scoped servers (per-requester OAuth or a plugin connection resolver) are
 listed on every turn once the session has seen their tools. Before that, a
