@@ -32,8 +32,8 @@ import {
   handleCompactionStart,
   handleItemEvent,
   handlePlanUpdate,
-  handleReplyPreparation,
   handleToolStart,
+  handleReplyPreparation,
   pushThinkingTokenProgress,
   pushToolProgress,
 } from "./bot-message-dispatch-progress.js";
@@ -228,8 +228,10 @@ function createTelegramDispatchReplyOptions(
   return {
     hasRepliedRef,
     onReplyPreparation: (phase) => handleReplyPreparation(turn, phase),
-    onPreparedAgentRunStart: ({ runId }) => {
+    onRestartResumeSaved: turn.onRestartResumeSaved,
+    onPreparedAgentRunStart: ({ runId, transcriptStart }) => {
       turn.transcriptMirrorRunId = runId;
+      turn.restartResumeTarget = transcriptStart;
     },
     ...(context.pluginCommandDispatch
       ? { [PLUGIN_COMMAND_DISPATCH]: context.pluginCommandDispatch }

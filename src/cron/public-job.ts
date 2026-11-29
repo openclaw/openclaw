@@ -6,6 +6,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     pluginCommand: _pluginCommand,
     operatorSource: _operatorSource,
     inferenceBinding: _inferenceBinding,
+    systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
@@ -26,6 +27,8 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.runningReceiptId;
   delete state.conditionCheckReceiptId;
   delete state.runSlotWaitReceiptId;
+  delete state.runSlotWaitProvider;
+  delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;

@@ -11,15 +11,16 @@ import {
   getChatBranchesQueryState,
   loadChatBranches,
 } from "./chat-history-branches.ts";
-import { chatHistoryRequests, isChatSessionProvenAbsent } from "./chat-history-state.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import type { ChatMobileHost, MobileDetailsRoute } from "./chat-mobile-host.ts";
 import { ChatPaneBrowserAnnotationRender } from "./chat-pane-browser-annotation-render.ts";
 import { chatDetailsDockingLayout } from "./chat-snapshot-prewarm.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import type { ChatDetailsElements } from "./components/chat-details-geometry.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
-import type { ChatDetailsElements, ChatDetailsViewProps } from "./components/chat-details.tsx";
+import type { ChatDetailsViewProps } from "./components/chat-details.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
 import {
   chatPullRequestId,
@@ -67,9 +68,12 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     });
   };
 
-  /** A main conversation has no row, and so no processes, until its first turn creates it. */
+  /**
+   * Processes belong to a session row. A pane learns the row from the roster, its cached
+   * transcript or its history read; a main conversation has none until its first turn.
+   */
   protected processesOpener(state: ChatPageHost, session: GatewaySessionRow | undefined) {
-    return !session && isChatSessionProvenAbsent(state) ? undefined : this.showDetailsProcess;
+    return session || state.currentSessionId ? this.showDetailsProcess : undefined;
   }
 
   protected readonly returnToProcessDetails = () => {
@@ -316,7 +320,13 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             sidebarLayout,
           ]),
           chat: merge(paneChatProps, detailsActions, detailsOutputs, {
+            sharing: selectedSession
+              ? this.collaboration.sharingStates.get(
+                  this.sessionSharingCacheKey(selectedSession.key),
+                )?.result
+              : undefined,
             cachedDetails: cached?.details,
+            displayPullRequests: this.visibleDetailsPullRequests,
             sessionFactsReady:
               this.resourceSessionObservation()?.hasObserved === true &&
               state.sessionWorkspaceReadDisabledReason !== undefined,
