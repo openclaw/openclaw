@@ -1,5 +1,5 @@
 import { isFailoverError } from "../../agents/failover-error.js";
-import { renderRateLimitResumeNotice } from "../../agents/failover/user-copy.js";
+import { renderRateLimitResumeNotice } from "../../agents/failover/rate-limit-reset-format.js";
 import { restartResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";

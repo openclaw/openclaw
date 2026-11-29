@@ -1,5 +1,4 @@
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
-import type { InternalSessionEntry } from "../config/sessions/types.js";
 /**
  * Automatic resume after a provider rate limit.
  *
@@ -14,7 +13,16 @@ import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recov
 /** A reset further out than this (a weekly or monthly plan window plus slack) is not worth waiting for. */
 export const RATE_LIMIT_RESUME_MAX_HORIZON_MS = 35 * 24 * 60 * 60 * 1000;
 
-export type RateLimitResumeRecord = NonNullable<InternalSessionEntry["rateLimitResume"]>;
+export type RateLimitResumeRecord = {
+  /** Earliest cooldown expiry (epoch ms) at which a blocked profile recovers. */
+  dueAtMs: number;
+  /** Run that hit the limit: the original turn this record is bounded to. */
+  turnId: string;
+  /** Interrupted turn requester; revalidated before the replacement turn is admitted. */
+  operatorSource?: QueuedOperatorRecoverySource;
+  /** Set once handed to restart-resume admission; the tombstone never reschedules. */
+  attempted?: true;
+};
 
 type Target = { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
 

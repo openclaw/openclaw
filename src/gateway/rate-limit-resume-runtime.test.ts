@@ -106,7 +106,9 @@ describe("rate-limit resume runtime", () => {
       nowMs: now,
       operatorSource: SOURCE,
     });
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 80);
+    });
     start();
     expect(await rearmPersistedRateLimitResumes()).toBe(1);
     await vi.waitFor(() => expect(mocks.enqueue).toHaveBeenCalledTimes(1));
@@ -149,7 +151,9 @@ describe("rate-limit resume runtime", () => {
   it("unrestorable authority posts a notice and never runs the turn", async () => {
     const now = Date.now();
     await recordRateLimitResume(scope, { turnId: "turn-2", resetAtMs: now + 20, nowMs: now });
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 40);
+    });
     start();
     await rearmPersistedRateLimitResumes();
     await vi.waitFor(() => expect(mocks.recordFailure).toHaveBeenCalledTimes(1));
@@ -169,7 +173,9 @@ describe("rate-limit resume runtime", () => {
       nowMs: now,
       operatorSource: SOURCE,
     });
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 40);
+    });
     start();
     await rearmPersistedRateLimitResumes();
     await vi.waitFor(() => expect(mocks.recordFailure).toHaveBeenCalledTimes(1));
@@ -252,7 +258,9 @@ describe("rate-limit resume runtime", () => {
       start();
       const now = Date.now();
       await recordRateLimitResume(scope, { turnId: "turn-n", resetAtMs: now + 20, nowMs: now });
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 40);
+      });
       const { claimRateLimitResume } = await import("../sessions/rate-limit-resume.js");
       await claimRateLimitResume(scope, Date.now());
       expect(await notice(failure(Date.now() + HOUR))).toBeUndefined();

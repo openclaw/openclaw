@@ -773,20 +773,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   >;
   /** Upgrade-only cycle; remove once stable includes the restart redesign (#185730). */
   mainRestartRecovery?: { cycleId: string };
-  /**
-   * One automatic resume after a provider rate limit lifts; see src/sessions/rate-limit-resume.ts.
-   * Private: it carries requester authority evidence and is never an executable grant.
-   */
-  rateLimitResume?: {
-    /** Earliest cooldown expiry (epoch ms) at which every blocked profile has recovered. */
-    dueAtMs: number;
-    /** Run that hit the limit: the original turn this record is bounded to. */
-    turnId: string;
-    /** Interrupted turn requester; revalidated before the replacement turn is admitted. */
-    operatorSource?: QueuedOperatorRecoverySource;
-    /** Set once the resume was handed to restart-resume admission; it never reschedules. */
-    attempted?: true;
-  };
+  /** One automatic resume once a rate limit lifts (private; see src/sessions/rate-limit-resume.ts). */
+  rateLimitResume?: import("../../sessions/rate-limit-resume.js").RateLimitResumeRecord;
 };
 
 export interface InternalSessionEntry extends InternalSessionEntryCore {}
