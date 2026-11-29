@@ -264,6 +264,7 @@ export function createManagedPluginArtifactConsentHandler(params: {
           installOwner,
           resolvePluginArtifactDeclaredSurface(record.installPath, params.env, {
             config: params.config,
+            inspectingPreviousArtifact: true,
           }),
         );
       } catch {

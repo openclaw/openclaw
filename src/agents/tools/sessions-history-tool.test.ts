@@ -300,6 +300,56 @@ it("preserves recalled secret-shaped session text", async () => {
   });
 });
 
+it("returns cancellation metadata without the stopped request on an anchored pending page", async () => {
+  const anchor = { role: "assistant", content: "Current reply", __openclaw: { id: "anchor" } };
+  const cancelled = { id: "stopped", state: "cancelled", acceptedAt: 1, endCause: "user-stop" };
+  const queued = { id: "next", state: "queued", acceptedAt: 2 };
+  const interrupted = { id: "saved", state: "interrupted", acceptedAt: 3 };
+  const media = [{ kind: "image", url: "media://inbound/next-sketch" }];
+  const { tool } = historyFixture({
+    messages: [anchor],
+    pendingInputs: {
+      items: [
+        {
+          ...cancelled,
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "Draw a withdrawn sketch in /fixture/withdrawn.png" }],
+            __openclaw: { media: [{ kind: "image", url: "media://inbound/withdrawn-sketch" }] },
+          },
+        },
+        {
+          ...queued,
+          message: { role: "user", content: "Draw the next sketch", __openclaw: { media } },
+        },
+        { ...interrupted, message: { role: "user", content: "Inspect the saved sketch" } },
+      ],
+      total: 5,
+      nextBefore: 2,
+    },
+  });
+  const result = await tool.execute("stopped-input", {
+    sessionKey: "main",
+    messageId: "anchor",
+    pendingBefore: 5,
+  });
+
+  expect(result.details).toMatchObject({
+    messages: [anchor],
+    truncated: false,
+    pendingInputs: {
+      items: [
+        { ...cancelled, message: null },
+        { ...queued, message: { role: "user", content: "Draw the next sketch", media } },
+        { ...interrupted, message: { role: "user", content: "Inspect the saved sketch" } },
+      ],
+      total: 5,
+      nextBefore: 2,
+    },
+  });
+  expect(JSON.stringify(result)).not.toContain("withdrawn");
+});
+
 it("keeps accepted inputs separate, bounded, and addressable by their own cursor", async () => {
   const items = Array.from({ length: 20 }, (_, index) => ({
     id: `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
@@ -435,13 +485,11 @@ it("keeps the anchored message when the history byte cap trims neighbors", async
 });
 
 it("paginates history with default filtering and explicit tool inclusion", async () => {
+  const visibleBlock = { type: "text", text: "visible" };
   const visibleMessages = [
     {
       role: "assistant",
-      content: [
-        { type: "text", text: "visible" },
-        { type: "toolCall", id: "outer-call", name: "read", arguments: {} },
-      ],
+      content: [visibleBlock],
       __openclaw: { seq: 7 },
     },
     { role: "custom", customType: "notice", content: "visible notice", __openclaw: { seq: 8 } },
@@ -469,7 +517,15 @@ it("paginates history with default filtering and explicit tool inclusion", async
       ],
       __openclaw: { seq: 6 },
     },
-    ...visibleMessages,
+    {
+      ...visibleMessages[0],
+      content: [
+        visibleBlock,
+        { type: "toolCall", id: "outer-call", name: "read", arguments: {} },
+        { type: "tool_use", id: "imported-call", name: "read", input: {} },
+      ],
+    },
+    ...visibleMessages.slice(1),
   ];
   const { tool } = historyFixture({
     messages,
@@ -479,15 +535,15 @@ it("paginates history with default filtering and explicit tool inclusion", async
     totalMessages: 10,
   });
 
-  for (const includeTools of [undefined, false]) {
+  for (const params of [{}, { includeTools: false }, { conversationOnly: true }]) {
     const details = readHistoryDetails(
       await tool.execute("without-tools", {
         sessionKey: "main",
         offset: 0,
-        ...(includeTools === undefined ? {} : { includeTools }),
+        ...params,
       }),
     );
-    expect(details.messages).toEqual(visibleMessages);
+    expect(details.messages).toEqual(params.conversationOnly ? visibleMessages : messages.slice(3));
     expect(details).toMatchObject({
       offset: 0,
       nextOffset: 4,
@@ -501,6 +557,69 @@ it("paginates history with default filtering and explicit tool inclusion", async
   );
   expect(withTools.messages).toEqual(messages);
   expect(withTools.nextOffset).toBe(7);
+});
+
+it("preserves the anchor and user text while stripping structured tool blocks", async () => {
+  const anchor = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
+    __openclaw: { id: "tool-only" },
+  };
+  const text = { type: "text", text: "Keep this user message" };
+  const result = { type: "tool_result", tool_use_id: "call", content: "hidden" };
+  const { tool } = historyFixture({
+    messages: [
+      anchor,
+      { role: "tool_result", content: [text] },
+      { role: "function", content: "result" },
+      { role: "user", content: [result, text] },
+    ],
+  });
+
+  const details = readHistoryDetails(
+    await tool.execute("anchored", {
+      sessionKey: "main",
+      messageId: "tool-only",
+      conversationOnly: true,
+    }),
+  );
+  expect(details.messages).toEqual([
+    { ...anchor, content: [] },
+    { role: "user", content: [text] },
+  ]);
+  expect(details).toMatchObject({ truncated: false, droppedMessages: false });
+});
+
+it("omits Claude CLI tool blocks and signature-only thinking only for conversation-only recall", async () => {
+  const reasoning = { type: "thinking", thinking: "Check the result", signature: "signed" };
+  const answer = { type: "text", text: "The final reply" };
+  const imported = {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "", signature: "opaque-signature" },
+      { type: "redacted_thinking", data: "opaque-redacted-data" },
+      { type: "toolcall", id: "claude-call", name: "Read", arguments: { file_path: "sample" } },
+      { type: "tool_result", tool_use_id: "claude-call", content: "sample contents" },
+      reasoning,
+      answer,
+    ],
+    __openclaw: { id: "claude-answer", importedFrom: "claude-cli" },
+  };
+  const { tool } = historyFixture({ messages: [imported] });
+
+  for (const params of [
+    {},
+    { includeTools: false },
+    { includeTools: true },
+    { conversationOnly: true },
+  ]) {
+    const { messages } = readHistoryDetails(
+      await tool.execute("claude-import", { sessionKey: "main", ...params }),
+    );
+    expect(messages).toEqual([
+      params.conversationOnly ? { ...imported, content: [reasoning, answer] } : imported,
+    ]);
+  }
 });
 
 it.each([

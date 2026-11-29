@@ -54,7 +54,6 @@ vi.mock("../../auto-reply/reply/queue/delivery-context.js", async (importOrigina
   };
   return {
     ...(await importOriginal<typeof import("../../auto-reply/reply/queue/delivery-context.js")>()),
-    createOverflowSummaryRetrySource: unexpectedOverflow,
     resolveFollowupAuthorizationKey: unexpectedOverflow,
     resolveFollowupDeliveryStorageKey: unexpectedOverflow,
   };
