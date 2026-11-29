@@ -67,6 +67,26 @@ function conflict(card: Record<string, unknown>) {
 }
 
 describe("workboard gateway methods", () => {
+  it("checks new Sessions board references before persisting a create", async () => {
+    const { api, invoke, store } = createGateway();
+    const readable = "agent:main:shared";
+    const unreadable = "agent:main:private";
+    api.runtime.gateway = {
+      withSessionFacts: async (_selection: unknown, run: (facts: unknown) => unknown) =>
+        run({ sessions: [{ key: readable }] }),
+    } as unknown as OpenClawPluginApi["runtime"]["gateway"];
+    const input = { id: "picked", kind: "sessions" };
+    const rejected = await invoke("boards.upsert", {
+      ...input,
+      scope: { includeSessionKeys: [readable], hiddenSessionKeys: [unreadable] },
+    });
+    expect(rejected.ok).toBe(false);
+    expect((await store.listBoards()).boards).not.toContainEqual(expect.objectContaining(input));
+    const scope = { includeSessionKeys: [readable] };
+    expect((await invoke("boards.upsert", { ...input, scope })).ok).toBe(true);
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+  });
+
   it("rejects new client attachment bytes after disabling uploads without blocking agent output or reads", async () => {
     const { api, invoke, store } = createGateway();
     let config: OpenClawPluginApi["config"] = {};
@@ -680,6 +700,52 @@ function captureCardsList(store: WorkboardStore) {
 }
 
 describe("workboard card list revisions", () => {
+  it("does not add a reference fingerprint for an unreadable hidden-only scope", async () => {
+    const { api, invoke, store } = createGateway();
+    await store.upsertBoard({
+      id: "hidden",
+      kind: "sessions",
+      scope: { hiddenSessionKeys: ["agent:main:private"] },
+    });
+    api.runtime.gateway = {
+      withSessionFacts: async (_selection: unknown, run: (facts: unknown) => unknown) =>
+        run({ sessions: [] }),
+    } as unknown as OpenClawPluginApi["runtime"]["gateway"];
+    const { data } = await invoke("cards.list", {});
+    expect(data.revision).not.toHaveProperty("references");
+    expect(
+      data.boards.find((board: { id: string }) => board.id === "hidden").sessions.scope,
+    ).toEqual({});
+  });
+
+  it("answers unchanged for boards with session references until the readable set changes", async () => {
+    const { api, invoke, store } = createGateway();
+    await store.upsertBoard({ id: "picked", kind: "sessions" });
+    await store.updateSessionsBoard("picked", {
+      scope: { includeSessionKeys: ["agent:main:one", "agent:main:two"] },
+    });
+    let readable = ["agent:main:one", "agent:main:two"];
+    api.runtime.gateway = {
+      withSessionFacts: async (_selection: unknown, run: (facts: unknown) => unknown) =>
+        run({ sessions: readable.map((key) => ({ key })) }),
+    } as unknown as OpenClawPluginApi["runtime"]["gateway"];
+    const list = async (params: Record<string, unknown> = {}) =>
+      (await invoke("cards.list", params)).data;
+    const first = await list();
+    expect(first.revision.references).toEqual(expect.any(String));
+    expect(await list({ sinceRevision: first.revision })).toEqual({
+      unchanged: true,
+      revision: first.revision,
+    });
+    // A revoked grant changes the caller's view without a card-store write.
+    readable = ["agent:main:one"];
+    const changed = await list({ sinceRevision: first.revision });
+    expect(changed.unchanged).toBeUndefined();
+    expect(
+      changed.boards.find((board: { id: string }) => board.id === "picked").sessions.scope,
+    ).toEqual({ includeSessionKeys: ["agent:main:one"] });
+  });
+
   it("shares board summaries across concurrent list shapes until a writer commits", async () => {
     const { store, stores, dbPath } = createWorkboardSqliteTestHarness();
     const card = await store.create({ title: "On the board", boardId: "ops" });
