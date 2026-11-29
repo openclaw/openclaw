@@ -22,9 +22,10 @@ automation does not start a separate Goal turn. Recurring jobs keep their schedu
 jobs can explicitly [rearm themselves](/automation/cron-jobs/payloads). To continue in chat instead,
 send a message or resume the Goal.
 
-This also applies to background command completions handled without a Gateway restart. After a
-restart, stored completions still wake the conversation, but because their records do not
-distinguish scheduled runs from chat, they can start a separate Goal turn.
+Background command completions from an automation also do not start a separate Goal turn when
+handled without a Gateway restart. After a restart, stored completions still wake the conversation,
+but because their records do not distinguish scheduled runs from chat, they can start a separate
+Goal turn.
 
 Local Codex sessions also support explicit Resume of an existing goal. Resume
 retains the goal identity, objective, and conversation history. If current work is
