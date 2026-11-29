@@ -588,7 +588,7 @@ describe("transcript projection", () => {
     expect(project()).toEqual([replacement, hit, liveMessage()]);
   });
 
-  it("opens the visible forwarded disclosure when replying across search after a prepend", async () => {
+  it("keeps the forwarded message visible when replying across search after a prepend", async () => {
     const forwarded = (id: string, content: string, timestamp: number) => ({
       role: "assistant",
       provenance: { kind: "inter_session", sourceTool: "sessions_send" },
@@ -615,9 +615,8 @@ describe("transcript projection", () => {
     await view.settle();
 
     expect(state.search.snapshot.open).toBe(false);
-    expect(view.container.querySelector<HTMLDetailsElement>(".chat-session-activity")?.open).toBe(
-      true,
-    );
+    expect(view.container.querySelector(".chat-session-activity")).toBeNull();
+    expect(view.container.querySelector(".chat-session-conversation")).not.toBeNull();
     expect(view.container.textContent).toContain("Hidden original");
   });
 });

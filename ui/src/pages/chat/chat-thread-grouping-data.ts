@@ -107,6 +107,7 @@ function groupChatItems(
         item.message,
         normalizeMessage(item.message),
         item.startsTurn,
+        item.sessionTarget,
         rowsAfterHiddenTurn?.has(item.key) === true,
       );
     }
@@ -493,11 +494,11 @@ function groupChatItemSegment(
         assistantMessageIsAutomationResult(item.message) ||
         assistantMessageIsAutomationResult(currentGroup.messages[0]?.message),
       ) ||
-      (isInterSessionMessage(item.message) && !normalized.senderSession?.sessionKey) ||
+      Boolean(item.sessionTarget || currentGroup.sessionTarget) ||
+      isInterSessionMessage(item.message) ||
+      isInterSessionMessage(currentGroup.messages[0]?.message) ||
       currentGroup.role !== role ||
       currentGroup.runId !== runId ||
-      isInterSessionMessage(currentGroup.messages[0]?.message) !==
-        isInterSessionMessage(item.message) ||
       currentUserTurnIdentity !== userTurnIdentity ||
       (role === "assistant" && currentReplyTargetKey !== replyTargetKey) ||
       splitsAssistantKind ||
@@ -518,6 +519,7 @@ function groupChatItemSegment(
       currentReplyTargetKey = replyTargetKey;
       currentGroup = {
         kind: "group",
+        ...(item.sessionTarget ? { sessionTarget: item.sessionTarget } : {}),
         key: `group:${role}:${item.key}`,
         role,
         senderLabel,

@@ -68,3 +68,39 @@
   --chat-bubble-background: var(--chat-participant-surface);
   background: var(--chat-bubble-background);
 }
+
+/* A session exchange is conversation, not a collapsible activity rollup. */
+.chat-session-conversation {
+  --chat-forwarded-collapse-lines: 2;
+  display: flex;
+  justify-content: flex-start;
+}
+
+.chat-session-conversation > .chat-group-messages {
+  flex: 0 1 auto;
+  width: 86%;
+  min-width: 0;
+}
+
+.chat-session-conversation .chat-reply-attribution--forwarded {
+  color: var(--muted);
+  margin-bottom: var(--space-2);
+}
+
+.chat-session-conversation .chat-reply-attribution--forwarded a.markdown-session-link {
+  color: inherit;
+}
+
+.chat-group.chat-session-conversation > .chat-group-messages .chat-bubble {
+  --chat-bubble-background: color-mix(in srgb, var(--bg-muted) 65%, var(--bg));
+  width: 100%;
+  border: 0;
+  background: var(--chat-bubble-background);
+  box-shadow: none;
+}
+
+.chat-session-conversation
+  .chat-message-disclosure--forwarded:not(.is-expanded)
+  > .chat-message-disclosure__content {
+  max-height: calc(var(--chat-text-size) * 1.6 * var(--chat-forwarded-collapse-lines));
+}

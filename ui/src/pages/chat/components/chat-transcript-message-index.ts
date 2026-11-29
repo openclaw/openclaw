@@ -27,7 +27,7 @@ import {
   getChatItemsGeneration,
   setExpansionState,
 } from "../chat-thread.ts";
-import { isInterSessionMessage, isSessionActivityGroup } from "../chat-turn-boundary.ts";
+import { isAutomationActivityGroup } from "../chat-turn-boundary.ts";
 import {
   coalesceActivityRuns,
   coalesceStreamRuns,
@@ -97,60 +97,6 @@ const indexes = createTranscriptMemo<TranscriptIndex>();
 const rowRevisions = createTranscriptMemo<string>();
 const presentationRows = createTranscriptMemo<readonly TranscriptRow<ChatRenderItem>[]>();
 
-// Fold only the final presentation, after causal run/turn ownership is settled.
-// Every original message and its reply identity remains in chronological order.
-function coalesceInterSessionUpdates(items: ChatRenderItem[]): ChatRenderItem[] {
-  const result: ChatRenderItem[] = [];
-  let pending: MessageGroup[] = [];
-  const flush = () => {
-    const first = pending[0];
-    if (first) {
-      result.push(
-        pending.length === 1
-          ? first
-          : {
-              ...first,
-              runId: undefined,
-              messages: pending.flatMap((group) => group.messages),
-              visibleContent: pending.some((group) => group.visibleContent === "non-text")
-                ? "non-text"
-                : pending.some((group) => group.visibleContent === "text")
-                  ? "text"
-                  : "none",
-            },
-      );
-    }
-    pending = [];
-  };
-  for (const item of items) {
-    if (
-      item.kind !== "group" ||
-      !isSessionActivityGroup(item) ||
-      // Automation runs stay separate even when they target the same conversation.
-      !isInterSessionMessage(item.messages[0]?.message) ||
-      !item.senderSession?.sessionKey ||
-      // Reply targets retain the original group's run and prompt attribution.
-      item.messages.some(({ message }) => normalizeMessage(message).replyTarget)
-    ) {
-      flush();
-      result.push(item);
-      continue;
-    }
-    const first = pending[0];
-    if (
-      first &&
-      (first.senderSession?.sessionKey !== item.senderSession.sessionKey ||
-        first.senderSession?.agentId !== item.senderSession.agentId ||
-        first.senderSession?.label !== item.senderSession.label)
-    ) {
-      flush();
-    }
-    pending.push(item);
-  }
-  flush();
-  return result;
-}
-
 function ownsStream(item: ChatRenderItem, stream: LiveStream): item is StreamOwner {
   return item.kind === "stream-run"
     ? item.parts.includes(stream)
@@ -209,9 +155,7 @@ export function projectTranscriptChain(
     ),
     options,
   );
-  const collapsedItems = options.searchActive
-    ? frames
-    : coalesceSystemEvents(coalesceInterSessionUpdates(frames));
+  const collapsedItems = options.searchActive ? frames : coalesceSystemEvents(frames);
   const continuations = new Map<string, StreamGroupPart[]>();
   const transcriptItems = collapsedItems.filter((item, index) => {
     // A handoff boundary only shapes the grouping above; it has no row of its own.
@@ -653,7 +597,7 @@ export function expandReplyTargetWork(
     for (const part of parts) {
       if (
         part.kind === "group" &&
-        isSessionActivityGroup(part) &&
+        isAutomationActivityGroup(part) &&
         part.messages.some((source) => persistedMessageEntryId(source.message) === messageId)
       ) {
         setExpansionState(expandedToolCards, "session-activity:" + part.key, true);

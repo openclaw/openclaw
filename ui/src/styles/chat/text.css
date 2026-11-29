@@ -998,6 +998,13 @@
   gap: 6px;
 }
 
+/* Center the glyphs optically, without the text line box's descender space. */
+.chat-reply-attribution--forwarded .chat-reply-attribution__icon,
+.chat-reply-attribution--forwarded a.markdown-session-link::before,
+.chat-reply-attribution--forwarded .session-link-icon {
+  transform: translateY(-1px);
+}
+
 .chat-reply-attribution a.markdown-session-link--automation,
 .chat-reply-attribution--forwarded a.markdown-session-link {
   min-width: 0;

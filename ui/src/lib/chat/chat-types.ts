@@ -244,6 +244,8 @@ export type ChatItem =
       message: unknown;
       /** A distinct input remains a presentation boundary before execution starts. */
       startsTurn?: true;
+      /** Presentation of a recorded sessions_send call; never a human message. */
+      sessionTarget?: MessageGroup["sessionTarget"];
     }
   | {
       kind: "notice";
@@ -385,6 +387,7 @@ export type MessageGroup = {
   /** A hidden narrative message separates this activity from preceding tools. */
   startsActivityGroup?: true;
   kind: "group";
+  sessionTarget?: { sessionKey?: string; agentId?: string; label?: string };
   key: string;
   role: string;
   senderLabel?: string | null;

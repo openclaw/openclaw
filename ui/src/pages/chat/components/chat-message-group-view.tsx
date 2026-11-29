@@ -640,7 +640,7 @@ function SessionActivityGroup(props: {
     <ChatSessionActivity
       group={props.group}
       options={options()}
-      renderEntry={(item, index) => {
+      renderEntry={(item, index, onToggleUserMessageExpanded) => {
         const prepared = createMemo(() => prepareGroupMessage(props.group, item(), options()));
         let actionOwner: HTMLDivElement | undefined;
         return {
@@ -656,7 +656,7 @@ function SessionActivityGroup(props: {
               options={{
                 ...options(),
                 isForwarded: true,
-                onToggleUserMessageExpanded: undefined,
+                onToggleUserMessageExpanded,
                 replyLine: resolveGroupReplyLine(
                   { ...props.group, messages: [item()] },
                   options().resolveReplyPreview,
