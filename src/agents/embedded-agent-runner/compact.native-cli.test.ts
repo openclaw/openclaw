@@ -150,7 +150,17 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       expect(run.forkCliSessionOnResume).toBe(true);
       expect(await run.claimCliSessionFork?.()).toBe(true);
       await run.persistCliSessionForkSuccessor?.("native-child");
-      return { meta: { durationMs: 1 } };
+      return {
+        meta: {
+          durationMs: 1,
+          agentMeta: {
+            sessionId: "native-child",
+            provider: "claude-cli",
+            model: "opus",
+            cliSessionBinding: { sessionId: "native-child", resumeCheckpointId: "child-summary" },
+          },
+        },
+      };
     });
     const result = await compactEmbeddedAgentSessionDirect(
       compactParams({
@@ -166,6 +176,7 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       "claude-cli"
     ];
     expect(saved?.sessionId).toBe("native-child");
+    expect(saved?.resumeCheckpointId).toBe("child-summary");
     expect(saved?.forkNextResume).toBeUndefined();
   });
 });

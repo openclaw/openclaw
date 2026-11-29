@@ -45,7 +45,7 @@ export type CliOutput = {
    */
   rawFinalText?: string;
   sessionId?: string;
-  /** Backend-owned assistant boundary that can safely anchor a later resumed fork. */
+  /** Backend-owned transcript row that can safely anchor a later resumed fork. */
   resumeCheckpointId?: string;
   usage?: CliUsage;
   /**

@@ -151,7 +151,7 @@ export type SessionDiffBaseline = {
 
 export type CliSessionBinding = {
   sessionId: string;
-  /** Last successful assistant boundary accepted by the backend's resume contract. */
+  /** Last transcript checkpoint accepted by the backend's resume contract. */
   resumeCheckpointId?: string;
   /** Fork this source on resume until a distinct successor is saved. */
   forkNextResume?: true;

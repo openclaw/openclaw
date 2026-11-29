@@ -428,7 +428,11 @@ type CliBackendManualCompaction = Readonly<{
    */
   systemPromptFileArg?: string;
   /** Positively confirms that a successful process exit performed compaction. */
-  validateOutput: (rawOutput: string) => { ok: true } | { ok: false; reason: string };
+  validateOutput: (
+    rawOutput: string,
+  ) =>
+    | { ok: true; compacted?: boolean; resumeCheckpointId?: string }
+    | { ok: false; reason: string };
 }>;
 
 /** Plugin-owned CLI backend defaults used by the text-only CLI runner. */

@@ -671,6 +671,9 @@ export async function executeCliProcess(params: {
     return {
       text: "",
       rawText: "",
+      sessionId: parsedStructuredOutput?.sessionId,
+      resumeCheckpointId: validation.resumeCheckpointId,
+      ...(validation.compacted === false ? { nativeCompaction: { compactionCount: 0 } } : {}),
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };

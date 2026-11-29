@@ -195,6 +195,37 @@ export function buildCliSessionForkRunParams(
   };
 }
 
+/** Compaction rewrites the native transcript, not its account, cursor, or reuse fingerprints. */
+export async function persistCliCompactionCheckpoint(
+  params: CliSessionStoreTarget & {
+    expectedSession: InternalSessionEntry;
+    binding: CliSessionBinding;
+    assertCommitAllowed?: SessionSourceAssertion;
+  },
+): Promise<void> {
+  await patchCliSessionBindingInStore({
+    ...params,
+    preserveActivity: true,
+    skipMaintenance: true,
+    update: (entry) => {
+      const current = getCliSessionBinding(entry, params.provider);
+      if (
+        !current ||
+        current.sessionId !== params.binding.sessionId ||
+        current.forkNextResume ||
+        current.resumeCheckpointId === params.binding.resumeCheckpointId
+      ) {
+        return false;
+      }
+      setCliSessionBinding(entry, params.provider, {
+        ...current,
+        resumeCheckpointId: params.binding.resumeCheckpointId,
+      });
+      return true;
+    },
+  });
+}
+
 /** A rejected continuity write cannot erase completed effects or reopen model fallback. */
 export async function settleCliSessionResult(
   result: EmbeddedAgentRunResult,
