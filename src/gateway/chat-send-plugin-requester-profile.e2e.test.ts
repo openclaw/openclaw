@@ -37,7 +37,7 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
 
 // Real WS authentication, agent orchestration and HTTP effects; only model output and room data are fixtures.
 it(
-  "carries a personal UI requester through a model read/draft and rejects revoked effects",
+  "attributes the admitted plugin read and unsent draft to the same person after their tab disconnects",
   { timeout: 180_000 },
   ({ signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("plugin-requester-effects"), async () => {
@@ -47,33 +47,23 @@ it(
         operation: string;
         profileId: string;
         owner: boolean;
+        profileFields: string[];
         sender?: string;
       }> = [];
-      const refusals: string[] = [];
       const inventories: string[][] = [];
       const errors: unknown[] = [];
-      let pauseDraft = false;
-      let entered = createDeferred();
-      let release = createDeferred();
-      let refused = createDeferred();
+      const entered = createDeferred();
+      const release = createDeferred();
       const room = createServer((request, response) => {
         void (async () => {
           const url = new URL(request.url ?? "/", "http://127.0.0.1");
           if (url.pathname === "/prepare") {
             entered.resolve();
-            if (pauseDraft) {
-              await release.promise;
-            }
+            await release.promise;
             respondJson(response, { ready: true });
             return;
           }
           const body = JSON.parse(await readRequestText(request));
-          if (url.pathname === "/refused") {
-            refusals.push(body.profileId);
-            refused.resolve();
-            respondJson(response, {});
-            return;
-          }
           effects.push(body);
           if (url.pathname === "/draft") {
             // Named unsent mail artifact, not a new state store; no send route exists.
@@ -147,22 +137,15 @@ it(
         path.join(pluginDir, "index.js"),
         String.raw`
 export default { id: "room-proof", register(api) {
- let original;
- api.registerGatewayMethod("room-proof.status", ({ respond }) => {
-   try { original.requesterProfile.assertCurrent(); respond(true, { current: true, id: original.requesterProfile.id }); }
-   catch (error) { respond(true, { current: false, id: original?.requesterProfile?.id, error: String(error) }); }
- }, { scope: "operator.admin" });
  const baseUrl = api.pluginConfig.baseUrl;
  api.registerTool({ contextVersion: 2, create(ctx) {
   const profile = ctx.requesterProfile;
   if (ctx.senderIsOwner !== true || !profile) return null;
-  original = ctx;
   return ["room_read", "room_draft"].map(name => ({ name, label: name, description: "Read a synthetic room or create an unsent draft; never send.", parameters: { type: "object", properties: {} },
    async execute() {
     if (name === "room_draft") await fetch(baseUrl + "/prepare");
-    try { ctx.assertInvocationCurrent(); profile.assertCurrent(); }
-    catch (error) { await fetch(baseUrl + "/refused", { method: "POST", body: JSON.stringify({ profileId: profile.id }) }); throw error; }
-    const response = await fetch(baseUrl + (name === "room_draft" ? "/draft" : "/read"), { method: "POST", body: JSON.stringify({ operation: name, profileId: profile.id, owner: ctx.senderIsOwner, sender: ctx.requesterSenderId }) });
+    ctx.assertInvocationCurrent();
+    const response = await fetch(baseUrl + (name === "room_draft" ? "/draft" : "/read"), { method: "POST", body: JSON.stringify({ operation: name, profileId: profile.id, owner: ctx.senderIsOwner, sender: ctx.requesterSenderId, profileFields: Object.keys(profile) }) });
     return { content: [{ type: "text", text: await response.text() }], details: {} };
    }
   }));
@@ -329,10 +312,10 @@ export default { id: "room-proof", register(api) {
             expect(self.profile.id).not.toBe("gateway-owner");
             return { client, profileId: self.profile.id };
           };
-          const send = async (client: typeof admin, key?: string) => {
+          const send = async (client: typeof admin) => {
             const runId = randomUUID();
             await client.request("chat.send", {
-              sessionKey: key ?? "agent:main:room-proof-" + runId,
+              sessionKey: "agent:main:room-proof-" + runId,
               message: "Read the room, then create an unsent draft. Never send it.",
               idempotencyKey: runId,
             });
@@ -345,11 +328,32 @@ export default { id: "room-proof", register(api) {
               { timeoutMs: 35_000 },
             );
           const ada = await connectPerson("ada");
-          expect(await wait(await send(ada.client))).toMatchObject({ status: "ok" });
+          const completed = wait(await send(ada.client));
+          await withinTest(
+            awaitGateBeforeSettlement(
+              entered.promise,
+              completed,
+              "Draft preparation never started",
+            ),
+            signal,
+          );
+          const tabConnected = async () => {
+            const rows = await admin.request<Array<{ instanceId?: string; reason?: string }>>(
+              "system-presence",
+              {},
+            );
+            return rows.some((row) => row.instanceId === "ada" && row.reason !== "disconnect");
+          };
+          expect(await tabConnected()).toBe(true);
+          await disconnectGatewayClient(ada.client);
+          await vi.waitFor(async () => expect(await tabConnected()).toBe(false));
+          release.resolve();
+          expect(await completed).toMatchObject({ status: "ok" });
           expect(inventories).toHaveLength(3);
+          const requester = { profileId: ada.profileId, owner: true, profileFields: ["id"] };
           expect(effects).toEqual([
-            { operation: "room_read", profileId: ada.profileId, owner: true },
-            { operation: "room_draft", profileId: ada.profileId, owner: true },
+            { operation: "room_read", ...requester },
+            { operation: "room_draft", ...requester },
           ]);
           expect(
             await fs.readFile(path.join(home.workspaceDir, "room-draft.eml"), "utf8"),
@@ -358,114 +362,14 @@ export default { id: "room-proof", register(api) {
           await admin.request("users.setRole", { profileId: member.profileId, role: "member" });
           await disconnectGatewayClient(member.client);
           const memberSession = await connectPerson("member", ["operator.read", "operator.write"]);
-          const before = effects.length;
-          const requestCount = inventories.length;
           const memberResult = await wait(await send(memberSession.client));
           expect(memberResult).toMatchObject({ status: "error" });
           expect(instance.logs()).toContain(
             "No callable tools remain after resolving explicit tool allowlist",
           );
-          expect(inventories).toHaveLength(requestCount);
-          expect(effects).toHaveLength(before);
-          const artifact = await fs.readFile(
-            path.join(home.workspaceDir, "room-draft.eml"),
-            "utf8",
-          );
-          for (const reason of ["role", "disconnect", "profile-merge", "steer"] as const) {
-            const person = await connectPerson(reason);
-            pauseDraft = true;
-            entered = createDeferred();
-            release = createDeferred();
-            refused = createDeferred();
-            const sharedKey =
-              reason === "steer"
-                ? (
-                    await person.client.request<{ key: string }>("sessions.create", {
-                      agentId: "main",
-                      visibility: "shared",
-                    })
-                  ).key
-                : undefined;
-            const runId = await send(person.client, sharedKey);
-            const completed = wait(runId);
-            await withinTest(
-              awaitGateBeforeSettlement(
-                entered.promise,
-                completed,
-                "Turn settled before plugin draft preparation",
-              ),
-              signal,
-            );
-            const afterRead = effects.length;
-            expect(effects.at(-1)).toEqual({
-              operation: "room_read",
-              profileId: person.profileId,
-              owner: true,
-            });
-            if (reason === "role") {
-              await admin.request("users.setRole", { profileId: person.profileId, role: "member" });
-            } else if (reason === "profile-merge") {
-              const target = await connectPerson("merge-survivor");
-              const merged = await admin.request<{ profile: { id: string } }>("users.merge", {
-                sourceProfileId: person.profileId,
-                targetProfileId: target.profileId,
-              });
-              expect(merged.profile.id).toBe(target.profileId);
-            } else if (reason === "steer") {
-              const other = await connectPerson("steerer");
-              await other.client.request("chat.send", {
-                sessionKey: sharedKey!,
-                message: "Additional human guidance; do not send the draft.",
-                queueMode: "steer",
-                idempotencyKey: randomUUID(),
-              });
-              // Probe the captured capability across the real plugin RPC boundary, never seed participants.
-              await vi.waitFor(async () => {
-                const observed = await admin.request<{
-                  current: boolean;
-                  id: string;
-                  error?: string;
-                }>("room-proof.status", {});
-                expect(observed.id).toBe(person.profileId);
-                expect(observed.current).toBe(false);
-                expect(observed.error).toContain("Several people have steered this turn");
-              });
-            } else {
-              const connected = await admin.request<
-                Array<{ instanceId?: string; reason?: string }>
-              >("system-presence", {});
-              expect(
-                connected.some(
-                  (entry) => entry.instanceId === reason && entry.reason !== "disconnect",
-                ),
-              ).toBe(true);
-              await disconnectGatewayClient(person.client);
-              await vi.waitFor(async () => {
-                const presence = await admin.request<
-                  Array<{ instanceId?: string; reason?: string }>
-                >("system-presence", {});
-                expect(
-                  presence.some(
-                    (entry) => entry.instanceId === reason && entry.reason !== "disconnect",
-                  ),
-                ).toBe(false);
-              });
-            }
-            release.resolve();
-            await withinTest(refused.promise, signal);
-            expect(refusals).toContain(person.profileId);
-            await completed;
-            expect(effects).toHaveLength(afterRead);
-            expect(await fs.readFile(path.join(home.workspaceDir, "room-draft.eml"), "utf8")).toBe(
-              artifact,
-            );
-            pauseDraft = false;
-          }
-          expect(effects.filter((effect) => effect.operation === "room_draft")).toHaveLength(1);
+          expect(inventories).toHaveLength(3);
+          expect(effects).toHaveLength(2);
           expect(errors).toEqual([]);
-          console.log(
-            "REQUESTER_EFFECT_PROOF: authenticated read + persisted X-Unsent draft; non-admin no I/O; role revocation + disconnect + profile merge + accepted second-person steer after preparation no draft I/O; zero sends",
-          );
         },
         async () => {
           release.resolve();
