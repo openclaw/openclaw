@@ -625,7 +625,6 @@ suite.define(() => {
         await expectSideConversationFits(page);
         await openChatSidePanelType(page, "Terminal");
         const terminal = page.locator('[data-panel-slot="terminal"] openclaw-terminal-panel');
-        await terminal.locator(".tp-session.is-current").click();
         await terminal.locator(".tp-host canvas").waitFor();
         await expect.poll(() => gateway.getRequests("terminal.open")).toHaveLength(1);
         await layoutAndWait(page, "Expand Terminal", terminal, dashboard);
@@ -697,7 +696,6 @@ suite.define(() => {
         const terminalPanel = page.locator('[data-panel-slot="terminal"]');
         const terminal = terminalPanel.locator("openclaw-terminal-panel");
         const canvas = terminal.locator(".tp-host canvas");
-        await terminal.locator(".tp-session.is-current").click();
         await canvas.waitFor();
         expect(await terminalPanel.getAttribute("data-region")).toBe("main");
         const mountedCanvas = await canvas.elementHandle();
