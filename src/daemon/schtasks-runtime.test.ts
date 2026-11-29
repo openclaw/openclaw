@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { resolveStartupEntryPath } from "./schtasks-layout.js";
 import {
   isScheduledTaskDefinitelyNotRunning,
@@ -106,6 +107,37 @@ describe("scheduled task runtime derivation", () => {
         });
       }
       expect(probeScheduledTaskExists("OpenClaw Gateway")).toBe(missing ? false : null);
+    },
+  );
+
+  it.each(["sqlite-maintenance", "agent-embedded"] as const)(
+    "distinguishes the inspecting maintenance scope from a live %s owner of a Ready task",
+    async (role) => {
+      const env = { OPENCLAW_STATE_DIR: tempDirs.make("schtasks-maintenance-") };
+      const lock = await acquireGatewayLock({ env, role, allowInTests: true });
+      if (!lock) {
+        throw new Error("Expected state custody");
+      }
+      try {
+        spawnSync.mockReturnValue({ status: 0, stdout: JSON.stringify({ state: 3 }) });
+        const inspect = () =>
+          readScheduledTaskRuntime(env, {
+            commandInspection: {
+              kind: "present",
+              command: {
+                programArguments: [process.execPath, "gateway", "--port", "18789"],
+                environment: env,
+              },
+            },
+          });
+        await expect(inspect()).resolves.toMatchObject({ status: "unknown", state: "Ready" });
+        await expect(lock.run(inspect)).resolves.toMatchObject({
+          status: role === "sqlite-maintenance" ? "stopped" : "unknown",
+          state: "Ready",
+        });
+      } finally {
+        await lock.release();
+      }
     },
   );
 
