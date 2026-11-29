@@ -129,8 +129,6 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   {
     id: "calendar",
     title: "Learn from Calendar",
-    blurb:
-      "Reads your Google Calendar through Composio and keeps a meeting page for each meeting worth remembering, with who came, when and where, so Knowledge knows who you meet and how often. It adds the calendar details to a meeting Granola already recorded, and prepares upcoming meetings with what Knowledge knows about the people in them. It never creates, changes or answers events. Run it once, or keep it learning as meetings happen.",
     skill: "knowledge-source-ingest",
     icon: "calendarDays",
     tone: "teal",
@@ -141,10 +139,6 @@ export const SCRIBES: readonly ScribeDefinition[] = [
       checkedByRun: "the Composio CLI's sign-in and its Google Calendar link",
     },
     modes: ["ongoing", "once"],
-    cadence: "Once or ongoing",
-    startLabel: "Set up…",
-    dialogTitle: "Learn from Calendar",
-    submitLabel: "Start",
   },
   {
     id: "mail",

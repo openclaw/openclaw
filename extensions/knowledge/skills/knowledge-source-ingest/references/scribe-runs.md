@@ -134,9 +134,13 @@ The prompt names how far back to start (today, or the last 7 or 30 days, in the
 owner's time zone), whether upcoming meetings are prepared (the next 2 days),
 and whether the other calendars shown in Google Calendar are read too.
 
-1. **Work folder.** Make a private folder for this run with `mktemp -d` and
-   write every file the run makes there. When the run ends, finished or
-   failed, remove it with `rm -rf`. Never copy calendar data anywhere else.
+1. **Work folder.** The working files below hold the owner's calendar. Make a
+   private folder for this run with `mktemp -d` and run every command of the
+   run from inside it, so `<folder>` paths and the Composio CLI's own saved
+   answers land there. Call this skill's `scripts/` by their full path from
+   the skill's directory. When the run ends, whether it finished, stopped
+   early or failed, remove the folder with `rm -rf`. Never leave copies of
+   calendar data anywhere else.
 2. **Connection.** Run `node scripts/gcal-read.mjs check`. It prints
    `{"ok": true, "account": "<address>", "timezone": "<zone>"}`, or
    `{"ok": false, "problem", "detail"}`. Stop on a failure, with the status
