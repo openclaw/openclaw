@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
@@ -36,8 +35,6 @@ import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
-import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
@@ -65,12 +62,16 @@ import {
   type PreparedGoalChatPlacement,
 } from "./chat-send-goal-admission.js";
 import { prepareGoalChatSendRetry } from "./chat-send-goal-retry.js";
-import { prepareChatSendInterruptAdmission } from "./chat-send-interrupt-admission.js";
+import {
+  captureChatSendInterrupt,
+  prepareChatSendInterruptAdmission,
+} from "./chat-send-interrupt-admission.js";
 import {
   consumeChatSendCurrent,
   resolveChatSendRequestConflict,
 } from "./chat-send-pre-admission.js";
 import type { ChatSendAdmissionParams } from "./chat-send-pre-admission.types.js";
+import { isTalkConsultChatSend } from "./chat-send-request.js";
 import {
   createPendingChatSendReservationAccess,
   inspectGoalChatSendRetry,
@@ -125,15 +126,8 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
   const cachedMeta = { cached: true, runId: clientRunId };
   const { chatSendTraceAttributes, originatingRoute } = prepareChatSendAdmissionContext(params);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
-  const pendingAttemptId = randomUUID();
-  const reservation = createPendingChatSendReservationAccess({
-    context,
-    client,
-    attemptId: pendingAttemptId,
-    requestIdentity,
-    request,
-    session,
-  });
+  const reservation = createPendingChatSendReservationAccess({ ...params, requestIdentity });
+  const pendingAttemptId = reservation.attemptId;
   const preparedGoalRetry = request.goalOperation
     ? await prepareGoalChatSendRetry(params)
     : undefined;
@@ -239,19 +233,15 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     resolveTerminalProducer: (active) =>
       resolveActiveReplyRunOwnerForSignal(active.input.abortSignal),
     kind: "chat-send",
-    ...(request.systemInputProvenance?.kind === "internal_system" &&
-    request.systemInputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
-      ? { talkConsult: true }
-      : {}),
+    ...(isTalkConsultChatSend(request) ? { talkConsult: true } : {}),
     turnKind,
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
-  // A message to people never interrupts or steers the active run.
-  const runInterruptCapture =
-    admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
-      ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
-      : undefined;
+  const runInterruptCapture = captureChatSendInterrupt(
+    admittedRunAbort.entry,
+    request.humanAddressed,
+  );
   const placementService = context.workerSessionPlacementService;
   const isPendingReservationCurrent = () => {
     if (context.chatRunState.hasAbortMarker(clientRunId)) {

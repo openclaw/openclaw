@@ -2,7 +2,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { adoptTalkConsultRun } from "./chat-realtime.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
-vi.mock("./run-lifecycle.ts", () => ({ adoptStartedChatRun: vi.fn() }));
+vi.mock("./run-lifecycle.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./run-lifecycle.ts")>()),
+  adoptStartedChatRun: vi.fn(),
+}));
 
 type Host = Parameters<typeof adoptTalkConsultRun>[0];
 const host = (overrides: Partial<Host> = {}) =>

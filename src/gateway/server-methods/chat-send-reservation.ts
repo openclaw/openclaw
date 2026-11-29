@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
@@ -17,11 +18,12 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 export function createPendingChatSendReservationAccess(params: {
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
-  attemptId: string;
+  attemptId?: string;
   requestIdentity?: string;
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
 }) {
+  const attemptId = params.attemptId ?? randomUUID();
   const { pendingChatSendKey: key, clientRunId: runId } = params.session;
   // Reservation facts stay fixed while retry and placement preparation await.
   const { now, sessionKey, backingSessionId, rawSessionKey, selectedAgent, timeoutMs } =
@@ -33,17 +35,18 @@ export function createPendingChatSendReservationAccess(params: {
       entry: params.context.dedupe.get(key),
     });
   return {
+    attemptId,
     read,
     abort: (stopReason: string) =>
       writePreRegisteredChatAbort({
         context: params.context,
         runId,
         stopReason,
-        attemptId: params.attemptId,
+        attemptId,
         requestIdentity: params.requestIdentity,
       }),
     reserve: () => {
-      const { context, request, attemptId } = params;
+      const { context, request } = params;
       context.dedupe.set(key, {
         ts: now,
         ok: true,
@@ -73,7 +76,7 @@ export function createPendingChatSendReservationAccess(params: {
       const pending = read();
       if (
         pending?.runId === runId &&
-        normalizeOptionalString(pending.payload.attemptId) === params.attemptId
+        normalizeOptionalString(pending.payload.attemptId) === attemptId
       ) {
         params.context.dedupe.delete(key);
       }

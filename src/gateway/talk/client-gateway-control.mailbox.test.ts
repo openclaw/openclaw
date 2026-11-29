@@ -11,6 +11,7 @@ const appendInjectedAssistantMessageToTranscript = vi.hoisted(() =>
   vi.fn(async (_params: unknown) => ({ ok: true })),
 );
 
+// mock-isolation: Mailbox ordering observes the receipt without opening a real transcript.
 vi.mock("../server-methods/chat-transcript-inject.js", () => ({
   appendInjectedAssistantMessageToTranscript,
 }));

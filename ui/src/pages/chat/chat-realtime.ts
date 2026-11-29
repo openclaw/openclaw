@@ -145,6 +145,18 @@ export function dismissRealtimeTalkError(state: ChatRealtimeState) {
   stopChatRealtimeTalk(state);
 }
 
+export function attachChatRealtimePageActions(
+  state: ChatRealtimeState & Parameters<typeof adoptTalkConsultRun>[0],
+  ...options: [
+    canStart: () => boolean,
+    sendMessage: SplitTalkOptions["sendMessage"],
+    maxSpeechTextLength: () => number | Promise<number>,
+  ]
+) {
+  attachChatRealtimeActions(state, ...options);
+  state.adoptTalkConsultRun = (run) => adoptTalkConsultRun(state, run);
+}
+
 export function attachChatRealtimeActions(
   state: ChatRealtimeState,
   canStart: () => boolean = () => true,

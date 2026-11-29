@@ -12,7 +12,7 @@ export async function appendTalkConsultStopTranscript(params: {
   const { runId, ...target } = params;
   const result = await appendInjectedAssistantMessageToTranscript({
     ...target,
-    expectedSessionId: target.sessionId,
+    requireScopeIdentity: true,
     idempotencyKey: `talk-consult-stop:${runId}`,
     message: buildRealtimeVoiceAgentCancelProviderResult(undefined, true).message,
     literal: true,

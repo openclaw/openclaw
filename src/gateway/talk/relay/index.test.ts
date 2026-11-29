@@ -89,6 +89,10 @@ const CANCELLED_RESULT = {
   status: "cancelled",
   message: "Cancelled the active OpenClaw run.",
 };
+const USER_STOP_RESULT = {
+  status: "cancelled_by_user",
+  message: "The user stopped this task. Do not retry unless the user asks again.",
+};
 const DELIVERED_RESULT = {
   status: "already_delivered",
   message: "OpenClaw already delivered this consult result internally. Do not repeat it.",
@@ -2619,18 +2623,12 @@ describe("talk realtime gateway relay", () => {
         ok: true,
         mode: "cancel",
         suppress: expectedSuppress,
-        providerResult: {
-          status: "cancelled_by_user",
-          message: "The user stopped this task. Do not retry unless the user asks again.",
-        },
+        providerResult: USER_STOP_RESULT,
       });
       expect(abortEmbeddedRun).toHaveBeenCalledTimes(1);
       expect(bridge.submitToolResult).toHaveBeenCalledWith(
         "call-1",
-        {
-          status: "cancelled_by_user",
-          message: "The user stopped this task. Do not retry unless the user asks again.",
-        },
+        USER_STOP_RESULT,
         expectedOptions,
       );
       expect(abortController.signal.aborted).toBe(true);
@@ -2729,10 +2727,7 @@ describe("talk realtime gateway relay", () => {
         expect(await cancellation).toMatchObject({
           ok: true,
           mode: "cancel",
-          providerResult: {
-            status: "cancelled_by_user",
-            message: "The user stopped this task. Do not retry unless the user asks again.",
-          },
+          providerResult: USER_STOP_RESULT,
         });
         expect(abortEmbeddedRun).toHaveBeenCalledTimes(1);
         expect(bridge.submitToolResult).not.toHaveBeenCalled();

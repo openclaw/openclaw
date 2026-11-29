@@ -158,7 +158,7 @@ async function startTalkFixtureServer() {
 
           const index = ++turnIndex;
           const releaseDeferred = createDeferred<string>();
-          const abortedDeferred = createDeferred<void>();
+          const abortedDeferred = createDeferred();
           let aborted = false;
           const markAborted = () => {
             if (!response.writableEnded) {
@@ -194,8 +194,8 @@ async function startTalkFixtureServer() {
 
       wss = new WebSocketServer({ server, path: "/realtime" });
       wss.on("connection", (ws: WebSocket) => {
-        const readyDeferred = createDeferred<void>();
-        const closedDeferred = createDeferred<void>();
+        const readyDeferred = createDeferred();
+        const closedDeferred = createDeferred();
         ws.on("message", (raw) => {
           const event = JSON.parse(Buffer.from(raw as Buffer).toString("utf8")) as {
             type?: string;
@@ -369,7 +369,7 @@ suite.define(() => {
         retainedState: () => instance.stateDir,
         run: (signal) =>
           suite.withPage(
-            createControlUiE2eContextOptions({ permissions: ["microphone"] }),
+            { ...createControlUiE2eContextOptions(), permissions: ["microphone"] },
             async ({ page }) => {
               await callGateway(instance, "sessions.create", {
                 key: sessionKey,
@@ -468,7 +468,7 @@ suite.define(() => {
         retainedState: () => instance.stateDir,
         run: (signal) =>
           suite.withPage(
-            createControlUiE2eContextOptions({ permissions: ["microphone"] }),
+            { ...createControlUiE2eContextOptions(), permissions: ["microphone"] },
             async ({ page }) => {
               const widthKey = "agent:main:talk-stop-widths";
               await callGateway(instance, "sessions.create", {

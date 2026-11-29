@@ -47,13 +47,11 @@ function consultClient(
   reply: (method: string, params: Record<string, unknown>) => unknown = () => consultRunResult(),
 ) {
   const { listeners, addEventListener } = createListeners();
-  const client = {
-    addEventListener,
-    request: vi.fn(async (method: string, params: Record<string, unknown>) =>
-      reply(method, params),
-    ),
-  } as unknown as RealtimeTalkTransportContext["client"];
-  return { client, listeners };
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) =>
+    reply(method, params),
+  );
+  const client = { addEventListener, request } as unknown as RealtimeTalkTransportContext["client"];
+  return { client, listeners, request };
 }
 
 function finishConsult(
@@ -372,12 +370,12 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
   it("reports an accepted consult run even when Google Live closes before the acknowledgment", async () => {
     const acknowledgment = createDeferred<ReturnType<typeof consultRunResult>>();
     const onConsultRun = vi.fn();
-    const { client } = consultClient(() => acknowledgment.promise);
+    const { client, request } = consultClient(() => acknowledgment.promise);
     const { transport, ws } = await startFixture({ onConsultRun }, client);
 
     ws.emitCalls(consultCall("call-1", { question: "check the session" }));
     await waitForFast(() =>
-      expect(client.request).toHaveBeenCalledWith(
+      expect(request).toHaveBeenCalledWith(
         "talk.client.toolCall",
         expect.objectContaining({ callId: "call-1" }),
       ),

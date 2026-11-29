@@ -39,11 +39,7 @@ import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-sessi
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
-import {
-  adoptTalkConsultRun,
-  attachChatRealtimeActions,
-  createInitialChatRealtimeState,
-} from "./chat-realtime.ts";
+import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
   moveQueuedChatMessage,
@@ -315,7 +311,7 @@ export function createPageState(
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
   initializeChatPaneSettings(state, page);
-  attachChatRealtimeActions(
+  attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
     (message, runId) =>
@@ -333,7 +329,6 @@ export function createPageState(
       return resolveSpeechTextLimit(config);
     },
   );
-  state.adoptTalkConsultRun = (run) => adoptTalkConsultRun(state, run);
   state.accessPreferences = DraftPreferenceState.forChat(context);
   state.loadAssistantIdentity = () => {
     if (!state.connected) {
