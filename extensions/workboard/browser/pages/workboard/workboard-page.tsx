@@ -483,10 +483,10 @@ export function createWorkboardPage(
                   }
                 />
               </Show>
-              <Show when={current().boardDraft}>
+              <Show when={current().boardDraft} keyed>
                 {(draft) => (
                   <BoardModal
-                    draft={draft()}
+                    draft={draft}
                     revision={current().revision}
                     toastOwner={state}
                     pageError={workboardErrorMessage(state, current().workboardProps.pageError)}
