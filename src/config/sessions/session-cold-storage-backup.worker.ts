@@ -15,6 +15,20 @@ type ColdSnapshotDatabase = Pick<
   sqlite_schema: { name: string | null; type: string };
 };
 
+const MAX_PENDING_ARCHIVE_UPDATES = 128;
+const MAX_PENDING_ARCHIVE_BYTES = 8 * 1024 * 1024;
+
+type PendingChunkWrite = {
+  sessionId: string;
+  chunkIndex: number;
+  bytes: Buffer;
+};
+
+type PendingArchiveWrite = {
+  sessionId: string;
+  bytes: Buffer;
+};
+
 /** Embed cold files into a private snapshot before its integrity check and publication. */
 export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   database: DatabaseSync;
@@ -45,6 +59,55 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
     ),
   );
 
+  const pendingChunks: PendingChunkWrite[] = [];
+  const pendingArchives: PendingArchiveWrite[] = [];
+  let pendingBytes = 0;
+
+  const flushPendingWrites = () => {
+    if (pendingChunks.length === 0 && pendingArchives.length === 0) {
+      return;
+    }
+    params.database.exec("BEGIN IMMEDIATE");
+    try {
+      for (const write of pendingChunks) {
+        executeSqliteQuerySync(
+          params.database,
+          db
+            .updateTable("session_transcript_cold_archive_chunks")
+            .set({ archive_blob: write.bytes })
+            .where("session_id", "=", write.sessionId)
+            .where("chunk_index", "=", write.chunkIndex),
+        );
+      }
+      for (const write of pendingArchives) {
+        executeSqliteQuerySync(
+          params.database,
+          db
+            .updateTable("session_transcript_cold_archives")
+            .set({ storage: "sqlite", archive_blob: write.bytes })
+            .where("session_id", "=", write.sessionId),
+        );
+      }
+      params.database.exec("COMMIT");
+    } catch (error) {
+      params.database.exec("ROLLBACK");
+      throw error;
+    } finally {
+      pendingChunks.length = 0;
+      pendingArchives.length = 0;
+      pendingBytes = 0;
+    }
+  };
+
+  const flushIfBatchFull = () => {
+    if (
+      pendingChunks.length + pendingArchives.length >= MAX_PENDING_ARCHIVE_UPDATES ||
+      pendingBytes >= MAX_PENDING_ARCHIVE_BYTES
+    ) {
+      flushPendingWrites();
+    }
+  };
+
   let previousSessionId: string | undefined;
   while (true) {
     let query = db
@@ -57,6 +120,7 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
     }
     const archive = executeSqliteQueryTakeFirstSync(params.database, query);
     if (!archive) {
+      flushPendingWrites();
       return;
     }
     // The copied row fixes the generation. Immutable source files survive
@@ -79,14 +143,13 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
         archive: { ...chunk, storage: archive.storage, archive_blob: embedded ?? null },
       });
       if (archive.storage === "file") {
-        executeSqliteQuerySync(
-          params.database,
-          db
-            .updateTable("session_transcript_cold_archive_chunks")
-            .set({ archive_blob: bytes })
-            .where("session_id", "=", archive.session_id)
-            .where("chunk_index", "=", chunk.chunk_index),
-        );
+        pendingChunks.push({
+          sessionId: archive.session_id,
+          chunkIndex: chunk.chunk_index,
+          bytes,
+        });
+        pendingBytes += bytes.byteLength;
+        flushIfBatchFull();
       }
     }
     const bytes =
@@ -94,13 +157,9 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
         ? Buffer.alloc(0)
         : await readVerifiedSessionColdArchive({ storePath: params.sourceStorePath, archive });
     if (archive.storage === "file") {
-      executeSqliteQuerySync(
-        params.database,
-        db
-          .updateTable("session_transcript_cold_archives")
-          .set({ storage: "sqlite", archive_blob: bytes })
-          .where("session_id", "=", archive.session_id),
-      );
+      pendingArchives.push({ sessionId: archive.session_id, bytes });
+      pendingBytes += bytes.byteLength;
+      flushIfBatchFull();
     }
     previousSessionId = archive.session_id;
   }

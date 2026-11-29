@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
+import { embedSessionColdArchivesInSnapshotInWorker } from "../config/sessions/session-cold-storage-backup.worker.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import {
   restoreSessionColdTranscript,
@@ -150,3 +152,85 @@ it.each(["full archive capture", "SQLite snapshot"] as const)(
     });
   },
 );
+
+async function createBatchEmbeddingFixture(count: number) {
+  const root = await fs.mkdtemp(path.join(process.env.TEMP ?? "/tmp", "openclaw-cold-batch-"));
+  const storePath = path.join(root, "openclaw-agent.sqlite");
+  const database = new DatabaseSync(storePath);
+  database.exec(`
+    CREATE TABLE session_transcript_cold_archives (
+      session_id TEXT PRIMARY KEY,
+      storage TEXT NOT NULL,
+      archive_name TEXT NOT NULL,
+      archive_sha256 TEXT NOT NULL,
+      archive_bytes INTEGER NOT NULL,
+      archive_blob BLOB
+    ) STRICT;
+  `);
+  const insert = database.prepare(`
+    INSERT INTO session_transcript_cold_archives (
+      session_id, storage, archive_name, archive_sha256, archive_bytes, archive_blob
+    ) VALUES (?, 'file', ?, ?, ?, NULL)
+  `);
+  for (let i = 0; i < count; i += 1) {
+    const payload = Buffer.from(`cold-archive-payload-${i}`);
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const archiveName = `${sha256}.jsonl.zst`;
+    const archivePath = resolveSessionColdArchivePath(storePath, archiveName);
+    await fs.mkdir(path.dirname(archivePath), { recursive: true });
+    await fs.writeFile(archivePath, payload);
+    insert.run(`session-${String(i).padStart(4, "0")}`, archiveName, sha256, payload.byteLength);
+  }
+  return {
+    root,
+    storePath,
+    database,
+    cleanup: async () => {
+      database.close();
+      await fs.rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+it("batches file-backed cold archive writes into a single transaction and rolls back on SQL failure", async () => {
+  const batchFixture = await createBatchEmbeddingFixture(5);
+  try {
+    const execSpy = vi.spyOn(batchFixture.database, "exec");
+    await embedSessionColdArchivesInSnapshotInWorker({
+      database: batchFixture.database,
+      sourceStorePath: batchFixture.storePath,
+    });
+    const txCommits = execSpy.mock.calls.filter(([sql]) => sql === "COMMIT");
+    expect(txCommits).toHaveLength(1);
+    const rows = batchFixture.database
+      .prepare("SELECT session_id, storage, archive_blob FROM session_transcript_cold_archives")
+      .all() as Array<{ session_id: string; storage: string; archive_blob: Uint8Array | null }>;
+    expect(rows).toHaveLength(5);
+    expect(rows.every((row) => row.storage === "sqlite" && row.archive_blob !== null)).toBe(true);
+  } finally {
+    await batchFixture.cleanup();
+  }
+
+  const rollbackFixture = await createBatchEmbeddingFixture(3);
+  try {
+    rollbackFixture.database.exec(`
+      CREATE TRIGGER abort_second_archive BEFORE UPDATE ON session_transcript_cold_archives
+      WHEN NEW.session_id = 'session-0001'
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated write failure');
+      END;
+    `);
+    await expect(
+      embedSessionColdArchivesInSnapshotInWorker({
+        database: rollbackFixture.database,
+        sourceStorePath: rollbackFixture.storePath,
+      }),
+    ).rejects.toThrow(/simulated write failure/);
+    const rows = rollbackFixture.database
+      .prepare("SELECT storage FROM session_transcript_cold_archives ORDER BY session_id")
+      .all() as Array<{ storage: string }>;
+    expect(rows.map((row) => row.storage)).toEqual(["file", "file", "file"]);
+  } finally {
+    await rollbackFixture.cleanup();
+  }
+});
