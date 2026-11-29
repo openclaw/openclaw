@@ -222,36 +222,43 @@ const reachStopBound = async () => {
   await vi.advanceTimersByTimeAsync(15_000);
 };
 
-it("returns an exact Stop only after the stopped run's partial reply is saved", async ({
-  signal,
-}) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (fixture) => {
-      const replies = holdReplies(fixture);
-      const sessionKey = await sharedSession(fixture, signal, "Exact stop");
-      await startHeld(fixture, signal, "sender", sessionKey, "hold-exact");
-      await until(() => replies.held("hold-exact"), "streaming run");
+// An exact chat.abort and a session-wide sessions.abort reach the two Stop owners that save
+// partial replies (exact run, and the session plan).
+it.for([
+  {
+    route: "chat.abort",
+    params: (key: string) => ({ agentId: "main", sessionKey: key, runId: "hold-exact" }),
+  },
+  { route: "sessions.abort", params: (key: string) => ({ agentId: "main", key }) },
+] as const)(
+  "returns $route only after the stopped run's partial reply is saved",
+  async ({ route, params }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const replies = holdReplies(fixture);
+        const sessionKey = await sharedSession(fixture, signal, "Stop route");
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-exact");
+        await until(() => replies.held("hold-exact"), "streaming run");
 
-      const release = retainProducer("hold-exact");
-      let settled = false;
-      const stop = fixture.sender
-        .request("chat.abort", { agentId: "main", sessionKey, runId: "hold-exact" }, { signal })
-        .finally(() => {
+        const release = retainProducer("hold-exact");
+        let settled = false;
+        const stop = fixture.sender.request(route, params(sessionKey), { signal }).finally(() => {
           settled = true;
         });
-      try {
-        await until(() => aborted(fixture, "hold-exact") !== undefined, "stopped run");
-        expect(settled).toBe(false);
-      } finally {
-        release();
-      }
-      await stop;
-      expect(await historyText(fixture, signal, sessionKey)).toContain("partial hold-exact");
-    },
-    { maxInvitedAccess: "send" },
-  );
-});
+        try {
+          await until(() => aborted(fixture, "hold-exact") !== undefined, "stopped run");
+          expect(settled).toBe(false);
+        } finally {
+          release();
+        }
+        await stop;
+        expect(await historyText(fixture, signal, sessionKey)).toContain("partial hold-exact");
+      },
+      { maxInvitedAccess: "send" },
+    );
+  },
+);
 
 it("replies to an exact Stop at the Stop bound when the stopped producer does not finish", async ({
   signal,
