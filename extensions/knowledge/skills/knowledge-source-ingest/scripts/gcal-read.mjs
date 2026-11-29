@@ -54,7 +54,8 @@ const nextPage = (data) => {
 async function check(account) {
   await signedIn();
   const data = await read("calendar", { calendar_id: "primary" }, account);
-  const calendar = record(data?.calendar) ?? record(data);
+  // Composio answers {calendar_data: {...}}; Google's own shape is the calendar itself.
+  const calendar = record(data?.calendar_data) ?? record(data?.calendar) ?? record(data);
   const id = typeof calendar?.id === "string" ? calendar.id.trim().toLowerCase() : "";
   if (!id.includes("@")) {
     throw new ReadError(FAILED, READS.calendar + ": the answer named no primary calendar");

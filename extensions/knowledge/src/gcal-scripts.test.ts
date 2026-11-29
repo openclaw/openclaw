@@ -364,7 +364,9 @@ if (mode === "busy") {
   process.exit(75);
 }
 if (args[1] === "GOOGLECALENDAR_GET_CALENDAR") {
-  answer({ id: "Owner@Example.com", summary: "Owner", timeZone: "America/Los_Angeles" });
+  answer({
+    calendar_data: { id: "Owner@Example.com", summary: "Owner", timeZone: "America/Los_Angeles" },
+  });
 } else if (args[1] === "GOOGLECALENDAR_LIST_CALENDARS") {
   answer({
     calendars: [
