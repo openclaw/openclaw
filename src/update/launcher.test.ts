@@ -489,6 +489,17 @@ describe("resident update launcher", () => {
     });
   });
 
+  it("leaves a container Gateway invocation to the CLI without starting a host trial", async () => {
+    const { prefix, launcher } = await fixture("ready();");
+    const trial = await pending(prefix);
+    const args = ["--container", "remote", "gateway", "run"];
+    const run = start(launcher, args);
+    await once(run.child.stdout, "data");
+    expect(await readTrial(prefix)).toEqual(trial);
+    expect(run.stdout()).toContain("ENTRY " + JSON.stringify(args));
+    expect((await run.exited)[0]).toBe(0);
+  });
+
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);

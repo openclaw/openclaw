@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import { assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
@@ -189,6 +189,77 @@ it("stops only the removed person's runs in that session, keeps partial output a
         ),
       ).rejects.toThrow();
       expect(fixture.providerRequests).toHaveLength(requests);
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const STOPPED_CAROL = "Stopped 1 run started by Carol: their access to this session changed.";
+
+/** Keeps the run's producer executing after Stop, which holds back its own partial-reply save. */
+function retainProducer(runId: string) {
+  const operation = findSessionControllerOperationByRunId(runId);
+  assert.isDefined(operation);
+  return operation.retainExecution();
+}
+
+async function historyText(fixture: Fixture, signal: AbortSignal, sessionKey: string) {
+  const history = await fixture.sender.request<{ messages: unknown[] }>(
+    "chat.history",
+    { agentId: "main", sessionKey, limit: 50 },
+    { signal },
+  );
+  return JSON.stringify(history.messages);
+}
+
+it("removes access at once when the stopped producer does not finish, and posts the notice at the Stop bound", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Stuck producer");
+      await startHeld(fixture, signal, "invited", sessionKey, "hold-stuck");
+      await until(() => replies.held("hold-stuck"), "streaming run");
+
+      const release = retainProducer("hold-stuck");
+      try {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+        await expect(
+          fixture.sender.request(
+            "session.members.remove",
+            { agentId: "main", sessionKey, identityId: fixture.carol.id },
+            { signal },
+          ),
+        ).resolves.toMatchObject({ ok: true });
+        expect(aborted(fixture, "hold-stuck")).toBeDefined();
+        const requests = fixture.providerRequests.length;
+        await expect(
+          fixture.invited.request(
+            "chat.send",
+            { agentId: "main", sessionKey, message: "still here?", idempotencyKey: "stuck-next" },
+            { signal },
+          ),
+        ).rejects.toThrow();
+        expect(fixture.providerRequests).toHaveLength(requests);
+        expect(await historyText(fixture, signal, sessionKey)).not.toContain(STOPPED_CAROL);
+
+        // No injectable clock reaches the Stop acknowledgment bound
+        // (SESSION_CONTROLLER_DRAIN_TIMEOUT_MS, 15 s); fake setTimeout jumps to it.
+        await vi.advanceTimersByTimeAsync(15_000);
+        await vi.waitFor(
+          async () =>
+            expect(await historyText(fixture, signal, sessionKey)).toContain(STOPPED_CAROL),
+          { timeout: 10_000 },
+        );
+      } finally {
+        release();
+      }
     },
     { maxInvitedAccess: "send" },
   );
