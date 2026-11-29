@@ -65,7 +65,7 @@ export function createAgentsPageState(
     chatModelCatalogRead: null,
     agentFilesLoading: false,
     agentFileRead: null,
-    agentFileOutcome: null,
+    agentFileOutcomes: {},
     agentFilesList: null,
     agentFileEditors: {},
     agentFileConflict: null,

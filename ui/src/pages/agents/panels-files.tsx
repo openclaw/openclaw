@@ -34,7 +34,12 @@ import { pathDisplayName } from "../../lib/path-display.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
-import { hasAgentFileContent, isAgentFileDirty, type AgentFileOutcome } from "./files.ts";
+import {
+  canSelectAgentFile,
+  hasAgentFileContent,
+  isAgentFileDirty,
+  type AgentFileOutcome,
+} from "./files.ts";
 import { AgentPanelAction } from "./panel-ui.tsx";
 import { AgentReadNotice, createAgentReadPending } from "./read-status.tsx";
 
@@ -162,6 +167,9 @@ export function AgentFiles(
     const name = active();
     return name ? hasAgentFileContent(params.readData(), name) : false;
   });
+  const outcome = () => params.readData().agentFileOutcomes[active() ?? ""] ?? null;
+  const selectionBlocked = (name: string) =>
+    inventoryPending() || !canSelectAgentFile(params.readData(), name);
   const editor = () => {
     const name = active();
     return name ? params.readData().agentFileEditors[name] : undefined;
@@ -180,7 +188,7 @@ export function AgentFiles(
         when={conflictName()}
         fallback={
           <AgentFileStatus
-            request={params.readData().agentFileOutcome}
+            request={outcome()}
             fallback={(message) => (
               <InlineAlert tone="danger" role="alert">
                 {message}
@@ -193,10 +201,7 @@ export function AgentFiles(
       >
         {(name) => (
           <InlineAlert tone="danger" role="alert">
-            <AgentFileStatus
-              request={params.readData().agentFileOutcome}
-              fallback={(message) => <span>{message}</span>}
-            >
+            <AgentFileStatus request={outcome()} fallback={(message) => <span>{message}</span>}>
               <span>{t("agents.files.conflictHint")}</span>
             </AgentFileStatus>
             <div class="agent-file-actions">
@@ -263,9 +268,7 @@ export function AgentFiles(
                       file.missing && file.expectedAbsent !== true && file.name !== conflictName()
                         ? t("agents.files.missing")
                         : undefined,
-                    // File reads are serialized; changing the active tab mid-read would
-                    // expose an editor whose content request was never accepted.
-                    disabled: loading(),
+                    disabled: selectionBlocked(file.name),
                   })),
                   ariaLabel: t("agents.files.coreFilesTitle"),
                   panelId: "agent-file-panel",
@@ -278,7 +281,7 @@ export function AgentFiles(
                   class="agent-tab-add"
                   aria-label={t("agents.files.addFile")}
                   value={""}
-                  disabled={loading()}
+                  disabled={creatableFiles().every((file) => selectionBlocked(file.name))}
                   onChange={(e) => {
                     const select = e.currentTarget;
                     const name = select.value;
@@ -291,7 +294,9 @@ export function AgentFiles(
                   <option value="">{t("agents.files.addFile")}</option>
                   <For each={creatableFiles()} keyed={(file) => file.name}>
                     {(file) => (
-                      <option value={file().name}>{file().name.replace(/\.md$/i, "")}</option>
+                      <option value={file().name} disabled={selectionBlocked(file().name)}>
+                        {file().name.replace(/\.md$/i, "")}
+                      </option>
                     )}
                   </For>
                 </select>

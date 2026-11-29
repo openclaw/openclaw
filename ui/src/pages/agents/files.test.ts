@@ -35,7 +35,7 @@ function createFixture(request: Parameters<typeof createTestGatewayClient>[0]) {
     },
     agentFilesLoading: false,
     agentFileRead: null,
-    agentFileOutcome: null,
+    agentFileOutcomes: {},
     agentFileEditors: {},
     agentFileConflict: null,
     agentFileSaving: false,
@@ -117,7 +117,9 @@ describe("agent file requests", () => {
         read.resolve(fileResult("", loadedHash));
         expect(await load).toBe(true);
       } else {
-        expect(await state.agentFileOutcome).toEqual({ error: "workspace read failed" });
+        expect(await state.agentFileOutcomes["AGENTS.md"]).toEqual({
+          error: "workspace read failed",
+        });
         expect(await actions.onSelectFile("AGENTS.md")).toBe(true);
       }
       request.mockResolvedValueOnce({
@@ -263,8 +265,42 @@ describe("agent file requests", () => {
     expect(agentFileValues(state, "content")).toEqual({ "AGENTS.md": "saved" });
     expect(agentFileValues(state, "draft")).toEqual({ "AGENTS.md": "saved" });
     expect(state).toMatchObject({ agentFilesLoading: false, agentFileSaving: false });
-    expect(await state.agentFileOutcome).toEqual({ result: true });
+    expect(await state.agentFileOutcomes["AGENTS.md"]).toEqual({ result: true });
   });
+
+  it.each([false, true])(
+    "selects a loaded file without disturbing a pending read (failure: %s)",
+    async (fail) => {
+      const held = createDeferred<AgentsFilesGetResult>();
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(fileResult("", loadedHash))
+        .mockReturnValueOnce(held.promise);
+      const { state, actions } = createFixture(request);
+      await actions.onSelectFile("AGENTS.md");
+      const read = actions.onSelectFile("SOUL.md");
+      expect(await actions.onSelectFile("USER.md")).toBe(false);
+      expect(state.agentFileActive).toBe("SOUL.md");
+      expect(await actions.onSelectFile("AGENTS.md")).toBe(true);
+      actions.onFileDraftChange("AGENTS.md", "Keep this note");
+      if (fail) {
+        held.reject(new Error("SOUL unavailable"));
+      } else {
+        held.resolve({
+          ...fileResult("Working style"),
+          file: { ...fileResult("Working style").file, name: "SOUL.md" },
+        });
+      }
+      expect(await read).toBe(!fail);
+      expect(state.agentFileActive).toBe("AGENTS.md");
+      expect(state.agentFileEditors["AGENTS.md"]?.draft).toBe("Keep this note");
+      expect(await state.agentFileOutcomes["AGENTS.md"]).toEqual({ result: true });
+      expect(await state.agentFileOutcomes["SOUL.md"]).toEqual(
+        fail ? { error: "SOUL unavailable" } : { result: true },
+      );
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("allows another file's read and a fresh post-save refresh", async () => {
     const read = createDeferred<AgentsFilesGetResult>();
@@ -305,7 +341,9 @@ describe("agent file requests", () => {
       read.resolve(fileResult("old"));
       expect(await refresh).toBe(false);
       expect(editor()).toMatchObject({ content: "original", draft: "unsaved" });
-      expect(await state.agentFileOutcome).toEqual({ error: "workspace write failed" });
+      expect(await state.agentFileOutcomes["AGENTS.md"]).toEqual({
+        error: "workspace write failed",
+      });
     },
   );
 
@@ -423,7 +461,9 @@ describe("agent file requests", () => {
         ]);
         expect(editor()).toMatchObject({ content: "original", draft: operatorDraft });
         expect(editor()?.version).toEqual({ hash: loadedHash });
-        expect((await state.agentFileOutcome)?.error).toContain("changed since it was read");
+        expect((await state.agentFileOutcomes["AGENTS.md"])?.error).toContain(
+          "changed since it was read",
+        );
         expect(state).toMatchObject({ agentFileSaving: false, agentFilesLoading: false });
       } else if (operation === "refresh after conflict") {
         expect(await (await startRefresh()).completion).toBe(true);
@@ -452,7 +492,7 @@ describe("agent file requests", () => {
         expect(editor()?.content).toBe(operatorDraft);
         expect(editor()?.version).toEqual({ hash: writtenHash });
         expect(state.agentFileConflict).toBeNull();
-        expect(await state.agentFileOutcome).toEqual({ result: true });
+        expect(await state.agentFileOutcomes["AGENTS.md"]).toEqual({ result: true });
       }
     },
   );

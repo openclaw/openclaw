@@ -20,7 +20,7 @@ type Params = Parameters<typeof AgentFiles>[0] &
     | "agentFileEditors"
     | "agentFilesLoading"
     | "agentFileRead"
-    | "agentFileOutcome"
+    | "agentFileOutcomes"
     | "agentFileSaving"
     | "agentFileConflict"
   >;
@@ -93,7 +93,7 @@ function renderPreview(
     },
     agentFilesLoading: false,
     agentFileRead: null,
-    agentFileOutcome: null,
+    agentFileOutcomes: {},
     agentFileActive: "AGENTS.md",
 
     agentFileSaving: false,

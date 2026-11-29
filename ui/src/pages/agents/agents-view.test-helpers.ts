@@ -37,7 +37,7 @@ export function createAgentViewTestProps(
     chatModelCatalogRead: null,
     agentFilesLoading: false,
     agentFileRead: null,
-    agentFileOutcome: null,
+    agentFileOutcomes: {},
     agentFilesList: null,
     agentFileActive: null,
     agentFileEditors: {},

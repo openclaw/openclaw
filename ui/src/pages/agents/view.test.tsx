@@ -62,7 +62,7 @@ function renderFiles(
       canWrite: true,
       agentFilesLoading: false,
       agentFileRead: null,
-      agentFileOutcome: null,
+      agentFileOutcomes: {},
       agentFileSaving: false,
       ...inertAgentFileControls,
       ...params,
@@ -434,7 +434,7 @@ describe("renderAgentChannels", () => {
 });
 
 describe("renderAgentFiles", () => {
-  it("does not accept another file selection while a file request is loading", () => {
+  it("only enables tabs with a loaded base in this workspace during a content read", () => {
     const container = document.createElement("div");
     const onSelectFile = vi.fn();
 
@@ -454,14 +454,15 @@ describe("renderAgentFiles", () => {
               path: "/tmp/workspace/SOUL.md",
               missing: false,
             },
+            { name: "USER.md", path: "/tmp/workspace/USER.md", missing: false },
           ],
         },
         agentFilesLoading: true,
         agentFileActive: "AGENTS.md",
-        agentFileEditors: createAgentFileEditors({
-          content: { "AGENTS.md": "# Instructions" },
-          draft: { "AGENTS.md": "# Instructions" },
-        }),
+        agentFileEditors: {
+          "SOUL.md": { draft: "Retained draft only" },
+          "USER.md": { content: "", baseWorkspace: "/tmp/workspace" },
+        },
 
         onSelectFile,
       },
@@ -472,6 +473,10 @@ describe("renderAgentFiles", () => {
     expect(soulTab.disabled).toBe(true);
     soulTab.click();
     expect(onSelectFile).not.toHaveBeenCalled();
+    const userTab = expectAgentTab(container, "USER");
+    expect(userTab.disabled).toBe(false);
+    userTab.click();
+    expect(onSelectFile).toHaveBeenCalledWith("USER.md");
   });
 
   // A missing SOUL.md is a normal workspace state, so it belongs in the add picker

@@ -52,14 +52,14 @@ describe("agent file native status", () => {
     const editor = mounted.view.container.querySelector("textarea");
     const first = createDeferred<AgentFileOutcome>();
     mounted.state.agentFileRead = first.promise;
-    mounted.state.agentFileOutcome = first.promise;
+    mounted.state.agentFileOutcomes = { "AGENTS.md": first.promise };
     await waitForSolid(() => mounted.button("Refresh", true));
 
     first.resolve({ error: "Synthetic file unavailable" });
     await mounted.text("Synthetic file unavailable");
     const retry = createDeferred<AgentFileOutcome>();
     mounted.state.agentFileRead = retry.promise;
-    mounted.state.agentFileOutcome = retry.promise;
+    mounted.state.agentFileOutcomes = { "AGENTS.md": retry.promise };
     await waitForSolid(() =>
       expect(mounted.view.container.textContent).not.toContain("Synthetic file unavailable"),
     );
@@ -74,7 +74,7 @@ describe("agent file native status", () => {
     const write = createDeferred<boolean>();
     const mounted = mountFiles(() => {
       mounted.state.agentFileSaving = true;
-      mounted.state.agentFileOutcome = outcome.promise;
+      mounted.state.agentFileOutcomes = { "AGENTS.md": outcome.promise };
       return write.promise.finally(() => {
         mounted.state.agentFileSaving = false;
       });
@@ -97,12 +97,14 @@ describe("agent file native status", () => {
   it("keeps conflict recovery available after a successful refresh retains the dirty draft", async () => {
     const mounted = mountFiles();
     mounted.state.agentFileConflict = "AGENTS.md";
-    mounted.state.agentFileOutcome = Promise.resolve({ error: "Synthetic file conflict" });
+    mounted.state.agentFileOutcomes = {
+      "AGENTS.md": Promise.resolve({ error: "Synthetic file conflict" }),
+    };
     await waitForSolid(() =>
       expect(mounted.view.getByRole("button", { name: "Overwrite" })).toBeTruthy(),
     );
 
-    mounted.state.agentFileOutcome = Promise.resolve({ result: true });
+    mounted.state.agentFileOutcomes = { "AGENTS.md": Promise.resolve({ result: true }) };
     await waitForSolid(() =>
       expect(mounted.view.container.textContent).not.toContain("Synthetic file conflict"),
     );

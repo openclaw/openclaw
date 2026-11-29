@@ -233,7 +233,7 @@ describe("agent file lifecycle", () => {
           content: savedFile.content,
           draft: savedFile.content,
         });
-        expect((await page.data().agentFileOutcome)?.error).toBeUndefined();
+        expect((await page.data().agentFileOutcomes["AGENTS.md"])?.error).toBeUndefined();
       } finally {
         page.dispose();
         contentRead.resolve(savedResult);
@@ -305,7 +305,7 @@ describe("agent file lifecycle", () => {
         if (newerSaveFails) {
           page.read().agentFiles.onFileDraftChange("AGENTS.md", "newer draft");
           saveDraft();
-          expect(await page.data().agentFileOutcome).toEqual({ error: writeError });
+          expect(await page.data().agentFileOutcomes["AGENTS.md"]).toEqual({ error: writeError });
         }
         rebuild.reject(new Error(rebuildError));
         await expect(agents.files("main").read).resolves.toEqual({ error: rebuildError });
