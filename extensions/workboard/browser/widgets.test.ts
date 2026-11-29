@@ -40,6 +40,7 @@ it("does not derive cards for unrelated host notifications but updates permissio
   const w = mountWidget();
   await w.title();
   const select = w.container.querySelector("select")!;
+  expect(select.closest("[title]")).toBeNull();
   const deriveCards = vi.spyOn(WorkboardWidgetModel.prototype, "cards", "get");
   w.notify();
   expect(deriveCards).not.toHaveBeenCalled();

@@ -685,6 +685,43 @@ describe("chat Details presentation", () => {
     expect(progressSection.open).toBe(false);
   });
 
+  it("keeps wrapped progress steps compact when reopening desktop Details", async () => {
+    const { panel, trigger } = await fixture(
+      props({
+        progressCard: {
+          ...card,
+          steps: [
+            { step: "Map the review queue and check the reference layout", status: "completed" },
+            {
+              step: "Build the local dashboard and cross-check the open changes",
+              status: "in_progress",
+            },
+          ],
+        },
+      }),
+      700,
+      false,
+      "desktop",
+    );
+    const togglePanel = () => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      flush();
+    };
+    togglePanel();
+    const rows = () => [...panel.querySelectorAll(".session-progress-card__step")];
+    await expect.poll(() => rows().length).toBe(2);
+    await document.fonts.ready;
+    const heights = () => rows().map((row) => row.getBoundingClientRect().height);
+    const initial = heights();
+    expect(initial[0]).toBeGreaterThan(30);
+    togglePanel();
+    await expect.poll(() => getComputedStyle(panel).display).toBe("none");
+    togglePanel();
+    // Read the first painted layout, not the synchronous layout inside the click handler.
+    await new Promise(requestAnimationFrame);
+    expect(heights()).toEqual(initial);
+  });
+
   it("constrains the popover to its conversation and above the composer after narrowing", async () => {
     const { frame, footer, trigger, panel } = await fixture();
     trigger.click();

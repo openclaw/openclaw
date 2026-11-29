@@ -416,7 +416,7 @@ const CronDeliveryTraceSchema = closedObject({
 });
 
 const CronAutoDisabledSchema = closedObject({
-  reason: stringLiteralUnion(["consecutive-failures", "schedule-errors"]),
+  reason: stringLiteralUnion(["consecutive-failures", "schedule-errors", "account-unavailable"]),
   atMs: CronDateTimestampMsSchema,
   consecutiveErrors: Type.Integer({ minimum: 1 }),
 });
@@ -450,6 +450,8 @@ export const CronJobStateSchema = closedObject({
     }),
   ),
   scheduleActivatedAtMs: Type.Optional(CronDateTimestampMsSchema),
+  /** The scheduler consumed the retained timed occurrence or watched command exit. */
+  oneShotEnded: Type.Optional(Type.Literal(true)),
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastMeaningfulResult: Type.Optional(AutomationLastMeaningfulResultSchema),
@@ -488,6 +490,7 @@ const CronJobStatePatchSchema = closedObject(
   Type.Omit(CronJobStateSchema, [
     "admissionDeferred",
     "scheduleActivatedAtMs",
+    "oneShotEnded",
     "lastMeaningfulResult",
     "lastDiagnostics",
     "lastDiagnosticSummary",
@@ -582,6 +585,12 @@ export const CronStatusParamsSchema = closedObject({});
 
 /** Looks up a job by stable id or legacy jobId alias. */
 export const CronGetParamsSchema = cronIdOrJobIdParams({});
+
+/** Acknowledge only the observed failure, including a paused job during local migration. */
+export const CronAcknowledgeFailureParamsSchema = Type.Union([
+  closedObject({ id: NonEmptyString, failedAtMs: Type.Integer({ minimum: 0 }) }),
+  closedObject({ id: NonEmptyString, adopt: Type.Literal(true) }),
+]);
 
 export const CronScratchSchema = closedObject({
   content: Type.String({ maxLength: 262144 }),
