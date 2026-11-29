@@ -66,11 +66,14 @@ export type RunCliAgentParams = Pick<
   | "toolsAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "toolBindings"
 > & {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   /** Core lifecycle owner; never forwarded to the plugin execution context. */
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   sessionTarget?: SessionTranscriptRuntimeTarget;
+  /** Mid-turn occupancy sink issued by the admitted session owner. */
+  publishContext?: (tokens: number) => Promise<void>;
   /** Session identity used only for sandbox and tool-policy resolution. */
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
@@ -90,6 +93,8 @@ export type RunCliAgentParams = Pick<
    * background answers and must not reuse or mutate normal agent sessions.
    */
   executionMode?: CliBackendExecutionMode;
+  /** Host-generated turn input; see `CliBackendExecuteContext.promptOrigin`. Never authority. */
+  promptOrigin?: "host";
   /** Internal one-shot inference path: suppress transcript, hook, context-engine, and delivery work. */
   isolatedCompletion?: true;
   /** Diagnostic attribution only; must not change execution policy or timeout selection. */
@@ -125,10 +130,8 @@ export type RunCliAgentParams = Pick<
   forkCliSessionOnResume?: boolean;
   /** Bound a resumed fork at this previously observed assistant checkpoint. */
   cliSessionResumeAt?: string;
-  /** Atomically claim the persisted one-shot marker after the CLI queue admits this turn. */
+  /** Verify the durable fork source after the CLI lane admits this turn. */
   claimCliSessionFork?: () => Promise<boolean>;
-  /** Re-arm a claimed marker when the CLI turn fails before producing a successor session. */
-  restoreCliSessionFork?: () => Promise<void>;
   /** Persist the successor ID as soon as the CLI reports the forked session. */
   persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
   /** Bind a directly stopped first turn's flushed native session into an empty binding. */
@@ -250,7 +253,11 @@ export type PreparedCliRunContext = {
   contextEngine?: ContextEngine;
   deferContextEngineDisposalUntil?: (promise: Promise<void>) => void;
   contextEngineTurnPrompt?: string;
+  /** Set after bootstrap; sent as current-turn context so the system prompt stays cacheable. */
+  contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
+  /** This run's before_model_request gate; absent on isolated and control runs. */
+  beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
   /** Logical model input retained for policy/observation hooks when transport context is separate. */
   promptForHooks?: string;
   modelId: string;
@@ -270,8 +277,8 @@ export type PreparedCliRunContext = {
   /** Only the exact resumed native session may receive these newly committed conversation rows. */
   resumeContext?: string;
   transcriptCursor?: CliSessionBinding["transcriptCursor"];
-  /** Live owner of the transcript account-coverage checkpoint, independent of native continuity. */
-  cliHistoryWriter?: import("../../config/sessions/cli-history-boundary.js").CliExecutionHistoryWriter;
+  /** The account this turn runs under and whether saved history may enter its prompt. */
+  cliHistoryAdmission?: import("./history-boundary.js").CliHistoryAdmission;
   authEpoch?: string;
   /** Strict owner fingerprint captured for live inference verification only. */
   authBindingFingerprint?: string;
