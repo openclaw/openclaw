@@ -11,6 +11,7 @@ import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plu
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createNonExitingRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
 export async function maintainPlugins(opts: {
   channel: UpdateChannel;
@@ -26,6 +27,8 @@ export async function maintainPlugins(opts: {
     throw new Error("This release's package root was not found.");
   }
   const stop = createProcessSignalBridge("until-dispose");
+  const cliSignal = getAsyncWorkSignal();
+  const signal = cliSignal ? AbortSignal.any([cliSignal, stop.signal]) : stop.signal;
   const parentStdin =
     process.platform === "win32" && process.env.OPENCLAW_PLUGIN_MAINTENANCE_STDIN === "1"
       ? process.stdin
@@ -36,13 +39,13 @@ export async function maintainPlugins(opts: {
   }
   try {
     const waiting = new AbortController();
-    using stopWaiting = addAbortListener(stop.signal, () => waiting.abort());
+    using stopWaiting = addAbortListener(signal, () => waiting.abort(signal.reason));
     return await withCommandProcessScope(
       () =>
         withPluginLifecycleLease({ signal: waiting.signal }, async () => {
           // Stop waiting for a lease, but keep the acquired owner live through rollback.
           stopWaiting[Symbol.dispose]();
-          stop.signal.throwIfAborted();
+          signal.throwIfAborted();
           return updatePluginsAfterCoreUpdate({
             root,
             channel: opts.channel,
@@ -51,11 +54,11 @@ export async function maintainPlugins(opts: {
             acceptCapabilities: opts.acceptCapabilities,
             timeoutMs: opts.timeoutMs,
             pluginInstallRecords: await loadInstalledPluginIndexInstallRecords(),
-            signal: stop.signal,
+            signal,
             runtime: createNonExitingRuntime(),
           });
         }),
-      stop.signal,
+      signal,
     );
   } finally {
     parentStdin?.off("end", stop.abort).destroy();

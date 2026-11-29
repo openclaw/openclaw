@@ -638,6 +638,8 @@ export async function runPluginMaintenance(params: {
     params.env,
     args,
     params.timeoutMs,
+    // The maintenance CLI must unwind package work and release its lease before the next boot.
+    5_000,
   );
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
@@ -703,6 +705,7 @@ async function runReleaseCommand(
   env: NodeJS.ProcessEnv,
   args: string[],
   timeoutMs: number,
+  killGraceMs?: number,
 ) {
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
@@ -719,8 +722,7 @@ async function runReleaseCommand(
       baseEnv: childEnv,
       timeoutMs,
       killProcessTree: true,
-      // Plugin maintenance must unwind its lifecycle lease before a forced tree kill.
-      ...(args[0] === "plugins" ? { killGraceMs: 5_000 } : {}),
+      killGraceMs,
       ...(stopOnEof ? { windowsCooperativeStop: "stdin-eof" } : {}),
     },
   );
