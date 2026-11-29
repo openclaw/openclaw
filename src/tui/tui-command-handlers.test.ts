@@ -62,15 +62,15 @@ describe("tui command handlers", () => {
     expectUnused(h.sendChat, h.addPendingUser);
   });
 
-  it("does not open an agent picker from a cached roster after refresh failure", async () => {
+  it("closes the agent picker without offering a cached roster after refresh failure", async () => {
     const h = createHarness({
       refreshAgents: vi.fn().mockResolvedValue(false) as RefreshAgentsMock,
       agents: [{ id: "cached", name: "Cached Agent" }],
     });
     await h.handleCommand("/agents");
     expect(h.refreshAgents).toHaveBeenCalledOnce();
-    expect(h.openOverlay).not.toHaveBeenCalled();
-    expect(h.requestRender).toHaveBeenCalled();
+    expect(selectorOf(h).items).toEqual([]);
+    expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
   });
 
   it("filters the refreshed agent roster and switches through the session owner", async () => {
@@ -130,7 +130,7 @@ describe("tui command handlers", () => {
     expect(ownsRefresh?.()).toBe(false);
     pendingRefresh.resolve(true);
     await olderPicker;
-    expect(harness.openOverlay).toHaveBeenCalledOnce();
+    expect(harness.openOverlay).toHaveBeenCalledTimes(2);
   });
 
   it("consumes a model selection before its patch finishes", async () => {
