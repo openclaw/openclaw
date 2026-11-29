@@ -1416,6 +1416,12 @@ describe("resolvePluginTools optional tools", () => {
     },
   );
 
+  const notesRead = {
+    hostOperation: "runContext.get",
+    namespace: "notes",
+    description: "Read current notes",
+  } as const;
+
   it.each([
     ["external-notes", "global", true, "success", "read_completed"],
     ["external-notes", "global", true, "failure", "uncertain"],
@@ -1431,15 +1437,7 @@ describe("resolvePluginTools optional tools", () => {
         [
           createNamedToolEntry(pluginId, toolName, {
             origin,
-            ...(descriptor
-              ? {
-                  hostTool: {
-                    hostOperation: "runContext.get",
-                    namespace: "notes",
-                    description: "Read current notes",
-                  } as const,
-                }
-              : {}),
+            hostTool: descriptor ? notesRead : undefined,
             factory: () => ({
               ...makeTool(toolName),
               parameters: { type: "object", properties: { action: { type: "string" } } },
@@ -1555,17 +1553,13 @@ describe("resolvePluginTools optional tools", () => {
     const runId = "receipt-lifecycle";
     const context = { ...createContext(), runId };
     const pluginId = "external-notes";
-    const namespace = "notes";
+    const { namespace } = notesRead;
     let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     setRegistry(
       [
         createNamedToolEntry(pluginId, "read_notes", {
           origin: "global",
-          hostTool: {
-            hostOperation: "runContext.get",
-            namespace,
-            description: "Read current notes",
-          },
+          hostTool: notesRead,
         }),
         createNamedToolEntry("delegate", "forward_notes", {
           origin: "global",

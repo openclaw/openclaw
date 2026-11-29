@@ -4,6 +4,7 @@ import {
   copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import { buildAdjustedParamsKey } from "./agent-tools.before-tool-call.state.js";
 
 /** Host-owned effect provenance for one completed tool lifecycle. */
 export type ToolEffectReceipt = Readonly<{
@@ -43,11 +44,14 @@ export function markToolExecutionNotStarted<T>(value: T): T {
 }
 
 type ToolReadCall = { runId: string; toolName: string; toolCallId: string; arguments: unknown };
-const completedReads = new WeakMap<object, ToolReadCall & { settled: boolean }>();
+const completedReads = new WeakMap<
+  object,
+  Omit<ToolReadCall, "runId"> & { callKey: string; settled: boolean }
+>();
 
 /** Only the host's operation executor issues this proof. Public result data is never proof. */
 export function captureToolReadReceipt(call: ToolReadCall) {
-  if (!call.toolCallId || !call.runId) {
+  if (!call.toolCallId || !call.runId.trim()) {
     return undefined;
   }
   let captured: unknown;
@@ -61,7 +65,15 @@ export function captureToolReadReceipt(call: ToolReadCall) {
       return result;
     }
     const provenance = {};
-    completedReads.set(provenance, { ...call, arguments: captured, settled: false });
+    // Address the same invocation as the terminal observer's other tool-call facts.
+    // Retain its call ID as well: both components of the lifecycle key can contain a colon.
+    completedReads.set(provenance, {
+      callKey: buildAdjustedParamsKey(call),
+      toolName: call.toolName,
+      toolCallId: call.toolCallId,
+      arguments: captured,
+      settled: false,
+    });
     return attachInternalToolResultProvenance(
       copyInternalToolResultState(result, { ...result }),
       provenance,
@@ -104,7 +116,7 @@ export function settleToolEffectReceipt(
   if (
     read.settled ||
     !call ||
-    read.runId !== call.runId ||
+    read.callKey !== buildAdjustedParamsKey(call) ||
     read.toolCallId !== call.toolCallId ||
     read.toolName !== call.toolName ||
     !isDeepStrictEqual(read.arguments, call.arguments)

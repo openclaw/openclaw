@@ -64,8 +64,6 @@ export type {
   PluginServiceSessionWorkV1,
   PluginServiceSessionWorkContextV1,
   OpenClawPluginToolContext,
-  OpenClawPluginHostTool,
-  OpenClawHostToolOperation,
   OpenClawPluginToolFactory,
   PluginAgentEventEmitParams,
   PluginAgentEventEmitResult,

@@ -72,13 +72,14 @@ describe("tool terminal outcome observer", () => {
   afterEach(() => resetAdjustedParamsByToolCallIdForTests());
 
   it.each([
-    ["run", "browser", "same-call", "navigate"],
-    ["run", "other", "same-call", "snapshot"],
-    ["run", "browser", "another-call", "snapshot"],
+    ["run:attempt", "browser", "same-call", "navigate"],
+    ["run:attempt", "other", "same-call", "snapshot"],
+    ["run:attempt", "browser", "another-call", "snapshot"],
+    ["run", "browser", "attempt:same-call", "snapshot"],
     ["another-run", "browser", "same-call", "snapshot"],
   ])("rejects a read receipt replayed for %s/%s/%s/%s", (runId, toolName, toolCallId, action) => {
     const call = {
-      runId: "run",
+      runId: "run:attempt",
       toolName: "browser",
       toolCallId: "same-call",
       arguments: { action: "snapshot" },

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -7,10 +6,10 @@ import {
   browserSecurityAuditCollectors,
   registerBrowserPlugin,
 } from "./plugin-registration.js";
+import { createRegisteredBrowserTool as createTool } from "./registered-tool.test-support.js";
 import type { OpenClawPluginApi } from "./runtime-api.js";
 import setupPlugin from "./setup-api.js";
 import { BrowserToolOutputSchema } from "./src/browser-tool.schema.js";
-import { getHostToolOperation } from "./tool-operations-api.js";
 
 const tabBinding = { kind: "tab", tabId: 7, target: "host", profile: "chrome", targetId: "t7" };
 
@@ -43,7 +42,6 @@ function createApi() {
   const hooks = {
     registerCli: vi.fn(),
     registerGatewayMethod: vi.fn<OpenClawPluginApi["registerGatewayMethod"]>(),
-    registerTool: vi.fn<OpenClawPluginApi["registerTool"]>(),
   };
   const openKeyedStore = vi.fn(() => ({
     entries: vi.fn(async () => []),
@@ -65,18 +63,6 @@ type ToolProperty = {
 };
 function toolProperties(tool: ReturnType<typeof createTool>) {
   return (tool.parameters as { properties: Record<string, ToolProperty> }).properties;
-}
-
-function createTool(context: OpenClawPluginToolContext) {
-  const { api, registerTool } = createApi();
-  registerBrowserPlugin(api);
-  expect(registerTool.mock.calls[0]).toEqual([
-    { hostOperation: "packaged" },
-    { name: "browser", workspaceAccess: false },
-  ]);
-  const tool = getHostToolOperation("browser", api.runtime)?.create(context);
-  assert(tool, "expected the browser host operation");
-  return tool;
 }
 
 it("initializes the durable tab registry without loading browser control or Gateway runtime", () => {

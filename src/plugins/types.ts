@@ -69,8 +69,6 @@ export type {
   OpenClawPluginActiveModelContext,
   OpenClawPluginHookOptions,
   OpenClawPluginToolContext,
-  OpenClawPluginHostTool,
-  OpenClawHostToolOperation,
   OpenClawPluginToolFactory,
   OpenClawPluginToolOptions,
 } from "./tool-types.js";

@@ -1,7 +1,6 @@
 /** Host-distributed implementation for the browser tool registration. */
 import type {
   AnyAgentTool,
-  OpenClawHostToolOperation,
   OpenClawPluginApi,
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
@@ -83,20 +82,17 @@ function createBrowserToolOptions(ctx: OpenClawPluginToolContext): BrowserToolOp
   };
 }
 
-export function getHostToolOperation(
-  name: string,
-  runtime: OpenClawPluginApi["runtime"],
-): OpenClawHostToolOperation | undefined {
+export function getHostToolOperation(name: string, runtime: OpenClawPluginApi["runtime"]) {
   if (name !== "browser") {
     return undefined;
   }
   return {
-    create: (ctx) =>
+    create: (ctx: OpenClawPluginToolContext) =>
       createLazyBrowserTool(
         { ...createBrowserToolOptions(ctx), decisions: runtime.decisions },
         ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config,
       ),
-    prepareRead: (args) => {
+    prepareRead: (args: unknown) => {
       const action = asNullableRecord(args)?.action;
       return action === "snapshot" || action === "text" ? isConfirmedBrowserRead : undefined;
     },
