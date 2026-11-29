@@ -1,3 +1,4 @@
+import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import {
   DEFAULT_SIDEBAR_ENTRIES,
@@ -282,11 +283,24 @@ export abstract class AppSidebarBase {
 
   setSessionOwnerFilter = (ownerId: string | null, involvingMe = false) => {
     this.sessionOwnerFilter.set(ownerId, involvingMe);
-    if (this.sidebarSnapshot) {
+    const snapshot = this.sidebarSnapshot;
+    if (snapshot) {
       // Keep the cached rows, but let explicit intent select the replacement query.
       const selected = this.sessionOwnerFilter.read();
-      this.sidebarSnapshot.ownerId = selected.ownerId;
-      this.sidebarSnapshot.involvingMe = selected.involvingMe;
+      this.sidebarSnapshot = {
+        ...snapshot,
+        ownerId: selected.ownerId,
+        involvingMe: selected.involvingMe,
+        // An unfiltered boot pin can bridge navigation, not child membership.
+        pinnedSessions:
+          selected.involvingMe && !snapshot.involvingMe
+            ? snapshot.pinnedSessions.map((pin) => ({
+                ...pin,
+                children: [],
+                childLoadParentKeys: [],
+              }))
+            : snapshot.pinnedSessions,
+      };
     }
   };
 
@@ -314,8 +328,12 @@ export abstract class AppSidebarBase {
     });
   }
 
-  prepareSessionNavigation(sessionKey: string, pathname: string): void {
-    prepareSessionNavigationHandoff(this.context.gateway, pathname, sessionKey);
+  prepareSessionNavigation(
+    sessionKey: string,
+    pathname: string,
+    profileRelation?: SessionCatalogProfileRelation,
+  ): void {
+    prepareSessionNavigationHandoff(this.context.gateway, pathname, sessionKey, profileRelation);
   }
 
   protected sessionMainKey(): string {
@@ -326,10 +344,11 @@ export abstract class AppSidebarBase {
   }
 
   readNewSessionAccess(): SessionMethodAccess {
-    return this.readSessionMutationAccess({
+    return readSessionMethodAccess(this.connected ? this.context.gateway.snapshot : null, {
       method: "sessions.create",
       params: {},
       sessionScope: true,
+      missingScopeReasonKey: "sessionsView.createPermissionDenied",
     });
   }
 

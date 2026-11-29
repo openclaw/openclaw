@@ -61,7 +61,7 @@ struct ActiveShortcut {
 #[derive(Clone)]
 struct QuickChatRetryIdentity {
     message: String,
-    agent_id: String,
+    agent: QuickChatAgent,
     scope: String,
     main_key: String,
     idempotency_key: String,
@@ -69,6 +69,16 @@ struct QuickChatRetryIdentity {
     attempt: Uuid,
     terminal: Option<ChatSendResult>,
     session_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickChatReply {
+    #[serde(flatten)]
+    send: ChatSendResult,
+    agent_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovered_messages: Option<Vec<Value>>,
 }
 
 pub(crate) struct QuickChatShortcutPreference {
@@ -111,7 +121,7 @@ impl QuickChatState {
     fn begin_send(
         &self,
         message: &str,
-        agent_id: &str,
+        agent: QuickChatAgent,
         scope: &str,
         main_key: &str,
         gateway_generation: GatewayGeneration,
@@ -123,7 +133,7 @@ impl QuickChatState {
         if let Some(current) = retry.as_mut() {
             if current.message == message
                 && current.gateway_generation == gateway_generation
-                && current.agent_id == agent_id
+                && current.agent.id == agent.id
                 && current.scope == scope
                 && current.main_key == main_key
             {
@@ -133,7 +143,7 @@ impl QuickChatState {
         }
         let identity = QuickChatRetryIdentity {
             message: message.to_string(),
-            agent_id: agent_id.to_string(),
+            agent,
             scope: scope.to_string(),
             main_key: main_key.to_string(),
             idempotency_key: Uuid::new_v4().to_string(),
@@ -177,7 +187,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         message: String,
-    ) -> Result<ChatSendResult, String> {
+    ) -> Result<QuickChatReply, String> {
         let message = message.trim().to_string();
         if message.is_empty() {
             return Err("Message cannot be empty.".to_string());
@@ -203,15 +213,16 @@ impl QuickChatState {
                     current.clone()
                 })
         };
-        let (identity, mut result) = if let Some(identity) = terminal_retry {
+        let (identity, result) = if let Some(identity) = terminal_retry {
             let result = identity.terminal.clone().expect("terminal retry");
             (identity, result)
         } else {
             let (agent, catalog) = self.selected_agent(gateway, MissingSelection::Fail).await?;
+            let agent = agent.ok_or("Choose an agent before sending.")?;
             let identity = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
-                    &agent.id,
+                    agent,
                     &catalog.scope,
                     &catalog.main_key,
                     generation,
@@ -220,7 +231,7 @@ impl QuickChatState {
             let result = gateway
                 .chat_send(
                     message,
-                    &identity.agent_id,
+                    &identity.agent.id,
                     &identity.scope,
                     &identity.main_key,
                     &identity.idempotency_key,
@@ -238,7 +249,7 @@ impl QuickChatState {
             })?;
             (identity, result)
         };
-        if result.status == "ok" {
+        let recovered_messages = if result.status == "ok" {
             let deadline = Instant::now() + RECOVERY_TIMEOUT;
             let recovered = tokio::time::timeout(
                 RECOVERY_TIMEOUT, self.recover_reply(gateway, &identity, &result, deadline),
@@ -247,12 +258,18 @@ impl QuickChatState {
                 .map_err(|error| format!(
                     "The message completed, but its reply could not be recovered. Retry to load the reply without sending again. {error}"
                 ))?;
-            result.recovered_messages = Some(recovered);
-        }
+            Some(recovered)
+        } else {
+            None
+        };
         gateway.with_generation(generation, || {
             self.update_retry(&identity, |_| Ok(()))?;
             self.clear_send_retry(&identity);
-            Ok(result)
+            Ok(QuickChatReply {
+                send: result,
+                agent_name: identity.agent.name,
+                recovered_messages,
+            })
         })
     }
 
@@ -363,7 +380,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         on_missing: MissingSelection,
-    ) -> Result<(QuickChatAgent, AgentsListResult), String> {
+    ) -> Result<(Option<QuickChatAgent>, AgentsListResult), String> {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
@@ -402,7 +419,7 @@ impl QuickChatState {
             // Passive catalog changes and selecting the same resolved agent retain it.
             if retry
                 .as_ref()
-                .is_some_and(|current| current.agent_id != selected.id)
+                .is_some_and(|current| current.agent.id != selected.id)
             {
                 *retry = None;
             }
@@ -719,20 +736,16 @@ fn resolve_selected_agent(
     pinned: Option<&str>,
     agents: &[QuickChatAgent],
     on_missing: MissingSelection,
-) -> Result<QuickChatAgent, String> {
+) -> Result<Option<QuickChatAgent>, String> {
     if let Some(id) = pinned {
         if let Some(agent) = agents.iter().find(|agent| agent.id == id) {
-            return Ok(agent.clone());
+            return Ok(Some(agent.clone()));
         }
         if on_missing == MissingSelection::Fail {
             return Err("The selected agent is no longer available.".to_string());
         }
     }
-    agents
-        .iter()
-        .find(|agent| agent.is_default)
-        .cloned()
-        .ok_or_else(|| "OpenClaw did not report a default agent.".to_string())
+    Ok(agents.iter().find(|agent| agent.is_default).cloned())
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -757,11 +770,13 @@ fn build_agents(catalog: &AgentsListResult) -> Result<Vec<QuickChatAgent>, Strin
                 name,
                 emoji: non_empty(identity.and_then(|identity| identity.emoji.clone())),
                 avatar_url: non_empty(identity.and_then(|identity| identity.avatar_url.clone())),
-                is_default: summary.id == catalog.default_id,
+                is_default: !catalog.selection_required && summary.id == catalog.default_id,
             }
         })
         .collect::<Vec<_>>();
-    if agents.iter().any(|agent| agent.is_default) {
+    if agents.is_empty() {
+        Err("OpenClaw did not report any selectable agents.".to_string())
+    } else if catalog.selection_required || agents.iter().any(|agent| agent.is_default) {
         Ok(agents)
     } else {
         Err("OpenClaw did not report a default agent.".to_string())
@@ -1064,7 +1079,7 @@ pub async fn quickchat_identity(
     webview: Webview,
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
-) -> Result<QuickChatAgent, String> {
+) -> Result<Option<QuickChatAgent>, String> {
     require_quickchat_webview(&webview)?;
     state
         .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault)
@@ -1089,7 +1104,7 @@ pub async fn quickchat_send(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     message: String,
-) -> Result<ChatSendResult, String> {
+) -> Result<QuickChatReply, String> {
     require_quickchat_webview(&webview)?;
     state.send(gateway.inner(), message).await
 }
@@ -1275,7 +1290,7 @@ mod tests {
         state: &QuickChatState,
         fixture: &RpcFixture,
         message: &str,
-    ) -> tokio::task::JoinHandle<Result<ChatSendResult, String>> {
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
         let state = state.clone();
         let gateway = fixture.client.clone();
         let message = message.to_string();
@@ -1587,7 +1602,7 @@ mod tests {
                 .1
                 .send(Ok(json!({
                     "defaultId": "personal", "mainKey": "main", "scope": "global",
-                    "agents": [{"id": "work"}, {"id": "personal"}],
+                    "agents": [{"id": "work", "name": "Research"}, {"id": "personal"}],
                 })))
                 .unwrap();
             assert_eq!(selecting.await.unwrap().unwrap().id, "work");
@@ -1757,8 +1772,9 @@ mod tests {
                     )))
                     .unwrap();
                 let recovered = retry.await.unwrap().unwrap();
-                assert_eq!(recovered.run_id, key);
-                assert_eq!(recovered.target.agent_id.as_deref(), Some("work"));
+                assert_eq!(recovered.send.run_id, key);
+                assert_eq!(recovered.agent_name, "Research");
+                assert_eq!(recovered.send.target.agent_id.as_deref(), Some("work"));
                 assert_eq!(
                     recovered.recovered_messages.unwrap()[0]["content"],
                     "A reply"
@@ -2191,15 +2207,22 @@ mod tests {
     #[test]
     fn unchanged_failed_draft_reuses_idempotency_key() {
         let state = QuickChatState::new(true);
+        let agent = test_agent("main", true);
         let generation = GatewayClient::new().generation();
         let first = state
-            .begin_send("hello", "main", "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("first key");
         let retry = state
-            .begin_send("hello", "main", "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("retry key");
         let edited = state
-            .begin_send("hello again", "main", "per-sender", "main", generation)
+            .begin_send(
+                "hello again",
+                agent.clone(),
+                "per-sender",
+                "main",
+                generation,
+            )
             .expect("edited key");
 
         assert_eq!(first.idempotency_key, retry.idempotency_key);
@@ -2209,7 +2232,7 @@ mod tests {
         state.clear_send_retry(&edited);
         assert_ne!(
             state
-                .begin_send("hello again", "main", "per-sender", "main", generation)
+                .begin_send("hello again", agent, "per-sender", "main", generation)
                 .expect("post-ack key")
                 .idempotency_key,
             edited.idempotency_key
@@ -2240,6 +2263,7 @@ mod tests {
     fn agents_use_identity_precedence_and_render_fields() {
         let catalog = AgentsListResult {
             default_id: "main".to_string(),
+            selection_required: false,
             main_key: "main".to_string(),
             scope: "per-sender".to_string(),
             agents: vec![
@@ -2368,16 +2392,28 @@ mod tests {
     }
 
     #[test]
+    fn required_selection_does_not_offer_an_implicit_default() {
+        let catalog = serde_json::from_value(serde_json::json!({
+            "defaultId": "research", "selectionRequired": true, "mainKey": "main",
+            "scope": "per-sender", "agents": [{ "id": "research" }, { "id": "writer" }]
+        }))
+        .expect("agents.list response");
+        let agents = build_agents(&catalog).expect("selectable agents");
+        assert_eq!(agents.len(), 2);
+        assert!(!agents.iter().any(|agent| agent.is_default));
+    }
+
+    #[test]
     fn missing_pinned_agent_fails_sends_and_heals_identity() {
         let agents = [test_agent("main", true), test_agent("work", false)];
 
         let pinned = resolve_selected_agent(Some("work"), &agents, MissingSelection::Fail);
-        assert_eq!(pinned.expect("pinned agent").id, "work");
+        assert_eq!(pinned.unwrap().expect("pinned agent").id, "work");
         let gone = resolve_selected_agent(Some("gone"), &agents, MissingSelection::Fail);
         assert!(gone.is_err());
         let healed =
             resolve_selected_agent(Some("gone"), &agents, MissingSelection::FallBackToDefault);
-        assert_eq!(healed.expect("default agent").id, "main");
+        assert_eq!(healed.unwrap().expect("default agent").id, "main");
     }
 
     #[test]

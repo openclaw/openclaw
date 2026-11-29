@@ -10,14 +10,18 @@ import {
   encodeSessionTranscriptWorkerError,
   sessionHistoryCleanupError,
 } from "../config/sessions/session-history-worker-errors.js";
-import { SqliteTranscriptMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import {
+  SessionEntryLifecycleUpsertConflictError,
+  SqliteSessionMutationConflictError,
+  SqliteTranscriptMutationConflictError,
+} from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
-import { resetLogger, setLoggerOverride } from "../logging/logger.js";
-import { testApi as loggerTestApi } from "../logging/logger.test-support.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { createError, identifyError } from "../state/openclaw-state-worker-error-identity.js";
 import { WorkerNodeLostError } from "../worker/worker-node-loss.js";
 import {
   AgentRunTerminalOutcomeError,
@@ -128,7 +132,9 @@ it.each([
         policy.assertCurrent({ tools: { deny: ["exec"] } }, []);
       } catch (cause) {
         return new Error("Session target preparation outlived its attempt", {
-          cause: new Error("admitted run authority is no longer active", { cause }),
+          cause: new Error("This agent run is no longer active. Start a new turn to retry.", {
+            cause,
+          }),
         });
       }
       throw new Error("Expected policy refusal");
@@ -141,7 +147,7 @@ it.each([
         Failure.name,
         () =>
           new Error("Session target preparation outlived its attempt", {
-            cause: new Error("admitted run authority is no longer active", {
+            cause: new Error("This agent run is no longer active. Start a new turn to retry.", {
               cause: new Failure(),
             }),
           }),
@@ -163,6 +169,17 @@ it.each([
     false,
   ],
   ["transcript conflict", transcriptConflict, false],
+  ...[
+    new SqliteSessionMutationConflictError("session-entry.patch"),
+    new SessionEntryLifecycleUpsertConflictError("agent:main:subagent:test"),
+  ].map(
+    (conflict) =>
+      [
+        `${conflict.name} from the state worker`,
+        () => createError({ ...identifyError(conflict), message: conflict.message }),
+        false,
+      ] as const,
+  ),
   ["session read failure through worker cleanup transport", transportedSessionReadFailure, false],
   [
     "transcript admission identity change",
@@ -419,7 +436,7 @@ describe("terminal fallback diagnostics", () => {
       await run(capture, warn);
     } finally {
       await capture.flush();
-      await loggerTestApi.flushFileLogQueueForTests();
+      await flushLogger();
       capture.cleanup();
       loggingState.rawConsole = previous;
       setLoggerOverride(null);

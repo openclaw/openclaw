@@ -1,4 +1,5 @@
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
+import type { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { SessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
@@ -7,8 +8,7 @@ import type {
 } from "../../sessions/session-controller.stop.js";
 import type { ChatAbortOps } from "../chat-abort.js";
 import type { ChatAbortRequester } from "./chat-abort-authorization.js";
-import type { abortControlledSubagents } from "./chat-abort-descendants.js";
-import type { ChatAbortOrigin, ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
+import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export type ChatSessionAbortParams = {
@@ -23,7 +23,6 @@ export type ChatSessionAbortParams = {
   requiredSessionId?: string;
   session?: ChatAbortSessionSnapshot;
   defaultAgentId?: string;
-  abortOrigin: ChatAbortOrigin;
   stopReason?: string;
   userInitiated?: boolean;
   stopSource: SessionStopSource;
@@ -31,7 +30,10 @@ export type ChatSessionAbortParams = {
   controllerTargets?: readonly SessionTarget[];
   requester: ChatAbortRequester;
   assertCurrent?: () => void;
-  /** Explicit user Stop: announce the stopped runs through `notifySessionRunStopped`. */
+  /**
+   * Explicit user Stop: announce the stopped runs through `notifySessionRunStopped`, and
+   * cancel each stopped run's descendants when no whole-session cascade runs.
+   */
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
@@ -50,6 +52,16 @@ export type ChatSessionAbortResult = {
   runIds: string[];
   unauthorized: boolean;
   error?: ErrorShape;
-  warning?: string;
   descendants?: Awaited<ReturnType<typeof abortControlledSubagents>>;
+};
+
+export type ChatAbortLifecycle = {
+  /** Internal composition may advance only after this exact run was cancelled. */
+  onExactRunAborted?: (runId: string) => void;
+  onDescendantsCancelled?: (
+    result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
+  ) => void;
+  cascadeDescendants?: true;
+  yieldedRequesterRunId?: string;
+  hookContext?: SessionStopHookContext;
 };

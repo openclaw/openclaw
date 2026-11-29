@@ -36,6 +36,8 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
   - `pluginId`: plugin owner when `source="plugin"`
   - `optional`: whether a plugin tool is optional
 
+  A tool provided by a plugin can stay in a built-in section, such as Memory. Its `pluginId` identifies the plugin that provides it; the section does not determine ownership.
+
   Plugin discovery yields between registrations so other Gateway requests can
   progress while the catalog loads. An individual synchronous plugin callback
   still blocks for its own duration.
@@ -97,7 +99,8 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
     pipeline.
 - `skills.status` (`operator.read`) fetches the visible skill inventory for an
   agent.
-  - `agentId` is optional; omit it to read the default agent workspace.
+  - An agent-prefixed `sessionKey` selects that agent's workspace. If you also
+    pass `agentId`, it must match. Omit both to read the ambient agent's workspace.
   - The response includes eligibility, missing requirements, config checks,
     and sanitized install options without exposing raw secret values.
 - `skills.files.get({ agentId?, path })` (`operator.read`) reads the current

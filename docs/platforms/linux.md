@@ -458,7 +458,9 @@ shortcut behavior.
 
 Open Quick Chat with `Ctrl+Shift+Space` or the **Quick Chat** tray item. The agent
 chip shows the configured avatar, emoji, or monogram; select it to switch agents.
-Messages use the selected agent's main session and honor global session scope.
+If the Gateway requires an explicit choice, pressing Return opens the picker and
+keeps your draft. Choose an agent, then press Return to send. Messages use the
+selected agent's main session and honor global session scope.
 The native Rust client owns a persistent Ed25519 device identity. It uses the
 CLI handoff's shared token or password only to bootstrap pairing, then stores and
 prefers the Gateway-issued device token on later connections. The identity and
@@ -495,6 +497,10 @@ reply streams, then send it when the turn finishes. Return sends, Shift-Return
 adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard**
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
+
+If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
+partial text. If the same Gateway delivers the complete reply after reconnecting,
+it replaces the partial text without resending your message or changing your next draft.
 
 ## CLI and SSH alternative
 
@@ -783,6 +789,14 @@ Covered child process surfaces:
 - MCP stdio server children
 - Managed local model and embedding service children
 - OpenClaw-launched browser/Chrome processes (via the plugin SDK process runtime)
+- The directory watch helper, and SQLite read-only helpers that the Gateway
+  spawns directly. These helpers recover on their own: lost watches fall back
+  to scans, and a reader that is killed fails only the reads it is serving.
+
+The spawn brokers keep the Gateway's own score. A killed native-resource broker
+leaves plugin native resources unusable until the Gateway restarts, and repeated
+kills of the command broker use up its restarts. In both cases, a clean Gateway
+restart is the better outcome.
 
 Sandbox backend transports keep their prepared environment and inherited OOM
 score instead of receiving this wrapper. Workload resource policy belongs to
