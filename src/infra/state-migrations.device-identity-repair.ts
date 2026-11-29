@@ -23,10 +23,40 @@ import type { MigrationMessages } from "./state-migrations.types.js";
 const DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 const NATIVE_CLAIM_SUFFIX = ".native-importing";
 
+const IDENTITY_SOURCES = [
+  ["primary", "device.json"],
+  ["node", "node-device.json"],
+  ["shareExtension", "share-device.json"],
+] as const;
+
+/** Read one canonical row; `invalid` is the Doctor-repairable storage error, `unreadable` any other failure. */
+function readCanonicalIdentity(
+  env: NodeJS.ProcessEnv,
+  identityKey: LegacyDeviceIdentitySource["identityKey"],
+): "readable" | "invalid" | "unreadable" {
+  try {
+    // Planning must preserve WAL/SHM files as well as SQLite rows.
+    withArtifactPreservingStateReads(() => readStoredDeviceIdentityReadOnly({ env, identityKey }));
+    return "readable";
+  } catch (error) {
+    return error instanceof DeviceIdentityStorageError ? "invalid" : "unreadable";
+  }
+}
+
+/**
+ * Retained JSON settles only while every canonical identity row reads valid: a retained file
+ * used to make boot take the pass whose full detection repairs an invalid row.
+ */
+export function canonicalDeviceIdentitiesReadable(env: NodeJS.ProcessEnv): boolean {
+  return IDENTITY_SOURCES.every(
+    ([identityKey]) => readCanonicalIdentity(env, identityKey) === "readable",
+  );
+}
+
 /**
  * Detect retired paths for an authorized importer; only Doctor may rotate invalid SQLite state.
- * Retained JSON whose import the receipt records is consumed, not pending, while its canonical
- * row reads valid and no claim file remains.
+ * Retained JSON whose import the receipt records is consumed, not pending, while every
+ * canonical row reads valid and no claim file remains.
  */
 export function detectLegacyDeviceIdentity(params: {
   stateDir: string;
@@ -35,14 +65,7 @@ export function detectLegacyDeviceIdentity(params: {
 }): LegacyDeviceIdentityDetection {
   const env = { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir };
   const doctorAuthorized = params.doctorOnlyStateMigrations === true;
-  let recorded: ReturnType<typeof readRecordedLegacyClientCredentialImports> | undefined;
-  const sources = (
-    [
-      ["primary", "device.json"],
-      ["node", "node-device.json"],
-      ["shareExtension", "share-device.json"],
-    ] as const
-  ).map(([identityKey, filename]) => {
+  const located = IDENTITY_SOURCES.map(([identityKey, filename]) => {
     const sourcePath = path.join(params.stateDir, "identity", filename);
     const claimPath = `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`;
     const nativeClaimPath = `${sourcePath}${NATIVE_CLAIM_SUFFIX}`;
@@ -50,32 +73,30 @@ export function detectLegacyDeviceIdentity(params: {
       pathMayExistSync(sourcePath) &&
       !pathMayExistSync(claimPath) &&
       !pathMayExistSync(nativeClaimPath);
-    recorded ??= retainedOnly ? readRecordedLegacyClientCredentialImports(env) : undefined;
-    const claimed =
-      recorded !== undefined &&
-      retainedOnly &&
-      isLegacyClientCredentialImportRecorded(recorded, `identity:${identityKey}`);
-    let canonicalReadable = false;
-    let hasInvalidCanonical = false;
-    if (doctorAuthorized || claimed) {
-      try {
-        // Planning must preserve WAL/SHM files as well as SQLite rows.
-        withArtifactPreservingStateReads(() =>
-          readStoredDeviceIdentityReadOnly({ env, identityKey }),
-        );
-        canonicalReadable = true;
-      } catch (error) {
-        hasInvalidCanonical = doctorAuthorized && error instanceof DeviceIdentityStorageError;
-      }
-    }
+    return { identityKey, sourcePath, claimPath, nativeClaimPath, retainedOnly };
+  });
+  const recorded = located.some((source) => source.retainedOnly)
+    ? readRecordedLegacyClientCredentialImports(env)
+    : {};
+  const claimed = located.map(
+    (source) =>
+      source.retainedOnly &&
+      isLegacyClientCredentialImportRecorded(recorded, `identity:${source.identityKey}`),
+  );
+  const canonical =
+    doctorAuthorized || claimed.some(Boolean)
+      ? located.map((source) => readCanonicalIdentity(env, source.identityKey))
+      : undefined;
+  const allReadable = canonical?.every((state) => state === "readable") === true;
+  const sources = located.map((entry, index) => {
     const source = {
-      identityKey,
-      sourcePath,
-      claimPath,
-      nativeClaimPath,
-      consumed: claimed && canonicalReadable,
+      identityKey: entry.identityKey,
+      sourcePath: entry.sourcePath,
+      claimPath: entry.claimPath,
+      nativeClaimPath: entry.nativeClaimPath,
+      consumed: claimed[index] === true && allReadable,
       hasLegacy: false,
-      hasInvalidCanonical,
+      hasInvalidCanonical: doctorAuthorized && canonical?.[index] === "invalid",
     };
     source.hasLegacy = doctorAuthorized && hasLegacyDeviceIdentityPath(source);
     return source;

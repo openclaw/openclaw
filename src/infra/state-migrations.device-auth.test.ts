@@ -329,6 +329,27 @@ describe("legacy device-auth Doctor migration", () => {
     expect(detectForDoctor().hasLegacy).toBe(true);
   });
 
+  it("keeps recorded auth pending while a canonical identity row is invalid", async () => {
+    expect((await migrate()).warnings).toEqual([]);
+    expect(detectForDoctor().hasLegacy).toBe(false);
+    withClientCredentialStore(env, false, (db) =>
+      executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<ClientCredentialDatabase>(db)
+          .insertInto("device_identities")
+          .values({
+            identity_key: "primary",
+            device_id: "0".repeat(64),
+            public_key_pem: "invalid-public-key",
+            private_key_pem: "invalid-private-key",
+            created_at_ms: 1,
+            updated_at_ms: 1,
+          }),
+      ),
+    );
+    expect(detectForDoctor().hasLegacy).toBe(true);
+  });
+
   it("keeps retained auth pending when the credential store cannot be read", async () => {
     expect((await migrate()).warnings).toEqual([]);
     fs.writeFileSync(resolveClientCredentialStorePath(env), "not a database");

@@ -562,6 +562,16 @@ describe("legacy device identity Doctor migration", () => {
     expect(fs.existsSync(sourcePath)).toBe(true);
   });
 
+  it("keeps a recorded node JSON pending while another canonical identity row is invalid", async () => {
+    await writeLegacy({ filename: "node-device.json" });
+    expect((await migrate()).warnings).toEqual([]);
+    expect(bootGateSeesWork()).toBe(false);
+    seedInvalidCanonical();
+    // On main the retained file made boot take the pass, whose full detection repairs the row.
+    expect(bootGateSeesWork()).toBe(true);
+    expect(detect()).toMatchObject({ hasLegacy: true, hasInvalidCanonical: true });
+  });
+
   it("never settles a source the importer would still act on", async () => {
     // Each state: detection's answer, then the importer forced to run on the same state.
     const cases: Array<[string, () => Promise<void>]> = [

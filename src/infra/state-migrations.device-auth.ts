@@ -30,6 +30,7 @@ import {
   isLegacyClientCredentialImportRecorded,
   readRecordedLegacyClientCredentialImports,
 } from "./state-migrations.device-identity-receipt.js";
+import { canonicalDeviceIdentitiesReadable } from "./state-migrations.device-identity-repair.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import { readLegacyMigrationSourceSnapshot } from "./state-migrations.source-snapshot.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
@@ -66,16 +67,16 @@ function consumedProfiles(stateDir: string, env: NodeJS.ProcessEnv | undefined) 
   if (retained.length === 0) {
     return new Set<LegacyDeviceAuthSource["profile"]>();
   }
-  const recorded = readRecordedLegacyClientCredentialImports({
-    ...(env ?? process.env),
-    OPENCLAW_STATE_DIR: stateDir,
-  });
+  const childEnv = { ...(env ?? process.env), OPENCLAW_STATE_DIR: stateDir };
+  const recorded = readRecordedLegacyClientCredentialImports(childEnv);
+  const claimed = retained.filter((source) =>
+    isLegacyClientCredentialImportRecorded(recorded, `auth:${source.profile}`),
+  );
+  // A retained file used to send boot through the pass that repairs an invalid identity row.
   return new Set(
-    retained
-      .filter((source) =>
-        isLegacyClientCredentialImportRecorded(recorded, `auth:${source.profile}`),
-      )
-      .map((source) => source.profile),
+    claimed.length > 0 && canonicalDeviceIdentitiesReadable(childEnv)
+      ? claimed.map((source) => source.profile)
+      : [],
   );
 }
 
