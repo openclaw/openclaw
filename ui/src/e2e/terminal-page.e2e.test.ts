@@ -19,16 +19,40 @@ suite.define(() => {
           cwd: "/workspace/site",
         });
         const previewName = "Preview · international release documentation · German";
-        const other = terminalSession("preview", { title: previewName, cwd: "/workspace/preview" });
+        const other = terminalSession("preview", {
+          title: previewName,
+          agentId: "preview-worker",
+          cwd: "/workspace/preview",
+        });
         const gateway = await installMockGateway(page, {
           terminalEnabled: true,
           featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
           methodResponses: {
+            "agents.list": {
+              defaultId: "main",
+              mainKey: "main",
+              scope: "per-sender",
+              agents: [
+                { id: "main", name: "Workspace Assistant" },
+                { id: "preview-worker", name: "Release Engineering" },
+                { id: "release-worker", name: "Release Engineering" },
+              ],
+            },
             "terminal.open": current,
             "terminal.list": {
               sessions: [
                 { ...current, attached: true, createdAtMs: 1 },
                 { ...other, attached: false, createdAtMs: 2 },
+                {
+                  ...terminalSession("release", { agentId: "release-worker" }),
+                  attached: false,
+                  createdAtMs: 3,
+                },
+                {
+                  ...terminalSession("archive", { agentId: "retired-worker" }),
+                  attached: false,
+                  createdAtMs: 4,
+                },
               ],
             },
             "terminal.attach": { ...other, buffer: "Preview ready.\r\n", seq: 16 },
@@ -43,6 +67,14 @@ suite.define(() => {
         await sessions.click();
         const name = picker.getByText(previewName, { exact: true });
         await name.waitFor();
+        await picker.getByText("Workspace Assistant · /workspace/site", { exact: true }).waitFor();
+        await picker
+          .getByText("Release Engineering (preview-worker) · /workspace/preview", { exact: true })
+          .waitFor();
+        await picker
+          .getByText("Release Engineering (release-worker) · /workspace", { exact: true })
+          .waitFor();
+        await picker.getByText("retired-worker · /workspace", { exact: true }).waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => {}));
         expect(
           await name.evaluate((label) => {
