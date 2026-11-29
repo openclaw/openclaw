@@ -854,8 +854,12 @@ async function main(argv = process.argv.slice(2)) {
 
   const windowMs = (args.timeout ?? Math.max(3600, args.interval + 60)) * 1000;
   let watchDeadline = Date.now() + windowMs;
-  const pending = () => {
-    if (args.timeout === undefined && !args.once) {
+  const pending = (checksPending: boolean, run?: RunStatus) => {
+    if (
+      args.timeout === undefined &&
+      !args.once &&
+      (checksPending || run?.status === "queued" || run?.status === "in_progress")
+    ) {
       watchDeadline = Date.now() + windowMs;
     }
     return undefined;
@@ -888,7 +892,7 @@ async function main(argv = process.argv.slice(2)) {
           if (result.verdict === "GREEN") {
             return emit("GREEN", 0);
           }
-          return run.status === "queued" || run.status === "in_progress" ? pending() : undefined;
+          return pending(false, run);
         }
         const initial = readRollup(watchDeadline, detailedPoll);
         const summary = initial.page;
@@ -928,11 +932,7 @@ async function main(argv = process.argv.slice(2)) {
                 return emit("GREEN", 0);
               }
             }
-            return lastState === "PENDING" ||
-              run.status === "queued" ||
-              run.status === "in_progress"
-              ? pending()
-              : undefined;
+            return pending(lastState === "PENDING", run);
           }
         }
         detailedPoll = true;
@@ -1006,8 +1006,7 @@ async function main(argv = process.argv.slice(2)) {
           }
           return emit("GREEN", 0);
         }
-        if (lastState === "PENDING" || run?.status === "queued" || run?.status === "in_progress")
-          return pending();
+        return pending(result.pendingCount > 0, run);
       } catch (error) {
         retry("watch", error);
       }
