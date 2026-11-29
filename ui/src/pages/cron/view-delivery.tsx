@@ -1,5 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type { ChannelPickerOption } from "../../components/solid/channel-picker.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
@@ -153,9 +153,6 @@ function DeliveryRows(
 /** Fields the Advanced sections hold; a validation error on one opens the disclosure. */
 const ADVANCED_FIELDS = [
   "timeoutSeconds",
-  "activeHoursStart",
-  "activeHoursEnd",
-  "activeHoursTimezone",
   "triggerScript",
   "deliveryMode",
   "deliveryDirectPolicy",
@@ -177,7 +174,6 @@ export function Advanced(
     selectedDeliveryMode: CronFormState["deliveryMode"];
   },
 ) {
-  const isCronSchedule = () => props.form.scheduleKind === "cron";
   const channelOptions = createMemo(() => buildChannelOptions(props));
   const [open, setOpen] = createSignal(false);
   const hasAdvancedError = createMemo(() =>
@@ -306,8 +302,14 @@ export function Advanced(
             </>
           ) : undefined}
         </SettingsSection>
-        {isCronSchedule() ? (
-          <SettingsSection title={t("cron.form.advancedTiming")}>
+        <SettingsSection title={t("cron.form.advancedTiming")}>
+          <ToggleRow
+            {...props}
+            field="idleOnly"
+            label={t("cron.form.idleOnly")}
+            help={t("cron.form.idleOnlyHelp")}
+          />
+          <Show when={props.form.scheduleKind === "cron"}>
             <CronInput
               {...props}
               field="cronTz"
@@ -324,48 +326,9 @@ export function Advanced(
               help={t("cron.form.exactTimingHelp")}
             />
             <DurationRow {...props} kind="stagger" />
-          </SettingsSection>
-        ) : undefined}
+          </Show>
+        </SettingsSection>
         <SettingsSection title={t("cron.form.advancedConditions")}>
-          <ToggleRow
-            {...props}
-            field="activeHoursEnabled"
-            label={t("cron.form.activeHours")}
-            help={t("cron.form.activeHoursHelp")}
-          />
-          {props.form.activeHoursEnabled ? (
-            <>
-              <CronInput
-                {...props}
-                field="activeHoursStart"
-                label={t("cron.form.activeHoursStart")}
-                errorKey="activeHoursStart"
-                placeholder="09:00"
-              />
-              <CronInput
-                {...props}
-                field="activeHoursEnd"
-                label={t("cron.form.activeHoursEnd")}
-                errorKey="activeHoursEnd"
-                placeholder="17:00"
-              />
-              <CronInput
-                {...props}
-                field="activeHoursTimezone"
-                label={t("cron.form.timezoneOptional")}
-                help={t("cron.form.activeHoursTimezoneHelp")}
-                errorKey="activeHoursTimezone"
-                list="cron-tz-suggestions"
-                placeholder={t("cron.form.timezonePlaceholder")}
-              />
-            </>
-          ) : undefined}
-          <ToggleRow
-            {...props}
-            field="idleOnly"
-            label={t("cron.form.idleOnly")}
-            help={t("cron.form.idleOnlyHelp")}
-          />
           {props.isAgentTurn ? (
             <ToggleRow
               {...props}

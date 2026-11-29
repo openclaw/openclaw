@@ -345,8 +345,9 @@ suite.define(() => {
           phase = "manual-page-loaded";
           await manual.getByRole("button", { name: "Complete manual step" }).click();
           phase = "manual-click-completed";
-          await manual.close();
-          phase = "manual-page-closed";
+          await manual.getByRole("heading", { name: "Manual step completed" }).waitFor();
+          await page.bringToFront();
+          phase = "returned-to-chat";
         }
         if (caseId === "manual-cancelled") {
           await panel.getByRole("button", { name: "Skip", exact: true }).click();

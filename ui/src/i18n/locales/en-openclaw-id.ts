@@ -9,7 +9,7 @@ const enOpenClawId = {
     errorApprovalTab:
       "Another tab is waiting for browsers to approve. Use that tab, or close it and retry here.",
     errorApprovalExpired:
-      "This browser request expired or was cancelled. Start a new request on the other browser.",
+      "The other browser’s request expired or was canceled. Start a new request there.",
     errorApprovalWait:
       "Wait for the verification number on both screens. Approve only if the numbers match.",
     technicalDetails: "Technical details",
@@ -105,7 +105,6 @@ const enOpenClawId = {
     ownerRole: "Owner",
     memberRoleOnClaw: "{role} on {claw}",
     thisClaw: "this claw",
-    signInBody: "Reach this claw from other devices and invite people",
     encryptedConnection: "End-to-end encrypted",
     thisDevice: "{label} · this device",
     unnamedDevice: "Approved browser",
@@ -144,7 +143,6 @@ const enOpenClawId = {
     nodeAskedToJoin: "{name} asked to join as a node",
     joinRequestDetail: "Approve or deny it in Access → People.",
     joinRequestTimeLeft: "{time} left to decide",
-    joinRequestPrompt: "Join request",
     joinRequestMore: "{count} more waiting",
     joinRequestLater: "Later",
     joinRequestReview: "Review",
