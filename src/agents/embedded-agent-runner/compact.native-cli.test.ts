@@ -201,6 +201,26 @@ describe("session pin conversion for the CLI child", () => {
     expect(runCliAgentMock.mock.calls[0]?.[0]?.authProfileId).toBeUndefined();
   });
 
+  it("refuses to compact a parent's checkpoint with a fork's different account", async () => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: {
+          sessionId: "native-parent",
+          authProfileId: "anthropic:parent",
+          forkNextResume: true,
+          resumeCheckpointId: "checkpoint",
+        },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result?.reason).toContain("Send a message in this fork first");
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+
   it("forwards an explicitly selected API key", async () => {
     storedProfiles["anthropic:default"] = apiKey;
     await compactNativeCliSession({
