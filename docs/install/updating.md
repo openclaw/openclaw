@@ -258,7 +258,7 @@ The Gateway's `update.run` and `openclaw update` both use one path:
 7. Every Gateway boot updates installed plugins in the background after core
    readiness, then reloads changed plugins through the existing runtime lifecycle.
    Changes only to resolution, installation, or capability acceptance timestamps
-   do not reload a plugin.
+   do not reload a plugin or request an already-current update's Gateway restart.
    A pending trial defers this work. The first plugin result and next command appear
    in matching update details while that plugin step is unsettled; later boots do
    not rewrite the recorded result. Failures otherwise use the Gateway warning log.

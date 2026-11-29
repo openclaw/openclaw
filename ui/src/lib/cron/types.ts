@@ -60,8 +60,7 @@ export type CronFormState = {
   triggerScript: string;
   triggerOnce: boolean;
   sessionTarget: "main" | "isolated" | "current" | `session:${string}`;
-  // System-owned payloads are always payloadLocked; the form only
-  // displays it, never submits it.
+  // Commands and scripts are read-only. Script copies submit the saved source, not editor text.
   payloadKind: CronPayload["kind"];
   payloadLocked: boolean;
   payloadText: string;

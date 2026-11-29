@@ -151,7 +151,8 @@ owner created it in their direct chat, otherwise only that conversation's
 memory. A recorded requester is checked at each occurrence first. Its board,
 workspace, and sandbox stay its own, and a removed or archived conversation
 leaves it running without that memory instead of pausing it. Binding it is not
-needed for memory.
+needed for memory. This includes the oldest jobs, which record that conversation
+only as the job's top-level `sessionKey`.
 
 An agent-created job cannot use another conversation’s saved workspace or
 worktree, even when the same person owns both conversations. OpenClaw rejects

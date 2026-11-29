@@ -354,3 +354,51 @@ it("runs a key-only job without memory when its conversation is gone", async () 
   expect(run.audiences).toEqual([undefined, undefined]);
   run.settle();
 });
+
+// Jobs created before `owner` existed record their conversation only as top-level `sessionKey`.
+const legacyKey = (overrides: Partial<CronStoredJob> = {}) =>
+  storedJob({
+    owner: undefined,
+    sourceConversation: undefined,
+    createdActor: undefined,
+    sessionKey: PARENT_KEY,
+    sessionTarget: "isolated",
+    toolsAllowProvenance: {
+      version: 1,
+      source: "final-executable-surface",
+      callerOrigin: { kind: "unknown" },
+    },
+    ...overrides,
+  });
+
+it("gives a legacy session-key job created in the owner's direct chat owner-private memory", async () => {
+  setParent("direct");
+  const run = await runOccurrence(legacyKey());
+  expect(run.audiences).toEqual([
+    { kind: "owner-private", agentId: "main" },
+    { kind: "owner-private", agentId: "main" },
+  ]);
+  run.settle();
+});
+
+it("gives a legacy session-key job created in a group only that group's memory", async () => {
+  setParent("group");
+  const run = await runOccurrence(legacyKey());
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it.each<[string, Partial<CronStoredJob>]>([
+  ["has a trusted policy", { scheduledToolPolicy: { version: 1, mode: "trusted" } }],
+  ["runs in the main session", { sessionTarget: "main" }],
+  ["runs inside its session", { sessionTarget: `session:${PARENT_KEY}` }],
+])("keeps a legacy session-key job's memory unchanged when it %s", async (_label, overrides) => {
+  setParent("direct");
+  const run = await runOccurrence(legacyKey(overrides));
+  expect(run.audiences).toEqual([undefined, undefined]);
+  run.settle();
+});

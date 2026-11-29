@@ -475,6 +475,7 @@ export function createOverflowSummaryRetrySource(source: InternalFollowupRun): I
     ...getFollowupOriginRouting(source),
     abortSignal: source.abortSignal,
     deliveryCorrelations: source.deliveryCorrelations,
+    prepareQueuedOriginReply: source.prepareQueuedOriginReply,
     [replyCallbackCustody]: source[replyCallbackCustody],
     onQueueDisposition: source.onQueueDisposition,
     turnAdoptionLifecycle: source.turnAdoptionLifecycle,
