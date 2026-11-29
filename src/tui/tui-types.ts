@@ -1,6 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionProjectionState } from "../../packages/gateway-client/src/session-projection.js";
 import type { AgentSummary as GatewayAgentSummary } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionGoal } from "../config/sessions/types.js";
 import type { SessionScope } from "../config/types.base.js";
 import type { GatewayAgentRuntime } from "../shared/session-types.js";
@@ -148,6 +149,9 @@ export type SessionInfo = {
 export type TuiSessionRow = Omit<SessionInfo, "effectiveResponseUsage"> & {
   key: string;
   sessionId?: string;
+  status?: SessionRunStatus;
+  hasActiveRun?: boolean;
+  hasActiveSubagentRun?: boolean;
   archived?: boolean;
   incognito?: boolean;
   sendPolicy?: string;
