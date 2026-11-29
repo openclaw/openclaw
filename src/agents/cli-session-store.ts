@@ -92,28 +92,32 @@ type CliSessionForkStoreParams = Required<CliSessionStoreTarget> & {
   assertCommitAllowed?: SessionSourceAssertion;
 };
 
+function getCliSessionForkSource(entry: SessionEntry, params: CliSessionForkStoreParams) {
+  const binding = entry.cliSessionBindings?.[params.provider];
+  return binding?.sessionId === params.expectedCliSessionId ? binding : undefined;
+}
+
 async function patchCliSessionForkBinding(
   params: CliSessionForkStoreParams,
   updateBinding: (binding: CliSessionBinding) => CliSessionBinding | undefined,
   entry = params.sessionStore[params.sessionKey],
 ): Promise<SessionEntry | undefined> {
-  const { provider, expectedCliSessionId } = params;
-  if (!entry || entry.cliSessionBindings?.[provider]?.sessionId !== expectedCliSessionId) {
+  if (!entry || !getCliSessionForkSource(entry, params)) {
     return undefined;
   }
   return await patchCliSessionBindingInStore({
     ...params,
     expectedSession: entry,
     update: (current) => {
-      const binding = current.cliSessionBindings?.[provider];
-      if (binding?.sessionId !== expectedCliSessionId) {
+      const binding = getCliSessionForkSource(current, params);
+      if (!binding) {
         return false;
       }
       const nextBinding = updateBinding(binding);
       if (!nextBinding) {
         return false;
       }
-      setCliSessionBinding(current, provider, nextBinding);
+      setCliSessionBinding(current, params.provider, nextBinding);
       return true;
     },
   });
@@ -133,7 +137,7 @@ export function buildCliSessionForkRunParams(
   params: CliSessionForkStoreParams & { abortSignal?: AbortSignal },
   onEntryPatched: (entry: SessionEntry) => void,
 ) {
-  const { agentId, sessionKey, storePath, provider, expectedCliSessionId } = params;
+  const { agentId, sessionKey, storePath, expectedCliSessionId } = params;
   const assertCurrent = composeSessionSourceAssertion(
     [params.assertCommitAllowed],
     (assertSource) => {
@@ -145,23 +149,18 @@ export function buildCliSessionForkRunParams(
   let claimed: SessionEntry | undefined;
   return {
     claimCliSessionFork: async () => {
-      if (
-        !expected ||
-        expected.cliSessionBindings?.[provider]?.sessionId !== expectedCliSessionId
-      ) {
+      if (!expected || !getCliSessionForkSource(expected, params)) {
         return false;
       }
       const current = await readSessionEntryInWorker(
         { agentId, sessionKey, storePath, readConsistency: "latest" },
         assertCurrent,
       );
-      const binding = current?.cliSessionBindings?.[provider];
       if (
         claimed ||
         !current ||
         !sameCliSessionWriter(current, expected) ||
-        binding?.sessionId !== expectedCliSessionId ||
-        !binding.forkNextResume
+        !getCliSessionForkSource(current, params)?.forkNextResume
       ) {
         return false;
       }
