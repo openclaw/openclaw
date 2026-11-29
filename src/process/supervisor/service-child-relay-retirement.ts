@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
+import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -105,6 +106,19 @@ export function stopServiceChildOwner(
   } else {
     child.kill("SIGKILL");
   }
+}
+
+/** Stops the owner when spawn left no lifecycle channels; returns the error to throw. */
+export async function failMissingLifecycleChannels(
+  child: ChildProcess,
+  retainDescendantCustody: boolean,
+  completion: { reject: (error: Error) => void },
+): Promise<Error> {
+  stopServiceChildOwner(child, retainDescendantCustody);
+  let error = new Error("service child cleanup identity lost: lifecycle channels were not created");
+  error = (await prepareChildRuntimeFailure({ error })) ?? error;
+  completion.reject(error);
+  return error;
 }
 
 /** The relay reaps its anchor before the host releases the retained relay handle. */
