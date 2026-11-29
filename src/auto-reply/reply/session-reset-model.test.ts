@@ -273,6 +273,45 @@ describe("applyResetModelOverride", () => {
     },
   );
 
+  it.each(["default", "default summarize", "DEFAULT summarize"])(
+    "clears a pinned session model for /new %s",
+    async (body) => {
+      const fixture = createResetFixture({
+        ...alternateModel,
+        modelOverrideSource: "user",
+        thinkingLevel: "ultra",
+      });
+      const { storePath } = await persist(fixture, {});
+      await apply(fixture, { storePath, bodyStripped: body });
+
+      expect(fixture.sessionEntry.providerOverride).toBeUndefined();
+      expect(fixture.sessionEntry.modelOverride).toBeUndefined();
+      expect(fixture.sessionEntry.modelOverrideSource).toBe("default");
+      expect(fixture.sessionEntry.thinkingLevel).toBe("ultra");
+      expect(fixture.sessionCtx.BodyStripped).toBe(body.split(" ").slice(1).join(" "));
+      expect(loadSessionEntry({ sessionKey, storePath })).toEqual(fixture.sessionEntry);
+    },
+  );
+
+  it.each([
+    ["minimax", "minimax fix these:\n1. cam\n\n  err=timeout"],
+    ["minimax m2.7", "minimax m2.7 fix these:\n1. cam\n\n  err=timeout"],
+    ["newline separator", "minimax/m2.7\nfix these:\n1. cam\n\n  err=timeout\n"],
+    ["default", "default\tfix these:\n1. cam\n\n  err=timeout"],
+  ])("keeps prompt line breaks after the %s hint", async (_name, body) => {
+    const { sessionCtx } = await applyResetFixture({}, body);
+    expect(sessionCtx.BodyStripped).toBe("fix these:\n1. cam\n\n  err=timeout");
+  });
+
+  it("leaves /new default as prompt text when no default model is configured", async () => {
+    const fixture = createResetFixture({ ...alternateModel, modelOverrideSource: "user" });
+    fixture.sessionCtx.BodyStripped = "default summarize";
+    await apply(fixture, { defaultModel: undefined });
+
+    expect(fixture.sessionEntry).toMatchObject(alternateModel);
+    expect(fixture.sessionCtx.BodyStripped).toBe("default summarize");
+  });
+
   it("rejects a reset-model hint when the session rotates during persistence", async () => {
     const fixture = createResetFixture();
     const { storePath, persisted } = await persist(fixture, {

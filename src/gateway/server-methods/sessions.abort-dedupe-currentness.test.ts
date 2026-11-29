@@ -294,7 +294,7 @@ it.each(["unchanged", "successor"] as const)(
         {
           message: {
             role: "assistant",
-            content: [{ type: "text", text: "Predecessor partial" }],
+            openclawDisplayContent: [{ type: "text", text: "Predecessor partial" }],
           },
         },
       ]);

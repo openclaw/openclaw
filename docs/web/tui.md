@@ -135,7 +135,7 @@ prompt, never in the composer.
 
 - Enter: send message
 - Shift+Enter or Ctrl+J: insert a newline without sending
-- Esc: collapse an open question prompt, or abort the active run from the composer
+- Esc: collapse an open question prompt, or abort the active run from the composer. When connected to a Gateway, Esc also stops the subagents that run started; if subagents from earlier turns are still running, the chat log says how many
 - Ctrl+C: clear input and show an exit hint in the chat log (press twice to exit); the active run status stays visible
 - Ctrl+D: exit
 - Ctrl+L: model picker

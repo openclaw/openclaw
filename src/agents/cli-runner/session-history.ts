@@ -24,7 +24,7 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../sessions/input-provenance.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import { isExcludedFromModelReplay } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
@@ -541,7 +541,7 @@ function renderCliPreservedTurns(
     const metadata = readTranscriptRunMetadata(message);
     if (
       (message.role !== "user" && message.role !== "assistant") ||
-      isTranscriptOnlyOpenClawAssistantMessage(message) ||
+      isExcludedFromModelReplay(message) ||
       (cursor && (metadata?.runId === cursor.runId || metadata?.steerTargetRunId === cursor.runId))
     ) {
       return [];

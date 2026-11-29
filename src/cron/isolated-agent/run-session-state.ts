@@ -49,7 +49,7 @@ export async function withCronSessionPreparation<T>(
     storePath: string;
     sessionKey: string;
     signal?: AbortSignal;
-    onInterrupt: () => void;
+    onInterrupt: (reason?: unknown) => void;
     onLaneWait?: CronLaneWaitCallback;
   },
   run: (signal: AbortSignal) => Promise<T>,
@@ -125,7 +125,7 @@ export async function beginCronPreparationEffect(params: {
   runSessionKey: string;
   usesDetachedRunSession: boolean;
   signal?: AbortSignal;
-  onInterrupt: () => void;
+  onInterrupt: (reason?: unknown) => void;
 }) {
   const { cronSession, agentSessionKey, runSessionKey } = params;
   const initialSessionEntry = cronSession.initialSessionEntry;
