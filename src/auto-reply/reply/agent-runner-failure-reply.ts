@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   buildOAuthRefreshFailureLoginCommand,
@@ -61,7 +60,6 @@ import {
 import { isProviderRefusalNoticeText } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
-import { resolveConfiguredCommandOwners } from "../command-auth.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
   copyReplyPayloadMetadata,
@@ -73,6 +71,11 @@ import {
 import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
+import {
+  isNonDirectConversationContext,
+  resolveNonOwnerProviderFailureText,
+  type ReplyFailureAudience,
+} from "./agent-runner-failure-audience.js";
 
 type ReplyFailoverFacts = ReturnType<typeof resolveReplyFailoverFacts>;
 
@@ -157,106 +160,6 @@ type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
 };
 
 type ExternalRunFailureInput = string | { message: string; error?: unknown };
-
-type ExternalFailureConversationContext = Pick<
-  TemplateContext,
-  "AccountId" | "ChatType" | "Provider" | "SessionKey" | "Surface"
->;
-
-export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
-  const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
-  return chatType === "group" || chatType === "channel";
-}
-
-const OPERATOR_PROVIDER_FAILURE_REASONS: ReadonlySet<string> = new Set([
-  "auth",
-  "auth_permanent",
-  "billing",
-  "rate_limit",
-  "overloaded",
-  "server_error",
-  "route_unavailable",
-  "tls_certificate",
-  "model_not_found",
-]);
-
-/**
- * Shared rooms can include people who do not run this gateway. Credential, billing,
- * limit and outage copy tells the reader to fix provider setup, which they cannot do
- * and often read as a problem with their own install. Without an owner list every sender
- * reads as a non-owner, the operator included, so unknown ownership keeps today's copy.
- */
-export function resolveNonOwnerProviderFailureText(params: {
-  error: unknown;
-  facts: ReplyFailoverFacts;
-  sessionCtx: ExternalFailureConversationContext;
-  senderIsOwner?: boolean;
-  config?: OpenClawConfig;
-}): string | undefined {
-  const { error, facts } = params;
-  if (
-    params.senderIsOwner !== false ||
-    // Ownership only resolves against owners this channel can match (no wildcards).
-    !params.config ||
-    resolveConfiguredCommandOwners(params.config, {
-      channel: params.sessionCtx.Provider ?? params.sessionCtx.Surface,
-      accountId: params.sessionCtx.AccountId,
-    }).length === 0 ||
-    !isNonDirectConversationContext(params.sessionCtx) ||
-    // CLI timeout and stop copy says whether work may already have run; keep it.
-    findCliTimeoutError(error) !== undefined ||
-    findCliTerminalStopError(error) !== undefined
-  ) {
-    return undefined;
-  }
-  // A fallback summary carries the last attempt's reason. An earlier billing or credential
-  // failure still produces operator copy; earlier transient failures do not.
-  const isProviderFailure =
-    (facts.reason !== undefined && OPERATOR_PROVIDER_FAILURE_REASONS.has(facts.reason)) ||
-    readFallbackAttempts(error).some(
-      (attempt) =>
-        attempt.reason === "billing" ||
-        attempt.reason === "auth" ||
-        attempt.reason === "auth_permanent",
-    ) ||
-    classifyOAuthRefreshFailureError(error) !== null ||
-    collectErrorGraphCandidates(error, readErrorCauses).some(
-      (candidate) =>
-        candidate instanceof CliCredentialRemovedError ||
-        isProviderAuthError(candidate) ||
-        (isFailoverError(candidate) && candidate.authProfileFailure !== undefined),
-    );
-  if (!isProviderFailure) {
-    return undefined;
-  }
-  // Only a provider rate-limit reset promises a time when retrying will work.
-  const soon = Date.now() + 60_000;
-  const resetAt =
-    facts.rateLimitResetAt ??
-    readFallbackAttempts(error).find(
-      (attempt) => attempt.reason === "rate_limit" && (attempt.rateLimitResetAt ?? 0) > soon,
-    )?.rateLimitResetAt;
-  if (resetAt === undefined || !Number.isFinite(resetAt) || resetAt <= soon) {
-    return "⚠️ This assistant is temporarily unavailable. Please try again later.";
-  }
-  let when: string;
-  try {
-    // Same shape as the provider reset time in the rate-limit copy.
-    when = new Intl.DateTimeFormat(params.config?.ui?.prefs?.locale, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      timeZoneName: "short",
-      timeZone: params.config?.agents?.defaults?.userTimezone,
-    }).format(resetAt);
-  } catch {
-    // Invalid saved display preferences must not hide the reset time.
-    when = new Date(resetAt).toISOString();
-  }
-  return `⚠️ This assistant is temporarily unavailable. Please try again after ${when}.`;
-}
 
 export function isVerboseFailureDetailEnabled(level: VerboseLevel | undefined): boolean {
   return level === "on" || level === "full";
@@ -612,7 +515,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   sessionCtx: TemplateContext;
   resolvedVerboseLevel: VerboseLevel | undefined;
   config?: OpenClawConfig;
-  senderIsOwner?: boolean;
+  audience?: ReplyFailureAudience;
 }): ReplyPayload | undefined {
   // Preflight diagnostics are not provider failures. Only explicit public copy
   // can bypass the caller's diagnostic disclosure policy.
@@ -627,8 +530,10 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
       : markAgentRunFailureReplyPayload({ text: reply.text });
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
+  const attempts = readFallbackAttempts(params.err);
   const nonOwnerText = resolveNonOwnerProviderFailureText({
     ...params,
+    attempts,
     error: params.err,
     facts: failoverFacts,
   });
@@ -639,7 +544,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     error: params.err,
     message,
     facts: failoverFacts,
-    attempts: readFallbackAttempts(params.err),
+    attempts,
     config: params.config,
   });
   const knownFailureText =

@@ -28,13 +28,15 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
+  isNonDirectConversationContext,
+  resolveNonOwnerProviderFailureText,
+} from "./agent-runner-failure-audience.js";
+import {
   buildAuthProfileFailoverFailureText,
   buildExternalRunFailureReply,
-  isNonDirectConversationContext,
   isVerboseFailureDetailEnabled,
   markAgentRunFailureReplyPayload,
   resolveAgentRunFailureText,
-  resolveNonOwnerProviderFailureText,
   resolveReplyFailureSummary,
 } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCycleState } from "./agent-runner-fallback-cycle.types.js";
@@ -241,11 +243,12 @@ export async function handleAgentExecutionError(params: {
     return await settleFailure({ text }, externalReply.isGenericRunnerFailure);
   }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
+  const attempts = isFailoverError(err) ? err.attempts : undefined;
   const failureSummary = resolveReplyFailureSummary({
     error: err,
     message,
     facts: failoverFacts,
-    attempts: isFailoverError(err) ? err.attempts : undefined,
+    attempts,
     config: params.runtimeConfig,
   });
   const failoverReason = failoverFacts.reason;
@@ -285,7 +288,8 @@ export async function handleAgentExecutionError(params: {
     error: err,
     facts: failoverFacts,
     sessionCtx: turn.sessionCtx,
-    senderIsOwner: turn.followupRun.run.senderIsOwner,
+    attempts,
+    audience: turn.followupRun.run,
     config: params.runtimeConfig,
   });
   if (nonOwnerText) {
