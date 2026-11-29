@@ -10,11 +10,15 @@ import {
   type TranscriptPreambleSource,
 } from "../config/sessions/transcript-tool-preamble.js";
 import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
-import { jsonUtf8Bytes, jsonUtf8BytesOrInfinity } from "../infra/json-utf8-bytes.js";
+import {
+  jsonUtf8Bytes,
+  jsonUtf8BytesOrInfinity,
+  stringifyJsonWithUtf8Bytes,
+} from "../infra/json-utf8-bytes.js";
 import { logLargePayload } from "../logging/diagnostic-payload.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
-import { SerializedJsonArray } from "./serialized-json.js";
+import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
 const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024; // keep history responses comfortably under client WS limits
@@ -220,26 +224,57 @@ function evictedPreamble(
   );
 }
 
-export function boundInFlightRunSnapshotForChatHistory(params: {
+type InFlightRunBudget = {
   snapshot: InFlightRunSnapshot | undefined;
   messages: unknown[] | SerializedJsonArray;
-  getMessagesBytes?: () => number;
+  messagesBytes?: number;
   maxBytes: number;
   preambleSource?: TranscriptPreambleSource;
   onPreambleBudgetMiss?: (minimumSnapshotBytes: number, source: TranscriptPreambleSource) => void;
-}): InFlightRunSnapshot | undefined {
+};
+
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot?: false },
+): InFlightRunSnapshot | undefined;
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot: boolean },
+): InFlightRunSnapshot | SerializedJsonField | undefined;
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot?: boolean },
+): InFlightRunSnapshot | SerializedJsonField | undefined {
   if (!params.snapshot) {
     return undefined;
   }
-  const messagesBytes = params.getMessagesBytes?.() ?? jsonUtf8Bytes(params.messages);
+  const messagesBytes = params.messagesBytes ?? jsonUtf8Bytes(params.messages);
+  let bounded = params.snapshot;
+  let boundedJson: string | undefined;
+  const reply = () =>
+    params.encodeSnapshot && boundedJson !== undefined
+      ? new SerializedJsonField(boundedJson, bounded)
+      : bounded;
+  const retainIfWithinBudget = (
+    candidate: InFlightRunSnapshot,
+    source?: TranscriptPreambleSource,
+  ): boolean => {
+    const { bytes, json } = stringifyJsonWithUtf8Bytes(candidate);
+    if (!(messagesBytes + bytes <= params.maxBytes)) {
+      if (source) {
+        params.onPreambleBudgetMiss?.(bytes, source);
+      }
+      return false;
+    }
+    bounded = candidate;
+    boundedJson = json;
+    return true;
+  };
   // A smaller page may lose its input anchor. Keep the first page's proof only if the
   // fresh run still marks the same call beside the same delivered native row.
   const retried = params.preambleSource
     ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
     : undefined;
   const full = retried ? { ...params.snapshot, ...retried.wire } : params.snapshot;
-  if (messagesBytes + jsonUtf8Bytes(full) <= params.maxBytes) {
-    return full;
+  if (retainIfWithinBudget(full)) {
+    return reply();
   }
   // Recovery priority is run adoption, authoritative timing, active progress,
   // plan replay, and opportunistic text. Explicit empty projections
@@ -251,14 +286,7 @@ export function boundInFlightRunSnapshotForChatHistory(params: {
     ...(params.snapshot.events ? { events: [] } : {}),
     ...(params.snapshot.plan ? { plan: { steps: [] } } : {}),
   };
-  let bounded = minimum;
-  const retainIfWithinBudget = (candidate: InFlightRunSnapshot): boolean => {
-    if (!(messagesBytes + jsonUtf8Bytes(candidate) <= params.maxBytes)) {
-      return false;
-    }
-    bounded = candidate;
-    return true;
-  };
+  bounded = minimum;
 
   if (params.snapshot.startedAt !== undefined) {
     retainIfWithinBudget({ ...bounded, startedAt: params.snapshot.startedAt });
@@ -295,13 +323,11 @@ export function boundInFlightRunSnapshotForChatHistory(params: {
       const receipt = { ...minimum, textFromMessage };
       if (
         !retainIfWithinBudget({ ...receipt, text }) &&
-        !retainIfWithinBudget({ ...bounded, textFromMessage }) &&
-        !retainIfWithinBudget(receipt) &&
-        preamble.source
+        !retainIfWithinBudget({ ...bounded, textFromMessage })
       ) {
-        params.onPreambleBudgetMiss?.(jsonUtf8Bytes(receipt), preamble.source);
+        retainIfWithinBudget(receipt, preamble.source);
       }
     }
   }
-  return bounded;
+  return reply();
 }
