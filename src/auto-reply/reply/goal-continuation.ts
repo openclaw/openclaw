@@ -156,6 +156,16 @@ type GoalContinuationParams = {
   runFollowup: (run: FollowupRun) => Promise<void>;
 };
 
+function hasIndependentGoalSource(base: FollowupRun): boolean {
+  // A completion can retain its originating scheduled requester without the job metadata.
+  // A scheduled occurrence can work on the Goal, but the scheduler owns the next occurrence.
+  return (
+    !base.run.scheduledAutomation &&
+    !base.run.internalEventExecution?.scheduledOrigin &&
+    base.operatorAuthority?.originStartGrant !== "operator.cron"
+  );
+}
+
 export async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
   const eligible = () =>
     params.isCurrent?.() !== false &&
@@ -170,7 +180,11 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
       [params.sessionKey, params.expectedSession.sessionId],
       params.base.run.agentId,
     );
-  if (!isGoalContinuationOutcome(params.result) || !eligible()) {
+  if (
+    !hasIndependentGoalSource(params.base) ||
+    !isGoalContinuationOutcome(params.result) ||
+    !eligible()
+  ) {
     return false;
   }
   const { listUnsettledRequesterChildren } =
@@ -301,7 +315,7 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
 export function createGoalContinuationReturn(
   params: Omit<GoalContinuationParams, "result" | "sourceRunId"> | undefined,
 ): <T>(run: () => T) => T {
-  if (!params) {
+  if (!params || !hasIndependentGoalSource(params.base)) {
     return (run) => run();
   }
   return createGoalContinuationReturnScope({
