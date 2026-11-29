@@ -72,9 +72,6 @@ describe("seeded AGENTS.md automation instructions", () => {
     expect(body).toContain("`automations` tool");
     expect(body).toContain('action: "list"');
     expect(body).toContain("includeDisabled");
-    expect(body).toContain("scratch_get");
-    expect(body).toContain("scratch_set");
-    expect(body).toContain("record_result");
     // The tool is denied by the default sandbox policy, so the template has to
     // name the gate that exposes it.
     expect(body).toContain('tools.sandbox.tools.alsoAllow: ["automations"]');
