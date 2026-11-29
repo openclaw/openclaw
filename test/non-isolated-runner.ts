@@ -34,6 +34,7 @@ import {
   trackCustomElementRegistry,
 } from "./jsdom-custom-elements.ts";
 import { type JsdomResourceTracking, trackJsdomResources } from "./jsdom-resources.ts";
+import { trackNativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 import { repositoryTestApiPublications } from "./repository-test-api-publications.ts";
 import {
   drainSqliteTestAgentOwner,
@@ -487,6 +488,7 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
     // Vitest does not await onCollectStart's queue notification. Track resources
     // before setup or collection can evaluate their source modules.
     if (!this.config.isolate) {
+      trackNativeSdkTestGraph(this.config.root);
       installCustomElementTracking();
     }
     // The UI leak guard also reports per-test listeners in isolated jsdom files.
