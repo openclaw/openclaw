@@ -133,12 +133,15 @@ it(
             .catch(() => undefined);
           expectCancellation(await settled());
 
-          // Operator Stop of a scheduled recurring run: it keeps its next slot, no rerun.
+          // Operator Stop of a scheduled recurring run: the next run is a day after this slot
+          // (the scheduler counts from the run start), not an immediate rerun.
           target = await startHeldRun("every");
           await fixture.client.request("sessions.abort", { key: target.key });
           let outcome = await settled();
           expectCancellation(outcome);
-          expect(outcome.job.state.nextRunAtMs, outcome.evidence).toBe(target.slotMs + DAY_MS);
+          const nextRunAtMs = expectDefined(outcome.job.state.nextRunAtMs, outcome.evidence);
+          expect(nextRunAtMs, outcome.evidence).toBeGreaterThanOrEqual(target.slotMs + DAY_MS);
+          expect(nextRunAtMs, outcome.evidence).toBeLessThan(target.slotMs + DAY_MS + 60_000);
 
           // Operator Stop of a one-shot run ends it: disabled, not retried.
           target = await startHeldRun("at");
