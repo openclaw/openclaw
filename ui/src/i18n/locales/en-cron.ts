@@ -43,8 +43,7 @@ const enCron = {
       cronTzInvalid: "Enter a valid IANA timezone, such as America/New_York.",
       staggerAmountInvalid: "Stagger must be greater than 0.",
       triggerScriptRequired: "Trigger script is required when the condition trigger is enabled.",
-      triggerScriptPayloadUnsupported:
-        "Script payloads cannot use condition triggers because both own the same saved state.",
+      triggerScriptPayloadUnsupported: "Clear the saved condition check before saving this script.",
       triggerScheduleUnsupported:
         "Condition triggers require an interval, cron, or stream schedule.",
       systemTextRequired: "System text is required.",
@@ -144,6 +143,7 @@ const enCron = {
       noMatching: "No activity matches the current filters.",
       emptyTitle: "No activity yet.",
       emptyHint: "Start an automation to see its activity here.",
+      turnOnCopy: "Turn on this copy to start its schedule.",
       conditionActivity: "Condition checks",
       conditionActivityHint: "Scheduled checks decide whether to start the task.",
       checks: "Checks",
@@ -175,7 +175,7 @@ const enCron = {
       deliveryDelivered: "Delivered",
       deliveryNotDelivered: "Not delivered",
       deliveryUnknown: "Unknown",
-      deliveryNotRequested: "Not requested",
+      deliveryNotRequested: "No delivery requested",
     },
     form: {
       humanOwner: "Owner",
@@ -246,6 +246,11 @@ const enCron = {
       script: "Script",
       readOnlyPayloadHelp:
         "This task was created outside the app. You can’t edit its contents here, but saving other changes keeps them.",
+      scriptCopyHelp:
+        "This copy starts paused. It runs with your permissions, even if someone else turns it on.",
+      scriptCopyRunsAs: "This copy runs with {name}’s permissions.",
+      scriptCopyRunsAsCreator: "This copy runs with the permissions of the person who made it.",
+      scriptCopyNeedsPermissions: "Make a new copy to run this script with your permissions.",
       systemEvent: "Post to main session",
       agentTurn: "Run agent task",
       systemEventHelp: "Adds your text to the agent’s main timeline for reminders.",
@@ -385,7 +390,6 @@ const enCron = {
     runEntry: {
       tokens: "{count} Tokens",
       inputOutputTokens: "{input} in / {output} out",
-      noSummary: "No summary.",
       deliverySuppression: "Delivery suppression: {reason}",
       runAt: "Started at",
       conditionCheckFailed: "Condition check failed",
