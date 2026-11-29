@@ -2,20 +2,16 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { URL } from "node:url";
-import { isHeadersLike } from "../infra/fetch-headers.js";
-import {
-  collectRequestHeaderSecretValues,
-  createExactSecretValueRedactor,
-} from "../infra/request-header-secrets.js";
-import {
-  hasRegisteredSecretValuesForRedaction,
-  MIN_SECRET_VALUE_LENGTH,
-  redactRegisteredSecretValues,
-} from "../logging/secret-redaction-registry.js";
+import { hasRegisteredSecretValuesForRedaction } from "../logging/secret-redaction-registry.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveEnabledDebugProxySettings, type DebugProxySettings } from "./env.js";
-import { redactedCaptureHeaders, REDACTED_CAPTURE_HEADER_VALUE } from "./header-redaction.js";
+import {
+  type CaptureShortValueRedactor,
+  prepareCaptureRequestHeaders,
+  redactCaptureText,
+  redactedCaptureHeaders,
+} from "./header-redaction.js";
 import { isDebugProxyCaptureDeferred } from "./runtime-deferral.js";
 import { installDebugProxyGlobalFetchPatch } from "./runtime-fetch-patch.js";
 import {
@@ -130,13 +126,9 @@ function redactCaptureUrl(rawUrl: string): string {
     : `${url.protocol}//redacted.invalid/%5BREDACTED%5D`;
 }
 
-function redactCaptureText(value: string): string {
-  return redactRegisteredSecretValues(value, () => REDACTED_CAPTURE_HEADER_VALUE);
-}
-
 function redactCapturePayload(
   value: string | Buffer | null | undefined,
-  redactShort?: ReturnType<typeof createExactSecretValueRedactor>,
+  redactShort?: CaptureShortValueRedactor,
   truncated = false,
 ): string | Buffer | null {
   if (value == null) {
@@ -149,8 +141,7 @@ function redactCapturePayload(
       : value;
   }
   const text = typeof value === "string" ? value : value.toString("utf8");
-  const registered = redactCaptureText(text);
-  const redacted = redactShort ? redactShort(registered, truncated) : registered;
+  const redacted = redactCaptureText(text, redactShort, truncated);
   if (redacted === text) {
     return value;
   }
@@ -357,24 +348,12 @@ function captureOwnedHttpExchange(
   const method = params.method;
   const transport = params.transport;
   const responseStatus = params.response.status;
-  const rawRequestContentType = params.requestHeaders
-    ? isHeadersLike(params.requestHeaders)
-      ? (params.requestHeaders.get("content-type") ?? undefined)
-      : params.requestHeaders["content-type"]
-    : undefined;
-  const requestContentType =
-    rawRequestContentType === undefined ? undefined : redactCaptureText(rawRequestContentType);
-  const rawResponseContentType =
-    typeof params.response.headers?.get === "function"
-      ? (params.response.headers.get("content-type") ?? undefined)
-      : undefined;
-  const responseContentType =
-    rawResponseContentType === undefined ? undefined : redactCaptureText(rawResponseContentType);
+  let responseContentType: string | undefined;
   let responseHeadersJson: string | undefined;
   let metaJson: string | undefined;
   let meta: unknown;
   let requestWrite: void | Promise<void>;
-  let redactShort: ReturnType<typeof createExactSecretValueRedactor> | undefined;
+  let redactShort: CaptureShortValueRedactor | undefined;
   try {
     const body = params.requestBody;
     const requestBody =
@@ -383,30 +362,27 @@ function captureOwnedHttpExchange(
         : body instanceof Uint8Array
           ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
           : null;
-    responseHeadersJson =
-      params.response.headers && typeof params.response.headers.entries === "function"
-        ? runtime.safeJsonString(redactedCaptureHeaders(params.response.headers))
-        : undefined;
     // Metadata must not change while response reading or cold worker admission awaits.
     metaJson = redactedCaptureJson(params.meta, runtime.safeJsonString);
     meta = metaJson === undefined ? undefined : JSON.parse(metaJson);
-    const sensitiveHeaders: [string, string][] = [];
-    const requestHeaders = redactedCaptureHeaders(
+    const request = prepareCaptureRequestHeaders(
       params.requestHeaders,
       Array.isArray(params.meta?.sensitiveRequestHeaderNames)
         ? params.meta.sensitiveRequestHeaderNames.filter(
             (name): name is string => typeof name === "string",
           )
         : undefined,
-      (name, value) => sensitiveHeaders.push([name, value]),
     );
-    // A short credential can also be an ordinary word. Match it only in this exchange.
-    const shortValues = collectRequestHeaderSecretValues(sensitiveHeaders).filter(
-      (value) => value.length > 0 && value.length < MIN_SECRET_VALUE_LENGTH,
-    );
-    if (shortValues.length) {
-      redactShort = createExactSecretValueRedactor(shortValues);
-    }
+    redactShort = request.redactShort;
+    const headers = params.response.headers;
+    responseHeadersJson =
+      typeof headers?.entries === "function"
+        ? runtime.safeJsonString(redactedCaptureHeaders(headers, redactShort))
+        : undefined;
+    const contentType =
+      typeof headers?.get === "function" ? headers.get("content-type") : undefined;
+    responseContentType =
+      contentType == null ? undefined : redactCaptureText(contentType, redactShort);
     requestWrite = writeCaptureEvent(
       owner,
       {
@@ -419,11 +395,11 @@ function captureOwnedHttpExchange(
           flowId,
           method,
         }),
-        contentType: requestContentType,
-        headersJson: runtime.safeJsonString(requestHeaders),
+        contentType: request.contentType,
+        headersJson: runtime.safeJsonString(request.headers),
         metaJson,
       },
-      { data: redactCapturePayload(requestBody, redactShort), contentType: requestContentType },
+      { data: redactCapturePayload(requestBody, redactShort), contentType: request.contentType },
       execution,
     );
   } catch (error) {
