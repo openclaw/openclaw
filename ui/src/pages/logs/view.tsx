@@ -62,7 +62,7 @@ export type LogsProps = {
   refreshDisabled: boolean;
   status: RefreshStatus;
   file: string | null;
-  entries: LogRow[];
+  entries: Pick<ReadonlyArray<LogRow>, "length" | "at">;
   filterText: string;
   levelFilters: Record<LogLevel, boolean>;
   autoFollow: boolean;
@@ -117,7 +117,14 @@ export function LogsView(props: LogsProps) {
   const needle = createMemo(() =>
     foldSearchCase(normalizeLowercaseStringOrEmpty(props.filterText)).normalize("NFC"),
   );
-  const filtered = createMemo(() => {
+  // The page assigns consecutive IDs to immutable receipts and only drops a prefix.
+  const filtered = createMemo<{
+    filter: string;
+    nextId: number;
+    rows: LogRow[] | null;
+    getItemKey: (index: number) => number;
+    indexOfKey: (key: VirtualItem["key"]) => number | undefined;
+  }>((previous) => {
     const query = needle();
     const levels = LOG_LEVELS.filter((level) => props.levelFilters[level]);
     const matches =
@@ -133,18 +140,56 @@ export function LogsView(props: LogsProps) {
               )
                 .normalize("NFC")
                 .includes(query));
-    const rows: LogRow[] = [];
-    const byKey = new Map<VirtualItem["key"], number>();
-    for (const entry of props.entries) {
-      if (matches && !matches(entry)) {
-        continue;
-      }
-      byKey.set(entry.id, rows.length);
-      rows.push(entry);
+    const filter = `${levels.join(",")}|${query}`;
+    const entries = props.entries;
+    const firstId = entries.at(0)?.id ?? 0;
+    const nextId = firstId + entries.length;
+    if (!matches) {
+      // Capture this range: the virtualizer may still hold keys from before a trim.
+      return {
+        filter,
+        nextId,
+        rows: null,
+        getItemKey: (index) => firstId + index,
+        indexOfKey: (key) =>
+          typeof key === "number" && key >= firstId && key < nextId ? key - firstId : undefined,
+      };
     }
-    return { rows, byKey, filter: `${levels.join(",")}|${query}` };
+    const prior = entries.length > 0 && previous?.filter === filter ? previous : undefined;
+    const kept = prior?.rows ?? [];
+    let removed = 0;
+    while (removed < kept.length && kept[removed]!.id < firstId) {
+      removed++;
+    }
+    let rows = removed ? kept.slice(removed) : kept;
+    const retainedCount = rows.length;
+    let addedKeys: Map<VirtualItem["key"], number> | undefined;
+    for (let i = Math.max(0, (prior?.nextId ?? firstId) - firstId); i < entries.length; i++) {
+      const entry = entries.at(i)!;
+      if (matches(entry)) {
+        if (rows === prior?.rows) {
+          rows = rows.slice();
+        }
+        (addedKeys ??= new Map()).set(entry.id, rows.length);
+        rows.push(entry);
+      }
+    }
+    if (rows === prior?.rows) {
+      return { ...prior, nextId };
+    }
+    const byKey = addedKeys ?? new Map<VirtualItem["key"], number>();
+    for (let i = 0; i < retainedCount; i++) {
+      byKey.set(rows[i]!.id, i);
+    }
+    return {
+      filter,
+      nextId,
+      rows,
+      getItemKey: (index) => rows[index]!.id,
+      indexOfKey: (key) => byKey.get(key),
+    };
   });
-  const rows = () => filtered().rows;
+  const rows = createMemo(() => filtered().rows ?? props.entries);
   // Check system timezone on row updates without invalidating unchanged rows' timestamps.
   const timeFormatter = createMemo(
     () => {
@@ -170,11 +215,13 @@ export function LogsView(props: LogsProps) {
     t("gatewayLogs.exportButton", {
       label: t(`gatewayLogs.exportLabels.${exportFileLabel()}`),
     });
-  const exportRows = () =>
+  const exportRows = () => {
+    const visible = rows();
     props.onExport(
-      rows().map((entry) => entry.raw),
+      Array.from({ length: visible.length }, (_, i) => visible.at(i)!.raw),
       exportFileLabel(),
     );
+  };
   const filterLabel = () => {
     const levels = LOG_LEVELS.filter((level) => props.levelFilters[level]).join(", ");
     return levelsFiltered() && levels ? levels : t("gatewayLogs.filter");
@@ -185,11 +232,6 @@ export function LogsView(props: LogsProps) {
       : `${t("gatewayLogs.filter")}: ${filterLabel()}`;
 
   let stream: HTMLDivElement;
-  const getItemKey = createMemo(() => {
-    // Layout-only updates keep the extractor for this filtered snapshot.
-    const staticRows = rows();
-    return (index: number) => staticRows[index]!.id;
-  });
   const [window, setWindow] = createSignal<{
     items: VirtualItem[];
     height: number;
@@ -360,10 +402,10 @@ export function LogsView(props: LogsProps) {
   });
   createLayoutMeasurement(
     () => ({
-      rows: rows(),
-      byKey: filtered().byKey,
+      count: rows().length,
+      indexOfKey: filtered().indexOfKey,
       filter: filtered().filter,
-      getItemKey: getItemKey(),
+      getItemKey: filtered().getItemKey,
       autoFollow: props.autoFollow,
     }),
     (next) => {
@@ -377,14 +419,14 @@ export function LogsView(props: LogsProps) {
         synchronizeScrollOffset?.(true);
       }
       for (const key of virtualizer.itemSizeCache.keys()) {
-        if (!next.byKey.has(key)) {
+        if (next.indexOfKey(key) === undefined) {
           virtualizer.itemSizeCache.delete(key);
         }
       }
       updateSizeAdjustment(virtualizer, virtualizer.isScrolling, next.autoFollow);
       virtualizer.setOptions({
         ...virtualizer.options,
-        count: next.rows.length,
+        count: next.count,
         getItemKey: next.getItemKey,
         followOnAppend: next.autoFollow,
       });
@@ -416,8 +458,8 @@ export function LogsView(props: LogsProps) {
     window().items.flatMap((item) => {
       // A filter/trim can settle before its next measured range. Keep surviving keys only.
       const current = filtered();
-      const index = current.byKey.get(item.key);
-      return index === undefined ? [] : [{ row: current.rows[index]!, index, top: item.start }];
+      const index = current.indexOfKey(item.key);
+      return index === undefined ? [] : [{ row: rows().at(index)!, index, top: item.start }];
     }),
   );
   function Row(rowProps: { item: { row: LogRow; index: number; top: number } }) {
