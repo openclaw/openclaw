@@ -50,6 +50,12 @@ const enSessionOrganization = {
     sessionArchived: "Session archived",
     deleteAllArchived: "Delete all archived…",
     deleteAllArchivedTitle: "Delete {count} archived sessions?",
+    deleteArchivedListMissing:
+      "OpenClaw couldn’t load the list of archived sessions, so it didn’t delete any. To try again, choose Delete all archived in Filters.",
+    deleteArchivedListStalled:
+      "OpenClaw couldn’t load the next page of archived sessions, so it didn’t delete any. To try again, choose Delete all archived in Filters.",
+    deleteArchivedListIncomplete:
+      "OpenClaw couldn’t list every archived session, so it didn’t delete any. To try again, choose Delete all archived in Filters.",
     archivedOnlyTooltip: sharedSessions.archivedOnlyTooltip,
     minutesPlaceholder: "min",
     searchPlaceholder: "Search sessions…",
@@ -315,8 +321,16 @@ const enSessionOrganization = {
     customRef: "Enter a branch, tag, or commit…",
     empty: "No managed worktrees.",
     restorable: "Restorable",
+    cleanupStopped: "Cleanup stopped",
+    nestedRepositoryReason: "Save the nested Git repository outside this worktree before retrying.",
+    damagedRepositoryReason: "Repair the missing or damaged Git objects before retrying.",
+    permissionReason: "Restore access to the worktree’s files before retrying.",
+    retryCleanup: "Retry cleanup",
+    confirmRetryCleanup:
+      "{reason}\n\nOpenClaw deletes this worktree only after saving a safety snapshot.",
+    willRetryAfter: "Will retry after {time}",
     restore: "Restore",
-    confirmDelete: "Snapshot and delete {name}?",
+    confirmDeleteCheckout: "Snapshot and delete this worktree?",
     confirmDeleteBody: "OpenClaw saves a safety snapshot first.",
     confirmForceDeleteTitle: "Delete without a snapshot?",
     confirmForceDelete: "Snapshot failed: {error}\n\nUncommitted changes are lost.",
