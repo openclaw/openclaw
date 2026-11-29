@@ -29,6 +29,7 @@ import {
   isTransportCloseError,
   routeControlLine,
   routeRelayMessage,
+  unlessTransportClose,
 } from "./service-child-relay-diagnostics.js";
 import { createServiceChildHandOff } from "./service-child-relay-hand-off.js";
 import {
@@ -467,7 +468,8 @@ export async function createServiceChildRelayAdapter(
         params,
         isStarting: () => state === "starting",
         sendControlMessage,
-        onError: (error) => loseIdentity(String(error)),
+        // Covers the `launch` write and the refusal path's `cancel` write alike.
+        onError: unlessTransportClose((error) => loseIdentity(String(error))),
         onRefused: (cause) => {
           // No command exists yet: fail startup and join the anchor's startup-error receipt.
           cleanupDeadline.begin();
@@ -549,11 +551,11 @@ export async function createServiceChildRelayAdapter(
         loseIdentity(message.error);
       }
       startupErrorAckDelivery = sendControlMessage({ type: "startup-error-ack" });
-      void startupErrorAckDelivery.catch((error: unknown) => {
-        if (!isTransportCloseError(error)) {
-          loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message);
-        }
-      });
+      void startupErrorAckDelivery.catch(
+        unlessTransportClose((error) =>
+          loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message),
+        ),
+      );
     }
   };
 
@@ -776,7 +778,7 @@ export async function createServiceChildRelayAdapter(
       ? () => {
           startGateClosed = true;
           void sendControlMessage({ type: "worker-close" }).catch((error: unknown) => {
-            if (state === "active") {
+            if (state === "active" && !isTransportCloseError(error)) {
               loseIdentity("worker startup channel could not be closed", { cause: error });
             }
           });

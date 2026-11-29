@@ -30,7 +30,10 @@ vi.mock("node:child_process", async (importOriginal) => ({
   spawn: mocks.spawn,
 }));
 
-const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+const nextTurn = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
 let platformMock: ReturnType<typeof mockProcessPlatform> | undefined;
 afterEach(async () => {
   await nextTurn();
@@ -40,7 +43,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-type Sink = "stdin-end" | "startup-error-ack" | "lineage-closed";
+type Sink = "stdin-end" | "startup-error-ack" | "lineage-closed" | "launch" | "worker-close";
 
 function failWritesOn(stub: ReturnType<typeof createWritableRelayChild>, sink: Sink, error: Error) {
   const write = stub.control.write.bind(stub.control);
@@ -68,6 +71,18 @@ function pushStartupError(stub: ReturnType<typeof createWritableRelayChild>) {
         anchorPid: 4242,
         error: "anchor exited with code 1 before ready: unspecified",
       })}\n`,
+    ),
+  );
+}
+
+function pushPrepared(stub: ReturnType<typeof createWritableRelayChild>) {
+  const start = firstMockArg(stub.sendMock, "service prepare");
+  if (!isRecord(start) || typeof start.generation !== "string") {
+    throw new Error("Expected an admitted remote preparation identity");
+  }
+  stub.control.push(
+    Buffer.from(
+      `${JSON.stringify({ type: "prepared", generation: start.generation, sequence: 1 })}\n`,
     ),
   );
 }
@@ -197,4 +212,109 @@ it("still charges a non-transport startup-error-ack failure as identity loss", a
     (failure: unknown) => failure as Error,
   );
   expect(cleanup.message).toContain("identity lost: synthetic ack refusal");
+});
+
+it("keeps the pre-ready diagnosis when the launch control write fails with EPIPE", async () => {
+  platformMock = mockProcessPlatform("linux");
+  const stub = createWritableRelayChild();
+  Object.defineProperty(stub.child, "pid", { value: 4242, configurable: true });
+  mocks.spawn.mockReturnValue(stub.child);
+  failWritesOn(stub, "launch", rawEpipe());
+
+  const { ready } = await createServiceChildRelayAdapter({
+    command: "synthetic-command",
+    args: [],
+    stdinMode: "pipe-closed",
+    oomScoreWrapperSelected: false,
+    // The relay host issues this write the moment the anchor reports `prepared`,
+    // still pre-`ready`, so a peer-already-gone failure is the same first-wins class.
+    initiateSpawn(launch) {
+      return launch();
+    },
+  });
+  await death(stub, () => pushPrepared(stub));
+  const error = await ready.then(
+    () => {
+      throw new Error("Expected startup to fail");
+    },
+    (failure: unknown) => failure as Error,
+  );
+  expect(error.message).not.toContain("write EPIPE");
+  expect(error.message).toContain("anchor channel closed without a matching closing receipt");
+  expect(error.message).toContain("readiness=none");
+});
+
+async function reachActiveWorker(stub: ReturnType<typeof createWritableRelayChild>) {
+  const { adapter, ready } = await createServiceChildRelayAdapter({
+    command: "synthetic-command",
+    args: [],
+    stdinMode: "pipe-closed",
+    oomScoreWrapperSelected: false,
+    ownedWorker: true,
+    env: {},
+    cleanupBinding: {
+      databasePath: "/synthetic/state.sqlite",
+      externallySupervised: false,
+      launchId: "synthetic-worker",
+      planHash: "a".repeat(64),
+      supervisor: { pid: 101, startTime: 1 },
+    },
+  });
+  const start = firstMockArg(stub.sendMock, "service start");
+  if (!isRecord(start) || typeof start.generation !== "string") {
+    throw new Error("Expected an admitted Linux service generation");
+  }
+  stub.control.push(
+    Buffer.from(
+      `${JSON.stringify({
+        type: "ready",
+        generation: start.generation,
+        sequence: 1,
+        commandPid: 1234,
+        anchorPid: 1235,
+      })}\n`,
+    ),
+  );
+  await ready;
+  return adapter;
+}
+
+it("does not charge a transport-close worker-close write as identity loss", async () => {
+  platformMock = mockProcessPlatform("linux");
+  const stub = createWritableRelayChild();
+  mocks.spawn.mockReturnValue(stub.child);
+  const adapter = await reachActiveWorker(stub);
+  const errors: Error[] = [];
+  adapter.onError((error) => errors.push(error));
+  failWritesOn(stub, "worker-close", rawEpipe());
+
+  adapter.closeStartGate?.();
+  await nextTurn();
+  await nextTurn();
+
+  expect(errors.map((error) => error.message)).not.toContainEqual(
+    expect.stringContaining("worker startup channel could not be closed"),
+  );
+});
+
+it("still charges a non-transport worker-close failure as identity loss", async () => {
+  platformMock = mockProcessPlatform("linux");
+  const stub = createWritableRelayChild();
+  mocks.spawn.mockReturnValue(stub.child);
+  const adapter = await reachActiveWorker(stub);
+  const errors: Error[] = [];
+  adapter.onError((error) => errors.push(error));
+  failWritesOn(
+    stub,
+    "worker-close",
+    Object.assign(new Error("synthetic close refusal"), { code: "EIO" }),
+  );
+
+  adapter.closeStartGate?.();
+  await nextTurn();
+  await nextTurn();
+
+  expect(errors.map((error) => error.message)).toContainEqual(
+    expect.stringContaining("worker startup channel could not be closed"),
+  );
 });

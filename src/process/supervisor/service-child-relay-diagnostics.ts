@@ -17,19 +17,36 @@ const ANCHOR_STDERR_CAPTURE_BYTES = 512;
  * the close is the diagnosis — so it must not preempt the pre-ready missing-receipt
  * line. Only errno-level close faults are treated this way; anything else stays news.
  *
- * Identity loss is FIRST-WINS, so any control-write sink that charges a raw transport
- * fault verbatim replaces the richer no-receipt diagnosis `finishPosixAuthority` builds
- * a moment later. The `lineage-closed` notification is only one such sink: the
- * startup-error-ack and cancellation writes reject the same way when the anchor peer is
- * already gone. On this layout the `stdin-end` write (which a CLI-backed transport issues
- * first, on shutdown) records into `controlError` instead of losing identity, and the
- * no-receipt line applies this predicate to that error before `ready`.
+ * Identity loss is FIRST-WINS, so every control-write sink that charges a raw
+ * transport fault verbatim replaces the richer no-receipt diagnosis
+ * `finishPosixAuthority` builds a moment later. On this layout the relay host's
+ * control writes split into:
+ * - sinks that feed `loseIdentity`, all of which apply this predicate: the
+ *   `lineage-closed` notification, `launch` and the refusal path's `cancel` (both via
+ *   `grantServiceChildLaunch`'s `onError`, issued the moment the anchor reports
+ *   `prepared`, still pre-`ready`), `startup-error-ack`, cancellation and `worker-close`;
+ * - writes that record into `controlError` (`stdin-end`, which a CLI-backed transport
+ *   issues first on shutdown, and `closing-ack`): the no-receipt line applies this
+ *   predicate to that error before `ready`, so a pre-ready transport close cannot
+ *   replace the diagnosis there either;
+ * - writes that touch no identity: `worker-start` rejects the caller's gate promise,
+ *   and the hand-off's `closing-ack`/`release` are best-effort.
  *
- * Kept here rather than in the relay host so its capped source stays within budget.
+ * Kept here rather than in the relay host so its capped source stays within budget,
+ * and so every control-write sink classifies failures identically.
  */
 export function isTransportCloseError(error: unknown): boolean {
   const code = extractErrorCode(error);
   return code === "EPIPE" || code === "ERR_STREAM_DESTROYED" || code === "ERR_IPC_CHANNEL_CLOSED";
+}
+
+/** Wrap a control-write failure sink so a transport-close fault is not charged. */
+export function unlessTransportClose(charge: (error: unknown) => void): (error: unknown) => void {
+  return (error) => {
+    if (!isTransportCloseError(error)) {
+      charge(error);
+    }
+  };
 }
 
 /**
