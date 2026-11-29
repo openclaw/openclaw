@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
-import { canAgentToolReportReadOnly } from "../agents/tool-replay-safety.js";
+import { createToolTerminalObserver } from "../agents/tool-terminal-outcome.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
@@ -1404,21 +1404,32 @@ describe("resolvePluginTools optional tools", () => {
   );
 
   it.each([
-    ["browser", "bundled", true],
-    ["browser", "global", false],
-    ["other-plugin", "bundled", false],
-  ] as const)("allows browser read receipts for %s (%s): %s", (pluginId, origin, allowed) => {
-    const context = createContext();
-    setRegistry([createNamedToolEntry(pluginId, "browser", { origin })], context.config);
-    installToolManifestSnapshot({
-      config: context.config,
-      plugin: createToolManifest(pluginId, ["browser"], {
+    ["browser", "bundled", "snapshot", "success", "read_completed"],
+    ["browser", "global", "snapshot", "success", "uncertain"],
+    ["other-plugin", "bundled", "snapshot", "success", "uncertain"],
+    ["browser", "bundled", "navigate", "success", "uncertain"],
+    ["browser", "bundled", "snapshot", "failure", "uncertain"],
+  ] as const)("settles %s (%s) %s %s as %s", async (pluginId, origin, action, outcome, state) => {
+    setRegistry([
+      createNamedToolEntry(pluginId, "browser", {
         origin,
-        toolMetadata: { browser: { replaySafeReads: true } },
+        factory: () => ({
+          ...makeTool("browser"),
+          execute: async () => ({ content: [], details: { onlyRead: true } }),
+        }),
       }),
+    ]);
+    const [tool] = resolvePluginTools(createResolveToolsParams());
+    const result = await expectDefined(tool, "browser tool").execute("call", { action });
+    const terminal = createToolTerminalObserver("run")({
+      toolName: "browser",
+      arguments: { action },
+      result,
+      replaySafe: false,
+      outcome,
     });
-    const [browser] = resolvePluginTools(createResolveToolsParams({ context }));
-    expect(canAgentToolReportReadOnly(expectDefined(browser, "browser tool"))).toBe(allowed);
+    expect(terminal.effectReceipt.state).toBe(state);
+    expect(terminal.sideEffectEvidence).toBe(state !== "read_completed");
   });
 
   it("keeps trusted media membership raw and fresh for each resolution", () => {

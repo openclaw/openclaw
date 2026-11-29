@@ -221,7 +221,6 @@ export function createBrowserTool(
     agentSessionKey?: string;
     agentId?: string;
     decisions?: DecisionRuntimeV2;
-    reportReadOnly?: () => unknown;
     runToolBinding?: unknown;
     toolCapabilities?: BrowserToolCapabilities;
   },
@@ -619,8 +618,6 @@ export function createBrowserTool(
           requestedTimeoutMs,
           signal,
           opts,
-          // A dashboard selector materializes the dashboard before it reads.
-          reportReadOnly: dashboardName ? undefined : opts?.reportReadOnly,
           judgment:
             opts?.decisions && opts.agentId
               ? { decisions: opts.decisions, agentId: opts.agentId }

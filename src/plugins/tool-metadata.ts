@@ -35,7 +35,6 @@ type PluginToolMeta = {
   optional: boolean;
   workspaceAccess?: boolean | "execute";
   replaySafe?: boolean;
-  replaySafeReads?: boolean;
   sideEffecting?: boolean;
   trustedLocalMedia?: boolean;
   /** Node-claimed plugin ids can match denies, but cannot grant plugin-scoped access. */

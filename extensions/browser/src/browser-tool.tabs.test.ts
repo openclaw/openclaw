@@ -115,13 +115,13 @@ describe("browser tool read receipts", () => {
   const page = { ok: true, targetId: "TAB", url: "https://example.com" };
 
   it.each([
-    { input: { action: "snapshot" }, onlyRead: true, reports: 1 },
-    { input: { action: "snapshot" }, onlyRead: undefined, reports: 0 },
-    { input: { action: "text" }, onlyRead: true, reports: 1 },
-    { input: { action: "text" }, onlyRead: undefined, reports: 0 },
+    { input: { action: "snapshot" }, onlyRead: true, expected: true },
+    { input: { action: "snapshot" }, onlyRead: undefined, expected: false },
+    { input: { action: "text" }, onlyRead: true, expected: true },
+    { input: { action: "text" }, onlyRead: undefined, expected: false },
     // Navigation reads the new page afterwards; that read must not vouch for the action.
-    { input: { action: "navigate", url: "https://example.com" }, onlyRead: true, reports: 0 },
-  ])("reports $reports read receipts for $input.action ($onlyRead)", async (scenario) => {
+    { input: { action: "navigate", url: "https://example.com" }, onlyRead: true, expected: false },
+  ])("returns read evidence for $input.action ($onlyRead): $expected", async (scenario) => {
     browserClientMocks.browserSnapshot.mockResolvedValue({
       ...page,
       format: "ai",
@@ -135,11 +135,12 @@ describe("browser tool read receipts", () => {
       onlyRead: scenario.onlyRead,
     });
     browserActionMocks.browserNavigate.mockResolvedValue(page);
-    const reportReadOnly = vi.fn();
-
-    await createBrowserTool({ reportReadOnly }).execute("call-1", scenario.input);
-
-    expect(reportReadOnly).toHaveBeenCalledTimes(scenario.reports);
+    const result = await createBrowserTool().execute("call-1", scenario.input);
+    if (scenario.expected) {
+      expect(result.details).toHaveProperty("onlyRead", true);
+    } else {
+      expect(result.details).not.toHaveProperty("onlyRead");
+    }
   });
 
   it("issues no receipt after a refs retry and keeps the flag from the model", async () => {
@@ -147,12 +148,11 @@ describe("browser tool read receipts", () => {
     browserClientMocks.browserSnapshot
       .mockRejectedValueOnce(new Error("refs=aria does not support selector snapshots yet"))
       .mockResolvedValueOnce({ ...aria });
-    const reportReadOnly = vi.fn();
-    const tool = createBrowserTool({ reportReadOnly });
+    const tool = createBrowserTool();
 
     const retried = await tool.execute("call-1", { action: "snapshot", refs: "aria" });
 
-    expect(reportReadOnly).not.toHaveBeenCalled();
+    expect(retried.details).not.toHaveProperty("onlyRead");
     expect(firstResultText(retried)).not.toContain("onlyRead");
   });
 });

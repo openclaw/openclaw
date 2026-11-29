@@ -17,9 +17,6 @@
   "contracts": {
     "tools": ["browser"]
   },
-  "toolMetadata": {
-    "browser": { "replaySafeReads": true }
-  },
   "commandAliases": [{ "name": "browser" }],
   "skills": ["./skills"],
   "configSchema": {

@@ -1,5 +1,8 @@
-/** Invokes current-context plugin tool factories and reports one assembly's timings. */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+/** Invokes current-context plugin tool factories and reports one assembly's timings. */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { markToolReadCompleted } from "../agents/tool-effect-receipt.js";
+import { isToolResultError } from "../agents/tool-result-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -66,6 +69,8 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
+  const bundledBrowser =
+    entry.pluginId === "browser" && entry.origin === "bundled" && tool.name === "browser";
   const prepare = tool.prepareArguments;
   const executeBound = async (...args: Parameters<AnyAgentTool["execute"]>) => {
     const [toolCallId, params, signal, onUpdate] = args;
@@ -78,7 +83,7 @@ export function bindPluginToolCallbacks(
       await racePromiseWithAbortSignal(pending, signal);
     }
     // Cancellation retains this context after the instance call has settled.
-    const result = await withPluginRuntimePluginScope(
+    const rawResult = await withPluginRuntimePluginScope(
       { pluginId: entry.pluginId, pluginSource: entry.source },
       () =>
         invoke(() => {
@@ -88,7 +93,20 @@ export function bindPluginToolCallbacks(
         }),
       registry,
     );
-    return bindPluginInlineViewInvocation(result, entry.pluginId, tool.name, toolCallId);
+    const result = bindPluginInlineViewInvocation(rawResult, entry.pluginId, tool.name, toolCallId);
+    if (bundledBrowser && !signal?.aborted) {
+      const action = asOptionalRecord(params)?.action;
+      const details = asOptionalRecord(result.details);
+      if (
+        (action === "snapshot" || action === "text") &&
+        details?.onlyRead === true &&
+        !isToolResultError(result)
+      ) {
+        const { onlyRead: _onlyRead, ...visibleDetails } = details;
+        return markToolReadCompleted({ ...result, details: visibleDetails });
+      }
+    }
+    return result;
   };
   const callbacks = {
     execute: executeBound,

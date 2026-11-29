@@ -375,16 +375,6 @@ export type PluginRuntime = PluginRuntimeCore & {
       skillSource?: "bundled" | "workspace";
     }) => boolean;
   };
-  /** Facts a plugin tool reports about its own executing call. */
-  toolCalls: {
-    /**
-     * Reports that the executing call only read, so the model turn may be retried after it.
-     * Only the bundled browser plugin's `browser` tool can report, with `replaySafeReads` enabled.
-     * Call it only when the call opened, navigated, wrote and sent nothing.
-     * Returns false when no receipt can be issued.
-     */
-    reportReadOnly: () => boolean;
-  };
   channel: PluginRuntimeChannel;
 };
 

@@ -42,7 +42,7 @@ export function createToolTerminalObserver(
   let failedDispatchTarget: string | undefined;
 
   return (observation) => {
-    const effectReceipt = readToolEffectReceipt(observation.result);
+    let effectReceipt = readToolEffectReceipt(observation.result);
     const trackedExecutionStarted = observation.toolCallId
       ? consumeTrackedToolExecutionStarted(observation.toolCallId, runId)
       : undefined;
@@ -63,7 +63,18 @@ export function createToolTerminalObserver(
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    const replaySafe = observation.replaySafe ?? mutation.replaySafe;
+    // A nested read cannot vouch for its dispatcher, and middleware can still fail the call.
+    if (
+      effectReceipt?.state === "read_completed" &&
+      (!executionStarted ||
+        observation.toolName !== "browser" ||
+        observation.outcome !== "success" ||
+        mutation.mutatingAction)
+    ) {
+      effectReceipt = undefined;
+    }
+    const replaySafe =
+      effectReceipt?.state === "read_completed" || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
     // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =

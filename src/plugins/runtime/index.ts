@@ -2,7 +2,6 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceAuthority } from "../../agents/sandbox/workspace-authority.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
-import { reportReadOnlyToolCall } from "../../agents/tool-read-only-scope.js";
 import { recordToolSkillUse } from "../../agents/tool-skill-use-scope.js";
 import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
@@ -341,9 +340,6 @@ export const createPluginRuntime: PluginRuntimeFactory = (
         return { tracked: isSkillUsageTracked(), usage: await readSkillUsage({}, skillFiles) };
       },
       recordUsed: recordToolSkillUse,
-    },
-    toolCalls: {
-      reportReadOnly: reportReadOnlyToolCall,
     },
     system: base.system,
     media: createRuntimeMedia(),

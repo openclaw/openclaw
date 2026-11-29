@@ -18,8 +18,7 @@ export type CoreToolFactoryFamily = "base-coding" | "shell" | "openclaw";
 type CoreToolFacts = {
   factoryFamily?: CoreToolFactoryFamily;
   // Recorded-call replay and blind attempt retry have distinct audited allowlists.
-  // "reported" admits only the calls the tool itself reports as having only read.
-  replay?: "both" | "blind" | "recorded" | "reported";
+  replay?: "both" | "blind" | "recorded";
   // Present only on runs whose owner granted it; absence is not a policy mistake.
   runGranted?: true;
   // A plugin builds this tool; only these ids may be claimed in a manifest's contracts.tools.
@@ -125,13 +124,7 @@ export const CORE_TOOL_DEFINITIONS = [
   ...coreTools("ui", { profiles: ["coding"], includeInOpenClawGroup: true }, [
     [
       "browser",
-      {
-        executionLocation: "placement",
-        profiles: [],
-        factoryFamily: undefined,
-        pluginBuilt: true,
-        replay: "reported",
-      },
+      { executionLocation: "placement", profiles: [], factoryFamily: undefined, pluginBuilt: true },
     ],
     ["screen"],
     ["theme", { profiles: ["coding", "messaging"] }],

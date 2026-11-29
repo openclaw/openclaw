@@ -359,30 +359,6 @@ const deploy = usage.get("/home/me/.openclaw/workspace/skills/deploy/SKILL.md");
   execution, including from work that continues after the call settled, and
   throws for a relative or non-`SKILL.md` path.
 
-## Read-only tool calls
-
-A tool that both reads and acts cannot declare itself
-[`replaySafe`](/plugins/manifest/capabilities). It can declare
-`toolMetadata.<tool>.replaySafeReads` and report each call that only read, so
-that a model failure after it can still be retried or sent to a fallback model.
-OpenClaw honors these receipts only for the bundled browser plugin's `browser` tool.
-
-```ts
-const page = await readPage(params);
-if (page.openedNothing) {
-  api.runtime.toolCalls.reportReadOnly();
-}
-```
-
-- Call `reportReadOnly` from inside the tool's `execute`, only when the whole
-  call opened, started, navigated, wrote and sent nothing. A tool that cannot
-  tell must not report.
-- The report counts only for the executing call, and only if that call then
-  completes without an error.
-- It returns `false` when no receipt can be issued: outside a live tool
-  execution, after the call settled, or for a tool that is not audited or lacks
-  `replaySafeReads`.
-
 ## Storing runtime references
 
 Synchronous storage compatibility calls retain their synchronous return contract.

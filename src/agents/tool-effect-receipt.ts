@@ -9,6 +9,7 @@ export type ToolEffectReceipt = Readonly<{
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
+const READ_COMPLETED_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "read_completed" });
 type ToolExecutionRefusal = Readonly<{ kind: "gated" | "blocked"; reason: string }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 
@@ -39,10 +40,20 @@ export function markToolExecutionNotStarted<T>(value: T): T {
   return value;
 }
 
+/** Attach the host's read receipt to the exact successful result. */
+export function markToolReadCompleted<T extends object>(result: T): T {
+  return attachInternalToolResultProvenance(result, READ_COMPLETED_RECEIPT);
+}
+
 export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undefined {
-  return typeof value === "object" &&
-    value !== null &&
-    (getInternalToolResultProvenance(value) === NO_START_RECEIPT || readToolExecutionRefusal(value))
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const provenance = getInternalToolResultProvenance(value);
+  if (provenance === READ_COMPLETED_RECEIPT) {
+    return READ_COMPLETED_RECEIPT;
+  }
+  return provenance === NO_START_RECEIPT || (provenance && executionRefusals.has(provenance))
     ? NO_START_RECEIPT
     : undefined;
 }

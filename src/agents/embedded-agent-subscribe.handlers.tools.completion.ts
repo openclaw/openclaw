@@ -8,7 +8,6 @@ import { projectProgressCardChannelUpdate } from "../session-cards/progress-card
 import { normalizeAcceptedSessionSpawnResult } from "./accepted-session-spawn.js";
 import {
   consumeAdjustedParamsForToolCall,
-  consumeCompletedReadToolCall,
   consumePreExecutionBlockedToolCall,
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
@@ -150,8 +149,6 @@ export async function prepareToolExecutionEnd(
   const trackedExecutionStarted = consumeTrackedToolExecutionStarted(toolCallId, runId);
   const executionPrevented = consumePreExecutionBlockedToolCall(toolCallId, runId);
   const structuredReplaySafe = consumeStructuredReplaySafeToolCall(toolCallId, runId);
-  // Consume first so a failed call cannot leave its receipt for a later one.
-  const completedRead = consumeCompletedReadToolCall(toolCallId, runId) && !isToolError;
   const startArgs = asOptionalObjectRecord(adjustedArgs) ?? initialArgs;
   const explicitHideFromChannelProgress =
     evt.hideFromChannelProgress === true || startData?.hideFromChannelProgress === true;
@@ -162,7 +159,6 @@ export async function prepareToolExecutionEnd(
     initialCallSummary?.instanceReplaySafe === true,
     initialCallSummary?.ownerKey,
     structuredReplaySafe,
-    completedRead,
   );
   // A racing observer can consume the active wrapper boundary. Settled and
   // custom producers use their terminal fact, while policy blocks override it.
@@ -181,18 +177,6 @@ export async function prepareToolExecutionEnd(
   const resultRecord = asOptionalObjectRecord(result);
   const terminate =
     resultRecord !== undefined && "terminate" in resultRecord && resultRecord.terminate === true;
-  const terminalMeta: (typeof ctx.state.toolMetas)[number] = {
-    toolName,
-    toolCallId,
-    ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
-    meta,
-    replaySafe: !executionStarted || callSummary.replaySafe,
-    isError: observerIsError,
-    ...(terminate ? { terminate: true } : {}),
-    ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
-    ...(codeModeSuspended ? { codeModeSuspended: true } : {}),
-  };
-  ctx.state.toolMetas.push(terminalMeta);
   const acceptedSessionSpawn =
     toolName === "sessions_spawn" && !isToolError
       ? normalizeAcceptedSessionSpawnResult(sanitizedResult)
@@ -245,6 +229,18 @@ export async function prepareToolExecutionEnd(
         }
       : {}),
   });
+  const terminalMeta: (typeof ctx.state.toolMetas)[number] = {
+    toolName,
+    toolCallId,
+    ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
+    meta,
+    replaySafe: !terminal.sideEffectEvidence,
+    isError: observerIsError,
+    ...(terminate ? { terminate: true } : {}),
+    ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
+    ...(codeModeSuspended ? { codeModeSuspended: true } : {}),
+  };
+  ctx.state.toolMetas.push(terminalMeta);
   const toolUsageId = nestedToolUsageId === undefined ? startData?.toolUsageId : nestedToolUsageId;
   if (
     ctx.params.toolUsageRecorder &&

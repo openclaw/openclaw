@@ -638,8 +638,6 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   profiles?: PluginManifestToolProfile[];
   /** Tool execution is safe to repeat after an incomplete model turn. */
   replaySafe?: boolean;
-  /** Completed calls that report they only read are safe to repeat; other calls are not. */
-  replaySafeReads?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
 };

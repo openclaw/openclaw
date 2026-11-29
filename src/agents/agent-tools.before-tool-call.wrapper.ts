@@ -48,9 +48,6 @@ import {
   clearTrackedToolExecution,
   preExecutionBlockedToolCallIds,
   recordAdjustedParamsForToolCall,
-  completedReadToolCallIds,
-  consumeCompletedReadToolCall,
-  recordCompletedReadToolCall,
   recordStructuredReplaySafeToolCall,
   recordToolExecutionStarted,
   recordToolExecutionTracked,
@@ -98,8 +95,6 @@ import {
 } from "./tool-execution-error.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
-import { createToolReadOnlyScope } from "./tool-read-only-scope.js";
-import { canAgentToolReportReadOnly } from "./tool-replay-safety.js";
 import { createToolSkillUseRecorder } from "./tool-skill-use-scope.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -250,7 +245,6 @@ export function wrapToolWithBeforeToolCallHook(
   }
   const toolName = tool.name || "tool";
   const toolOwnerPluginId = getPluginToolMeta(tool)?.pluginId;
-  const canReportReadOnly = canAgentToolReportReadOnly(tool);
   const admitExecution = captureAgentToolExecutionBudget();
   const diagnosticIdentity = resolveToolDiagnosticIdentity(tool);
   const hookOptions: BeforeToolCallDiagnosticOptions = {
@@ -265,10 +259,6 @@ export function wrapToolWithBeforeToolCallHook(
         inputContext?.watchdogAttempt ?? getGatewayToolCallerIdentity()?.watchdogAttempt;
       const ctx = watchdogAttempt ? { ...inputContext, watchdogAttempt } : inputContext;
       assertAgentPluginRuntimeCurrent();
-      // Providers can reuse call ids; this invocation must earn its own read receipt.
-      if (toolCallId) {
-        consumeCompletedReadToolCall(toolCallId, ctx?.runId);
-      }
       const prepareControl = readInternalExecutionControl(executionArgs.at(-1));
       if (prepareControl) {
         executionArgs.pop();
@@ -454,7 +444,6 @@ export function wrapToolWithBeforeToolCallHook(
       const recordProgress = captureDiagnosticToolProgress(eventBase);
       let liveness: ReturnType<typeof startToolExecutionLiveness> | undefined;
       let skillUse: ReturnType<typeof createToolSkillUseRecorder> | undefined;
-      const readOnly = createToolReadOnlyScope(canReportReadOnly);
       const startedAt = Date.now();
       let completed = false;
       try {
@@ -494,9 +483,7 @@ export function wrapToolWithBeforeToolCallHook(
                 if (timeoutMs !== undefined) {
                   recordDiagnosticToolExecutionDeadline(executionStartedAt + timeoutMs);
                 }
-                return skillUseScope.run(() =>
-                  readOnly.run(() => (execute as ForwardedToolExecution)(...args)),
-                );
+                return skillUseScope.run(() => (execute as ForwardedToolExecution)(...args));
               });
             });
           result = outcome.ownerDecision
@@ -533,10 +520,6 @@ export function wrapToolWithBeforeToolCallHook(
         if (terminalDiagnostic.type === "tool.execution.completed" && !signal?.aborted) {
           completed = true;
           recordProgress?.();
-          if (readOnly.close() && toolCallId) {
-            recordCompletedReadToolCall(toolCallId, ctx?.runId);
-            pruneTrackedToolCallIds(completedReadToolCallIds);
-          }
         }
         const skillMatch = findSkillUsageMatch({
           toolName: normalizedToolName,
@@ -592,7 +575,6 @@ export function wrapToolWithBeforeToolCallHook(
         });
         throw err;
       } finally {
-        readOnly.close();
         skillUse?.close();
         liveness?.close(completed);
       }
