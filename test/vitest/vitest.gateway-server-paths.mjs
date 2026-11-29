@@ -692,8 +692,7 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",
   "src/gateway/server.subagent-prompt-recent.gateway.test.ts",
-  // Native plugin imports must not retain a previous file's retired shared-state owner.
-  "src/gateway/server.beam-owned-view.test.ts",
+  // Native provider imports must not retain a previous file's retired shared-state owner.
   "src/gateway/setup-inference.first-signin.integration.test.ts",
   "test/plugins/deep-research-recovery.gateway.test.ts",
   // Sibling threads can fork and retain listener sockets until exec on Linux.

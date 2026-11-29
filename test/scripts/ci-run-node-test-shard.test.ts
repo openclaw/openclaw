@@ -485,13 +485,11 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       preset: "runtime",
     },
     {
-      configs: ["test/vitest/vitest.gateway-server-isolated.config.ts"],
-      files: ["src/gateway/server.beam-owned-view.test.ts"],
-      preset: "runtime",
-    },
-    {
       configs: ["test/vitest/vitest.gateway-server.config.ts"],
-      files: ["src/gateway/server.subagent-transcript-conflict.test.ts"],
+      files: [
+        "src/gateway/server.beam-owned-view.test.ts",
+        "src/gateway/server.subagent-transcript-conflict.test.ts",
+      ],
       preset: "runtime",
     },
     {

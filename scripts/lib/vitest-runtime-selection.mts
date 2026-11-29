@@ -278,7 +278,6 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.gateway.config.ts" ||
       config === "test/vitest/vitest.gateway-database-workers.config.ts" ||
       config === "test/vitest/vitest.gateway-methods.config.ts" ||
-      config === "test/vitest/vitest.gateway-server-isolated.config.ts" ||
       config === "test/vitest/vitest.gateway-server.config.ts") &&
     areRuntimeOnlyVitestUnitFiles(files)
   ) {

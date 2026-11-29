@@ -147,7 +147,6 @@ describe("test-projects args", () => {
   });
 
   it.each([
-    ["src/gateway/server.beam-owned-view.test.ts", undefined],
     ["src/gateway/setup-inference.first-signin.integration.test.ts", "runtime"],
     ["test/plugins/deep-research-recovery.gateway.test.ts", undefined],
   ] as const)(
