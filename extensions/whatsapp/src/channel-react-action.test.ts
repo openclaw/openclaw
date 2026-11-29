@@ -25,6 +25,7 @@ const hoisted = vi.hoisted(() => ({
   })),
 }));
 
+// mock-isolation: the adapter's forwarded reaction is the assertion; real send/auth must not run.
 vi.mock("./channel-react-action.runtime.js", async () => {
   return {
     handleWhatsAppAction: hoisted.handleWhatsAppAction,
