@@ -226,10 +226,20 @@ still alive. A confirmed missing executable or runtime loader failure marks
 `503` with `failing: ["child-runtime"]`. Worker requests explain which runtime
 failed and ask you to restart the Gateway. The diagnosis is logged once and
 further worker launches fail immediately; ordinary worker crashes do not mark
-the runtime unavailable. A health or readiness check that finds the executable
+the runtime unavailable. An explicit health check that finds the executable
 missing publishes the same diagnosis, even when resident workers still serve reads.
 Clients without `operator.admin` see `[redacted]` in `childRuntime.execPath` while
 the availability flag remains visible.
+
+HTTP readiness reads the runtime owner's recorded diagnosis; it does not launch a
+child, stat the executable, ping a database worker, or attempt a commit. A slow
+SQLite commit or filesystem operation alone does not make the Gateway unready
+while its admitted traffic can still be served. Startup and explicit health
+diagnostics retain executable verification, and actual child-launch failures
+publish the same diagnosis. Until one of those owners observes a broken runtime,
+readiness can remain green. Known failures still return `503` with their named
+`failing` owner; there is no elapsed-write-time threshold or new timeout verdict.
+`/healthz` remains HTTP liveness, and `/startupz` reads recorded startup state.
 
 For a service-managed Gateway, the lifecycle owner checks the effective service
 command's Node with a bounded `--version` probe. On macOS, the loaded launchd
@@ -520,6 +530,8 @@ A successful health RPC reports top-level `ok: true`. That value means the Gatew
 produced the snapshot; it does not mean every delivery queue is clear. Check
 `deliveryQueues.ingressPressure` for durable inbound lanes that may be blocking later
 events. The field is omitted when no pressured lanes are found.
+
+For outbound and session queues, `deliveryQueues.failed` keeps the total count and oldest failure time, including receipts. When a queue has retained failure receipts, `retainedCount` is their share of the total and `oldestUnresolvedAt` is the oldest remaining failure time, if known. Health and status report receipts as history, not as work queued for retry. A receipt prevents a duplicate send; it does not confirm that the original message arrived.
 
 Ingress pressure uses conservative built-in diagnostic thresholds, not authoritative
 retry or claim policy for any plugin. A durable lane appears only when an active pending

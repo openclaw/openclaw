@@ -173,6 +173,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}cron`);
       await page.locator(".cron-overview-empty").waitFor();
       await expectCount(page, '[data-test-id="cron-new-task"]', 0);
+      await expectCount(page, '.sidebar-automations a[href*="?new"]', 0);
 
       await openAutomation(page, readOnlyJob.id);
       await page.getByRole("note").filter({ hasText: "owner with automation access" }).waitFor();
@@ -433,7 +434,6 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}cron`);
       await page.locator('[data-test-id="cron-new-task"]').click();
-      await page.locator("#cron-name").fill("Created no-timeout task");
       await page.locator("#cron-payload-text").fill("Continue until the new task finishes");
       await page.locator("details.cron-advanced > summary").click();
       await page.locator("#cron-timeout-seconds").fill("0");
@@ -441,9 +441,10 @@ suite.define(() => {
 
       const addRequest = await gateway.waitForRequest("cron.add");
       expect(requestParams(addRequest)).toMatchObject({
-        name: "Created no-timeout task",
         payload: agentPayload("Continue until the new task finishes"),
       });
+      // The Gateway names a new automation from its prompt.
+      expect(requestParams(addRequest)).not.toHaveProperty("name");
 
       await openAutomation(page, existingJob.id);
       await page.locator('[data-test-id="cron-edit"]').click();
@@ -483,7 +484,7 @@ suite.define(() => {
     });
   });
 
-  it("shows only the rail beside Automations without an automation", async () => {
+  it("opens run history when no saved automation shows in the sidebar", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       await installCronGateway(page, {});
 
@@ -491,6 +492,8 @@ suite.define(() => {
       await page.locator(".cron-overview-empty").getByText("No automations yet").waitFor();
       await page.locator(".shell--nav-page-hidden").waitFor({ state: "attached" });
       expect(await page.locator(".sidebar-automations").isVisible()).toBe(false);
+      await page.getByRole("link", { name: "All runs", exact: true }).click();
+      await page.locator('.cron-page[data-panel-mode="activity"]').waitFor();
     });
   });
 });
