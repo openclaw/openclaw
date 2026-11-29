@@ -66,8 +66,10 @@ it.each([
   let aborts = 0;
   const client = createWorkboardTestClient((method) => {
     if (method === "chat.abort") {
-      aborts += 1;
-      return { aborted: !agentId || aborts > 1 };
+      return { aborted: !agentId };
+    }
+    if (method === "sessions.abort") {
+      return { ok: true, abortedRunId: "run", status: "aborted" };
     }
     if (method === "workboard.cards.update") {
       return { card: blocked };
@@ -84,7 +86,10 @@ it.each([
 
   expect(client.request).toHaveBeenNthCalledWith(1, "chat.abort", { ...owner, runId: "run" });
   if (agentId) {
-    expect(client.request).toHaveBeenNthCalledWith(2, "chat.abort", owner);
+    expect(client.request).toHaveBeenNthCalledWith(2, "sessions.abort", {
+      key: sessionKey,
+      agentId,
+    });
   }
   expect(state.error).toBeNull();
 });

@@ -54,7 +54,9 @@ function buildCardSessionLabel(card: WorkboardCard): string {
 function workboardRunWasAborted(result: unknown): boolean {
   return (
     isRecord(result) &&
-    (result.aborted === true || (Array.isArray(result.runIds) && result.runIds.length > 0))
+    (result.aborted === true ||
+      result.status === "aborted" ||
+      (Array.isArray(result.runIds) && result.runIds.length > 0))
   );
 }
 
@@ -177,15 +179,20 @@ export async function stopWorkboardCard(
       let sessionAborted = false;
       if (session) {
         const runId = workboardCardRunId(params.card);
-        const targetedAbort = await client.request("chat.abort", {
-          ...session,
-          ...(runId ? { runId } : {}),
-        });
+        // A run-less Stop is a whole-session Stop: sessions.abort also stops the session's
+        // subagents, as the Control UI does. An exact run id keeps its run-scoped chat.abort.
+        const sessionAbort = () =>
+          client.request("sessions.abort", {
+            key: session.sessionKey,
+            ...(session.agentId ? { agentId: session.agentId } : {}),
+          });
+        sessionAborted = workboardRunWasAborted(
+          runId ? await client.request("chat.abort", { ...session, runId }) : await sessionAbort(),
+        );
         assertCurrent();
-        sessionAborted = workboardRunWasAborted(targetedAbort);
         // A stale card run id aborts nothing; retry session-wide before giving up.
         if (!sessionAborted && runId) {
-          sessionAborted = workboardRunWasAborted(await client.request("chat.abort", session));
+          sessionAborted = workboardRunWasAborted(await sessionAbort());
         }
       }
       assertCurrent();

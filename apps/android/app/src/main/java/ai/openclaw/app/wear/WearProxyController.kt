@@ -396,12 +396,23 @@ internal class WearProxyController(
 
   private suspend fun abortChat(params: JsonObject): JsonObject {
     params.requireOnly("sessionKey", "runId")
-    val result =
-      requestObject("chat.abort") {
-        put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
-        params.optionalStringParam("runId", MAX_RUN_ID_CHARS)?.let { put("runId", it) }
-      }
-    return projectAck(result)
+    val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
+    val runId = params.optionalStringParam("runId", MAX_RUN_ID_CHARS)
+    if (runId != null) {
+      return projectAck(
+        requestObject("chat.abort") {
+          put("sessionKey", sessionKey)
+          put("runId", runId)
+        },
+      )
+    }
+    // A run-less Stop is a whole-session Stop: sessions.abort also stops the session's
+    // subagents, as the Control UI does. Keep the watch's acknowledgement shape.
+    val result = requestObject("sessions.abort") { put("key", sessionKey) }
+    return buildJsonObject {
+      copyString(result, "status", 64)
+      put("aborted", (result["status"] as? JsonPrimitive)?.contentOrNull == "aborted")
+    }
   }
 
   private suspend fun requestObject(

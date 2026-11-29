@@ -89,7 +89,16 @@ Completed subagent history does not block reset. Completed children still partic
 ### Cascade stop
 
 Explicit cancellation of an orchestrator cascades through its descendant
-tree. `/stop` in the main chat applies to that requester's child tree.
+tree. These Stops cascade:
+
+- `/stop` in the main chat, for that requester's child tree;
+- `sessions.abort` without a `runId`, which the Control UI, the Workboard, and
+  the Wear app send for a whole-session Stop;
+- `chat.abort` with an exact `runId`, for the children of that run.
+
+A `chat.abort` with only a session key and no `runId` stops the session's own
+runs but does not cascade to children. Use `sessions.abort` for a whole-session
+Stop that should also stop subagents.
 See [Stopping](/tools/subagents/operations#stopping) for scope and incomplete-cancellation behavior.
 
 ## Authentication

@@ -1176,6 +1176,65 @@ class WearProxyControllerTest {
     }
 
   @Test
+  fun runLessStopIsWholeSessionStopAndExactStopKeepsItsRun() =
+    runTest {
+      val calls = mutableListOf<Pair<String, JsonObject>>()
+      val controller =
+        controller { method, params ->
+          calls += method to params
+          if (method == "sessions.abort") {
+            buildJsonObject {
+              put("ok", true)
+              put("abortedRunId", "run-1")
+              put("status", "aborted")
+            }
+          } else {
+            buildJsonObject {
+              put("ok", true)
+              put("aborted", true)
+            }
+          }
+        }
+
+      val sessionStop =
+        controller.handle(request(WearRpcMethod.ChatAbort, buildJsonObject { put("sessionKey", "main") }))
+      val exactStop =
+        controller.handle(
+          request(
+            WearRpcMethod.ChatAbort,
+            buildJsonObject {
+              put("sessionKey", "main")
+              put("runId", "run-2")
+            },
+          ),
+        )
+
+      // sessions.abort is the session Stop that also stops the session's subagents.
+      assertEquals(
+        listOf(
+          "sessions.abort" to buildJsonObject { put("key", "main") },
+          "chat.abort" to
+            buildJsonObject {
+              put("sessionKey", "main")
+              put("runId", "run-2")
+            },
+        ),
+        calls,
+      )
+      for (response in listOf(sessionStop, exactStop)) {
+        assertTrue(response.ok)
+        assertTrue(
+          checkNotNull(response.result)
+            .jsonObject
+            .getValue("aborted")
+            .jsonPrimitive
+            .content
+            .toBoolean(),
+        )
+      }
+    }
+
+  @Test
   fun chatEventPreservesReplacementSemantics() {
     val payload =
       checkNotNull(
