@@ -44,7 +44,7 @@ const modelIds = (cfg: OpenClawConfig, provider: string) =>
 
 function patchProviders(
   providers: Record<string, ModelProviderConfig>,
-  overrides: Partial<ModelProviderConfig> = {},
+  overrides: Partial<ModelProviderConfig>,
   mode?: "merge",
 ) {
   return applyOnboardAuthAgentModelsAndProviders(
