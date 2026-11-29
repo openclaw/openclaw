@@ -42,7 +42,7 @@ import { createServiceRebindOwner } from "./service-rebind-owner.js";
 import { appliedConfigKey, resolveSettings, sameSettings } from "./service-settings.js";
 import { openClawIdTunnelStatus, type OpenClawIdStatus } from "./service-status.js";
 import { createTokenBindingPublisher } from "./service-token-bindings.js";
-import { createTunnelPrincipalPublisher } from "./service-tunnel-principals.js";
+import { createTunnelPrincipalPublisher, servesClawOrigin } from "./service-tunnel-principals.js";
 import { createServiceUnlink } from "./service-unlink.js";
 import {
   isOpenClawIdTunnelPrincipalAdmitted,
@@ -527,6 +527,7 @@ export function createOpenClawIdService(params: {
     authority: getAuthority,
     current: () => authority,
     enabled,
+    serving: () => servesClawOrigin(status, lastPublish),
     warn: (message) => params.log.warn(message),
   });
 

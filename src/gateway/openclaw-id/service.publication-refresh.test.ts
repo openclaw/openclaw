@@ -14,6 +14,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { resolveOpenClawIdClawOrigin, resolveOpenClawIdLinkOrigin } from "./claw-origin.js";
 import { memoryStore, nowSeconds, TEST_K_SRV } from "./openclaw-id.test-support.js";
 import { PUBLICATION_REFRESH_MS } from "./publication-retry.js";
 import { createOpenClawIdService, type OpenClawIdService } from "./service.js";
@@ -239,6 +240,33 @@ describe("service publication refresh scheduling", () => {
     });
     expect(changed).toHaveBeenCalled();
     stop();
+  });
+
+  it("serves notification links from the claw origin while its binding is current", async () => {
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+    await commitLink();
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/snapshot")
+        ? Response.json(
+            { error: { code: "binding_superseded", message: "newer binding" } },
+            { status: 409 },
+          )
+        : answer(input, init),
+    );
+    await expect(service.publish()).resolves.toMatchObject({ code: "binding_superseded" });
+    // The claw still accepts its own origin, but links no longer point at it.
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish()).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+    enabled = false;
+    await service.reconcileRuntimePolicy();
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
   });
 
   it("keeps a code given to publish for its retries after a transient failure", async () => {

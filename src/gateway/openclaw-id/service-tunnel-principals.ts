@@ -1,7 +1,13 @@
 import { isIrohEndpointKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { OpenClawIdAuthority } from "./authority.js";
-import { clawOriginOfRecord, setOpenClawIdClawOriginResolver } from "./claw-origin.js";
+import {
+  clawOriginOfRecord,
+  setOpenClawIdClawOriginResolver,
+  setOpenClawIdLinkOriginResolver,
+} from "./claw-origin.js";
 import { setOpenClawIdOwnerAccountResolver } from "./owner-account.js";
+import type { PublishOutcome } from "./publisher.js";
+import type { OpenClawIdStatus } from "./service-status.js";
 import {
   setOpenClawIdTunnelPrincipalLookup,
   setOpenClawIdMemberAccountLookup,
@@ -15,6 +21,8 @@ export function createTunnelPrincipalPublisher(params: {
   authority: () => Promise<OpenClawIdAuthority>;
   current: () => OpenClawIdAuthority | undefined;
   enabled: () => boolean;
+  /** True while remote access serves the claw origin: tunnel up, keys accepted, binding current. */
+  serving: () => boolean;
   warn: (message: string) => void;
 }) {
   return {
@@ -68,6 +76,11 @@ export function createTunnelPrincipalPublisher(params: {
       setOpenClawIdClawOriginResolver(() =>
         params.enabled() ? clawOriginOfRecord(params.current()?.current()) : undefined,
       );
+      setOpenClawIdLinkOriginResolver(() =>
+        params.enabled() && params.serving()
+          ? clawOriginOfRecord(params.current()?.current())
+          : undefined,
+      );
       setOpenClawIdOwnerAccountResolver(() =>
         params.enabled()
           ? (params.current()?.current()?.discovery.owner_account_id ?? undefined)
@@ -81,7 +94,24 @@ export function createTunnelPrincipalPublisher(params: {
       setOpenClawIdTunnelPrincipalResolver(undefined);
       setOpenClawIdTunnelPrincipalLookup(undefined);
       setOpenClawIdClawOriginResolver(undefined);
+      setOpenClawIdLinkOriginResolver(undefined);
       setOpenClawIdOwnerAccountResolver(undefined);
     },
   };
+}
+
+/**
+ * True while remote access serves the claw's own origin: the tunnel can run, its keys are
+ * accepted, and Discovery has not replaced this claw's binding with a newer one.
+ */
+export function servesClawOrigin(
+  status: OpenClawIdStatus,
+  lastPublish: PublishOutcome | undefined,
+): boolean {
+  return (
+    status.state === "on" &&
+    status.tunnel.state !== "stopped" &&
+    status.tunnel.state !== "unavailable" &&
+    !(lastPublish?.state === "failed" && lastPublish.code === "binding_superseded")
+  );
 }
