@@ -14,6 +14,7 @@ import { AgentHarnessSessionCleanupError } from "../agents/harness/errors.js";
 import { listRegisteredAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
+import * as sessionLifecycle from "../config/sessions.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -375,6 +376,38 @@ test("sessions.delete broadcasts the removed generation after a replacement appe
     { event: "sessions.changed", payload: removedGeneration },
     { event: "sessions.changed", payload: { reason: "delete", ts: expect.any(Number) } },
   ]);
+});
+
+test("sessions.delete accepts an interrupted reply's write to the same incarnation", async () => {
+  const lifecycleRevision = "interrupted-reply-incarnation";
+  const { storePath, sessionKey, sessionId } = await createStoredSession("interrupted-reply", {
+    lifecycleRevision,
+    updatedAt: 1,
+  });
+  const target = { sessionKey, sessionId, storePath };
+  const events = [{ type: "session" as const, id: sessionId, content: "partial reply" }];
+  await replaceTranscriptEvents(target, events);
+  let wroteMetadata = false;
+  const deleteLifecycle = sessionLifecycle.deleteSessionEntryLifecycle;
+  vi.spyOn(sessionLifecycle, "deleteSessionEntryLifecycle").mockImplementationOnce((params) => {
+    // The Gateway has captured the deletion predicates; storage has not yet planned its archive.
+    replaceSessionEntrySync(
+      target,
+      sessionStoreEntry(sessionId, {
+        lifecycleRevision,
+        updatedAt: 2,
+        label: "stopped reply saved metadata",
+      }),
+    );
+    wroteMetadata = true;
+    return deleteLifecycle(params);
+  });
+  await expect(directSessionReq("sessions.delete", { key: sessionKey })).resolves.toMatchObject({
+    ok: true,
+    payload: { deleted: true },
+  });
+  expect(wroteMetadata).toBe(true);
+  expect(loadSessionEntry(target)).toBeUndefined();
 });
 
 test.each(["entry replacement", "authorization", "placement"] as const)(
