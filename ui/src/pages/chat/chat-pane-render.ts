@@ -231,7 +231,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state.chatReplyTarget = target;
       state.handleChatDraftChange(state.chatMessage);
     };
-    const replyMessageAccess = this.currentReplyMessageAccess(state.sessionKey);
     const composerControls = catalogKey
       ? undefined
       : renderChatPaneComposerControls({
@@ -651,7 +650,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       replyTarget: state.chatReplyTarget ?? null,
       onClearReply: () => setReply(null),
       onSetReply: sessionDisabledBanner ? undefined : setReply,
-      replyMessageAccess: catalogKey || selectedSessionArchived ? undefined : replyMessageAccess,
+      replyMessageAccess: catalogKey ? undefined : this.currentReplyMessageAccess(state.sessionKey),
       onRewindMessage: selectedSessionArchived ? undefined : sessionActionCallbacks.onRewindMessage,
       agentsList: state.agentsList,
       currentAgentId,
