@@ -1120,13 +1120,14 @@ img.chat-avatar {
   );
 }
 
-/* A turn that opens with a tool or agent row centers that row on the avatar, as
-   bubble padding does for an opening line of text. */
+/* Leading tool activity needs padding to center on the avatar. Completion rows
+   already center through their minimum block size. */
 .chat-group.assistant:not(.chat-group--reply):has(> :is(.chat-avatar, .chat-avatar-slot))
   > .chat-group-messages {
   > :first-child,
   > .chat-agent-run-body:first-child > :first-child {
-    &:is(.chat-activity-group, .chat-tool-msg-collapse) {
+    &.chat-activity-group,
+    &.chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)) {
       padding-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
     }
   }
