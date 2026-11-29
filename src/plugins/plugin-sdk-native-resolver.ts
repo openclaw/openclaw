@@ -401,7 +401,9 @@ function installResolver(): void {
         const aliasTarget = resolveAliasTargetForParentUrl(specifier, context.parentURL);
         const resolved = aliasTarget
           ? nextResolve(
-              context.conditions.includes("require") ? aliasTarget : pathToFileURL(aliasTarget).href,
+              context.conditions.includes("require")
+                ? aliasTarget
+                : pathToFileURL(aliasTarget).href,
               context,
             )
           : nextResolve(specifier, context);
