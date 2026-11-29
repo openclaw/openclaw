@@ -1,18 +1,4 @@
-import { writeRuntimeJson, type RuntimeEnv } from "../../runtime.js";
-import type { CapabilityEnvelope } from "./metadata.js";
-
-export function emitJsonOrText<T>(
-  runtime: RuntimeEnv,
-  json: boolean | undefined,
-  value: T,
-  textFormatter: (value: T) => string,
-) {
-  if (json) {
-    writeRuntimeJson(runtime, value);
-    return;
-  }
-  runtime.log(textFormatter(value));
-}
+import type { CapabilityEnvelope } from "./result-types.js";
 
 export function formatEnvelopeForText(envelope: CapabilityEnvelope): string {
   if (!envelope.ok) {
@@ -22,6 +8,7 @@ export function formatEnvelopeForText(envelope: CapabilityEnvelope): string {
     `${envelope.capability} via ${envelope.transport}`,
     ...(envelope.provider ? [`provider: ${envelope.provider}`] : []),
     ...(envelope.model ? [`model: ${envelope.model}`] : []),
+    ...(envelope.normalization ? [`normalization: ${JSON.stringify(envelope.normalization)}`] : []),
     ...(envelope.ignoredOverrides && envelope.ignoredOverrides.length > 0
       ? [`ignoredOverrides: ${JSON.stringify(envelope.ignoredOverrides)}`]
       : []),

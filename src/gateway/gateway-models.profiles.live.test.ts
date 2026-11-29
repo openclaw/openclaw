@@ -7,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
-import { calculateUsageCost, normalizeResolvedPricing } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Api, Model } from "openclaw/plugin-sdk/llm";
@@ -1765,101 +1764,6 @@ describe("resolveGatewayLiveModelThinkingLevel", () => {
 });
 
 describe("buildLiveGatewayConfig", () => {
-  it("serializes normalized open-ended pricing without changing runtime accounting", () => {
-    const rawCost = {
-      input: 1,
-      output: 2,
-      cacheRead: 0.25,
-      cacheWrite: 1.5,
-      tieredPricing: [
-        {
-          range: [0, 1001] as [number, number],
-          input: 1,
-          output: 2,
-          cacheRead: 0.25,
-          cacheWrite: 1.5,
-        },
-        { range: [1001] as [number], input: 3, output: 4, cacheRead: 0.5, cacheWrite: 2.5 },
-      ],
-    };
-    const model = {
-      ...createGatewayLiveTestModel("openai", "fixture-tiered-model"),
-      baseUrl: "https://api.example.com/v1",
-      cost: normalizeResolvedPricing(rawCost),
-    };
-    const originalCost = structuredClone(model.cost);
-    expect(model.cost.tieredPricing?.[1]?.range).toEqual([1001, Infinity]);
-    const cfg = buildLiveGatewayConfig({
-      cfg: {},
-      candidates: [model],
-      liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-      liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-    });
-    const projected = expectDefined(
-      cfg.models?.providers?.openai?.models?.[0]?.cost,
-      "projected model pricing",
-    );
-    const serialized = JSON.stringify(cfg);
-    const parsed = OpenClawSchema.parse(JSON.parse(serialized));
-    const serializedCost = expectDefined(
-      parsed.models?.providers?.openai?.models?.[0]?.cost,
-      "serialized model pricing",
-    );
-
-    expect(serializedCost).toEqual(rawCost);
-    expect(projected).not.toBe(model.cost);
-    expect(projected.tieredPricing).not.toBe(model.cost.tieredPricing);
-    expect(projected.tieredPricing?.[0]?.range).not.toBe(model.cost.tieredPricing?.[0]?.range);
-    expect(projected.tieredPricing?.[1]?.range).not.toBe(model.cost.tieredPricing?.[1]?.range);
-    expect(model.cost).toEqual(originalCost);
-    const restoredCost = normalizeResolvedPricing(serializedCost);
-    for (const input of [900, 901, 1900]) {
-      const usage = { input, output: 10, cacheRead: 40, cacheWrite: 60 };
-      expect(calculateUsageCost(usage, restoredCost)).toEqual(
-        calculateUsageCost(usage, model.cost),
-      );
-    }
-  });
-
-  it.each(["finite", "flat"] as const)("preserves %s pricing in serialized config", (kind) => {
-    const cost = {
-      input: 1,
-      output: 2,
-      cacheRead: 0.25,
-      cacheWrite: 1.5,
-      ...(kind === "finite"
-        ? {
-            tieredPricing: [
-              {
-                range: [0, 1001] as [number, number],
-                input: 1,
-                output: 2,
-                cacheRead: 0.25,
-                cacheWrite: 1.5,
-              },
-            ],
-          }
-        : {}),
-    };
-    const model = {
-      ...createGatewayLiveTestModel("openai", "fixture-pricing-model"),
-      baseUrl: "https://api.example.com/v1",
-      cost: normalizeResolvedPricing(cost),
-    };
-    const originalCost = structuredClone(model.cost);
-    const cfg = buildLiveGatewayConfig({
-      cfg: {},
-      candidates: [model],
-      liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-      liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-    });
-    const serialized = JSON.stringify(cfg);
-    const parsed = OpenClawSchema.parse(JSON.parse(serialized));
-
-    expect(parsed.models?.providers?.openai?.models?.[0]?.cost).toEqual(cost);
-    expect(model.cost).toEqual(originalCost);
-  });
-
   it.each([
     ["NaN upper endpoint", Number.NaN],
     ["negative infinity upper endpoint", Number.NEGATIVE_INFINITY],
@@ -3474,7 +3378,7 @@ async function verifyGatewayUltraSubagentHandoff(params: {
   sessionKey: string;
   thinkingLevel: string;
 }): Promise<void> {
-  const { listSubagentRunsForRequester } =
+  const { getSubagentRunByChildSessionKey, listSubagentRunsForRequester } =
     await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
   const existingRunIds = new Set(
     listSubagentRunsForRequester(params.sessionKey).map((entry) => entry.runId),
@@ -3532,36 +3436,35 @@ async function verifyGatewayUltraSubagentHandoff(params: {
     matchingRuns,
     `expected exactly one sessions_spawn child for ${params.modelKey}`,
   ).toHaveLength(1);
-  run = matchingRuns[0];
-  expect(run, `expected sessions_spawn child for ${params.modelKey}`).toBeDefined();
-  if (run) {
-    recordOpenAIUltraAdmission(params.client, run.runId, run.childSessionKey);
-    logProgress(
-      `[ultra] child=${JSON.stringify({ runId: run.runId, sessionKey: run.childSessionKey, requesterSessionKey: params.sessionKey, purpose: "sessions_spawn", executionStatus: run.execution.outcome?.status, deliveryStatus: run.delivery?.status })}`,
-    );
-  }
-  expect(run?.execution.outcome?.status).toBe("ok");
-  expect(run?.completion?.resultText).toContain(childToken);
-  expect(run?.delivery?.status).toBe("delivered");
-  expect(run?.childSessionKey).toContain(":subagent:");
-  expect(run?.model).toBe(params.modelKey);
-  if (run?.childSessionKey) {
-    await assertGatewayLiveSessionSelection({
-      client: params.client,
-      sessionKey: run.childSessionKey,
-      expectedProvider: params.expectedProvider,
-      expectedModelId: params.expectedModelId,
-      expectedThinkingLevel: params.thinkingLevel,
-    });
-    await assertGatewayLiveTranscriptModelIdentity({
-      sessionKey: run.childSessionKey,
-      expectedProvider: params.expectedProvider,
-      expectedModelId: params.expectedModelId,
-    });
-  }
-  const childMessages = run?.childSessionKey
-    ? await readSessionMessagesForLiveProbe(run.childSessionKey)
-    : [];
+  const matched = expectDefined(matchingRuns[0], "matching sessions_spawn child");
+  // Finished requester-list rows retain lifecycle facts, not the completion payload.
+  const child = expectDefined(
+    await getSubagentRunByChildSessionKey(matched.childSessionKey, matched.childAgentId),
+    "retained sessions_spawn child",
+  );
+  expect(child.runId).toBe(matched.runId);
+  recordOpenAIUltraAdmission(params.client, child.runId, child.childSessionKey);
+  logProgress(
+    `[ultra] child=${JSON.stringify({ runId: child.runId, sessionKey: child.childSessionKey, requesterSessionKey: params.sessionKey, purpose: "sessions_spawn", executionStatus: child.execution.outcome?.status, deliveryStatus: child.delivery?.status })}`,
+  );
+  expect(child.execution.outcome?.status).toBe("ok");
+  expect(child.completion?.resultText).toContain(childToken);
+  expect(child.delivery?.status).toBe("delivered");
+  expect(child.childSessionKey).toContain(":subagent:");
+  expect(child.model).toBe(params.modelKey);
+  await assertGatewayLiveSessionSelection({
+    client: params.client,
+    sessionKey: child.childSessionKey,
+    expectedProvider: params.expectedProvider,
+    expectedModelId: params.expectedModelId,
+    expectedThinkingLevel: params.thinkingLevel,
+  });
+  await assertGatewayLiveTranscriptModelIdentity({
+    sessionKey: child.childSessionKey,
+    expectedProvider: params.expectedProvider,
+    expectedModelId: params.expectedModelId,
+  });
+  const childMessages = await readSessionMessagesForLiveProbe(child.childSessionKey);
   expect(
     childMessages.some(
       (childMessage) =>

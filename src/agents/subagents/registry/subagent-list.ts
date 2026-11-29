@@ -24,6 +24,7 @@ import {
 import type { SubagentRunReadIndex } from "./subagent-registry-queries.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   isRetainedUnendedSubagentRun,
   shouldKeepSubagentRunChildLink,
@@ -98,7 +99,7 @@ export function captureSubagentListReadContext(
     runs.map((entry) => [
       entry.childSessionKey,
       readIndex.countPendingDescendantRuns(entry.childSessionKey, {
-        excludeSuspendedDelivery: true,
+        excludeSettledDelivery: true,
       }),
     ]),
   );
@@ -111,10 +112,7 @@ export function captureSubagentListReadContext(
   const execution = new Map(
     [...view.active, ...view.recent].map((entry) => [
       entry.runId,
-      observeSubagentExecution(
-        entry,
-        entry.pauseReason === "sessions_yield" ? fullRuns.values() : [],
-      ),
+      observeSubagentExecution(entry, isSubagentPausedByYield(entry) ? fullRuns.values() : []),
     ]),
   );
   return {
