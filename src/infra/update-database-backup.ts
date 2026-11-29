@@ -301,13 +301,13 @@ export async function createUpdateDatabaseBackupInProcess(
           ReturnType<typeof readUpdatePhysicalDatabaseObservation>
         >();
         // Reuse classification from the generation image; only a failed acquisition needs
-        // an engine probe. Stopped stores and offline custody originals are classified from
-        // their verified capture below instead: each probe copies the whole source. Without
-        // offline custody, an anchor must be refused before capture, so it is probed here.
+        // an engine probe. Stopped stores and offline original-state captures are classified
+        // from their verified capture below instead: each probe copies the whole source.
+        // Elsewhere an anchor keeps its probe: refusal and attribution need it before capture.
         // PostgreSQL access still waits for the inventory custody gate.
         const fromImage = (file: string) =>
           stoppedSources.has(file) ||
-          (!!input.postgresOffline && requestedOriginalSources.has(file));
+          (!!input.originalState && !!input.postgresOffline && requestedOriginalSources.has(file));
         const engines = new Map(
           inventory.present
             .filter((file) => !fromImage(file))
@@ -373,11 +373,7 @@ export async function createUpdateDatabaseBackupInProcess(
           }
           const snapshotPath = path.join(directory, relativePath);
           const retainGeneration =
-            !input.stopped &&
-            !input.originalState &&
-            !originalCaptureSources.has(sourcePath) &&
-            // Image-classified originals are SQLite captures until their image says otherwise.
-            !(fromImage(sourcePath) && requestedOriginalSources.has(sourcePath));
+            !input.stopped && !input.originalState && !originalCaptureSources.has(sourcePath);
           const before = retainGeneration
             ? await readGeneration(sourcePath, observations.get(sourcePath))
             : undefined;
@@ -413,7 +409,7 @@ export async function createUpdateDatabaseBackupInProcess(
                     ? { check: input.integrityCheck ?? "full", ftsSchemas: AGENT_FTS_SCHEMAS }
                     : undefined,
               });
-          // Stopped stores and offline custody originals already have a verified private
+          // Stopped stores and offline original-state captures already have a verified private
           // image; classify it instead of copying and comparing the source just for its anchor.
           const engine = engines.get(sourcePath) ?? readBackupEngineImage(snapshotPath, sourcePath);
           // Stopped, checkpointed stores are classified from the private image, not above.

@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configIo from "../config/io.js";
 import * as databaseBackup from "../snapshot/database-backup.js";
+import * as physicalStore from "./database-engine/physical-store.js";
 import * as fileDescriptor from "./file-descriptor.js";
 import * as fileGeneration from "./sqlite-file-generation.js";
 import * as sqliteIntegrity from "./sqlite-integrity.js";
@@ -646,6 +647,41 @@ it.each(["automatic", "original", "stopped"] as const)(
     expect(checks.some((sql) => sql.startsWith("PRAGMA quick_check"))).toBe(false);
     expect([f.shared, postgres].map((file) => fs.readFileSync(file))).toEqual(before);
     expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
+  },
+);
+
+it.each(["intact", "corrupt"] as const)(
+  "classifies offline original-state sources from their capture, not a source probe (%s anchor)",
+  async (anchor) => {
+    const f = await fixture();
+    const postgres = path.join(f.root, "z-postgres.sqlite");
+    writePostgresAnchor(postgres);
+    if (anchor === "corrupt") {
+      // The unclassified original gets the SQLite capture check; its failure is reported.
+      const bytes = fs.readFileSync(postgres);
+      bytes.fill(0xa5, 4096 + 8, 4096 + 64);
+      fs.writeFileSync(postgres, bytes);
+    }
+    const exports = vi.spyOn(databaseBackup, "capturePostgresBackup").mockResolvedValue(undefined);
+    const probes = vi.spyOn(physicalStore, "readBackupEngine"); // each copies the whole source
+    const originals = [f.shared, postgres];
+    const capture = f.capture({
+      additionalPaths: [postgres],
+      ...{ postgresOffline: true, originalState: true, originalCaptureSourcePaths: originals },
+    });
+    if (anchor === "corrupt") {
+      await expect(capture).rejects.toThrow(/integrity|malformed|corrupt/iu);
+      expect(exports).not.toHaveBeenCalled();
+      return;
+    }
+    const backup = await capture;
+    expect(probes.mock.calls.filter(([file]) => originals.includes(file))).toEqual([]);
+    expect(exports.mock.calls.map(([params]) => params.sourcePath)).toEqual([postgres]);
+    expect(backup.databases.find((entry) => entry.path === postgres)).toMatchObject({
+      engine: "postgres",
+      namespace: "store_schema",
+    });
+    expect(backup.originalCaptureSourcePaths).toEqual([f.shared]);
   },
 );
 
