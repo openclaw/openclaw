@@ -1031,7 +1031,7 @@ it.skipIf(process.platform === "win32")(
               }>("chat.history", { sessionKey: key(cycle, "stream") });
               expect(JSON.stringify(history.messages)).toContain(
                 cycle === 0
-                  ? "The Gateway restarted, but this run could not resume."
+                  ? "I did not resume this run after the Gateway restarted."
                   : "RESUMED_1_stream",
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);

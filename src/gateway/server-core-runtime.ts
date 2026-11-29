@@ -390,6 +390,14 @@ export async function startGatewayCoreRuntime(input: {
             descriptor.name !== "worker.desktop.observe" &&
             descriptor.name !== "worker.desktop.launch")),
     );
+    if (!runtime.baseMethods.includes("update.run")) {
+      const updateDescriptor = coreDescriptors.find(
+        (descriptor) => descriptor.name === "update.run",
+      );
+      if (updateDescriptor) {
+        updateDescriptor.advertise = false;
+      }
+    }
     return createGatewayMethodRegistry(
       [
         ...coreDescriptors,

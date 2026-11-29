@@ -201,17 +201,17 @@ it("opens a catalog-adopted parent's child from its personal pin", async () => {
 });
 
 it.each([false, true])(
-  "retains a saved parent under another owner filter (matching child: %s)",
+  "requires the saved parent to match before filtering its children (matching child: %s)",
   async (matchingChild) => {
-    const parent = "agent:main:sam-parent";
+    const parent = "agent:main:ada-parent";
     const child = "agent:main:review";
     const hidden = "agent:main:sam-notes";
     const rows = [
       {
         key: parent,
-        label: "Sam parent",
+        label: "Ada parent",
         childSessions: [child, hidden],
-        owner: { actor: owners[1] },
+        owner: { actor: owners[0] },
       },
       {
         key: child,
@@ -228,6 +228,11 @@ it.each([false, true])(
     sidebar.sessionKey = parent;
     sidebar.activeRouteId = "chat";
     sidebar.sidebarEntries = [`session:${parent}`];
+    await selectFilter(sidebar, "owner:profile-sam");
+    await settleRoster(sidebar);
+    expect(sidebar.querySelector('[data-session-section="pinned"]')).toBeNull();
+    expect(sidebar.sidebarEntries).toEqual([`session:${parent}`]);
+
     await selectFilter(sidebar, "owner:profile-ada");
     await settleRoster(sidebar);
 
@@ -238,7 +243,7 @@ it.each([false, true])(
         pins().querySelector<HTMLAnchorElement>(`[data-session-key="${key}"] a`),
         `saved navigation link for ${key}`,
       );
-    expect(link(parent).textContent).toContain("Sam parent");
+    expect(link(parent).textContent).toContain("Ada parent");
     sidebar.onNavigate = vi.fn();
     const toggle = pins().querySelector<HTMLButtonElement>(
       `[data-child-session-toggle="${parent}"]`,
@@ -262,19 +267,20 @@ it.each([false, true])(
     link(parent).click();
     expect(sidebar.onNavigate).toHaveBeenCalledWith(
       "chat",
-      expect.objectContaining({ pathname: "/chat/main/sam-parent" }),
+      expect.objectContaining({ pathname: "/chat/main/ada-parent" }),
     );
     if (matchingChild) {
       sidebar.sidebarEntries = [];
       await settleRoster(sidebar);
       expect(sidebar.querySelector('[data-session-section="pinned"]')).toBeNull();
+      expect(sidebar.querySelector(`[data-session-key="${parent}"]`)).not.toBeNull();
       sidebar.sidebarEntries = [`session:${parent}`];
       await settleRoster(sidebar);
       expect(
         pins()
           .querySelector(`[data-child-session-toggle="${parent}"]`)
           ?.getAttribute("aria-expanded"),
-      ).toBe("false");
+      ).toBe("true");
     }
   },
 );
