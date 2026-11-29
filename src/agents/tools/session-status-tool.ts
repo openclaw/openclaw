@@ -706,7 +706,9 @@ ${JSON.stringify(routeDetails)}
           const extraBlocks = [
             routeContextText,
             stateChanges ? formatSessionStateChanges({ stateVersion, stateChanges }) : undefined,
-            capabilities ? formatSessionCapabilities(capabilities) : undefined,
+            capabilities
+              ? formatSessionCapabilities(capabilities, operatorSelection.operatorAuthority?.scopes)
+              : undefined,
           ].filter((block): block is string => Boolean(block));
           const visibleStatusText = [statusText, ...extraBlocks].join("\n\n");
           const modelOverrideForResult =

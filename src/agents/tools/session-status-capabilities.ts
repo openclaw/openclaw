@@ -75,9 +75,19 @@ export async function resolveSessionCapabilities(params: {
   }
 }
 
-export function formatSessionCapabilities(capabilities: SessionCapabilities): string {
+function heldOperatorScopeSentence(scopes: readonly string[] | undefined): string {
+  const held = [
+    ...new Set(scopes?.map((scope) => scope.trim()).filter((scope) => scope.length > 0) ?? []),
+  ].toSorted();
+  return held.length > 0 ? ` This session holds ${held.join(", ")}.` : "";
+}
+
+export function formatSessionCapabilities(
+  capabilities: SessionCapabilities,
+  heldScopes?: readonly string[],
+): string {
   if (capabilities.checked === "unavailable") {
-    return `Capabilities: could not be checked (${capabilities.error ?? "unknown error"}). This is not evidence that OpenClaw lacks a capability.`;
+    return `Capabilities: could not be checked (${capabilities.error ?? "unknown error"}).${heldOperatorScopeSentence(heldScopes)} This is not evidence that OpenClaw lacks a capability.`;
   }
   return [
     "Capabilities (this session only; other sessions, agents, or config can differ):",

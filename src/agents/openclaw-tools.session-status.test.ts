@@ -231,10 +231,12 @@ vi.mock("../sessions/session-state-events.js", () => ({
 }));
 
 let createSessionStatusTool: typeof import("./tools/session-status-tool.js").createSessionStatusTool;
+let withGatewayToolCallerIdentity: typeof import("./tools/gateway-caller-context.js").withGatewayToolCallerIdentity;
 
 beforeAll(async () => {
   await prepareSharedAuthStoreOwnership();
   ({ createSessionStatusTool } = await import("./tools/session-status-tool.js"));
+  ({ withGatewayToolCallerIdentity } = await import("./tools/gateway-caller-context.js"));
 });
 
 function resetSessionStore(inputStore: Record<string, SessionEntry>) {
@@ -606,6 +608,48 @@ describe("session_status tool", () => {
       capabilities: { checked: "unavailable", error: "missing scope: operator.read" },
     });
     expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
+    expect(text).toContain("not evidence that OpenClaw lacks a capability");
+    expect(text).not.toContain("This session holds");
+  });
+
+  it("names the turn scopes when the capability inventory cannot be read", async () => {
+    resetSessionStore({ main: fixtureSession("s1") });
+    agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) =>
+      opts.method === "tools.effective"
+        ? Promise.reject(new Error("missing scope: operator.read"))
+        : callGatewayMock(opts),
+    );
+
+    const tool = getSessionStatusTool();
+    const result = await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        operatorAuthority: {
+          profileId: "owner",
+          canonicalIdentity: { profileId: "owner" },
+          scopes: [" operator.sessions.write ", ""],
+          grant: {
+            owner: true,
+            automations: "none",
+            skillAuthoring: false,
+            questionReplace: false,
+            commands: "none",
+          },
+        },
+      },
+      () => tool.execute("call-capabilities-held-scopes", { capabilities: true }),
+    );
+    const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
+    const capabilities = (result.details as { capabilities?: Record<string, unknown> })
+      .capabilities;
+    expect(result.details).toMatchObject({
+      ok: true,
+      capabilities: { checked: "unavailable", error: "missing scope: operator.read" },
+    });
+    expect(capabilities).not.toHaveProperty("grantedScopes");
+    expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
+    expect(text).toContain("This session holds operator.sessions.write.");
     expect(text).toContain("not evidence that OpenClaw lacks a capability");
   });
 
