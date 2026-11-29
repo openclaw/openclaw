@@ -8,6 +8,7 @@ import type {
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
+import type { SessionReferenceEdits } from "./sessions-board-references.js";
 
 /**
  * Guard the first accepted write (including CAS retries), then allow its settlement.
@@ -57,7 +58,7 @@ export type WorkboardSessionsBoardStore = {
   update(
     boardId: string,
     patch: unknown,
-    editableSessionKeys?: readonly string[],
+    referenceEdits?: SessionReferenceEdits,
   ): Promise<WorkboardSessionsBoard>;
   listPlacements(boardId: string): Promise<WorkboardSessionPlacement[]>;
   repairPlacements(): Promise<{ placements: number; boards: number }>;

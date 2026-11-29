@@ -6,6 +6,8 @@ import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import plugin from "../index.js";
+import type { SessionReferenceGateway } from "./sessions-board-references.js";
+import { facts } from "./sessions-board.test-support.js";
 import { WorkboardStore } from "./store.js";
 import { toolsByName } from "./test/interaction-fixtures.js";
 import { startEmptySessionsBoardService } from "./test/sessions-board.js";
@@ -111,7 +113,20 @@ describe("workboard tools", () => {
   it("defaults Sessions board tools only when one Sessions board exists", async () => {
     vi.useFakeTimers();
     const store = createWorkboardSqliteTestStore();
-    const sessionsBoard = await startEmptySessionsBoardService(store);
+    const mobile = facts("mobile");
+    const hidden = facts("dashboard:long-running");
+    let readable = [mobile, hidden];
+    const gateway: SessionReferenceGateway = {
+      withSessionFacts: async (selection, run) =>
+        run({
+          scope: "test",
+          revision: "test",
+          sessions: selection.activeMinutes
+            ? []
+            : readable.filter(({ key }) => selection.sessionKeys?.includes(key)),
+        }),
+    };
+    const sessionsBoard = await startEmptySessionsBoardService(store, gateway);
     try {
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
       openStore.mockReturnValue(store);
@@ -123,7 +138,7 @@ describe("workboard tools", () => {
       if (!Array.isArray(sessionsTools)) {
         throw new Error("Expected Sessions board tools from the registered factory.");
       }
-      const tools = toolsByName([...createWorkboardTools({ store }), ...sessionsTools]);
+      const tools = toolsByName([...createWorkboardTools({ store, gateway }), ...sessionsTools]);
       const read = expectDefined(tools.get("workboard_sessions_board_read"), "Sessions board read");
       const update = expectDefined(
         tools.get("workboard_sessions_board_update"),
@@ -133,7 +148,7 @@ describe("workboard tools", () => {
       await expect(read.execute("none", {})).rejects.toThrow("No Sessions board exists");
       const create = expectDefined(tools.get("workboard_board_create"), "Board create");
       const initialScope = {
-        includeSessionKeys: ["agent:main:mobile"],
+        includeSessionKeys: [mobile.key],
         group: "Mobile",
         projectId: "app",
         titleContains: "iOS",
@@ -145,7 +160,15 @@ describe("workboard tools", () => {
         scope: initialScope,
       };
       expect(Value.Check(create.parameters, createInput)).toBe(true);
+      await expect(
+        create.execute("restricted", {
+          ...createInput,
+          scope: { includeSessionKeys: [facts("private").key] },
+        }),
+      ).rejects.toThrow(/not available/i);
+      expect((await store.listBoards()).boards.map(({ id }) => id)).not.toContain("sessions");
       await create.execute("create", createInput);
+      readable = [hidden];
       expect(readPayload(await read.execute("one", {}))).toMatchObject({
         board: {
           id: "sessions",
@@ -161,7 +184,7 @@ describe("workboard tools", () => {
         includeAutomation: true,
         includeHome: true,
         includeSubagents: false,
-        hiddenSessionKeys: ["agent:main:dashboard:long-running"],
+        hiddenSessionKeys: [hidden.key],
       };
       expect(Value.Check(update.parameters, { scope })).toBe(true);
       expect(Value.Check(update.parameters, { scope: { hiddenSessionKeys: [""] } })).toBe(false);

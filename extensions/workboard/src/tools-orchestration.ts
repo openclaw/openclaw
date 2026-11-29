@@ -6,6 +6,7 @@ import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import {
   presentWorkboardBoard,
   presentWorkboardBoards,
+  requireReadableSessionReferences,
   type SessionReferenceGateway,
 } from "./sessions-board-references.js";
 import type { WorkboardStore } from "./store.js";
@@ -216,7 +217,9 @@ export function createWorkboardOrchestrationTools(params: {
         jsonResult({
           board: await presentWorkboardBoard(
             gateway,
-            await store.upsertBoard(asNonArrayRecord(rawParams)),
+            await store.upsertBoard(asNonArrayRecord(rawParams), (keys) =>
+              requireReadableSessionReferences(gateway, keys),
+            ),
           ),
         }),
     },

@@ -7,14 +7,17 @@ export type SessionReferenceGateway = Pick<
 >;
 type Board = { sessions?: WorkboardSessionsBoardSpec };
 
+export const SESSION_REFERENCE_FIELDS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
+export type SessionReferenceEdits = {
+  added: readonly string[];
+  removable: Partial<Record<(typeof SESSION_REFERENCE_FIELDS)[number], readonly string[]>>;
+};
+
 export function sessionReferenceKeys(board: Board): string[] {
-  return [
-    ...(board.sessions?.scope?.includeSessionKeys ?? []),
-    ...(board.sessions?.scope?.hiddenSessionKeys ?? []),
-  ];
+  return SESSION_REFERENCE_FIELDS.flatMap((field) => board.sessions?.scope?.[field] ?? []);
 }
 
-export async function readableSessionReferences(
+async function readableSessionReferences(
   gateway: SessionReferenceGateway | undefined,
   keys: readonly string[],
 ): Promise<Set<string>> {
@@ -49,6 +52,19 @@ export async function presentWorkboardBoards<T extends Board>(
   }
   const readable = await readableSessionReferences(gateway, keys);
   return boards.map((board) => projectBoard(board, readable));
+}
+
+export async function requireReadableSessionReferences(
+  gateway: SessionReferenceGateway | undefined,
+  keys: readonly string[],
+): Promise<void> {
+  if (!keys.length) {
+    return;
+  }
+  const readable = await readableSessionReferences(gateway, keys);
+  if (keys.some((key) => !readable.has(key))) {
+    throw new Error("Session is not available in this board's scope.");
+  }
 }
 
 function projectBoard<T extends Board>(board: T, readable: Set<string>): T {

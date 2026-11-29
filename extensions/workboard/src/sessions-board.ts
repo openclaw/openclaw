@@ -1,16 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type {
-  WorkboardSessionFacts,
-  WorkboardSessionsBoard,
-  WorkboardSessionsBoardRead,
-  WorkboardSessionsBoardView,
-  WorkboardSessionsColumn,
+import {
+  patchWorkboardSessionsBoardSpec,
+  type WorkboardSessionFacts,
+  type WorkboardSessionsBoard,
+  type WorkboardSessionsBoardRead,
+  type WorkboardSessionsBoardView,
+  type WorkboardSessionsColumn,
 } from "@openclaw/workboard-contract";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
-import { presentWorkboardBoard } from "./sessions-board-references.js";
+import {
+  presentWorkboardBoard,
+  requireReadableSessionReferences,
+  SESSION_REFERENCE_FIELDS,
+  sessionReferenceKeys,
+  type SessionReferenceEdits,
+} from "./sessions-board-references.js";
 import type { WorkboardBoardStore } from "./store-boards.js";
 
 function sessionMatchesColumn(
@@ -105,8 +112,6 @@ function activeState() {
     },
   );
 }
-
-const REFERENCE_LISTS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
 
 function sessionSelection(board: WorkboardSessionsBoard, view?: WorkboardSessionsBoardView) {
   const scope = board.sessions.scope;
@@ -488,29 +493,33 @@ function createOwner(
       const assertWriteCurrent = interactiveAuthority(caller);
       await readiness;
       assertWriteCurrent();
-      // A full scope replaces both reference lists; scopeChanges can replace only the picked list.
-      const replaced = !isRecord(patch)
-        ? undefined
-        : "scope" in patch
-          ? { lists: REFERENCE_LISTS, next: isRecord(patch.scope) ? patch.scope : {} }
-          : isRecord(patch.scopeChanges) && "includeSessionKeys" in patch.scopeChanges
-            ? { lists: ["includeSessionKeys"] as const, next: patch.scopeChanges }
-            : undefined;
-      let editable: string[] | undefined;
-      if (replaced) {
-        editable = [];
-        const saved = (await params.store.getSessionsBoard(id)).sessions.scope;
-        // Verify only what this write removes; every other saved reference is kept as stored,
-        // so one unreadable legacy key cannot block edits to the rest of the scope.
-        const keys = [
-          ...new Set(
-            replaced.lists.flatMap((list) => {
-              const next = replaced.next[list];
-              const kept = new Set(Array.isArray(next) ? next : []);
-              return (saved?.[list] ?? []).filter((key) => !kept.has(key));
-            }),
-          ),
-        ];
+      let referenceEdits: SessionReferenceEdits | undefined;
+      if (
+        isRecord(patch) &&
+        ("scope" in patch ||
+          (isRecord(patch.scopeChanges) &&
+            ("includeSessionKeys" in patch.scopeChanges || "hideSessionKey" in patch.scopeChanges)))
+      ) {
+        const saved = (await params.store.getSessionsBoard(id)).sessions;
+        const next = patchWorkboardSessionsBoardSpec(saved, patch);
+        const added = new Set<string>();
+        const removed: SessionReferenceEdits["removable"] = {};
+        for (const field of SESSION_REFERENCE_FIELDS) {
+          const before = new Set(saved.scope?.[field]);
+          const after = new Set(next.scope?.[field]);
+          for (const key of after) {
+            if (!before.has(key)) {
+              added.add(key);
+            }
+          }
+          removed[field] = [...before].filter((key) => !after.has(key));
+        }
+        const additions = [...added];
+        await requireReadableSessionReferences(params.gateway, additions);
+
+        // Removals require independent proof of readability or authoritative absence.
+        const keys = [...new Set(Object.values(removed).flat())];
+        const verified = new Set<string>();
         // The exact facts reader is bounded to 40 keys per acquisition.
         try {
           for (let offset = 0; offset < keys.length; offset += 40) {
@@ -519,18 +528,24 @@ function createOwner(
               sessionKeys: requested,
               confirmAbsence: true,
             });
-            const resolved = new Set([
-              ...sessions.map(({ key }) => key),
-              ...(confirmedAbsentSessionKeys ?? []),
-            ]);
-            editable.push(...requested.filter((key) => resolved.has(key)));
+            for (const { key } of sessions) {
+              verified.add(key);
+            }
+            for (const key of confirmedAbsentSessionKeys ?? []) {
+              verified.add(key);
+            }
           }
         } catch {
           assertWriteCurrent();
           throw new Error("Could not verify the saved session references. Refresh and retry.");
         }
+        const removable: SessionReferenceEdits["removable"] = {};
+        for (const field of SESSION_REFERENCE_FIELDS) {
+          removable[field] = removed[field]?.filter((key) => verified.has(key));
+        }
+        referenceEdits = { added: additions, removable };
       }
-      return await params.store.updateSessionsBoard(id, patch, assertWriteCurrent, editable);
+      return await params.store.updateSessionsBoard(id, patch, assertWriteCurrent, referenceEdits);
     },
     async move(id, sessionKey, columnId, caller) {
       const assertWriteCurrent = interactiveAuthority(caller);
@@ -600,7 +615,7 @@ export function createWorkboardSessionsBoardService(
     if (board === result.board) {
       return result;
     }
-    if (!revision) {
+    if (!revision || !sessionReferenceKeys(board).length) {
       return { ...result, board };
     }
     // The conditional response must change when reference permissions change independently of rows.

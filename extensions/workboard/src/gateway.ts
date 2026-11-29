@@ -24,6 +24,7 @@ import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import {
   presentWorkboardBoard,
   presentWorkboardBoards,
+  requireReadableSessionReferences,
   sessionReferenceKeys,
 } from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
@@ -448,7 +449,7 @@ export function registerWorkboardGatewayMethods(params: {
     const boards = await presentWorkboardBoards(api.runtime.gateway, result.boards);
     // Session grants can change independently of the card-store revision, so the
     // revision also includes a hash of the caller's readable board references.
-    const references = result.boards.some((board) => sessionReferenceKeys(board).length)
+    const references = boards.some((board) => sessionReferenceKeys(board).length)
       ? createHash("sha256")
           .update(JSON.stringify(boards.map(({ id, sessions }) => [id, sessions?.scope])))
           .digest("base64url")
@@ -462,9 +463,9 @@ export function registerWorkboardGatewayMethods(params: {
       since.sessionKey === revision.sessionKey &&
       since.references === references
       ? { unchanged: true, revision }
-      : references
-        ? { ...result, boards, revision }
-        : result;
+      : boards === result.boards
+        ? result
+        : { ...result, boards, revision };
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
@@ -548,7 +549,9 @@ export function registerWorkboardGatewayMethods(params: {
     return {
       board: await presentWorkboardBoard(
         api.runtime.gateway,
-        await store.upsertBoard(request.params),
+        await store.upsertBoard(request.params, (keys) =>
+          requireReadableSessionReferences(api.runtime.gateway, keys),
+        ),
       ),
     };
   });

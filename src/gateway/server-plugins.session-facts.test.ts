@@ -27,6 +27,7 @@ import type {
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import * as admission from "../state/agent-database-admission.js";
 import { emitUserProfilesChanged } from "../state/user-profile-events.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture, sessionKey } from "./control-ui-session-pr-access.test-support.js";
@@ -601,24 +602,26 @@ describe("trusted plugin session facts", () => {
       expect(unrestricted.confirmedAbsentSessionKeys).toEqual([missing]);
     }));
 
-  it("classifies unroutable saved keys without failing the batch", () =>
+  it("checks legacy keys in storage without treating unroutable keys as absent", () =>
     withFixture(async (fixture, { inScope }) => {
       const overlength = `agent:main:${"x".repeat(600)}`;
       const retired = "agent:retired:reference";
       const missing = "agent:main:absent-reference";
+      const unroutable = "agent:";
+      await fixture.seed(retired);
       setRuntimeConfigSnapshot({
         ...fixture.cfg,
         agents: { ownership: "explicit", entries: { main: {} } },
       });
       const read = () =>
         runtime.gateway.readSessionFacts({
-          sessionKeys: [overlength, retired, missing, sessionKey],
+          sessionKeys: [overlength, retired, missing, sessionKey, unroutable],
           confirmAbsence: true,
         });
       const unrestricted = await inScope(read, undefined);
-      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([sessionKey]);
+      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([retired, sessionKey]);
       expect(unrestricted.confirmedAbsentSessionKeys?.toSorted()).toEqual(
-        [overlength, retired, missing].toSorted(),
+        [overlength, missing].toSorted(),
       );
       const restricted = structuredClone(fixture.cfg);
       restricted.agents = { ownership: "explicit", entries: { main: {} } };
@@ -629,6 +632,32 @@ describe("trusted plugin session facts", () => {
       await expect(
         inScope(() => runtime.gateway.readSessionFacts({ sessionKeys: [overlength] }), undefined),
       ).rejects.toThrow(/at most 512 characters|characters/);
+    }));
+
+  it("does not confirm absence for a seeded session behind transient database admission", () =>
+    withFixture(async (_fixture, { inScope }) => {
+      const read = () =>
+        inScope(
+          () =>
+            runtime.gateway.readSessionFacts({ sessionKeys: [sessionKey], confirmAbsence: true }),
+          undefined,
+        );
+      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
+      const pending = admission.createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "Synthetic pending inspection",
+        pending: true,
+      });
+      using write = vi.spyOn(admission, "readAgentDatabaseAdmissionRefusal");
+      using readAdmission = vi.spyOn(admission, "readAgentDatabaseReadAdmissionRefusal");
+      write.mockReturnValue(pending);
+      // Read-ready inspection must not be gated by write readiness.
+      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
+      readAdmission.mockReturnValue(pending);
+      expect(await read()).toEqual({ sessions: [] });
+      readAdmission.mockReturnValue(undefined);
+      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
     }));
 
   it("subscribes to narrow keyed invalidations until unsubscribed", () => {

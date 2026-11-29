@@ -302,6 +302,56 @@ it("rejects a scope reset when the exact session read is unavailable", async () 
   expect(await board.stored()).toEqual(before);
 });
 
+it("keeps existing references when the exact reader cannot classify them", async () => {
+  const existing = facts("existing");
+  const scope = { includeSessionKeys: [existing.key], hiddenSessionKeys: [existing.key] };
+  const board = await createFixture([existing], { spec: { scope } });
+  board.readFacts.mockResolvedValueOnce({ sessions: [] });
+  await board.update({ scope: { group: "Mobile" } });
+  expect((await board.stored()).sessions.scope).toEqual({ ...scope, group: "Mobile" });
+});
+
+it("rejects unreadable new picks and exclusions without mutating the board", async () => {
+  const [visible, unreadable, legacy] = [facts("visible"), facts("unreadable"), facts("legacy")];
+  const board = await createFixture([visible], {
+    spec: { scope: { includeSessionKeys: [legacy.key] } },
+  });
+  const before = await board.stored();
+  for (const patch of [
+    { scope: { includeSessionKeys: [legacy.key, visible.key, unreadable.key] } },
+    { scope: { hiddenSessionKeys: [unreadable.key] } },
+    { scopeChanges: { includeSessionKeys: [unreadable.key] } },
+    { scopeChanges: { hideSessionKey: unreadable.key } },
+  ]) {
+    await expect(board.update(patch)).rejects.toThrow(/not available/i);
+    expect(await board.stored()).toEqual(before);
+  }
+  await board.update({ scope: { includeSessionKeys: [legacy.key, visible.key] } });
+  await board.update({ scopeChanges: { hideSessionKey: visible.key } });
+  expect((await board.stored()).sessions.scope).toEqual({
+    includeSessionKeys: [legacy.key, visible.key],
+    hiddenSessionKeys: [visible.key],
+  });
+});
+
+it("keeps a concurrent Hide when dropping the same key from the picked list", async () => {
+  const visible = facts("visible");
+  const board = await createFixture([visible], {
+    spec: { scope: { includeSessionKeys: [visible.key] } },
+  });
+  board.readFacts.mockImplementationOnce(async () => {
+    await board.store.updateSessionsBoard(BOARD_ID, {
+      scopeChanges: { hideSessionKey: visible.key },
+    });
+    return { sessions: [visible] };
+  });
+  await board.update({ scope: { includeSessionKeys: [] } });
+  expect((await board.stored()).sessions.scope).toEqual({
+    includeSessionKeys: [],
+    hiddenSessionKeys: [visible.key],
+  });
+});
+
 it("excludes each agent's configured Home session from reads and moves", async () => {
   const home = { ...facts("home"), isMain: true };
   const otherHome = {
