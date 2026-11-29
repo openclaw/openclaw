@@ -15,7 +15,10 @@ async function startServer(status = 200, streaming = true) {
       return;
     }
 
-    response.writeHead(status, { "content-type": "application/json" });
+    response.writeHead(status, {
+      "content-type": "application/json",
+      ...(status === 429 ? { "Retry-After": "8" } : {}),
+    });
     // Streaming bodies stay open until the actual CDP client cancels them.
     if (streaming) {
       response.write('{"Browser":');
@@ -85,7 +88,11 @@ it("closes a partially consumed response while its stream reader remains locked"
 
 it.each([
   { status: 503, error: /HTTP 503/ },
-  { status: 429, error: /rate[ -]?limit/i },
+  {
+    status: 429,
+    error:
+      /^Browser service rate limit reached\. Wait at least 8 seconds before another browser request\.$/,
+  },
 ])("closes unread streaming HTTP $status responses", async ({ status, error }) => {
   const server = await startServer(status);
   await expect(fetchCdpChecked(server.url, 1_000)).rejects.toThrow(error);

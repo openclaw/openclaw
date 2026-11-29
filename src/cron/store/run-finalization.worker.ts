@@ -149,6 +149,11 @@ export function finalizeCronRunsInWorker(
                 outcome.upsertedJobs.push(currentJob);
               }
               if (completed.request?.runId) {
+                // The manual request finished even though its scheduled occurrence is still pending.
+                recordCronRunInDatabase(
+                  db,
+                  cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
+                );
                 outcome.eventPlans.push({ outcomeIndex, job });
               }
               continue;

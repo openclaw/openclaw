@@ -126,7 +126,6 @@ function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | und
     !owner ||
     owner.closed ||
     owner.signal.aborted ||
-    owner.params.base.run.scheduledAutomation ||
     owner.params.operation.result !== null ||
     owner.generation !== getAgentRunLifecycleGeneration() ||
     !params.runId ||
@@ -196,8 +195,7 @@ export function promoteGoalContinuationYield(params: {
   ) {
     return;
   }
-  const continuation = owner.continuation;
-  if (!continuation) {
+  if (!owner.continuation) {
     return;
   }
   const { sessionKey, base } = owner.params;

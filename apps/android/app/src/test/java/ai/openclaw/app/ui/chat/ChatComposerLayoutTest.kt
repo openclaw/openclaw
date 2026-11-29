@@ -10,7 +10,6 @@ import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.GatewayTalkSetupIssue
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
-import ai.openclaw.app.GatewayTalkSetupTarget
 import ai.openclaw.app.GatewayTalkSetupTargetIssue
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
@@ -702,6 +701,32 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun confirmedBeginningStaysVisibleWhileRefreshingGatewaySettings() {
+    val releaseHistory = CompletableDeferred<Unit>()
+    var refreshing = false
+    withReaderHistory(
+      assistantCount = 1,
+      historyReply = { history ->
+        if (refreshing) releaseHistory.await()
+        JsonObject(history + ("hasMore" to JsonPrimitive(false)))
+      },
+    ) { model ->
+      val beginning = composeRule.onNodeWithText(nativeString("Beginning of conversation"))
+      beginning.assertIsDisplayed()
+      try {
+        composeRule.runOnIdle {
+          refreshing = true
+          controller.handleGatewayEvent("config.changed", "{}")
+        }
+        composeRule.waitUntil { model.chatHistoryLoading.value }
+        beginning.assertIsDisplayed()
+      } finally {
+        releaseHistory.complete(Unit)
+      }
+    }
+  }
+
+  @Test
   fun overflowingLoadedHistoryStartsAtLatestAndManualReadingOffersJump() {
     withReaderHistory(assistantCount = 24) {
       val transcript = readerTranscript()
@@ -1339,7 +1364,7 @@ class ChatComposerLayoutTest {
           readiness.value.copy(
             realtimeTalk =
               GatewayTalkSetupState.NeedsSetup(
-                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider, GatewayTalkSetupTarget.REALTIME_TALK),
+                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider),
               ),
           )
       }
@@ -6158,6 +6183,7 @@ class ChatComposerLayoutTest {
     displayFeatures: (() -> List<DisplayFeature>)? = null,
     additionalAssistantMessages: () -> List<String> = { emptyList() },
     onRequest: (String) -> Unit = {},
+    historyReply: suspend (JsonObject) -> JsonObject = { it },
     userText: String = "Reader prompt",
     inFlightRunId: String? = null,
     assertions: (MainViewModel) -> Unit,
@@ -6182,7 +6208,7 @@ class ChatComposerLayoutTest {
             }
           },
         )
-      }.toString()
+      }
     val requestField = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
     @Suppress("UNCHECKED_CAST")
@@ -6190,7 +6216,7 @@ class ChatComposerLayoutTest {
     val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
       onRequest(method)
       when (method) {
-        "chat.history" -> history()
+        "chat.history" -> historyReply(history()).toString()
         "question.list" -> """{"questions":[]}"""
         "progressCard.get" -> """{"card":null}"""
         else -> originalRequest(gatewayId, method, params)

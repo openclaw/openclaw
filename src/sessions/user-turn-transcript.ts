@@ -333,7 +333,7 @@ export function createUserTurnTranscriptRecorder(
       message: admittedMessage,
       text,
       assertCurrent,
-      dispatched: sentToProvider,
+      externalDispatch: sentToProvider && admissionOwner.promptProjection !== "captures",
       assertWritable: () => {
         assertCurrent();
         if (blocked || sentToProvider) {
@@ -721,7 +721,7 @@ export function createUserTurnTranscriptRecorder(
   registerUserTurnInputActor(recorder, (binding) => {
     inputActorBinding = binding;
   });
-  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, {
+  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
     markInputAccepted: () => {
       inputAlreadyAccepted = true;
     },

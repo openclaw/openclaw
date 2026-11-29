@@ -243,7 +243,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: shared Decisions HTTP execution subpath (#195641), captured in the feature cut.
       // +1: read-only host resource-profile subpath (#202478).
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      165,
+      // +1: native embedding codecs shared by provider adapters and ClawRouter (#191874).
+      166,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -344,9 +345,10 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +7: session-catalog adds three route types, the resolve result, and three service export types.
       // +1: sendToResolvedSession submits to the destination observed by an authenticated handler.
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
-      // +1: AgentHarnessSideQuestionRequest, the host request-policy shape Copilot side questions pass (#205963).
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
-      3932,
+      // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
+      // +20: shared native embedding codecs expose 15 functions, two constants, and three types (#191874).
+      3952,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -414,7 +416,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: sendToResolvedSession owns the strict target and correlates native admission.
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
-      2259,
+      // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
+      // +15: shared native embedding codec functions for provider adapters and ClawRouter (#191874).
+      2275,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
