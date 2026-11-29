@@ -125,17 +125,16 @@ it("restores the installed ClawHub plugin when boot maintenance stops after back
           const stop = maintenanceStop();
           const move = packageFilesystem.movePackageRoot;
           let displaced = false;
-          using _move = vi
-            .spyOn(packageFilesystem, "movePackageRoot")
-            .mockImplementation(async (from, to, options) => {
-              await move(from, to, options);
-              if (options.operation === "plugin backup") {
-                await expect(fs.stat(from)).rejects.toHaveProperty("code", "ENOENT");
-                expect(await fs.readFile(path.join(to, "index.js"), "utf8")).toBe(oldSource);
-                displaced = true;
-                stop();
-              }
-            });
+          using backupMove = vi.spyOn(packageFilesystem, "movePackageRoot");
+          backupMove.mockImplementation(async (from, to, options) => {
+            await move(from, to, options);
+            if (options.operation === "plugin backup") {
+              await expect(fs.stat(from)).rejects.toHaveProperty("code", "ENOENT");
+              expect(await fs.readFile(path.join(to, "index.js"), "utf8")).toBe(oldSource);
+              displaced = true;
+              stop();
+            }
+          });
           await expect(
             maintainPlugins({ channel: "stable", timeoutMs: 30_000, acceptCapabilities: true }),
           ).rejects.toThrow(/abort/i);
