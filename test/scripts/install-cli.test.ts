@@ -980,22 +980,46 @@ esac
     expect(result.stderr).not.toContain("unexpected mutation");
     expect(readFileSync(openclaw, "utf8")).toBe("existing-managed-cli\n");
   });
-
-  it.each(["prefix", "prefix-other", undefined])(
-    "refreshes only its own loaded package (service prefix: %s)",
-    (servicePrefix) => {
-      const f = makeFixture("refresh");
-      f.runtime("prefix/tools/node/bin");
-      const packageRootReal =
-        servicePrefix &&
-        join(realpathSync(f.root), servicePrefix, "tools/node-v22.23.1/lib/node_modules/openclaw");
-      f.write(
-        "status.json",
-        JSON.stringify({ service: { loaded: true, layout: { packageRootReal } } }),
-      );
-      f.shell(
-        "prefix/bin/openclaw",
-        `
+  it.each([
+    ["prefix", "npm"],
+    ["prefix", "release"],
+    ["prefix-other", "npm"],
+    ["prefix", "unknown"],
+    ["prefix", "git"],
+    ["prefix-other", "git"],
+  ])("refreshes only its own loaded package (%s, %s)", (servicePrefix, layout) => {
+    const f = makeFixture("refresh");
+    f.runtime("prefix/tools/node/bin");
+    const home = realpathSync(f.root);
+    const repo = join(home, "repo");
+    mkdirSync(repo);
+    const runtime = join(servicePrefix, "tools/node-v22.23.1");
+    const runner = f.write(join(runtime, "bin/node"), "");
+    const pkg =
+      layout === "git"
+        ? repo
+        : join(
+            home,
+            runtime,
+            layout === "release" ? "releases/previous" : "",
+            "lib/node_modules/openclaw",
+          );
+    f.write(
+      "status.json",
+      JSON.stringify({
+        service: {
+          loaded: true,
+          layout:
+            layout === "unknown"
+              ? undefined
+              : { packageRootReal: pkg, entrypointSourceCheckout: layout === "git" },
+          command: { programArguments: [runner, join(pkg, "dist/index.js"), "gateway"] },
+        },
+      }),
+    );
+    f.shell(
+      "prefix/bin/openclaw",
+      `
         printf '%s\\n' "$*" >> "$ROOT/commands"
         if [[ "$*" == "gateway status --json" ]]; then cat "$ROOT/status.json"; fi
         if [[ "$*" == "gateway install --force" ]]; then
@@ -1003,25 +1027,26 @@ esac
           printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
         fi
       `,
-      );
-      const result = f.run('PREFIX="$ROOT/prefix"; refresh_gateway_service_if_loaded');
-      expect(result.status).toBe(0);
-      const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
-      if (servicePrefix !== "prefix") {
-        expect(calls).toEqual(["gateway status --json"]);
-        return;
-      }
-      expect(calls).toEqual([
-        "gateway status --json",
-        "gateway install --force",
-        "gateway status --probe --json",
-      ]);
-      expect(result.stderr).toContain("Gateway service Node runtime replaced.");
-      for (const privateValue of ["incidental-output-canary", "/old/node", "/new/node"]) {
-        expect(result.stdout + result.stderr).not.toContain(privateValue);
-      }
-    },
-  );
+    );
+    const result = f.run(
+      'PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/repo"; refresh_gateway_service_if_loaded',
+    );
+    expect(result.status).toBe(0);
+    const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
+    if (servicePrefix !== "prefix" || layout === "unknown") {
+      expect(calls).toEqual(["gateway status --json"]);
+      return;
+    }
+    expect(calls).toEqual([
+      "gateway status --json",
+      "gateway install --force",
+      "gateway status --probe --json",
+    ]);
+    expect(result.stderr).toContain("Gateway service Node runtime replaced.");
+    for (const privateValue of ["incidental-output-canary", "/old/node", "/new/node"]) {
+      expect(result.stdout + result.stderr).not.toContain(privateValue);
+    }
+  });
 
   it.each([
     { error: "SERVICE_DEFINITION_SEALED: protected", args: "--json", stream: "stdout" },

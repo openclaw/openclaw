@@ -1258,7 +1258,7 @@ gateway_service_refresh_scope() {
   { "$claw" gateway status --json 2>/dev/null || true; } | "${PREFIX}/tools/node/bin/node" -e '
 const fs = require("node:fs");
 const path = require("node:path");
-const [prefix, method, gitDir] = process.argv.slice(1);
+const [prefix, gitDir] = process.argv.slice(1);
 const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
 if (service?.loaded !== true) {
   console.log("not-loaded");
@@ -1266,14 +1266,15 @@ if (service?.loaded !== true) {
   const tools = fs.realpathSync(path.join(prefix, "tools"));
   const root = service.layout?.packageRootReal;
   // An upgrade may move the package between private Node versions within one prefix.
-  const npmOwned = root && /^node-v[^/]+\/lib\/node_modules\/openclaw$/.test(path.relative(tools, root));
+  const npmOwned = root && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, root));
   // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
   const runner = service.command?.programArguments?.[0];
-  const gitOwned = method === "git" && root === fs.realpathSync(gitDir) && runner &&
+  const gitOwned = service.layout?.entrypointSourceCheckout === true &&
+    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner &&
     /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, fs.realpathSync(runner)));
   console.log(npmOwned || gitOwned ? "owned" : "unowned");
 }
-' "$PREFIX" "$INSTALL_METHOD" "$GIT_DIR" 2>/dev/null
+' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
 
 refresh_gateway_service_if_loaded() {
