@@ -56,9 +56,9 @@ export function createSessionRowProjectionArchive(params: {
     }
     if (orderChanged) {
       // Rows released by readers keep the recency of their last display touch.
-      // oxlint-disable-next-line unicorn/no-array-sort -- The spread creates a private array.
-      const ordered = [...evictable].sort((a, b) => materialized.get(a)! - materialized.get(b)!);
-      evictable = new Set(ordered);
+      evictable = new Set(
+        [...evictable].toSorted((a, b) => materialized.get(a)! - materialized.get(b)!),
+      );
       orderChanged = false;
     }
     for (const id of evictable) {
