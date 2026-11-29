@@ -16,6 +16,13 @@ struct InvalidStartupConfigErrorTests {
         #expect(!error.localizedDescription.contains("trailing line"))
     }
 
+    @Test func `offers both a compatible app and a doctor repair`() throws {
+        let error = try #require(InvalidStartupConfigError(diagnostic: self.reported))
+
+        #expect(error.localizedDescription.contains("install a compatible OpenClaw app"))
+        #expect(error.localizedDescription.contains("openclaw doctor --fix"))
+    }
+
     @Test func `bounds a very long report`() throws {
         let error = try #require(InvalidStartupConfigError(
             diagnostic: self.reported + String(repeating: "x", count: 5000)))
