@@ -349,7 +349,7 @@ export function BoardModal(props: {
             <SessionsScopeEditor
               scope={draft().scope!}
               revision={props.revision}
-              open={draft().openScope}
+              initialOpen={props.draft.openScope}
               disabled={saving() || !props.canWrite}
               client={props.client}
               sessions={props.sessions}

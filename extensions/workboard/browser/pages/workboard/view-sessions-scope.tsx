@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { ProjectsListResult, SessionsGroupsListResult } from "@openclaw/gateway-protocol";
 import type { WorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
-import { createMemo, For, Show, untrack } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
@@ -132,7 +132,7 @@ export function SessionsScopeEditor(props: {
   scope: SessionsBoardScope;
   revision?: number;
   /** Opens the collapsed section, for example when the user chose to edit the filters. */
-  open?: boolean;
+  initialOpen?: boolean;
   disabled: boolean;
   client: GatewayBrowserClient | null;
   sessions: readonly SessionsScopeChoice[];
@@ -244,12 +244,7 @@ export function SessionsScopeEditor(props: {
   return (
     <details
       class="workboard-sessions-scope"
-      ref={(element) => {
-        // Only the initial request opens the section; afterwards the user owns it.
-        if (untrack(() => props.open)) {
-          element.open = true;
-        }
-      }}
+      open={props.initialOpen}
       onToggle={(event) => {
         // The section sits at the end of a scrolling form; bring the opened fields into view.
         if (event.currentTarget.open) {
