@@ -50,7 +50,6 @@ export async function stopExactClientRun(params: {
   userInitiated?: boolean;
   /** Stop label on the aborted run; an exact chat.abort is "rpc". */
   stopReason?: string;
-  participationOnly?: boolean;
   lifecycleRevision?: string;
   assertCurrent?: () => void;
   hookContext: Omit<SessionStopHookContext, "sessionKey" | "sessionId">;
@@ -133,10 +132,6 @@ export async function stopExactClientRun(params: {
           onAbortCommitted: markAborted,
         }).aborted,
       stopChildren: async (applyParentStop) => {
-        if (params.participationOnly) {
-          await applyParentStop();
-          return { stopped: 0, failed: 0 };
-        }
         result.descendants = await abortControlledSubagents({
           cfg: params.cfg,
           sessionKey,

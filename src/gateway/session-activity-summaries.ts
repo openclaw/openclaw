@@ -9,7 +9,7 @@ import {
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
@@ -55,6 +55,7 @@ import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "./session-activity-summary-prompt.
 import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import {
   activitySummaryScope,
+  activitySummaryModelRef,
   createActivitySummaryStorePaths,
   prepareSessionActivitySummaryView,
   resolveActivitySummaryEventTarget,
@@ -126,8 +127,8 @@ export function createSessionActivitySummaries(deps: {
   const owner = Symbol("activity-summary-owner");
   let disposed = false;
   const now = () => deps.scheduler.now();
-  const modelRef = (target: ActivitySummaryTarget) =>
-    resolveUtilityModelRefForAgent({ cfg: deps.getConfig(), agentId: target.agentId });
+  const modelRef = (state: Tracked) =>
+    activitySummaryModelRef(deps.getConfig(), state.agentId, state.entry);
   const storePathFor = createActivitySummaryStorePaths(deps.getConfig);
   const scope = (target: ActivitySummaryTarget) => ({
     agentId: target.agentId,
@@ -180,21 +181,20 @@ export function createSessionActivitySummaries(deps: {
     !isCronSessionKey(target.key) &&
     !isSubagentSessionKey(target.key) &&
     !isIncognitoSessionKey(target.key) &&
-    Boolean(modelRef(target));
+    readUtilityModelSetting(deps.getConfig(), target.agentId).kind !== "disabled";
   const admit = (
     target: ActivitySummaryTarget,
     entry: SessionEntry | undefined,
     storePath = scope(target).storePath,
   ): Tracked | undefined => {
-    if (!canTrack(target)) {
-      return undefined;
-    }
     if (
       !entry?.sessionId ||
+      !canTrack(target) ||
       entry.initializationPending ||
       entry.incognito ||
       entry.heartbeatIsolatedBaseSessionKey ||
-      readSessionListSelectionFacts(target.key, entry).isSubagent
+      readSessionListSelectionFacts(target.key, entry).isSubagent ||
+      !activitySummaryModelRef(deps.getConfig(), target.agentId, entry)
     ) {
       return undefined;
     }
@@ -357,7 +357,7 @@ export function createSessionActivitySummaries(deps: {
       const work = notes.length > 0 || Boolean(restyle && text);
       // The owner's authority gates model work before "updating" or a timer; execution's
       // fallback runner still picks the allowed model from this run's chain.
-      const admission = work ? await recapAuthority.prepare() : {};
+      const admission = work ? await recapAuthority.prepare(state.entry) : {};
       if (admission.refused) {
         // A refusal is published, never retried; the next activity asks again.
         publish(state, "unavailable");

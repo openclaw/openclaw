@@ -333,6 +333,8 @@ describe("cron stream trigger composition", () => {
   it("passes a batch to a script payload without a gate and persists its state", async () => {
     const runScriptJob = vi.fn(async () => ({
       status: "ok" as const,
+      delivered: false,
+      deliverySuppressionReason: "empty" as const,
       stateChanged: true,
       state: { revision: 2 },
     }));
