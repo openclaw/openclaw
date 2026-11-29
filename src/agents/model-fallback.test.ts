@@ -25,11 +25,6 @@ import {
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileEligibility } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import {
-  getSoonestCooldownExpiry,
-  isProfileInCooldown,
-  resolveProfilesUnavailableReason,
-} from "./auth-profiles/usage-state.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import { createCliTimeoutError } from "./cli-runner/no-output-timeout-policy.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
@@ -88,7 +83,6 @@ const authSourceCheckMock = vi.hoisted(() => ({
 vi.mock("./auth-profiles/source-check.js", () => authSourceCheckMock);
 
 const authRuntimeMock = vi.hoisted(() => {
-  // Keep stores in memory while using the canonical cooldown and reason policy.
   const stores = new Map<string, AuthProfileStore>();
   const keyFor = (agentDir?: string) => agentDir ?? "__main__";
   const getStore = (agentDir?: string): AuthProfileStore =>
@@ -130,18 +124,21 @@ const authRuntimeMock = vi.hoisted(() => {
         params: Parameters<typeof resolveAuthProfileEligibility>[0],
       ) => resolveAuthProfileEligibility(params),
       maybeReprobeWhamBlockedProfiles: vi.fn(),
-      isProfileInCooldown: (...args: Parameters<typeof isProfileInCooldown>) =>
-        isProfileInCooldown(...args),
-      resolveProfilesUnavailableReason: (
-        ...args: Parameters<typeof resolveProfilesUnavailableReason>
-      ) => resolveProfilesUnavailableReason(...args),
-      getSoonestCooldownExpiry: (...args: Parameters<typeof getSoonestCooldownExpiry>) =>
-        getSoonestCooldownExpiry(...args),
     },
   };
 });
 
-vi.mock("./auth-profiles.runtime.js", () => authRuntimeMock.runtime);
+// mock-isolation: Keep credential reads in the fixture's in-memory store and use the real cooldown policy.
+vi.mock("./auth-profiles.runtime.js", async () => {
+  const usage = await import("./auth-profiles/usage-state.js");
+  return {
+    ...authRuntimeMock.runtime,
+    getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
+    getStoredRateLimitResetAt: usage.getStoredRateLimitResetAt,
+    isProfileInCooldown: usage.isProfileInCooldown,
+    resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,
+  };
+});
 
 const makeCfg = makeModelFallbackCfg;
 let authTempCounter = 0;

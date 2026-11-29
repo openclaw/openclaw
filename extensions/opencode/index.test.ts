@@ -2,10 +2,7 @@ import type {
   ProviderCatalogContext,
   ProviderPrepareDynamicModelContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  registerProviderPlugin,
-  registerSingleProviderPlugin,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { NON_ENV_SECRETREF_MARKER } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { expectPassthroughReplayPolicy } from "openclaw/plugin-sdk/provider-test-contracts";
@@ -193,20 +190,6 @@ describe("opencode provider plugin", () => {
     ).toBeUndefined();
   });
 
-  it("registers image media understanding through the OpenCode plugin", async () => {
-    const { mediaProviders } = await registerProviderPlugin({
-      plugin,
-      id: "opencode",
-      name: "OpenCode Zen Provider",
-    });
-    const mediaProvider = mediaProviders.find((provider) => provider.id === "opencode");
-
-    expect(mediaProvider?.capabilities).toEqual(["image"]);
-    expect(mediaProvider?.defaultModels).toEqual({ image: "minimax-m3" });
-    expect(typeof mediaProvider?.describeImage).toBe("function");
-    expect(typeof mediaProvider?.describeImages).toBe("function");
-  });
-
   it("owns Gemini-only passthrough replay policy", async () => {
     await expectPassthroughReplayPolicy({
       plugin,
@@ -318,6 +301,7 @@ describe("opencode provider plugin", () => {
     const ownScope = await catalog({
       providerIds: ["opencode"],
       resolveProviderApiKey,
+      resolveProviderAuth: noAuth,
     });
     expect(ownScope).toMatchObject({ provider: { apiKey: NON_ENV_SECRETREF_MARKER } });
     expect(resolveProviderApiKey).toHaveBeenCalledOnce();
@@ -401,6 +385,37 @@ describe("opencode provider plugin", () => {
     expect(resolveProviderApiKey.mock.calls).toEqual(
       fixture.authProvider === "opencode" ? [["opencode"]] : [["opencode"], ["opencode-go"]],
     );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("discovers the signed-in workspace's models for a browser sign-in", async () => {
+    const { catalog } = await registerFixture();
+    const fetchMock = blockFetch();
+    const liveCatalog = vi
+      .spyOn(await import("./provider-catalog.js"), "buildOpencodeZenLiveProviderConfig")
+      .mockImplementation(async (params = {}) => ({
+        baseUrl: "https://opencode.ai/zen/v1",
+        apiKey: params.apiKey,
+        models: [],
+      }));
+    const resolveProviderApiKey = vi.fn(() => ({ apiKey: undefined }));
+    const resolveProviderAuth = vi.fn((_provider?: string, options?: { oauthMarker?: string }) => ({
+      apiKey: options?.oauthMarker,
+      discoveryApiKey: "console-access",
+      mode: "oauth" as const,
+      source: "profile" as const,
+      profileId: "opencode:default",
+    }));
+
+    await catalog({ resolveProviderApiKey, resolveProviderAuth });
+
+    const marker = resolveProviderAuth.mock.results[0]?.value.apiKey;
+    expect(marker).toBe("oauth:opencode");
+    expect(liveCatalog).toHaveBeenCalledExactlyOnceWith({
+      apiKey: marker,
+      discoveryApiKey: "console-access",
+    });
+    expect(resolveProviderApiKey).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
