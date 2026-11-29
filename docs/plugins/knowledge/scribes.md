@@ -234,8 +234,10 @@ last run. Each scribe turn also ends its reply with a plain status line, such as
 `done`, `failed`, and `needs attention`. The tab uses that line where the
 automation cannot tell: whether a once scribe is Done or Failing, whether setup
 succeeded before the page starts the first run, and whether a run needs
-attention. It shows the sentence of the last run's line as its result; answers
-to setup, repair and update turns are not run results.
+attention. The Scribes page counts distinct published Knowledge records saved during the latest
+run. Truncated activity may yield a lower bound; unavailable activity does not
+count as zero. Run details keep the Scribe's own report separately. Answers to
+setup, repair and update turns are not run results.
 
 A scheduled Learn from Granola run works toward ingesting 4 meetings; a
 one-time run ingests every pending meeting. Each amount is a target: a run

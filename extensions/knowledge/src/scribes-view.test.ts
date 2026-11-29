@@ -115,7 +115,9 @@ function fixture(world: {
   const host = { request, connection, sessions: { create, open }, basePath, onEvent };
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
+  const invoke = vi.fn(async () => undefined as unknown);
   const ui = {
+    feature: { invoke },
     s: { context: { host }, scribe: "", storesSnapshot: undefined, tab: "scribes" },
     live: () => true,
     viewedAgent: () => "main",
@@ -134,7 +136,7 @@ function fixture(world: {
     page.replaceChildren(target);
     return target;
   };
-  return { ui, calls, request, create, open, load, render, page, scribesTab, events };
+  return { ui, calls, request, create, open, load, render, page, scribesTab, events, invoke };
 }
 const reviewSetup = scribeSetup(
   "claim-consolidation",
@@ -156,6 +158,47 @@ const flush = () =>
   });
 
 afterEach(() => document.body.replaceChildren());
+
+it("verifies saves in the exact session and run window without using reported counts", async () => {
+  const name = "Scribe · Learn from Memory";
+  const { render, invoke, ui } = fixture({
+    sessions: { [name]: { key: "s-mem", sessionId: "memory-1", displayName: name } },
+    history: {
+      "s-mem": [
+        { role: "user", timestamp: 2000, content: "Import from Memory" },
+        { role: "assistant", timestamp: 4000, content: "Scribe status: done — 99 claims written." },
+      ],
+    },
+  });
+  const write = (ms: number, id: string, kind = "claim") => ({
+    at: new Date(ms).toISOString(),
+    id,
+    kind,
+  });
+  const earlier = write(1000, "old-claim");
+  invoke.mockResolvedValue({ items: [earlier], nextBefore: null });
+  const list = await render();
+  expect(list.textContent).toContain("Done · No saves found for this run");
+  expect(list.textContent).not.toContain("99 claims written");
+  expect(invoke).toHaveBeenCalledWith("session_activity", {
+    sessionKey: "s-mem",
+    sessionId: "memory-1",
+    filter: "write",
+    limit: 50,
+  });
+  ui.s.scribe = "memory";
+  const claim = write(3000, "new-claim");
+  invoke.mockResolvedValue({ items: [write(3500, "new-claim"), claim, earlier], nextBefore: null });
+  const detail = await render();
+  expect(detail.textContent).toContain("1 claim saved");
+  expect(detail.textContent).toContain("Reported: 99 claims written.");
+  invoke.mockResolvedValue({ items: [write(3500, "page", "page"), claim], nextBefore: 1 });
+  expect((await render()).textContent).toContain("At least 2 records saved");
+  invoke.mockResolvedValue({ items: [earlier], nextBefore: 1 });
+  expect((await render()).textContent).toContain("Save count unavailable");
+  invoke.mockRejectedValue(new Error("offline"));
+  expect((await render()).textContent).toContain("Save count unavailable");
+});
 
 it("lists On and Available scribes with honest detection and a tab count", async () => {
   const { render, scribesTab } = fixture({
@@ -451,7 +494,9 @@ it.each([false, true])(
     ui.s.scribe = "claim-consolidation";
     let view = await render();
     expect(view.textContent).toContain("1 recent run, all succeeded");
-    expect(view.querySelector(".scribe-run span")?.textContent).toBe("9 filed · 2 pages created");
+    expect(view.querySelector(".scribe-run span")?.textContent).toBe(
+      "Reported: 9 filed · 2 pages created",
+    );
     expect(view.textContent).toContain("Alert after 2 failed runs");
     expect(view.textContent).toMatch(/Weekly on Sunday, 3:45\sAM/);
     buttonNamed(view, "Run now").click();

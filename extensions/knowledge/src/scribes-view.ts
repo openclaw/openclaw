@@ -117,8 +117,24 @@ function scheduleText(job: ScribeJob) {
 }
 
 // One-line state for an "On" row.
+function resultSummary(snapshot: ScribeSnapshot) {
+  const { result, savedRecords } = snapshot;
+  if (result?.state !== "done" && result?.state !== "on") {
+    return result?.summary;
+  }
+  if (!savedRecords) {
+    return "Save count unavailable";
+  }
+  if (!savedRecords.count) {
+    return "No saves found for this run";
+  }
+  const record = savedRecords.kind === "claims" ? "claim" : "record";
+  return `${savedRecords.morePossible ? "At least " : ""}${plural(savedRecords.count, record)} saved`;
+}
+
 function activeMeta(snapshot: ScribeSnapshot) {
-  const { status, job, result } = snapshot;
+  const { status, job } = snapshot;
+  const summary = resultSummary(snapshot);
   const meta = el("span", undefined, "scribe-meta");
   const dot = el("span", undefined, "scribe-dot");
   if (status === "failing" || status === "missing" || status === "attention") {
@@ -149,8 +165,8 @@ function activeMeta(snapshot: ScribeSnapshot) {
   }
   if (status === "failing" && job?.state.lastError) {
     parts.push(job.state.lastError);
-  } else if (result?.summary && status !== "starting") {
-    parts.push(result.summary);
+  } else if (summary && status !== "starting") {
+    parts.push(summary);
   }
   parts.forEach((part, i) => {
     if (i) {
@@ -168,7 +184,7 @@ function detectionMeta(snapshot: ScribeSnapshot, detection: ScribeDetection, age
   const { activeConversations: active, archivedConversations: archived, memoryFile } = detection;
   const readiness = neededPluginState(scribe, detection);
   if (snapshot.status === "done" && snapshot.result) {
-    meta.append(el("span", `Done · ${snapshot.result.summary}`));
+    meta.append(el("span", `Done · ${resultSummary(snapshot)}`));
   } else if (scribe.plugin && readiness) {
     meta.append(el("span", pluginStateText(scribe.plugin, readiness)));
   } else if (scribe.id === "conversations" && (active !== undefined || archived !== undefined)) {
@@ -198,7 +214,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const agentId = ui.viewedAgent();
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
-    loadScribes(host, agentId),
+    loadScribes(host, agentId, ui.feature),
     // A detail only needs detection for its plugin; the list shows every scribe's facts.
     selected && !selected.plugin
       ? Promise.resolve({})
@@ -453,7 +469,9 @@ function runText(run: ScribeRun) {
     return run.error ? `Skipped: ${run.error}` : "Skipped";
   }
   // A scribe run's summary is its final reply; its status line holds the one-sentence summary.
-  return run.summary ? statusFromText(run.summary)?.summary || run.summary : "Finished";
+  return run.summary
+    ? `Reported: ${statusFromText(run.summary)?.summary || run.summary}`
+    : "Finished";
 }
 
 function detail(
@@ -700,7 +718,14 @@ function detail(
     rows.append(line);
   } else if (!runs.length && snapshot.result) {
     const line = el("div", undefined, "scribe-run");
-    line.append(el("time", "Latest"), el("span", snapshot.result.summary), el("span"));
+    const summary = el("div", resultSummary(snapshot));
+    if (
+      (snapshot.result.state === "done" || snapshot.result.state === "on") &&
+      snapshot.result.summary
+    ) {
+      summary.append(el("div", `Reported: ${snapshot.result.summary}`, "knowledge-muted"));
+    }
+    line.append(el("time", "Latest"), summary, el("span"));
     rows.append(line);
   }
   if (!rows.children.length) {
