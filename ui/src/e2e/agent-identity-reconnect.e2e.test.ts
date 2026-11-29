@@ -25,8 +25,16 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat#token=test-token`);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
       const methods = ["agent.identity.get", "cron.list", "models.list"];
-      // The sidebar defers startup reads until the foreground conversation is ready.
+      // Start the idle window only after the sidebar and Details have each read their inventory.
       await Promise.all(methods.map((method) => gateway.waitForRequest(method)));
+      const inventories = [
+        { compact: true, agentId: "main" },
+        { compact: true, sessionKey: "agent:main:main", sessionAgentId: "main" },
+      ];
+      await Promise.all(inventories.map((match) => gateway.waitForRequest("cron.list", { match })));
+      for (const match of inventories) {
+        expect(await gateway.getRequests("cron.list", match)).toHaveLength(1);
+      }
       await pauseVirtualClock(page);
       const counts = async () =>
         Object.fromEntries(
@@ -59,6 +67,10 @@ suite.define(() => {
         "agents.list",
         "agent.identity.get",
       ];
+      // Keep the normal one-minute Processes poll outside the config-change measurement.
+      const processReads = (await gateway.getRequests("sessions.processes.list")).length;
+      await page.clock.fastForward(60_000);
+      await gateway.waitForRequest("sessions.processes.list", { after: processReads });
       const beforeProfiles = await Promise.all(
         unaffected.map(async (method) => (await gateway.getRequests(method)).length),
       );
