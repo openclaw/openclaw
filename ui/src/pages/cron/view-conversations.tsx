@@ -148,7 +148,7 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
         {...props}
         field="sessionTarget"
         label={t("cron.form.runsIn")}
-        help={t("cron.form.sessionHelp")}
+        help={form().payloadKind === "script" ? undefined : t("cron.form.sessionHelp")}
         quietHelp
         options={executionOptions()}
       />

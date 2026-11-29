@@ -19,7 +19,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { decodeGatewayOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
@@ -61,19 +60,19 @@ function ingressFor(boundary: string | undefined): ScheduledAdmissionFacts["ingr
 }
 
 /**
- * The stored parent key, with the builder's principal precedence: the operator source,
- * then the creating conversation. Shared with the development replay.
+ * The stored parent key the builder's principal names: an exact link or a key-only one.
+ * Shared with the development replay.
  */
 export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
-  if (job.operatorSource) {
-    try {
-      const source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
-      return source.kind === "gateway" ? job.sourceConversation?.sessionKey : source.sessionKey;
-    } catch {
-      return undefined;
-    }
+  // The parent's key does not depend on the agent the run resolves to.
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: "" });
+  if ("error" in principal) {
+    return undefined;
   }
-  return job.sourceConversation?.sessionKey;
+  if (principal.kind === "parent") {
+    return principal.parent.sessionKey;
+  }
+  return principal.kind === "unbound-parent" ? principal.parentSessionKey : undefined;
 }
 
 async function readParent(parentSessionKey: string, storePath: string) {
@@ -203,10 +202,24 @@ export async function admitScheduledOccurrence(
     if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
       requester = resolveScheduledRequester(job);
     }
+    // Child and detached runs; `main` and `session:<key>` run inside their session.
+    const ownRunSession =
+      job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
+    const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
+      agentId: params.agentId,
+    });
+    if (!("error" in principal) && principal.kind === "unbound-parent" && ownRunSession) {
+      // A key-only link reads its conversation's current row for memory only. A failed
+      // read keeps the run's own memory and never fails or pauses the occurrence.
+      parentRow = await readParent(principal.parentSessionKey, storePath).then(
+        (parent) => parent.row,
+        () => undefined,
+      );
+      if (parentRow) {
+        requester ??= resolveScheduledRequester(job);
+      }
+    }
     if (!("error" in principal) && principal.kind === "parent") {
-      const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-        agentId: params.agentId,
-      });
       const parent = await readParent(principal.parent.sessionKey, storePath);
       parentRow = parent.row;
       requester ??= principal.requester;
@@ -220,9 +233,7 @@ export async function admitScheduledOccurrence(
       }
       // A child run takes its parent's persisted workspace binding and never runs
       // looser than its parent; in-session runs keep their own session's binding.
-      const childPlacement =
-        job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
-      if (typeof live !== "string" && !pause && childPlacement && parent.entry) {
+      if (typeof live !== "string" && !pause && ownRunSession && parent.entry) {
         const entry = parent.entry;
         childParent = {
           ...(live.workspaceDir || live.cwd || live.worktree

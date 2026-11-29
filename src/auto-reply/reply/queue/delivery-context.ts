@@ -233,6 +233,16 @@ export async function prepareNextDeliveryGroup(
   });
 }
 
+export function resolveFollowupSourceMessageId(run: FollowupRun): string | undefined {
+  const origin = normalizeMessageChannel(run.originatingChannel);
+  const kind = run.run.inputProvenance?.kind;
+  return origin &&
+    origin === normalizeMessageChannel(run.run.messageProvider) &&
+    (kind === undefined || kind === "external_user")
+    ? run.messageId
+    : undefined;
+}
+
 export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
   if (run.originatingReplyToMode === "off") {
     return undefined;
@@ -465,6 +475,7 @@ export function createOverflowSummaryRetrySource(source: InternalFollowupRun): I
     ...getFollowupOriginRouting(source),
     abortSignal: source.abortSignal,
     deliveryCorrelations: source.deliveryCorrelations,
+    prepareQueuedOriginReply: source.prepareQueuedOriginReply,
     [replyCallbackCustody]: source[replyCallbackCustody],
     onQueueDisposition: source.onQueueDisposition,
     turnAdoptionLifecycle: source.turnAdoptionLifecycle,

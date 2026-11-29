@@ -49,6 +49,7 @@ export type ChatPageHost = ChatHost &
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
     chatMetadataIsPresented?: () => boolean;
+    chatSessionCommandCatalog?: import("./chat-session-commands.ts").ChatSessionCommandCatalog;
     accessPreferences?: DraftPreferenceState;
     assistantName: string;
     assistantAvatar: string | null;

@@ -57,6 +57,8 @@ export type OpenClawPluginToolOptions = Pick<
   | "pluginExecutionSkillsSnapshot"
   | "pluginExecutionAuthority"
 > & {
+  /** Factory metadata only: do not change tool policy for a directly admitted turn. */
+  recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
   activeProjectKeys?: readonly string[];
   approvalReviewerDeviceId?: string;
   /** Plugin whose runtime tool grant this run carries (a plugin-started fork). */
@@ -117,7 +119,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       sessionKey,
       sessionId: options?.sessionId,
       runId: options?.runId,
-      inputProvenance: options?.inputProvenance,
+      inputProvenance: options?.inputProvenance ?? options?.recordedInputProvenance,
       ...(forkSource
         ? {
             backgroundRun: {

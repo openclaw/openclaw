@@ -17,6 +17,7 @@ import {
   inputIdForField,
   FieldRow,
 } from "./view-fields.tsx";
+import { describeScriptCopy } from "./view-job-status.tsx";
 import { CronModelControls } from "./view-model-controls.tsx";
 import {
   ScheduleControls,
@@ -267,7 +268,10 @@ function PromptBlock(
         : t("cron.form.assistantTaskPrompt");
   const promptHelp = () =>
     props.payloadLocked
-      ? t("cron.form.readOnlyPayloadHelp")
+      ? props.cloning
+        ? t("cron.form.scriptCopyHelp")
+        : (describeScriptCopy(props.editingJob, props.ownerOptions) ??
+          t("cron.form.readOnlyPayloadHelp"))
       : props.form.payloadKind === "systemEvent"
         ? t("cron.form.systemEventHelp")
         : t("cron.form.agentTurnHelp");
