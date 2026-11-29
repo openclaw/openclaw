@@ -9,6 +9,7 @@ import {
 } from "../state/user-profile-list.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 /** Why a session owner may not run a recap now; the next activity asks again. */
 export type ActivitySummaryRefusal = {
@@ -45,6 +46,7 @@ export function createActivitySummaryAuthority({
     },
     async prepare(
       this: void,
+      sessionEntry?: SessionEntry,
     ): Promise<
       | { operatorAuthority?: AdmittedRunOperatorAuthority; refused?: never }
       | { refused: ActivitySummaryRefusal; operatorAuthority?: never }
@@ -102,9 +104,11 @@ export function createActivitySummaryAuthority({
           }
         },
       });
+      const cfg = getConfig();
       const utility = resolveUtilityModelSelectionForAgent({
-        cfg: getConfig(),
+        cfg,
         agentId,
+        ...(sessionEntry && resolveSessionUtilityPrimary(cfg, agentId, sessionEntry)),
         modelPolicy: authority.modelPolicy,
       });
       return "disabled" in utility && utility.disabled === "role-policy"

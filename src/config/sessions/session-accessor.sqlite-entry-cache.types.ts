@@ -52,6 +52,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     sandboxMode: entry.sandboxMode,
     execHost: entry.execHost,
     execCwd: entry.execCwd,
+    authProfileOverride: entry.authProfileOverride,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
     modelOverrideSource: entry.modelOverrideSource,

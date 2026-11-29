@@ -1,7 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import {
@@ -22,6 +21,7 @@ import type { SessionRepositoryWorkspaceRecord } from "../state/session-reposito
 import { projectSessionDeliveryFields } from "../utils/delivery-context.shared.js";
 import { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
+import { activitySummaryModelRef } from "./session-activity-summary-state.js";
 import { materializeSessionRowIfChanged } from "./session-row-materialization.js";
 import {
   prepareSessionRowModelSearch,
@@ -396,12 +396,14 @@ export function readResidentSessionRow(
   // Row preparation may populate the metadata used by automatic utility policy.
   let activitySummaryEnabled: boolean | undefined;
   if (row.entry.sessionId && !row.entry.initializationPending) {
-    activitySummaryEnabled = activitySummaryEnabledByAgent?.get(row.agentId);
+    const defaults =
+      !row.entry.providerOverride && !row.entry.modelOverride && !row.entry.authProfileOverride
+        ? activitySummaryEnabledByAgent
+        : undefined;
+    activitySummaryEnabled = defaults?.get(row.agentId);
     if (activitySummaryEnabled === undefined) {
-      activitySummaryEnabled = Boolean(
-        resolveUtilityModelRefForAgent({ cfg, agentId: row.agentId }),
-      );
-      activitySummaryEnabledByAgent?.set(row.agentId, activitySummaryEnabled);
+      activitySummaryEnabled = Boolean(activitySummaryModelRef(cfg, row.agentId, row.entry));
+      defaults?.set(row.agentId, activitySummaryEnabled);
     }
   }
   const factsInput = {
