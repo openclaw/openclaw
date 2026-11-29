@@ -1,8 +1,8 @@
 /**
  * Arguments-only repeat guard. It compares each model tool call with the call
  * before it: name plus canonical arguments, never the outcome. The third
- * identical call gets one redirect note; the twentieth ends the turn with
- * `tool_repeat_limit`. Tools that poll by design declare `repeatable` and
+ * identical call gets one redirect note; the twentieth is blocked. A wholly
+ * blocked batch ends the turn with `tool_repeat_limit`. Polling tools declare `repeatable` and
  * skip the check; a dispatcher declares its targets' declarations, so a poll
  * through it is exempt exactly as a direct one. Committed user input resets the streak.
  */
@@ -107,7 +107,7 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
     `[System note: You called ${toolLabel(verdict.toolName)} with the same arguments ` +
     `${verdict.count} times in a row. Repeating it is unlikely to help. Change your approach: ` +
     `use different arguments or another tool, ask the user, or answer with what you have. ` +
-    `After ${TOOL_REPEAT_STOP_AT} identical calls OpenClaw ends the turn.]`;
+    `OpenClaw blocks the ${TOOL_REPEAT_STOP_AT}th identical call.]`;
   return copyInternalToolResultState(result, {
     ...result,
     // Match transcript normalization for tools that omit display content.
@@ -115,13 +115,13 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   });
 }
 
-/** Result for every call in the batch that reached the cap; none of them runs. */
+/** The capped call did not execute; unrelated results can still continue the turn. */
 export function createToolRepeatStopResult(verdict: ToolRepeatVerdict): AgentToolResult<unknown> {
   return {
     content: [
       {
         type: "text",
-        text: `Not executed: ${toolLabel(verdict.toolName)} was called with the same arguments ${verdict.count} times in a row. The turn is ending.`,
+        text: `Not executed: ${toolLabel(verdict.toolName)} was called with the same arguments ${verdict.count} times in a row.`,
       },
     ],
     details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE, count: verdict.count },

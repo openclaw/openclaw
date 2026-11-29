@@ -592,8 +592,13 @@ reflects that refusal.
 
 Plugin maintenance runs after every Gateway boot reports ready, including manual
 Git pulls, global package replacements, image swaps, and standalone binaries.
-Downgrades retain pre-trial maintenance because older releases do not have the
-post-ready job and do not migrate the schema forward. Plugin downloads and installs
+Semver-lower candidates retain pre-trial maintenance when neither their declared
+state nor agent schema is newer than the running build's; older releases lack the
+post-ready job. Missing schema metadata retains that legacy behavior. A lower
+version carrying either newer schema waits until its own Gateway is ready, so
+candidate maintenance cannot migrate live stores before the trial.
+This decision must be present in the installed updater; shipped beta updaters
+keep their existing pre-trial behavior. Plugin downloads and installs
 do not extend the restart outage. Core success is recorded first; plugin results
 arrive later in matching update details. Boot maintenance does not inherit
 `--accept-capabilities` consent from an update trial: widened capabilities are
@@ -602,8 +607,8 @@ budget. A Gateway stop can leave no plugin result for that boot; the next boot
 tries again. `openclaw plugins update --all` also runs maintenance explicitly.
 Core rollback does not wait for plugin maintenance, and a candidate that fails
 before readiness does not update plugins. The candidate must contain the post-ready
-maintenance call; the installed updater must contain the version-aware pre-restart
-decision.
+maintenance call; the installed updater must contain the version-and-schema-aware
+pre-restart decision.
 The internal maintenance-command result carries exact install-record hashes into
 the existing batch reload check. A record changed again before reload is refused.
 Removed records do not hot-unload a running plugin; the existing metadata-only
