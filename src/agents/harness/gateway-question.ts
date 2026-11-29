@@ -252,15 +252,10 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
     }
     return refuseQuestionDispatch(error);
   }
+  const { sessionKey, text, persist, sourceRecorder, onAnswerProcessed } = params;
   return claimQuestionAnswer(
-    {
-      sessionKey: params.sessionKey,
-      text: params.text,
-      persist: params.persist,
-      sourceRecorder: params.sourceRecorder,
-      authority,
-    },
-    { onAnswerProcessed: params.onAnswerProcessed },
+    { sessionKey, text, persist, sourceRecorder, authority },
+    { onAnswerProcessed },
   );
 }
 
