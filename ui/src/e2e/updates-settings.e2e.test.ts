@@ -40,6 +40,50 @@ async function expectRadiosDisabled(page: Page) {
 }
 
 suite.define(() => {
+  it("explains app-managed Gateway updates instead of offering an update", async () => {
+    await suite.withPage(
+      { ...pageOptions, viewport: { width: 1280, height: 1000 } },
+      async ({ page }) => {
+        const config = { update: { channel: "stable", auto: { enabled: false } } };
+        const gateway = await installMockGateway(page, {
+          featureMethods: ["config.get", "config.set", "update.status"],
+          operatorScopes: ["operator.read", "operator.admin"],
+          methodResponses: {
+            "config.get": configResponse(config, "app-managed-updates"),
+            "update.status": {
+              sentinel: null,
+              updateAvailable: null,
+              schedule: { channel: "stable", autoEnabled: false },
+            },
+          },
+        });
+        expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
+        await gateway.waitForRequest("update.status");
+        const section = page.locator(".settings-section").filter({
+          has: page.getByRole("heading", { name: "Update status", exact: true }),
+        });
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          section,
+          [section.getByText("Status", { exact: true })],
+          { animations: "disabled", elements: [section], scrollTo: section },
+        );
+        await writeFile(path.join(suite.artifactDir, "app-managed-gateway.png"), frame.png);
+        await writeFile(
+          path.join(suite.artifactDir, "app-managed-gateway-section.png"),
+          frame.elements[0]!.png,
+        );
+        expect(
+          await page.getByRole("button", { name: "Update Gateway…", exact: true }).count(),
+        ).toBe(0);
+        expect(await section.textContent()).toContain(
+          "Updates are managed by the app or host that runs this Gateway.",
+        );
+        expect(await gateway.getRequests("update.run")).toHaveLength(0);
+      },
+    );
+  });
+
   it("saves hourly daily weekly and custom automatic update schedules", async () => {
     await suite.withPage(
       { ...pageOptions, viewport: { width: 1280, height: 1000 } },

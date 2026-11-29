@@ -623,32 +623,45 @@ function GatewayUpdates(props: UpdatesViewProps) {
         <Show when={!run()}>
           <CommitList {...props} />
         </Show>
-        <SettingsRow
-          title={t("updates.page.updateNow")}
-          description={t(
-            formatUpdateTargetLabel(props.update.updateSchedule, props.update.updateAvailable)
-              ? "updates.page.updateNowDescription"
-              : "updates.page.noKnownUpdateDescription",
-          )}
-          control={
-            <button
-              type="button"
-              class="btn"
-              title={updateButtonTitle()}
-              disabled={
-                confirming() ||
-                props.updateBusy ||
-                props.update.updateStatusRefreshing ||
-                !props.canUpdate ||
-                checkRequired()
-              }
-              onClick={() => void updateNow()}
-            >
-              <Icon name="download" />
-              {props.updateBusy ? t("updates.page.updating") : t("updates.page.updateNow")}
-            </button>
+        <Show
+          when={props.canUpdate}
+          fallback={
+            <SettingsRow
+              title={t(
+                props.connected ? "updates.page.hostManaged" : "updates.dialog.reconnecting",
+              )}
+            />
           }
-        />
+        >
+          <SettingsRow
+            title={t("updates.page.updateNow")}
+            description={t(
+              formatUpdateTargetLabel(props.update.updateSchedule, props.update.updateAvailable)
+                ? "updates.page.updateNowDescription"
+                : "updates.page.noKnownUpdateDescription",
+            )}
+            control={
+              <button
+                type="button"
+                class="btn"
+                title={updateButtonTitle()}
+                disabled={
+                  confirming() ||
+                  props.updateBusy ||
+                  props.update.updateStatusRefreshing ||
+                  !props.connected ||
+                  !props.canAdmin ||
+                  !props.canUpdate ||
+                  checkRequired()
+                }
+                onClick={() => void updateNow()}
+              >
+                <Icon name="download" />
+                {props.updateBusy ? t("updates.page.updating") : t("updates.page.updateNow")}
+              </button>
+            }
+          />
+        </Show>
       </SettingsSection>
       <p class="settings-page__hint">
         <a href="https://docs.openclaw.ai/install/update-troubleshooting" target="_blank">
