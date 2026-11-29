@@ -26,6 +26,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { withMentionInbox } from "../mention-inbox.test-support.js";
+import { serializeGatewayFrame } from "../serialized-json.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
@@ -472,16 +473,36 @@ it.each(["chat.history", "chat.startup"] as const)(
       );
     }
     const context = await createHistoryReadContext();
-    const call = async (params: Record<string, unknown> = {}) => {
+    const call = async (params: Record<string, unknown> = {}, wire = false) => {
+      let json: string | undefined;
       const respond = vi.fn<RespondFn>();
+      if (wire) {
+        respond.mockImplementation((ok, payload, error) => {
+          json = serializeGatewayFrame({
+            type: "res",
+            id: "history-test",
+            ok,
+            payload,
+            error,
+          }).toString();
+        });
+      }
       await requestHistory(
         method,
         { sessionKey: scope.sessionKey, ...params },
         context,
         null,
         respond,
+        false,
+        undefined,
+        wire,
       );
-      return expectSuccess(respond);
+      const payload = expectSuccess(respond);
+      if (json !== undefined) {
+        expect(json).toBe(JSON.stringify({ type: "res", id: "history-test", ok: true, payload }));
+        return JSON.parse(json).payload as typeof payload;
+      }
+      return payload;
     };
     const inactive = await call();
     expect(inactive.messages).toHaveLength(12);
@@ -497,7 +518,7 @@ it.each(["chat.history", "chat.startup"] as const)(
     assert(registration.entry, "history source");
     const releaseSource = await claimRpcSourceForTest(registration.entry);
     const run = context.chatRunState.getOrCreate("run-history-bytes");
-    run.buffer = "partial reply ".repeat(1_000);
+    run.buffer = 'partial 雪🦞\n"\\\ud800 '.repeat(1_000);
     run.planSnapshot = { steps: [{ step: "Read history", status: "in_progress" }] };
     const expected = {
       runId: "run-history-bytes",
@@ -508,13 +529,28 @@ it.each(["chat.history", "chat.startup"] as const)(
     const exactBytes = Buffer.byteLength(historyJson) + Buffer.byteLength(JSON.stringify(expected));
     clock.mockReturnValue(1_800_000_000_000);
     try {
-      const bounded = await call({ maxBytes: exactBytes - 1 });
+      const bounded = await call({ maxBytes: exactBytes - 1 }, true);
       expect(bounded.messages).toEqual(inactive.messages);
       expect(bounded.inFlightRun).toEqual({ ...expected, text: "" });
       const exact = await call({ maxBytes: exactBytes });
       expect(exact.messages).toEqual(inactive.messages);
       expect(exact.inFlightRun).toEqual(expected);
-      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes });
+      const stringify = vi.spyOn(JSON, "stringify");
+      try {
+        const wire = await call({ maxBytes: exactBytes }, true);
+        const snapshotWalks = stringify.mock.calls.filter(([value]) => {
+          const record = asOptionalRecord(value);
+          return (
+            record?.runId === expected.runId ||
+            asOptionalRecord(record?.inFlightRun)?.runId === expected.runId
+          );
+        });
+        expect(snapshotWalks).toHaveLength(1);
+        expect(wire).toEqual(exact);
+      } finally {
+        stringify.mockRestore();
+      }
+      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes }, true);
       expect(delta).toMatchObject({ kind: "delta", messages: [], inFlightRun: expected });
       await appendText(scope, `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`, 13, "user", "delta-user");
       await sessions.appendTranscriptMessage(scope, {
@@ -538,7 +574,10 @@ it.each(["chat.history", "chat.startup"] as const)(
         1 +
         Buffer.byteLength(JSON.stringify(expected));
       for (const extraBytes of [0, -1]) {
-        const page = await call({ cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes });
+        const page = await call(
+          { cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes },
+          true,
+        );
         expect(page.messages).toEqual(appended.messages);
         expect(page.activity).toEqual(appended.activity);
         expect(page.inFlightRun).toEqual(extraBytes === 0 ? expected : { ...expected, text: "" });
