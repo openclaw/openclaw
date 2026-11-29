@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ProtocolErrorCode,
   ProtocolError,
@@ -19,7 +20,7 @@ type McpToolCatalogDisposition = "include" | "denied" | "exclude";
 export type McpToolCatalogMetadata = {
   validatorForCall(toolName: string): McpToolResultValidator | undefined;
   inputSchemaForCall(toolName: string): Tool["inputSchema"] | undefined;
-  rejectInputSchema(toolName: string): void;
+  rejectInputSchema(definition: Pick<Tool, "name" | "inputSchema">): void;
 };
 
 function createResultValidator(
@@ -160,9 +161,17 @@ export function normalizeMcpToolCatalog(
         }
         return schema;
       },
-      rejectInputSchema(name) {
-        if (inputSchemas.has(name)) {
-          inputSchemas.set(name, null);
+      rejectInputSchema({ name, inputSchema }) {
+        const current = inputSchemas.get(name);
+        if (!current) {
+          return;
+        }
+        try {
+          if (isDeepStrictEqual(current, inputSchema)) {
+            inputSchemas.set(name, null);
+          }
+        } catch {
+          // An excessively deep relist is still refreshed; preserve the original server error.
         }
       },
     },

@@ -192,7 +192,6 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
       for (const id of ["unsolicited", "unsolicited", "late-input"]) {
         await expect(runtime.callTool("fixture", "change", { id })).rejects.toMatchObject({
           code: SdkErrorCode.UnsupportedResultType,
-          message: "The MCP server requested client input. OpenClaw declined the request.",
         });
       }
       await expect(

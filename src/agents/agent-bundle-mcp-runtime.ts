@@ -199,9 +199,8 @@ function createServerMcpRuntime(
     session: BundleMcpSession,
     request: () => Promise<T>,
     options?: McpRequestOptions,
-    toolName?: string,
+    toolDefinition?: Pick<Tool, "name" | "inputSchema">,
   ): Promise<T> => {
-    const dispatchedMetadata = session.toolMetadata;
     const requestSignal = getSessionMcpRequestSignal();
     const tracksFailureBackoff = options?.failureBackoff !== "ignore";
     const nowMs = monotonicNow();
@@ -249,18 +248,16 @@ function createServerMcpRuntime(
         throw error;
       }
       if (
-        toolName !== undefined &&
+        toolDefinition &&
         !nativeContext &&
         session.client.getProtocolEra() === "modern" &&
         isMcpToolParameterHeaderMismatch(error)
       ) {
         // The server rejected this call before dispatch. The next caller waits for a
         // fresh tool definition; this caller receives the original rejection.
-        if (dispatchedMetadata && dispatchedMetadata === session.toolMetadata) {
-          dispatchedMetadata.rejectInputSchema(toolName);
-          invalidateCatalog();
-          awaitSessionRecovery = true;
-        }
+        session.toolMetadata?.rejectInputSchema(toolDefinition);
+        invalidateCatalog();
+        awaitSessionRecovery = true;
         clearServerFailures();
         throw error;
       }
@@ -294,13 +291,13 @@ function createServerMcpRuntime(
     session: BundleMcpSession,
     request: (signal: AbortSignal, holdForHumanInput: () => () => void) => Promise<T>,
     options?: McpRequestOptions,
-    toolName?: string,
+    toolDefinition?: Pick<Tool, "name" | "inputSchema">,
   ) =>
     runGuardedServerRequest(
       session,
       () => requests.run(session, withSessionMcpCallerAuthority(request)),
       options,
-      toolName,
+      toolDefinition,
     );
   const collectServerItems = (session: BundleMcpSession, kind: "prompts" | "resources") =>
     listMcpServerItems(kind, {
@@ -793,7 +790,10 @@ function createServerMcpRuntime(
     async callTool(requestedServer, toolName, input, options) {
       const session = await getActiveSession(requestedServer);
       const validateResult = session.toolMetadata?.validatorForCall(toolName);
-      const inputSchema = session.toolMetadata?.inputSchemaForCall(toolName);
+      const toolDefinition: Pick<Tool, "name" | "inputSchema"> = {
+        name: toolName,
+        inputSchema: session.toolMetadata?.inputSchemaForCall(toolName) ?? { type: "object" },
+      };
       const result = await runGuardedMcpRequest(
         session,
         (signal, holdForHumanInput) => {
@@ -808,12 +808,7 @@ function createServerMcpRuntime(
                 },
                 {
                   // The catalog owns the input schema used to mirror MCP parameter headers.
-                  toolDefinition: {
-                    name: toolName,
-                    inputSchema: inputSchema ?? {
-                      type: "object",
-                    },
-                  },
+                  toolDefinition,
                   // The local deadline owns active work; the SDK bounds the total
                   // call, including one shared allowance for pending human input.
                   timeout:
@@ -828,7 +823,7 @@ function createServerMcpRuntime(
             : call();
         },
         undefined,
-        toolName,
+        toolDefinition,
       );
       validateResult?.(result);
       return toLegacyMcpCallToolResult(result);
