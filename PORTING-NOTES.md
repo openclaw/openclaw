@@ -5896,3 +5896,46 @@ projects of 4 workers in 1,499 s: 7,738 tests passed and 4 failed, in 4 files.
 #206032, the cron admission or registry-ancestry errors mac-mini logs, or the 11.6-era restart-resume custody error
 (upstream #194527 fixed that in 11.10). Its Telegram fixes (#201167, #200682, #202542, #200553, #199743) are already
 in 11.11.
+
+**2026.12.1-beta.2** (`02fd4bcc3143`, 276 commits past beta.1; npm `beta` is still beta.1): nothing to carry. No
+beta.2 commit changes an error string either bot logs or touches the files that emit them, and both searches find
+strings beta.2 did add (`imageMaxDimensionPx` from #205663, `Terra` from #207047). #206376 is not in beta.2, and its
+one 11.10 regression fix, #205783, is already in 11.11.
+
+**Deployed to rh-bot (2:57 PM EST, 2026-11-28; Alex, #705).** Tags rechecked first: no stable tag newer than
+`v2026.11.11`, npm `latest` 2026.11.11. The bundle `dist-bundle-4cd4ed5222aa.tar` (507 MB, sha256
+`81379c3eba72…`) is a plain `pnpm build` of `4cd4ed5222aa` on the M4 (236 s). The idle gate opened at once. The
+gateway was down from 2:52:18 to 2:57:29 PM. Doctor took 174 s and migrated nothing: the coder, main and openclaw
+agent DBs were already at 42 and the state DB at 40. The build id names the head, healthz and readyz 200,
+`openclaw.json` and the plist unchanged, local-only PASS. `respond-check.sh` answered `pong` in 9 s.
+
+**mac-mini (6:02 PM EST, 2026-11-28; Alex, #705 and #710).** mac-mini hit #206032 again that afternoon: one update
+failed 30 times from 12:47 to 1:56 PM and completed at 2:11 PM.
+
+- Floor: the first launch stopped in preflight at 5:01:48 PM, before anything was stopped, with 10,328 MiB free
+  against the 15,360 MiB floor. Alex waived it to 7 GiB (#710, as #679), since the deploy budgets nothing on the
+  internal disk: nothing migrates, and the checkout, bundle and DB backup are on `/Volumes/Storage`. The waiver is
+  the `floor-waiver` file in the kit root, which names the ruling; preflight logged `FLOOR WAIVED` at 10,174 MiB.
+- Window: on Alex's go the chat-window loop was stopped and the deploy launched without the chat gate. A single
+  zero-window idle probe at 5:16:54 PM read BUSY because the newest transcript event was dated 3 s in the future;
+  ten probes 15 s apart read IDLE at 5:19:06 PM.
+- Deploy: rc 0. The gateway was down from 5:24:53 to 6:02:29 PM, 38 minutes: the DB backup to the USB volume (10
+  DBs, 7.6 GB) took 21.8 of them and doctor 14.6 (877 s; 575 s on 11.10). Nothing migrated: the ailybot, main,
+  openclaw and ratbot agent DBs were at 42 and the state DB at 40.
+- Verify: 40 of 40 expected fork markers in the dist, healthz and readyz 200, `openclaw.json` and the plist
+  unchanged, local-only PASS. `respond-check.sh` answered `pong` in 16 s, and the ailybot, default and ratbot
+  Telegram accounts probed ok. 4 ingress events completed, none retried.
+
+**Verifier notes** (both hosts):
+
+- Kit markers: the 11.11 kit lists 47, the 11.10 kit's 46 plus `isResetWindowEntry` (#206376, in 2 runtime files),
+  and expects the 40 that `4cd4ed5222aa`'s non-test source has. Of the 7 it does not expect, 5 are the ones the
+  11.10 kit-markers paragraph names. `selectExecCompletionContent` left with the #200854 revert (`d5d2ade92e7`).
+  `sanitizeTranscriptBody(<name>.agentText)`, the fork's pre-landing #151099 form, left in the 11.10 port merge
+  `4ded4cac57c`, which took upstream's landed #151099 (`95e7edb652b`): the 11.7 carry `f4fd6097437` has it in 3
+  source files and the merge in none. The 11.10 verifier already listed it as not in source (6 markers in all),
+  and the 11.10 notes named 5.
+- The `migration checkpoint ... MISMATCH` warning is logged on both hosts, as it was on both 11.10 deploys; the
+  checkpoint build is from 2026-10-04 on both.
+- The verifier's log-slice counter `inbound(ingress completed)` read 0 on mac-mini beside 4 `completed` rows in
+  `channel_ingress_events`. Read the DB count; the log pattern was not re-derived for 11.x logs.
