@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { performance } from "node:perf_hooks";
 import { Duplex } from "node:stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -12,6 +14,7 @@ import {
 } from "./owned-stdio.js";
 import * as relaySpawn from "./spawn-broker/relay-integration.js";
 import { createChildAdapter } from "./supervisor/adapters/child.js";
+import { runWithProcessCleanupBudget } from "./supervisor/cleanup-budget.js";
 import { readLines } from "./supervisor/service-child-group-anchor.preparation.test-support.js";
 
 const nodeScript = (source: string) => [process.execPath, "-e", source];
@@ -101,6 +104,28 @@ it.skipIf(windows)(
     expect(shutdownErrors).toEqual([]);
     await expect(child.wait()).resolves.toEqual({ code: 0, signal: null });
     await expect(child.waitForExtinction!()).resolves.toBeUndefined();
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "kills a stopped native anchor before the shutdown deadline",
+  async () => {
+    // Claude CLI live sessions use this owner directly, without retained custody.
+    const { child, output, line } = await spawnScript(
+      "process.stdin.resume(); console.log(process.ppid);",
+    );
+    await line;
+    const anchor = Number(output.stdout.trim());
+    expect(existsSync(`/proc/${anchor}/cmdline`)).toBe(true);
+    // A stopped anchor can read neither cancellation nor its escalation.
+    process.kill(anchor, "SIGSTOP");
+    const deadline = performance.now() + 4_000;
+    const cleanup = runWithProcessCleanupBudget({ deadline, warn() {} }, () =>
+      closeOwnedStdioProcess(child, { force: true }),
+    );
+    await expect(cleanup).rejects.toThrow("did not answer forced cancellation");
+    expect(performance.now()).toBeLessThan(deadline);
+    await expect.poll(() => existsSync(`/proc/${anchor}`)).toBe(false);
   },
 );
 
