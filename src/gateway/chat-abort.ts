@@ -583,6 +583,7 @@ export function abortChatRunById(
       status: "cancelled",
       aborted: true,
       stopReason,
+      ...(params.userInitiated ? { userInitiated: true } : {}),
       ...(active.adapter.toolErrorSummary
         ? { toolErrorSummary: active.adapter.toolErrorSummary }
         : {}),

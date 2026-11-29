@@ -315,6 +315,9 @@ describe("gateway WebSocket chat abort settlement", () => {
           runId,
           status: "error",
           stopReason: "rpc",
+          // Queued chat sends publish their own pre-dispatch receipt, not the
+          // terminal lifecycle observation consumed by direct Talk consults.
+          ...(!settlement.startsWith("queued-") ? { userInitiated: true } : {}),
           endedAt: expect.any(Number),
         };
         if (settlement.startsWith("queued-")) {
