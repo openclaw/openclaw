@@ -31,6 +31,17 @@ export default {
     sessionDeleted: "Its session was deleted. Repair starts a new one.",
     lastRunAt: "Last run {time}",
     doneSummary: "Done · {summary}",
+    noSaves: "No saves found for this run",
+    savesUnknown: "Couldn’t check what was saved",
+    saved: {
+      claims: { one: "1 claim saved", other: "{count} claims saved" },
+      records: { one: "1 record saved", other: "{count} records saved" },
+    },
+    atLeastSaved: {
+      claims: { one: "At least 1 claim saved", other: "At least {count} claims saved" },
+      records: { one: "At least 1 record saved", other: "At least {count} records saved" },
+    },
+    reported: "Scribe reported: {summary}",
     activeCount: "{count} active",
     archivedCount: "{count} archived",
     sessionsOn: "{counts} sessions on {agent}",
@@ -145,6 +156,14 @@ export default {
         dialogTitle: "Learn from Granola",
         submit: "Start",
       },
+      mail: {
+        blurb:
+          "Reads your Gmail through Composio, picks out the threads worth remembering, and saves their decisions, commitments in both directions and news, keeping the people and projects in them up to date. It never sends, labels or deletes mail. Run it once, or keep it learning as mail arrives.",
+        cadence: "Once or ongoing",
+        start: "Set up…",
+        dialogTitle: "Learn from Mail",
+        submit: "Start",
+      },
       memory: {
         blurb:
           "Brings what Memory already knows (MEMORY.md, daily notes and Dreaming promotions) into Knowledge, once. Memory itself is left as it is.",
@@ -185,6 +204,9 @@ export default {
       connect: "Connect {plugin}…",
       readyNotice: "{state}. This scribe reads through the {plugin} plugin.",
       blockedNotice: "{state}. Connect it before starting this scribe.",
+      on: "{plugin} plugin on",
+      runChecks:
+        "Each run first checks {checks}, and stops with a failure that says which is missing.",
     },
     howOften: "How often",
     keepLearning: "Keep learning",

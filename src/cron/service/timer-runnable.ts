@@ -37,15 +37,22 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
       ? coveredThroughMs
       : Math.max(coveredThroughMs ?? lastTriggerEvalAtMs, lastTriggerEvalAtMs);
   const nextRunAtMs = job.state.nextRunAtMs;
-  // Pacing supersedes intervening natural slots. Both startup admission and
-  // backoff repair must retain that occurrence instead of inventing a miss.
+  // A rate-limited scheduled run can skip natural slots until its provider resets.
+  // A later schedule edit owns its own slots.
+  const rateLimitedSchedule =
+    lastRunStatus === "error" &&
+    job.state.lastErrorReason === "rate_limit" &&
+    (job.state.lastRunAtMs ?? 0) >= (job.state.scheduleActivatedAtMs ?? 0);
   if (
     typeof lastRunAtMs !== "number" ||
     !Number.isFinite(lastRunAtMs) ||
     hasPendingCronTriggerInterval(job, nowMs) ||
     (hasScheduledNextRunAtMs(nextRunAtMs) &&
-      job.state.pacedNextRunAtMs === nextRunAtMs &&
-      nowMs < nextRunAtMs)
+      nowMs < nextRunAtMs &&
+      // A manual run retains the exact pending occurrence, including a provider retry.
+      (job.state.pacedNextRunAtMs === nextRunAtMs ||
+        job.state.forcePreservedNextRunAtMs === nextRunAtMs ||
+        rateLimitedSchedule))
   ) {
     return false;
   }

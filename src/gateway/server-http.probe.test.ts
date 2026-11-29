@@ -200,6 +200,31 @@ it("uses Accept to route only the unclaimed Control UI SPA fallback", async () =
   );
 });
 
+it("asks webhook senders to retry while crash-loop safe mode withholds channel routes", async () => {
+  let suppressed = true;
+  await withProbeServer(
+    {
+      handlePluginRequest: async () => false,
+      shouldEnforcePluginGatewayAuth: () => false,
+      isStartupPluginRuntimeReady: () => true,
+      isChannelAutostartSuppressed: () => suppressed,
+    },
+    async (probe) => {
+      const webhook = { path: "/webhooks/twilio-sms", method: "POST" };
+      const withheld = await probe.request(webhook);
+      expect([withheld.res.statusCode, withheld.getBody()]).toEqual([
+        503,
+        "Channel autostart is suppressed by crash-loop safe mode",
+      ]);
+      expect(withheld.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
+      expect(withheld.setHeader).toHaveBeenCalledWith("Retry-After", "1");
+
+      suppressed = false;
+      await probe.text(webhook, 404, "Not Found");
+    },
+  );
+});
+
 it.each([
   ["disabled shell", false, "/__openclaw__/mcp-app"],
   ["disabled view", false, "/__openclaw__/mcp-app/view"],

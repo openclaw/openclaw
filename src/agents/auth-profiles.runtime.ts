@@ -7,6 +7,7 @@ export {
   loadAuthProfileStoreForRuntimeAsync,
   prepareAuthProfileProvider,
 } from "./auth-profiles/store-runtime.js";
+export { getStoredRateLimitResetAt } from "./auth-profiles/usage-state.js";
 export {
   getSoonestCooldownExpiry,
   isProfileInCooldown,

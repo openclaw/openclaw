@@ -531,6 +531,7 @@ src/auto-reply/reply/inbound-context-marker.ts
 src/auto-reply/reply/message-injection-authority.ts
 src/auto-reply/reply/mixed-silent-reply-tokens.ts
 src/auto-reply/reply/strip-inbound-meta.ts
+src/auto-reply/reply/tagged-reply-control.ts
 src/auto-reply/thinking.shared.ts
 src/auto-reply/thinking.ts
 src/auto-reply/tokens.ts
@@ -1260,6 +1261,7 @@ src/infra/private-store-file.ts
 src/infra/process-env.ts
 src/infra/process-exit-cleanup.ts
 src/infra/prototype-keys.ts
+src/infra/request-header-secrets.ts
 src/infra/resolve-system-bin.ts
 src/infra/restart-stale-pids.ts
 src/infra/restart-lifecycle.worker.ts
@@ -2263,6 +2265,7 @@ src/state/openclaw-agent-write-admission.ts
 src/state/openclaw-agent-write-admission-state.ts
 src/state/openclaw-database-preflight-agent-scheduler.ts
 src/state/openclaw-database-preflight-cleanup.ts
+src/state/openclaw-database-preflight-in-place.ts
 src/state/openclaw-database-preflight-state-path.ts
 src/state/openclaw-database-preflight-targets.ts
 src/state/openclaw-database-preflight.messages.ts
@@ -2761,6 +2764,7 @@ src/agents/embedded-agent-helpers/user-facing-text.ts
 src/agents/embedded-agent-runner/cache-ttl-checkpoint.ts
 src/agents/exec-approval-result.ts
 src/agents/failover/assistant-request-failure-copy.ts
+src/agents/failover/billing-error-detail.ts
 src/agents/failover/classification-rules.ts
 src/agents/failover/classify-core.ts
 src/agents/failover/context-overflow-tables.ts

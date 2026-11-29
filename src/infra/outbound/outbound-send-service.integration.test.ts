@@ -1,0 +1,127 @@
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { AgentToolResult } from "../../agents/runtime/index.js";
+import type { OpenClawConfig } from "../../config/config.js";
+import {
+  loadSessionEntryReadOnly,
+  loadTranscriptEvents,
+} from "../../config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { sendDurableMessageBatch } from "../../plugin-sdk/channel-outbound.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { executeSendAction } from "./outbound-send-service.js";
+
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    for (const dir of tempDirs.dirs) {
+      await closeOpenClawAgentDatabasesAsync(dir);
+    }
+    cleanup();
+  }),
+);
+
+const route = {
+  sessionKey: "agent:main:telegram:direct:123",
+  baseSessionKey: "agent:main:telegram:direct:123",
+  recipientSessionExact: true,
+  peer: { kind: "direct" as const, id: "123" },
+  chatType: "direct" as const,
+  from: "telegram:123",
+  to: "123",
+};
+
+// Sends one message from an isolated producer through a plugin action; returns destination history.
+async function sendThroughPluginAction(
+  handleAction: (cfg: OpenClawConfig) => Promise<AgentToolResult<unknown>>,
+): Promise<{ coreSends: number; history: unknown[] }> {
+  return await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const dir = tempDirs.make("openclaw-plugin-visible-");
+    const storePath = path.join(dir, "agents", "main", "sessions", "sessions.json");
+    const cfg = { session: { store: storePath } };
+    let coreSends = 0;
+    const plugin = {
+      ...createOutboundTestPlugin({
+        id: "telegram",
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async () => {
+            coreSends++;
+            return { channel: "telegram", messageId: "platform-message" };
+          },
+        },
+        messaging: { resolveOutboundSessionRoute: () => route },
+      }),
+      actions: {
+        describeMessageTool: () => ({ actions: ["send" as const] }),
+        handleAction: async () => await handleAction(cfg),
+      },
+    };
+    const registry = captureActivePluginRegistrySnapshot();
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
+    try {
+      const params = { to: "123", message: "Visible plugin message" };
+      await expect(
+        executeSendAction({
+          ...params,
+          ctx: {
+            cfg,
+            channel: "telegram",
+            channelPlugin: plugin,
+            params,
+            dryRun: false,
+            transcriptRoute: route,
+            idempotencyKey: "outer-action-identity",
+            input: { cfg, action: "send", params, sessionKey: "agent:main:isolated-automation" },
+          },
+        }),
+      ).resolves.toMatchObject({ handledBy: "plugin" });
+      const entry = loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath });
+      expect(entry).toBeDefined();
+      const events = await loadTranscriptEvents({
+        sessionKey: route.sessionKey,
+        sessionId: entry!.sessionId,
+        storePath,
+      });
+      return {
+        coreSends,
+        history: events.map(readTranscriptEventMessage).flatMap((m) => (m ? [m.content] : [])),
+      };
+    } finally {
+      restoreActivePluginRegistrySnapshot(registry);
+    }
+  });
+}
+
+const visibleRow = [{ type: "text", text: "Visible plugin message" }];
+
+it("records a plugin action's durable send in destination history once", async () => {
+  // Telegram's action runtime sends through this SDK owner, then returns the native receipt.
+  const result = await sendThroughPluginAction(async (cfg) => {
+    const sent = await sendDurableMessageBatch({
+      cfg,
+      channel: "telegram",
+      to: "123",
+      payloads: [{ text: "Visible plugin message" }],
+      durability: "required",
+    });
+    expect(sent.status).toBe("sent");
+    return { content: [], details: { ok: true, messageId: "platform-message" } };
+  });
+  expect(result).toEqual({ coreSends: 1, history: [visibleRow] });
+});
+
+it("records a receipt-only plugin action in destination history once", async () => {
+  const result = await sendThroughPluginAction(async () => ({
+    content: [],
+    details: { ok: true, messageId: "native-message" },
+  }));
+  expect(result).toEqual({ coreSends: 0, history: [visibleRow] });
+});
