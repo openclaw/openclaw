@@ -462,6 +462,7 @@ export type {
   WorkboardSessionFacts,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
+  WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardRevision,
   WorkboardSessionsBoardSpec,

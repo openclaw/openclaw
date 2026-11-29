@@ -88,6 +88,12 @@ export type WorkboardSessionsBoardRead = {
   people?: SessionPerson[];
   warning?: string;
 };
+export type WorkboardSessionsBoardMoveResult = WorkboardSessionsBoardRead & {
+  placement?: Pick<
+    WorkboardSessionsBoardRead["sessions"][number],
+    "key" | "sessionId" | "columnId" | "source" | "reason"
+  >;
+};
 
 export function createDefaultWorkboardSessionsBoardSpec(): WorkboardSessionsBoardSpec {
   return {
