@@ -787,6 +787,8 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
         const startupConfigSnapshotReadForThisStart = startupConfigSnapshotReadForNextStart;
         startupConfigSnapshotReadForNextStart = undefined;
         try {
+          // Boot maintenance can retire earlier database handles. Bind capture to the serving owner.
+          await hooks.startDebugProxyCapture?.();
           return await startGatewayServer(port, {
             bind,
             ...(opts.updateCanary ? { updateCanary: true } : {}),

@@ -1185,7 +1185,11 @@ describe("gateway run option collisions", () => {
       startGatewayServer.mockRejectedValueOnce(error);
     }
     parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
-    const restoreHooks = installGatewayRunRuntimeHooks({ refreshManagedProxy });
+    const startDebugProxyCapture = vi.fn(async () => {});
+    const restoreHooks = installGatewayRunRuntimeHooks({
+      refreshManagedProxy,
+      startDebugProxyCapture,
+    });
     try {
       await expectExit(78);
     } finally {
@@ -1209,6 +1213,12 @@ describe("gateway run option collisions", () => {
     }
     expect(triageAfterFailure).not.toHaveBeenCalled();
     expect(startGatewayServer).toHaveBeenCalledTimes(phase === "server" ? 1 : 0);
+    if (phase === "server") {
+      expect(startDebugProxyCapture).toHaveBeenCalledOnce();
+      expect(startDebugProxyCapture).toHaveBeenCalledBefore(startGatewayServer);
+    } else {
+      expect(startDebugProxyCapture).not.toHaveBeenCalled();
+    }
   });
 
   it("blocks invalid config without automatic recovery", async () => {

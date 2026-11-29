@@ -35,6 +35,14 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { getGatewayRunRuntimeHooks } from "./gateway-cli/runtime-hooks.js";
 import { makeProxyHandle } from "./run-main.proxy-exit.test-support.js";
 
+const initializeDebugProxyCaptureAsyncMock = vi.hoisted(() => vi.fn(async () => {}));
+
+// mock-isolation: observe capture initialization without opening a worker-backed database.
+vi.mock("../proxy-capture/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../proxy-capture/runtime.js")>()),
+  initializeDebugProxyCaptureAsync: initializeDebugProxyCaptureAsyncMock,
+}));
+
 async function withGatewayHome(
   files: (home: string) => Record<string, string>,
   run: (home: string) => Promise<void>,
@@ -82,8 +90,12 @@ describe("runCli exit behavior", () => {
         );
         tryRouteCliMock.mockResolvedValueOnce(false);
       }
+      initializeDebugProxyCaptureAsyncMock.mockClear();
       await withCliExitSpies(async (errorSpy, exitSpy) => {
-        await expect(runCli(argv)).rejects.toMatchObject({ name: "ExitError", code: 78 });
+        await withEnvAsync({ OPENCLAW_DEBUG_PROXY_ENABLED: "1" }, async () => {
+          await expect(runCli(argv)).rejects.toMatchObject({ name: "ExitError", code: 78 });
+        });
+        expect(initializeDebugProxyCaptureAsyncMock).not.toHaveBeenCalled();
 
         expect(parkCurrentLaunchAgentForMaintenanceMock).toHaveBeenCalledOnce();
         expect(exitSpy).toHaveBeenCalledWith(78);
@@ -494,6 +506,35 @@ describe("runCli exit behavior", () => {
       },
     );
   });
+
+  it.each(["fast", "full"] as const)(
+    "opens debug capture only after the %s Gateway dispatch reaches serving startup",
+    async (dispatch) => {
+      const { isDebugProxyCaptureDeferred } = await import("../proxy-capture/runtime-deferral.js");
+      const parse = vi.fn(async () => {
+        expect(isDebugProxyCaptureDeferred()).toBe(true);
+        expect(initializeDebugProxyCaptureAsyncMock).not.toHaveBeenCalled();
+        const { startDebugProxyCapture } = getGatewayRunRuntimeHooks();
+        expect(startDebugProxyCapture).toBeTypeOf("function");
+        await startDebugProxyCapture?.();
+        expect(isDebugProxyCaptureDeferred()).toBe(false);
+        expect(initializeDebugProxyCaptureAsyncMock).toHaveBeenCalledExactlyOnceWith("cli");
+      });
+      initializeDebugProxyCaptureAsyncMock.mockClear();
+      const args = dispatch === "fast" ? [] : ["--log-level", "debug"];
+      if (dispatch === "fast") {
+        commanderParseAsyncMock.mockImplementationOnce(parse);
+      } else {
+        tryRouteCliMock.mockResolvedValueOnce(false);
+        buildProgramMock.mockReturnValueOnce(makeProgram("gateway", parse));
+      }
+
+      await withEnvAsync({ OPENCLAW_DEBUG_PROXY_ENABLED: "1" }, () =>
+        runCli(cliArgs(...args, "gateway", "run")),
+      );
+      expect(parse).toHaveBeenCalledOnce();
+    },
+  );
 
   it("honors banner suppression on the gateway foreground fast path", async () => {
     process.env.OPENCLAW_HIDE_BANNER = "1";
