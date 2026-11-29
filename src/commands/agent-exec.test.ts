@@ -240,6 +240,8 @@ describe("agent exec command composition", () => {
             codeModeOverride: false,
             operatorDirectRoot: true,
           });
+          // No --timeout: the run's deadline owner resolves agents.defaults.timeoutSeconds.
+          expect(invocation.timeout).toBeUndefined();
           expect(getRuntimeConfigSnapshot()).toMatchObject({
             agents: {
               defaults: {
