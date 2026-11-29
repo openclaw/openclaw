@@ -1,7 +1,14 @@
 // Owner-authorized detection and Doctor-only replacement for invalid device identity rows.
+import fs from "node:fs";
 import path from "node:path";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
-import { runClientCredentialOperationForDoctor } from "./client-credential-store.js";
+import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
+import { readClientCredentialReceipt } from "./client-credential-readiness.js";
+import type { ClientCredentialReceipt } from "./client-credential-receipt.js";
+import {
+  openClientCredentialCustody,
+  runClientCredentialOperationForDoctor,
+} from "./client-credential-store.js";
 import { storedDeviceIdentityToRow } from "./device-identity-material.js";
 import {
   DeviceIdentityStorageError,
@@ -10,10 +17,6 @@ import {
 } from "./device-identity-store.js";
 import { formatErrorMessage } from "./errors.js";
 import { pathMayExistSync } from "./path-existence.js";
-import {
-  isLegacyClientCredentialImportRecorded,
-  readRecordedLegacyClientCredentialImports,
-} from "./state-migrations.device-identity-receipt.js";
 import type {
   LegacyDeviceIdentityDetection,
   LegacyDeviceIdentitySource,
@@ -29,7 +32,7 @@ const IDENTITY_SOURCES = [
   ["shareExtension", "share-device.json"],
 ] as const;
 
-/** Read one canonical row; `invalid` is the Doctor-repairable storage error, `unreadable` any other failure. */
+/** `invalid` is the Doctor-repairable storage error; any other failure is `unreadable`. */
 function readCanonicalIdentity(
   env: NodeJS.ProcessEnv,
   identityKey: LegacyDeviceIdentitySource["identityKey"],
@@ -43,20 +46,43 @@ function readCanonicalIdentity(
   }
 }
 
-/**
- * Retained JSON settles only while every canonical identity row reads valid: a retained file
- * used to make boot take the pass whose full detection repairs an invalid row.
- */
+/** A retained file used to send boot through the pass that repairs an invalid identity row. */
 export function canonicalDeviceIdentitiesReadable(env: NodeJS.ProcessEnv): boolean {
-  return IDENTITY_SOURCES.every(
-    ([identityKey]) => readCanonicalIdentity(env, identityKey) === "readable",
-  );
+  return IDENTITY_SOURCES.every(([key]) => readCanonicalIdentity(env, key) === "readable");
+}
+
+/**
+ * The importers' receipt reader, under inspection custody whose admission runs their readiness
+ * policy read-only. A rollback journal (custody would recover it through a writer) or any
+ * failure returns no claims, so the import is planned as from file presence. Bounded: one open
+ * of the small local credential store; no agent database.
+ */
+export function readRecordedLegacyImports(
+  env: NodeJS.ProcessEnv,
+): ClientCredentialReceipt["legacyImports"] {
+  try {
+    if (fs.existsSync(`${resolveClientCredentialStorePath(env)}-journal`)) {
+      return {};
+    }
+    return withArtifactPreservingStateReads(() => {
+      using owner = openClientCredentialCustody(env, { inspect: true });
+      if (!owner) {
+        return {};
+      }
+      return (
+        owner.transaction(() => readClientCredentialReceipt(owner.database))?.receipt
+          .legacyImports ?? {}
+      );
+    });
+  } catch {
+    return {};
+  }
 }
 
 /**
  * Detect retired paths for an authorized importer; only Doctor may rotate invalid SQLite state.
- * Retained JSON whose import the receipt records is consumed, not pending, while every
- * canonical row reads valid and no claim file remains.
+ * Retained JSON is consumed, not pending, when the receipt records its import, no claim file
+ * remains and every canonical row reads valid.
  */
 export function detectLegacyDeviceIdentity(params: {
   stateDir: string;
@@ -67,37 +93,34 @@ export function detectLegacyDeviceIdentity(params: {
   const doctorAuthorized = params.doctorOnlyStateMigrations === true;
   const located = IDENTITY_SOURCES.map(([identityKey, filename]) => {
     const sourcePath = path.join(params.stateDir, "identity", filename);
-    const claimPath = `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`;
-    const nativeClaimPath = `${sourcePath}${NATIVE_CLAIM_SUFFIX}`;
-    const retainedOnly =
-      pathMayExistSync(sourcePath) &&
-      !pathMayExistSync(claimPath) &&
-      !pathMayExistSync(nativeClaimPath);
-    return { identityKey, sourcePath, claimPath, nativeClaimPath, retainedOnly };
+    return {
+      identityKey,
+      sourcePath,
+      claimPath: `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`,
+      nativeClaimPath: `${sourcePath}${NATIVE_CLAIM_SUFFIX}`,
+    };
   });
-  const recorded = located.some((source) => source.retainedOnly)
-    ? readRecordedLegacyClientCredentialImports(env)
-    : {};
-  const claimed = located.map(
+  const retained = located.map(
     (source) =>
-      source.retainedOnly &&
-      isLegacyClientCredentialImportRecorded(recorded, `identity:${source.identityKey}`),
+      pathMayExistSync(source.sourcePath) &&
+      !pathMayExistSync(source.claimPath) &&
+      !pathMayExistSync(source.nativeClaimPath),
+  );
+  const recorded = retained.some(Boolean) ? readRecordedLegacyImports(env) : {};
+  const claimed = located.map(
+    (source, index) => retained[index] && Boolean(recorded[`identity:${source.identityKey}`]),
   );
   const canonical =
     doctorAuthorized || claimed.some(Boolean)
       ? located.map((source) => readCanonicalIdentity(env, source.identityKey))
-      : undefined;
-  const allReadable = canonical?.every((state) => state === "readable") === true;
+      : [];
+  const settled = canonical.every((state) => state === "readable");
   const sources = located.map((entry, index) => {
-    const source = {
-      identityKey: entry.identityKey,
-      sourcePath: entry.sourcePath,
-      claimPath: entry.claimPath,
-      nativeClaimPath: entry.nativeClaimPath,
-      consumed: claimed[index] === true && allReadable,
+    const source: LegacyDeviceIdentitySource = Object.assign(entry, {
+      consumed: claimed[index] && settled,
       hasLegacy: false,
-      hasInvalidCanonical: doctorAuthorized && canonical?.[index] === "invalid",
-    };
+      hasInvalidCanonical: doctorAuthorized && canonical[index] === "invalid",
+    });
     source.hasLegacy = doctorAuthorized && hasLegacyDeviceIdentityPath(source);
     return source;
   });

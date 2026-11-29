@@ -26,7 +26,6 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
-import { isLegacyClientCredentialImportRecorded } from "./state-migrations.device-identity-receipt.js";
 import {
   hasLegacyDeviceIdentityPath,
   detectLegacyDeviceIdentity,
@@ -125,10 +124,7 @@ export async function prepareLegacyDeviceIdentity(params: {
     }
     source.hasLegacy =
       !canonical &&
-      !isLegacyClientCredentialImportRecorded(
-        params.legacyImports,
-        `identity:${source.identityKey}`,
-      ) &&
+      !params.legacyImports[`identity:${source.identityKey}`] &&
       hasLegacyDeviceIdentityPath(source);
     if (source.hasLegacy) {
       await readLegacyIdentitySource(params.stateDir, source);
@@ -199,7 +195,7 @@ async function migrateLegacyDeviceIdentitySource(params: {
           await runClientCredentialTransactionAsync(owner, () =>
             assertClientCredentialStoreReady(owner.database, env, false),
           );
-          if (isLegacyClientCredentialImportRecorded(stored.receipt.legacyImports, claimKey)) {
+          if (stored.receipt.legacyImports[claimKey]) {
             if (params.detected.hasInvalidCanonical) {
               owner.close();
               return repairInvalidCanonicalIdentity(env, identityKey);
