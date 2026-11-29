@@ -20,8 +20,8 @@ export type RpcSourceTiming = {
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   /** Source-local deadline facts; execution owns the running timeout. */
   timing?: RpcSourceTiming;
-  /** The stopped reply's fallback save, set when an abort reaches the armed producer. */
-  abortedPartialSave?: Promise<void>;
+  /** The stopped reply's fallback save; resolves to its warning when the partial was not saved. */
+  abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   /** Exact operational instance created by this controller registration. */
   operationalRunInstance?: OperationalRunInstanceRef;

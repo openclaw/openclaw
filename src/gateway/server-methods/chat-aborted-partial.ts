@@ -37,26 +37,10 @@ export async function prepareChatAbortSessionSnapshot(
 
 export type AbortedPartialSnapshot = ReturnType<typeof captureAbortedPartial>;
 
-export function withAbortedPartialPersistenceWarning(
-  error: ErrorShape,
-  warning: string | undefined,
-): ErrorShape {
-  return warning ? { ...error, message: `${error.message} ${warning}` } : error;
-}
-
 export type QueuedCollectorAbortOutcome = Result<
-  { aborted: boolean; runIds: string[]; warning?: string },
+  { aborted: boolean; runIds: string[] },
   ErrorShape
 >;
-
-export function withQueuedCollectorWarning(
-  outcome: QueuedCollectorAbortOutcome,
-  warning: string,
-): QueuedCollectorAbortOutcome {
-  return outcome.ok
-    ? { ok: true, value: { ...outcome.value, warning } }
-    : { ok: false, error: withAbortedPartialPersistenceWarning(outcome.error, warning) };
-}
 
 /** Retain a failed save when a later cancellation or terminal write also fails. */
 export function abortedPartialPersistenceError(
@@ -74,12 +58,11 @@ export function abortedPartialPersistenceError(
 
 /** Settle already accepted persistence even when a later cancellation effect failed. */
 export async function settleChatAbortPersistence(
-  finish: () => Promise<string | undefined>,
+  finish: () => Promise<void>,
   failure: { error: unknown } | undefined,
-): Promise<string | undefined> {
-  let warning: string | undefined;
+): Promise<void> {
   try {
-    warning = await finish();
+    await finish();
   } catch (error) {
     if (!failure) {
       throw error;
@@ -89,9 +72,8 @@ export async function settleChatAbortPersistence(
     });
   }
   if (failure) {
-    throw abortedPartialPersistenceError(failure.error, warning);
+    throw failure.error;
   }
-  return warning;
 }
 
 /** Snapshot the stopped reply and the session incarnation it belongs to. */
@@ -166,7 +148,7 @@ export function armAbortedPartialFallback(params: {
   producer: {
     abortSignal: AbortSignal;
     completed: Promise<unknown>;
-    fenceSuccessor?: (save: Promise<void>) => void;
+    fenceSuccessor?: (save: Promise<unknown>) => void;
   };
 }): void {
   const { context, runId, entry, producer } = params;
@@ -190,7 +172,9 @@ export function armAbortedPartialFallback(params: {
       const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(entry);
       const abortOrigin: ChatAbortOrigin =
         asOptionalRecord(reason)?.gatewayStopReason === "stop" ? "stop-command" : "rpc";
+      // Resolves to the user-visible warning when the partial was not saved.
       const save = context.trackExecution(async () => {
+        let warning: string | undefined;
         try {
           // Session mutations wait for this source work, so the incarnation read here is
           // still the stopped run's own (a reset rotates only after the save settles).
@@ -212,7 +196,6 @@ export function armAbortedPartialFallback(params: {
             abortOrigin,
             session: await session,
           });
-          let warning: string | undefined;
           try {
             const { persistAbortedPartial } = await import("./chat-transcript-persistence.js");
             warning = await persistAbortedPartial({ context, snapshot, producerSettled: true });
@@ -239,6 +222,7 @@ export function armAbortedPartialFallback(params: {
             `chat.abort persistence warning delivery failed: ${formatErrorMessage(error)}`,
           );
         }
+        return warning;
       });
       entry.adapter.abortedPartialSave = save;
       trackSessionControllerSourceWork(entry.input, save);

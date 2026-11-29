@@ -15,9 +15,7 @@ import {
   captureSessionTarget,
 } from "../sessions/session-controller.lifecycle.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { ABORTED_PARTIAL_PERSISTENCE_WARNING } from "./server-methods/chat-aborted-partial.js";
 import * as chatHandler from "./server-methods/chat-send-handler.js";
-import * as partials from "./server-methods/chat-transcript-persistence.js";
 import type { RespondFn, GatewayRequestContext, GatewayClient } from "./server-methods/types.js";
 import { goalAgentResult } from "./server.chat-goal.test-support.js";
 import { gatewayProfile } from "./server/client-fixtures.test-support.js";
@@ -41,7 +39,6 @@ export function registerGoalReplacementCases(
     "edit-retry",
     "resume-retry",
     "concurrent-edit",
-    "abort-warning",
     "allowed-principal",
     "denied-session",
     "revoke-settlement",
@@ -115,12 +112,6 @@ export function registerGoalReplacementCases(
       let originalRun = "";
       let oldSettled = false;
       const mutate = goals.mutateSessionGoal;
-      const persistence =
-        mode === "abort-warning"
-          ? vi
-              .spyOn(partials, "persistAbortedPartials")
-              .mockResolvedValue(ABORTED_PARTIAL_PERSISTENCE_WARNING)
-          : undefined;
       let failStage =
         mode === "edit-retry" || mode === "revoke-recovery"
           ? "edit"
@@ -281,10 +272,6 @@ export function registerGoalReplacementCases(
           return committed;
         });
         const original = loadSessionEntry(scope())!.goal!;
-        if (mode === "abort-warning") {
-          getContext().chatRunState.getOrCreate(originalRun).buffer =
-            "Checking the deployment checklist.";
-        }
         const request = {
           sessionKey: scope().sessionKey,
           agentId: "main",
@@ -369,14 +356,10 @@ export function registerGoalReplacementCases(
           expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
           expect(loadSessionEntry(scope())?.goal).toMatchObject({
             id: original.id,
-            status:
-              mode === "pause-retry" || mode === "abort-warning" || mode === "revoke-settlement"
-                ? "active"
-                : "paused",
+            status: mode === "pause-retry" || mode === "revoke-settlement" ? "active" : "paused",
             objective:
               mode === "edit-retry" ||
               mode === "pause-retry" ||
-              mode === "abort-warning" ||
               mode === "revoke-settlement" ||
               mode === "revoke-pause" ||
               mode === "revoke-recovery"
@@ -411,10 +394,6 @@ export function registerGoalReplacementCases(
             ).toBeUndefined();
           }
           if (secured) {
-            return;
-          }
-          if (mode === "abort-warning") {
-            expect(response.mock.calls[0]?.[2]?.message).toContain("could not be saved to history");
             return;
           }
           if (mode === "concurrent-edit") {
@@ -455,7 +434,6 @@ export function registerGoalReplacementCases(
         expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
         vi.mocked(goals.mutateSessionGoal).mockRestore();
         resumeSpy.mockRestore();
-        persistence?.mockRestore();
         if (profile) {
           setRuntimeConfigSnapshot(initialConfig);
           expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);

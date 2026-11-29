@@ -462,8 +462,6 @@ export function prepareChatSessionAbort(
           ? errors[0]
           : new AggregateError(errors, "Chat cancellation persistence failed");
       }
-      // The stopped run's own producer saves its partial (armAbortedPartialFallback).
-      return undefined;
     },
   };
 }

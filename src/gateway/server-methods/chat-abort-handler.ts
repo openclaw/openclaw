@@ -54,10 +54,7 @@ import { descendantAbortError } from "./chat-abort-descendants.js";
 import * as exactRun from "./chat-abort-exact-run.js";
 import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
 import type { ChatAbortLifecycle } from "./chat-abort-runtime.types.js";
-import {
-  prepareChatAbortSessionSnapshot,
-  withAbortedPartialPersistenceWarning,
-} from "./chat-aborted-partial.js";
+import { prepareChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -194,14 +191,13 @@ export async function handleChatAbortRequestWithLifecycle(
     }
     const error = res.error ?? descendantAbortError(res.descendants, "Session");
     if (error) {
-      respond(false, undefined, withAbortedPartialPersistenceWarning(error, res.warning));
+      respond(false, undefined, error);
       return;
     }
     respond(true, {
       ok: true,
       aborted: res.aborted,
       runIds: res.runIds,
-      ...(res.warning ? { warning: res.warning } : {}),
     });
     return;
   }
@@ -420,7 +416,6 @@ export async function handleChatAbortRequestWithLifecycle(
   };
   const respondWithWorkerRuns = async (
     localRunIds: string[],
-    warning?: string,
     commandAborted = false,
   ): Promise<void> => {
     await workerSettlement;
@@ -432,7 +427,6 @@ export async function handleChatAbortRequestWithLifecycle(
       ok: true,
       aborted: runIds.size > 0 || commandAborted,
       runIds: [...runIds],
-      ...(warning ? { warning } : {}),
     });
   };
   if (!active) {
@@ -555,7 +549,7 @@ export async function handleChatAbortRequestWithLifecycle(
         respond(false, undefined, error);
         return;
       }
-      await respondWithWorkerRuns([], undefined, descendants?.execAborted);
+      await respondWithWorkerRuns([], descendants?.execAborted);
       return;
     }
     if (!workerCancellation?.runIds.length) {

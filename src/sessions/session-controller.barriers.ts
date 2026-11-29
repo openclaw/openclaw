@@ -156,7 +156,7 @@ export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
         abortSignal: AbortSignal;
         completed: Promise<unknown>;
         /** The next turn waits for this settlement, as for any owner handoff. */
-        fenceSuccessor: (settlement: Promise<void>) => void;
+        fenceSuccessor: (settlement: Promise<unknown>) => void;
       };
     }
   | undefined {

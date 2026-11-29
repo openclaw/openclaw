@@ -80,7 +80,7 @@ export async function stopWorkStartedBy(
     {
       agentId?: string;
       runs: number;
-      saves: Promise<void>[];
+      saves: Promise<unknown>[];
       conversation?: StoppedConversation;
     }
   >();

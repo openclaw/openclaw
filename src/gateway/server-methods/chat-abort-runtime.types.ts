@@ -50,7 +50,6 @@ export type ChatSessionAbortResult = {
   runIds: string[];
   unauthorized: boolean;
   error?: ErrorShape;
-  warning?: string;
   descendants?: Awaited<ReturnType<typeof abortControlledSubagents>>;
 };
 

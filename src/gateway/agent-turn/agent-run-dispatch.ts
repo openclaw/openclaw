@@ -265,9 +265,7 @@ export function dispatchAgentRunFromGateway(params: {
         abortSignal: operation.abortSignal,
         completed: producerCompletion.promise,
         fenceSuccessor: (save) => {
-          terminalSettlement = terminalSettlement
-            ? Promise.all([terminalSettlement, save]).then(() => undefined)
-            : save;
+          terminalSettlement = Promise.all([terminalSettlement, save]).then(() => undefined);
         },
       },
     });
