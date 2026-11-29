@@ -183,9 +183,11 @@ the new release holds the unit instead:
   drop-in, `/run/systemd/system/<unit>.d/zz-openclaw-update-hold.conf`, with
   `Restart=no`, and the new release confirms that systemd now reports
   `Restart=no` for the Gateway unit.
-- The old Gateway exits when it sees the new package and the unit stays stopped
-  until the updater process exits. The transient unit then removes the drop-in
-  and restarts the unit, or starts it if it is stopped. If the package and the
+- As soon as the package is replaced, the transient unit stops the old Gateway
+  (the update's Doctor step also stops it before the updater verifies the new
+  package), and the unit stays stopped until the updater process exits. The
+  transient unit then removes the drop-in and restarts the unit, or starts it if
+  it is stopped. If the package and the
   running unit are both unchanged (the update failed before the replacement),
   it only removes the drop-in. The unit's boot as `User=` migrates its state.
 - The update's own Doctor and plugin steps do nothing as root.
@@ -193,10 +195,10 @@ the new release holds the unit instead:
   its warning names the `systemctl status` and `journalctl -u` commands. Ignore
   the older updater's own lines about skipped service restarts or
   `openclaw update repair`. `--no-restart` holds and starts the unit the same
-  way, because the old Gateway does not keep serving the replaced package.
+  way, because the old Gateway cannot keep serving a replaced package.
 
-The service is not serving from the old Gateway's exit (up to about 30 seconds
-after the replacement) until the updater exits and the unit has started. The
+The service is not serving from the package replacement until the updater exits
+and the unit has started. The
 transient unit's journal (`journalctl -u 'openclaw-update-hold-*'`) shows the
 hold and the restart. A host reboot during the update clears `/run`, so the
 drop-in and the transient unit are gone and the unit starts at boot as usual.

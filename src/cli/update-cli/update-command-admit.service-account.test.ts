@@ -20,6 +20,7 @@ import {
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
+import { stopHeldServiceUnit } from "./update-command-restart-hold.js";
 import { updateCommand } from "./update-command.js";
 
 // Unit selection, the bus read, NSS, runuser and procfs have their own owner tests; these
@@ -76,9 +77,11 @@ vi.mock("../../daemon/systemd-exec.js", async (importOriginal) => ({
     native.calls.push(["systemctl", ...args]);
     const dropIn = `/run/systemd/system/${args[1]}.d/zz-openclaw-update-hold.conf`;
     const stdout =
-      args[0] === "show"
-        ? `Restart=${native.restart}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`
-        : "";
+      args[0] !== "show"
+        ? ""
+        : args.includes("Environment")
+          ? "LANG=C OPENCLAW_UPDATE_HELD_UNIT=openclaw-gateway.service\n"
+          : `Restart=${native.restart}\nDropInPaths=/etc/systemd/system/x.d/a.conf ${dropIn}\n`;
     const held =
       native.holdActive &&
       (native.existingHold || native.calls.some((call) => call[0] === "systemd-run"));
@@ -282,6 +285,7 @@ describe("candidate admission for a system unit run by another account", () => {
       path.join(root, "dist", "build-info.json"),
       expect.stringMatching(/^[0-9a-f]{64}$/u),
     ]);
+    expect(run).toContain("--setenv=OPENCLAW_UPDATE_HELD_UNIT=openclaw-gateway.service");
     // systemd expands these in transient command lines; the waiter source must not use them.
     expect(run.some((argument) => /[$%]/u.test(argument))).toBe(false);
     expect(snapshotUpdateFixtureFiles(home)).toEqual(before);
@@ -453,7 +457,18 @@ describe("candidate admission for a system unit run by another account", () => {
   });
 });
 
-describe("post-core child of a held run", () => {
+describe("Doctor and post-core children of a held run", () => {
+  it("stops the held unit before the installed updater verifies the new package", async () => {
+    native.existingHold = true;
+    expect(await stopHeldServiceUnit(context.run.id)).toBe(true);
+    expect(native.calls.at(-1)).toEqual(["systemctl", "stop", "openclaw-gateway.service"]);
+
+    native.calls = [];
+    native.existingHold = false;
+    expect(await stopHeldServiceUnit(context.run.id)).toBe(false);
+    expect(native.calls.map((call) => call[1])).toEqual(["is-active"]);
+  });
+
   it("reports skipped plugin convergence without opening root's state", async () => {
     const resultPath = path.join(home, "post-core", "result.json");
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", "1");
@@ -477,7 +492,7 @@ describe("post-core child of a held run", () => {
 // The waiter runs as root in its transient unit; run it as scheduled against a stand-in
 // systemctl and a live process standing in for the installed updater.
 describe.runIf(hasProcfs)("restart hold waiter", () => {
-  async function runWaiter(params: { changed: boolean; active: boolean; start?: string }) {
+  async function runWaiter(params: { swap: boolean; active: boolean; start?: string }) {
     await admit();
     const run = scheduled()!;
     const script = run[run.indexOf("-e") + 1]!;
@@ -494,9 +509,6 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
     );
     fs.writeFileSync(buildInfo, '{"version":"2026.11.10"}');
     const build = run.at(-1)!;
-    if (params.changed) {
-      fs.writeFileSync(buildInfo, '{"version":"2026.12.2"}');
-    }
     const updater = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
     const start =
       params.start ??
@@ -523,6 +535,11 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
       await vi.waitFor(() => expect(fs.existsSync(log)).toBe(true));
       heldWhileRunning = fs.readFileSync(dropIn, "utf8");
     }
+    if (params.swap) {
+      // The installed updater replaces the package while it still runs.
+      fs.writeFileSync(buildInfo, '{"version":"2026.12.2"}');
+      await vi.waitFor(() => expect(fs.readFileSync(log, "utf8")).toContain("stop "));
+    }
     updater.kill("SIGKILL");
     const code = await exited;
     return {
@@ -534,8 +551,8 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
   }
 
   it.each([
-    { name: "the package changed", changed: true, active: true },
-    { name: "the unit is down", changed: false, active: false },
+    { name: "the package was replaced", swap: true, active: true },
+    { name: "the unit is down", swap: false, active: false },
   ])("holds while the updater lives, then releases and restarts when $name", async (params) => {
     const result = await runWaiter(params);
 
@@ -543,6 +560,8 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
     expect(result.dropInLeft).toBe(false);
     expect(result.systemctl).toEqual([
       "daemon-reload",
+      // The old Gateway stops as soon as its package is replaced, not when the updater exits.
+      ...(params.swap ? ["stop openclaw-gateway.service"] : []),
       "daemon-reload",
       "is-active --quiet openclaw-gateway.service",
       "restart openclaw-gateway.service",
@@ -551,7 +570,7 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
   });
 
   it("releases without a restart when the updater left the package and serving unit as they were", async () => {
-    const result = await runWaiter({ changed: false, active: true });
+    const result = await runWaiter({ swap: false, active: true });
 
     expect(result.dropInLeft).toBe(false);
     expect(result.systemctl).toEqual([
@@ -562,7 +581,7 @@ describe.runIf(hasProcfs)("restart hold waiter", () => {
   });
 
   it("holds nothing for a recycled updater PID", async () => {
-    const result = await runWaiter({ changed: true, active: true, start: "1" });
+    const result = await runWaiter({ swap: false, active: true, start: "1" });
 
     expect(result.code).toBe(1);
     expect(result.dropInLeft).toBe(false);

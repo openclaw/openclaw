@@ -162,7 +162,7 @@ vi.mock("./update-doctor-result.js", () => ({
 }));
 // mock-isolation: The hold's systemd answer has its own admission tests; here it only selects the branch.
 vi.mock("../cli/update-cli/update-command-restart-hold.js", () => ({
-  isServiceRestartHeld: fixture.held,
+  stopHeldServiceUnit: fixture.held,
 }));
 vi.mock("./update-requester-authority.js", () => ({
   createManagedUpdateRequesterAuthority: vi.fn(),

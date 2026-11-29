@@ -432,10 +432,10 @@ async function runDelegatedDoctor(input: DecodedUpdateDoctorInput): Promise<void
         process.exitCode = 1;
         return;
       }
-      const { isServiceRestartHeld } =
+      const { stopHeldServiceUnit } =
         await import("../cli/update-cli/update-command-restart-hold.js");
-      if (await isServiceRestartHeld(input.runId)) {
-        // Root's state is not the service's; the held unit migrates its own on start.
+      if (await stopHeldServiceUnit(input.runId)) {
+        // The held unit is stopped before verification and migrates its own state on start.
         await writeUpdatePostInstallDoctorResult({
           resultPath,
           result: {

@@ -46,9 +46,14 @@ fs.writeFileSync(dropIn, "[Service]\\nRestart=no\\n");
 ctl("daemon-reload");
 console.log("Holding " + unit + " while updater " + pid + " runs.");
 process.on("SIGTERM", () => process.exit(0));
-let ticks = 0;
+let ticks = 0, stopped = false;
 const timer = setInterval(() => {
-  if (alive()) { if (++ticks === 600) { ticks = 0; console.log("Updater " + pid + " still running; " + unit + " stays held."); } return; }
+  if (alive()) {
+    // The old Gateway must not keep serving the replaced package while the updater verifies it.
+    if (!stopped && digest() !== build) { stopped = true; ctl("stop", unit); console.log("Package replaced; " + unit + " stopped until the updater exits."); }
+    if (++ticks === 600) { ticks = 0; console.log("Updater " + pid + " still running; " + unit + " stays held."); }
+    return;
+  }
   clearInterval(timer);
   fs.rmSync(dropIn, { force: true });
   ctl("daemon-reload");
@@ -177,6 +182,7 @@ export async function holdServiceRestartForShippedUpdater(params: {
         "systemd-run",
         [
           `--unit=${hold}`,
+          `--setenv=OPENCLAW_UPDATE_HELD_UNIT=${unitName}`,
           "--collect",
           "--quiet",
           `--description=Hold ${unitName} until OpenClaw update ${params.runId} exits`,
@@ -248,6 +254,26 @@ export async function isServiceRestartHeld(runId: string | undefined): Promise<b
   return (
     (await execSystemctl(["is-active", "--quiet", holdUnit(runId)], undefined, 5_000)).code === 0
   );
+}
+
+/**
+ * A held run's Doctor stops the old Gateway before the updater verifies the new package, so the
+ * updater never probes a live old Gateway; the unit stays down until the waiter restarts it.
+ */
+export async function stopHeldServiceUnit(runId: string | undefined): Promise<boolean> {
+  if (!runId || !(await isServiceRestartHeld(runId))) {
+    return false;
+  }
+  const shown = await execSystemctl(
+    ["show", holdUnit(runId), "-p", "Environment", "--value"],
+    undefined,
+    5_000,
+  );
+  const unit = /(?:^|\s)OPENCLAW_UPDATE_HELD_UNIT=(\S+)/u.exec(shown.stdout)?.[1];
+  if (unit && UNIT_NAME.test(unit)) {
+    await execSystemctl(["stop", unit], undefined, 120_000);
+  }
+  return true;
 }
 
 /** A held run's post-core child leaves plugin convergence to the service's own boot. */
