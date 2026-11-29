@@ -641,7 +641,8 @@ extension TalkModeRuntime {
         // Report after resuming, which resets the presentation for the next turn.
         guard self.isCurrent(generation), !self.isPaused else { return }
         await MainActor.run {
-            self.controller()?.showFailure(String(localized: "Talk could not send your message"))
+            self.controller()?.showFailure(String(
+                localized: "Talk could not send your message — check the Gateway connection and try again"))
         }
     }
 

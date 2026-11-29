@@ -2172,7 +2172,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e934017adeb4afba","source":"Search threads"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.720a51c84c9fb339","source":"The chat is removed from the gateway."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2afc7addbd339c16","source":"Thread name"},
-    {"path":"apps/macos/Sources/OpenClaw/TalkModeRuntime.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e81212f68a584aa5","source":"Talk could not send your message"},
+    {"path":"apps/macos/Sources/OpenClaw/TalkModeRuntime.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fafb63816f15d475","source":"Talk could not send your message — check the Gateway connection and try again"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.cec469bca79a29dc","source":"Agent"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.cea8f9534c6f3753","source":"Connect"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2d2158e2ac060bad","source":"Connect this iPad to OpenClaw on your computer."},

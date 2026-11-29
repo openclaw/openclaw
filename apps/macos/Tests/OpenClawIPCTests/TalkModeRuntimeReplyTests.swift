@@ -417,7 +417,9 @@ private func expectSendFailure(on controller: TalkModeController) async throws {
     try await withTalkReplyFixture(.terminalSendFailure, controller: { controller }) { runtime, _, _ in
         await runtime.sendAndSpeak("synthetic")
         let failure = await controller.failureMessage
-        #expect(failure == String(localized: "Talk could not send your message"))
+        let expected = String(
+            localized: "Talk could not send your message — check the Gateway connection and try again")
+        #expect(failure == expected)
     }
 }
 
