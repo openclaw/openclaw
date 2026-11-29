@@ -1,4 +1,5 @@
 // Records a confirmed outbound send in the destination conversation's model history.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
@@ -59,6 +60,19 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   skipped: true,
   diagnostics,
 });
+
+// One plugin action is one visible send. A durable send its handler makes and the
+// action's own receipt commit share this identity, so history records the send once.
+// Accepted edge: two sends to one destination inside one action keep only the first row.
+const actionDeliveryId = new AsyncLocalStorage<string>();
+
+/** Runs a plugin action so every confirmed send inside it uses `deliveryId`. */
+export function withConfirmedVisibleDeliveryId<T>(
+  deliveryId: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  return actionDeliveryId.run(deliveryId, run);
+}
 
 /** Commits only confirmed external output; a producing conversation already owns its own turn. */
 export async function commitConfirmedVisibleMessage(
@@ -123,7 +137,7 @@ export async function commitConfirmedVisibleMessage(
       agentId,
       sessionKey: destinationKey,
       payloads: [params.payload],
-      idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
+      idempotencyKey: `outbound-delivery:${actionDeliveryId.getStore() ?? params.deliveryId}:${params.payloadIndex}`,
       provenance: params.provenance,
       config: params.config,
       signal: params.signal,

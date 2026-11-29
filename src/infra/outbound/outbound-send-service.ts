@@ -21,7 +21,10 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
-import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
+import {
+  commitConfirmedVisibleMessage,
+  withConfirmedVisibleDeliveryId,
+} from "../../sessions/confirmed-visible-message.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import type { NormalizedOutboundPayload } from "./deliver.js";
@@ -213,56 +216,62 @@ export async function executeSendAction(params: SendActionParams): Promise<{
             ...params.ctx,
             params: { ...params.ctx.params, message: pluginMessage },
           };
+    // A handler may send through durable delivery and also return a native receipt;
+    // both commits share this identity so destination history records the send once.
+    const deliveryId =
+      params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID();
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await tryHandleWithPluginAction({
-        ctx: pluginCtx,
-        action: "send",
-        reply: params.reply,
-        onHandled: async (deliveryFact) => {
-          try {
-            await params.ctx.onSendAccepted?.();
-            if (!deliveryFact || deliveryFact.partialDelivery) {
-              return;
+      pluginHandled = await withConfirmedVisibleDeliveryId(deliveryId, () =>
+        tryHandleWithPluginAction({
+          ctx: pluginCtx,
+          action: "send",
+          reply: params.reply,
+          onHandled: async (deliveryFact) => {
+            try {
+              await params.ctx.onSendAccepted?.();
+              if (!deliveryFact || deliveryFact.partialDelivery) {
+                return;
+              }
+              if (deliveryFact.createdThreadIds.length > 1) {
+                log.warn("Confirmed plugin outbound transcript skipped: multiple delivery threads");
+                return;
+              }
+              const threadId = deliveryFact.createdThreadIds[0] ?? params.threadId;
+              const threadChanged =
+                threadId != null &&
+                String(threadId) !==
+                  String(params.ctx.transcriptRoute?.threadId ?? params.threadId);
+              const result = await commitConfirmedVisibleMessage({
+                config: params.ctx.cfg,
+                channel: params.ctx.channel,
+                to: params.to,
+                accountId: params.ctx.accountId ?? undefined,
+                threadId,
+                route: threadChanged ? undefined : params.ctx.transcriptRoute,
+                producer: buildOutboundSessionContext({
+                  cfg: params.ctx.cfg,
+                  sessionKey: params.ctx.input.sessionKey,
+                  agentId: params.ctx.agentId,
+                }),
+                payload: { ...defaultPayload, text: pluginMessage },
+                deliveryId,
+                payloadIndex: 0,
+                signal: params.ctx.abortSignal,
+                assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
+              });
+              const diagnostic = result.ok ? result.diagnostics : result.reason;
+              if (diagnostic) {
+                log.warn(`Confirmed plugin outbound transcript: ${diagnostic}`);
+              }
+            } catch (error) {
+              log.warn(
+                `Confirmed plugin outbound transcript commit failed: ${formatErrorMessage(error)}`,
+              );
             }
-            if (deliveryFact.createdThreadIds.length > 1) {
-              log.warn("Confirmed plugin outbound transcript skipped: multiple delivery threads");
-              return;
-            }
-            const threadId = deliveryFact.createdThreadIds[0] ?? params.threadId;
-            const threadChanged =
-              threadId != null &&
-              String(threadId) !== String(params.ctx.transcriptRoute?.threadId ?? params.threadId);
-            const result = await commitConfirmedVisibleMessage({
-              config: params.ctx.cfg,
-              channel: params.ctx.channel,
-              to: params.to,
-              accountId: params.ctx.accountId ?? undefined,
-              threadId,
-              route: threadChanged ? undefined : params.ctx.transcriptRoute,
-              producer: buildOutboundSessionContext({
-                cfg: params.ctx.cfg,
-                sessionKey: params.ctx.input.sessionKey,
-                agentId: params.ctx.agentId,
-              }),
-              payload: { ...defaultPayload, text: pluginMessage },
-              deliveryId:
-                params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
-              payloadIndex: 0,
-              signal: params.ctx.abortSignal,
-              assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
-            });
-            const diagnostic = result.ok ? result.diagnostics : result.reason;
-            if (diagnostic) {
-              log.warn(`Confirmed plugin outbound transcript: ${diagnostic}`);
-            }
-          } catch (error) {
-            log.warn(
-              `Confirmed plugin outbound transcript commit failed: ${formatErrorMessage(error)}`,
-            );
-          }
-        },
-      });
+          },
+        }),
+      );
     } catch (error) {
       if (isChannelPartialDeliveryError(error)) {
         // A partial receipt proves the first-contact route even though it does
