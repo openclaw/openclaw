@@ -110,8 +110,9 @@ describe("admitScheduledOccurrence", () => {
     ["cron", "session:agent:main:named", { channel: "telegram" }, ["other"]],
     ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, undefined],
     ["cron", "main", { channel: "telegram", to: "123" }, undefined],
-    ["event", "isolated", undefined, undefined],
-    ["event", "main", undefined, undefined],
+    ["event", "isolated", undefined, ["other"]],
+    ["event", "session:agent:main:hook", undefined, ["other"]],
+    ["event", "session:agent:main:hook", { channel: "telegram", to: "123" }, undefined],
   ] as const)(
     "scopes Telegram senders for %s %s runs with route %j",
     async (trigger, sessionTarget, executionSessionDelivery, blocked) => {

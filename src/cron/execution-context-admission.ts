@@ -338,7 +338,6 @@ export async function admitScheduledOccurrence(
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
       const blockedTelegramAccounts =
-        params.trigger === "cron" &&
         result.status === "ready" &&
         (job.sessionTarget === "isolated" ||
           result.facts.placement === "detached" ||

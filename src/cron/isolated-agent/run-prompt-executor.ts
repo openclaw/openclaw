@@ -38,6 +38,7 @@ import {
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
@@ -160,10 +161,9 @@ export function createCronPromptExecutor(
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     using inferenceLease = new DisposableStack();
-    const binding = params.job.inferenceBinding;
     const inference = await prepareCronRunInference({
       job: params.job,
-      binding,
+      binding: params.job.inferenceBinding,
       cfg: params.cfgWithAgentDefaults,
       agentDir: params.agentDir,
     });
@@ -200,6 +200,7 @@ export function createCronPromptExecutor(
       agentId: params.agentId,
       runId,
       runSessionKey: params.runSessionKey,
+      executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
       toolsAllow: params.agentPayload?.toolsAllow,
       operatorAuthority: params.operatorAuthority,
     });
