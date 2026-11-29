@@ -11,7 +11,7 @@ Completed work and retained checkouts are separate.
 
 Recent completed work and pending candidates. d / c = declarations / expanded cases.
 
-Transcript scroll restoration / [192915](https://github.com/openclaw/openclaw/pull/192915). On submitted head `79760252`, a stale row-key observer passed the original assertion. Requiring a nonempty key failed on the missing row, and all nine cases passed after restoring the renderer and its readers.
+Transcript scroll restoration / [192915](https://github.com/openclaw/openclaw/pull/192915). With the renderer and six production readers using a renamed row key, the old assertion passed without finding an anchor. The corrected assertion failed on the missing key and passed with the original product restored. The integrated browser file passed 11 of 12 cases. The split-pane header case also failed on the unchanged baseline because neither action row exposed the expected Details button.
 
 Audio proxy fixture / [192794](https://github.com/openclaw/openclaw/pull/192794). Each loopback server registers cleanup before the next setup step. Injecting the same filesystem failure left both original sockets listening and both repaired sockets closed. The routing case and its four assertions remain.
 
