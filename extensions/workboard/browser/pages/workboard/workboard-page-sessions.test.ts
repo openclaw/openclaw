@@ -692,6 +692,27 @@ it.each(
   },
 );
 
+it("keeps a picked session's board title when its roster row has no name", async () => {
+  const page = sessionsPage();
+  const [working, done] = page.result.sessions;
+  page.board.sessions.scope = { includeSessionKeys: [working!.key, done!.key] };
+  Object.assign(page.fixture.host.sessions, {
+    rows: [
+      { key: working!.key, displayName: "Review retries", kind: "direct", updatedAt: 1 },
+      { key: done!.key, kind: "direct", updatedAt: 1 },
+    ],
+  });
+  await page.connect();
+  button(page, "Edit board").click();
+  await vi.advanceTimersByTimeAsync(0);
+  const chips = page.container.querySelectorAll(".workboard-sessions-scope__chip > span");
+  expect(Array.from(chips, (chip) => chip.textContent)).toEqual([
+    "Review retries",
+    "Write release guide",
+  ]);
+  page.dispose();
+});
+
 it("does not overwrite concurrent column edits when only renaming a sessions board", async () => {
   const page = sessionsPage();
   await page.connect();

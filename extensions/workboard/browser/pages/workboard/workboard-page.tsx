@@ -364,7 +364,10 @@ export function createWorkboardPage(
       }
       for (const session of host.sessions.rows) {
         if (isWorkboardSessionChoice(session)) {
-          choices.set(session.key, session.displayName || session.label || session.key);
+          choices.set(
+            session.key,
+            session.displayName || session.label || choices.get(session.key) || session.key,
+          );
         }
       }
       return [...choices].map(([key, label]) => ({ key, label }));
