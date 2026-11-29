@@ -269,15 +269,16 @@ it("shows the model its stopped partial reply, marked as interrupted, on the nex
       );
       const at = (role: string, text: string) =>
         input.findIndex((item) => item.role === role && item.text.includes(text));
-      const stopped = input.filter((item) => item.text.includes("partial hold-stopped"));
-      // One assistant item carries the partial and its tag, between the question and the new message.
-      expect(stopped).toEqual([
-        { role: "assistant", text: expect.stringContaining(STOPPED_PARTIAL_MODEL_TAG) },
-      ]);
-      expect(at("user", "Reply to hold-stopped")).toBeLessThan(
-        at("assistant", "partial hold-stopped"),
-      );
-      expect(at("assistant", "partial hold-stopped")).toBeLessThan(at("user", "please continue"));
+      const partial = at("assistant", "partial hold-stopped");
+      // Responses sends one assistant item per text block: the partial is sent once, its tag
+      // follows it, and both sit between the question and the new message.
+      expect(input.filter((item) => item.text.includes("partial hold-stopped"))).toHaveLength(1);
+      expect(input[partial + 1]).toEqual({
+        role: "assistant",
+        text: expect.stringContaining(STOPPED_PARTIAL_MODEL_TAG),
+      });
+      expect(at("user", "Reply to hold-stopped")).toBeLessThan(partial);
+      expect(partial + 1).toBeLessThan(at("user", "please continue"));
       // The chat shows the reply as streamed; only the model sees the tag.
       expect(await historyText(fixture, signal, sessionKey)).not.toContain(
         STOPPED_PARTIAL_MODEL_TAG,
