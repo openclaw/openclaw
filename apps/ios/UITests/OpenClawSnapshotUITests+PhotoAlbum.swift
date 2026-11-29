@@ -1,6 +1,25 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testPhotoStackRetriesFailedCoverThumbnail() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "photo-album-retry")
+        self.launchApp(for: target, appearance: "dark", additionalArguments: [
+            "--openclaw-photo-album-fixture", "9", "--openclaw-photo-album-fail-cover-once",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let error = app.staticTexts["Couldn’t load image."]
+        let retry = app.buttons["Try again"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.isHittable)
+        XCTAssertTrue(app.buttons["9 images"].isHittable, "The gallery must remain available on failure")
+        self.attachScreenshot(named: "photo-stack-cover-failed")
+
+        retry.tap()
+        XCTAssertTrue(error.waitForNonExistence(timeout: 5), "The image must load after retry")
+        XCTAssertFalse(retry.exists)
+        self.attachScreenshot(named: "photo-stack-cover-recovered")
+    }
+
     func testPhotoStackOpensAtFirstImageAndPagesThroughTheEntireMessage() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "photo-album")
         self.launchApp(for: target, appearance: "dark", additionalArguments: ["--openclaw-photo-album-fixture", "9"])

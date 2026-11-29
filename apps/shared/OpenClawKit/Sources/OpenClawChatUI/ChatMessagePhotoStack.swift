@@ -27,6 +27,8 @@ struct ChatMessagePhotoStack: View {
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.openClawChatColumn) private var column
     @State private var previews: [String: UIImage] = [:]
+    @State private var failedPreviews: Set<String> = []
+    @State private var retryGenerations: [String: Int] = [:]
     let album: ChatMessagePhotoAlbum
 
     /// Back cards turn the same way and peek only above and past the trailing edge of the cover,
@@ -42,9 +44,24 @@ struct ChatMessagePhotoStack: View {
     var body: some View {
         let side = min(176, self.column.bubbleAndMediaMaxWidth - Self.peek)
         let ready = self.gateway?.isResolverReady() == true
+        VStack(spacing: 0) {
+            self.galleryButton(side: side, ready: ready)
+            // Separate controls: the full gallery remains available even if its cover didn’t load.
+            if !self.failedPreviews.isEmpty {
+                ChatImageLoadFailure {
+                    for id in self.failedPreviews {
+                        self.retryGenerations[id, default: 0] &+= 1
+                    }
+                }
+                .frame(width: side + Self.peek)
+            }
+        }
+    }
+
+    private func galleryButton(side: CGFloat, ready: Bool) -> some View {
         let label = String(format: String(localized: "%lld images"), Int64(self.album.pages.count))
         let shape = RoundedRectangle(cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous)
-        Button {
+        return Button {
             self.openGallery()
         } label: {
             ZStack(alignment: .bottomLeading) {
@@ -61,7 +78,9 @@ struct ChatMessagePhotoStack: View {
                         .shadow(color: .black.opacity(index == 2 ? 0 : 0.18), radius: 3, y: 1)
                         .rotationEffect(.degrees(card.angle))
                         .offset(card.offset)
-                        .task(id: "\(id):\(ready)") { await self.loadPreview(page, ready: ready) }
+                        .task(id: "\(id):\(ready):\(self.retryGenerations[id, default: 0])") {
+                            await self.loadPreview(page, ready: ready)
+                        }
                 }
                 Text(label)
                     .font(OpenClawChatTypography.footnote.weight(.medium))
@@ -82,22 +101,37 @@ struct ChatMessagePhotoStack: View {
 
     private func loadPreview(_ page: ChatMessagePhotoAlbum.Page, ready: Bool) async {
         let id = page.item.artifactId
-        guard self.previews[id] == nil,
-              let preview = await Self.preview(page, gateway: ready ? self.gateway : nil),
-              !Task.isCancelled
-        else { return }
-        self.previews[id] = preview
+        guard self.previews[id] == nil, !Task.isCancelled else { return }
+        let local = ChatUserImageSource(page.content)?.local
+        let gateway = ready ? self.gateway : nil
+        guard local != nil || gateway != nil else { return }
+        let preview: UIImage?
+        do {
+            preview = try await Self.preview(id, local: local, gateway: gateway)
+        } catch is CancellationError {
+            return
+        } catch {
+            preview = nil
+        }
+        guard !Task.isCancelled else { return }
+        if let preview {
+            self.previews[id] = preview
+            self.failedPreviews.remove(id)
+        } else {
+            self.failedPreviews.insert(id)
+        }
     }
 
     /// A card-sized rendition: the bytes the phone holds, else the Gateway's smallest one.
     private static func preview(
-        _ page: ChatMessagePhotoAlbum.Page,
-        gateway: ChatGatewayResources?) async -> UIImage?
+        _ id: String,
+        local: OpenClawChatMediaData?,
+        gateway: ChatGatewayResources?) async throws -> UIImage?
     {
-        let media: OpenClawChatMediaData? = if let local = ChatUserImageSource(page.content)?.local {
+        let media: OpenClawChatMediaData? = if let local {
             local
         } else {
-            try? await gateway?.loadImageThumbnail(page.item.artifactId)
+            try await gateway?.loadImageThumbnail(id)
         }
         guard let media, !Task.isCancelled else { return nil }
         return await Task.detached(priority: .userInitiated) {
@@ -119,7 +153,10 @@ struct ChatMessagePhotoStack: View {
             zoomSourceID: id,
             stripLoad: { [gateway] id in
                 guard let page = pages.first(where: { $0.item.artifactId == id }) else { return nil }
-                return await Self.preview(page, gateway: gateway?.isResolverReady() == true ? gateway : nil)
+                return try? await Self.preview(
+                    id,
+                    local: ChatUserImageSource(page.content)?.local,
+                    gateway: gateway?.isResolverReady() == true ? gateway : nil)
             },
             load: { [gateway] id in
                 if let page = pages.first(where: { $0.item.artifactId == id }),

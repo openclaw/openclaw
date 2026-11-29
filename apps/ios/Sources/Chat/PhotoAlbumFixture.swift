@@ -2,6 +2,9 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import OpenClawChatUI
+#if DEBUG
+import Synchronization
+#endif
 import UniformTypeIdentifiers
 
 /// One deterministic collection for transcript and viewer screenshots. No photo library access.
@@ -18,6 +21,21 @@ enum PhotoAlbumFixture {
     static let flag = "--openclaw-photo-album-fixture"
     private static let prefix = "artifact_managed_image_album-"
     private static let inbound = "media://inbound/album-"
+    private static let failedCover = Mutex(false)
+
+    static func thumbnail(id: String) throws -> OpenClawChatMediaData? {
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-photo-album-fail-cover-once"),
+           [self.prefix + "1", self.inbound + "1"].contains(id),
+           self.failedCover.withLock({ failed in
+               guard !failed else { return false }
+               failed = true
+               return true
+           })
+        {
+            throw URLError(.timedOut)
+        }
+        return self.image(id: id, side: 480)
+    }
 
     static func message(timestamp: Double) -> OpenClawChatMessage? {
         let args = ProcessInfo.processInfo.arguments
@@ -83,7 +101,7 @@ enum PhotoAlbumFixture {
 #if DEBUG
 extension LocalFixtureChatTransport {
     func loadImageThumbnail(sessionKey _: String, artifactId: String) async throws -> OpenClawChatMediaData? {
-        PhotoAlbumFixture.image(id: artifactId, side: 480)
+        try PhotoAlbumFixture.thumbnail(id: artifactId)
     }
 
     func loadMediaArtifact(
