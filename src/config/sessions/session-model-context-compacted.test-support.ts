@@ -15,10 +15,16 @@ export type CompactedContextWorkerInput = {
     admission?: TranscriptTurnAdmission;
   }>;
 };
-export type CompactedContextWorkerResult = Array<{ json: string; navigationRows: number }>;
+export type CompactedContextWorkerResult = Array<{
+  json: string;
+  navigationRows: number;
+  sqliteRows: number;
+}>;
 
 // Observe work at the native cursor, including projection done for subsequently discarded rows.
 let navigationRows = 0;
+// Every row any statement yields, including metadata and index lookups.
+let sqliteRows = 0;
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply forwards each native database receiver.
 DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
   apply(prepare, database, parameters) {
@@ -28,8 +34,21 @@ DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
       const rows: ReturnType<typeof iterate> = Reflect.apply(iterate, statement, bindings);
       for (const row of rows) {
         navigationRows += Number("model_bytes" in row);
+        sqliteRows += 1;
         yield row;
       }
+    };
+    const get = statement.get.bind(statement);
+    statement.get = (...bindings) => {
+      const row = Reflect.apply(get, statement, bindings);
+      sqliteRows += Number(row !== undefined);
+      return row;
+    };
+    const all = statement.all.bind(statement);
+    statement.all = (...bindings) => {
+      const rows = Reflect.apply(all, statement, bindings);
+      sqliteRows += rows.length;
+      return rows;
     };
     return statement;
   },
@@ -48,11 +67,12 @@ try {
     async () => {
       for (const request of input.requests) {
         navigationRows = 0;
+        sqliteRows = 0;
         const context = runWithSessionTranscriptReadFence(request.admission, () =>
           readSessionTranscriptModelContext(input.scope, request.through, request.limits),
         );
         const continued = once(parentPort!, "message");
-        parentPort!.postMessage({ json: JSON.stringify(context), navigationRows }, []);
+        parentPort!.postMessage({ json: JSON.stringify(context), navigationRows, sqliteRows }, []);
         await continued;
       }
     },

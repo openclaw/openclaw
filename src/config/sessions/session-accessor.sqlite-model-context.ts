@@ -434,10 +434,10 @@ function withTranscriptContextSnapshot<T>(
               through?.rawSeq ?? Infinity,
             ),
             readRows,
-            // Historical/fenced, full-fidelity and PostgreSQL reads keep canonical navigation.
+            // Historical, full-fidelity and PostgreSQL reads keep canonical navigation.
             readCompacted:
-              limits && !through && !fence && !isMainThread && !isPostgresSqlConnection(database.db)
-                ? () => readCompactedModelContextNavigation(database, resolved, readRows)
+              limits && !through && !isMainThread && !isPostgresSqlConnection(database.db)
+                ? () => readCompactedModelContextNavigation(database, resolved, readRows, fence)
                 : undefined,
           });
           if (!anchorFound) {
