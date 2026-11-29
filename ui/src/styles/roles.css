@@ -349,8 +349,10 @@
 }
 
 .roles-picker__name {
+  display: grid;
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text-strong);
 }
 

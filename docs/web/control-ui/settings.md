@@ -552,7 +552,9 @@ writes nothing and **Reload** shows their version. **New role** starts from a
 preset, **Duplicate** copies a role (optionally moving some of its people to the
 copy), **Assign people** changes each chosen person's role, and **Delete** first
 moves the role's people and GitHub mappings to another role. The default role
-can't be deleted. People whose role changes reconnect. This is the only place
+can't be deleted. If two people in a role picker have the same name, their profile
+IDs appear below their names. You can also search by profile ID in **Assign people**.
+People whose role changes reconnect. This is the only place
 in the Control UI to change an existing person's role; Remote access shows each
 member's role and picks one only when inviting.
 

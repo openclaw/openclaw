@@ -14,7 +14,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { RoleProfile } from "./use-roles.ts";
 
 export function profileLabel(profile: RoleProfile): string {
-  return profile.displayName ?? profile.githubIdentity?.login ?? profile.emails[0] ?? profile.id;
+  return profile.displayName?.trim() || profile.githubIdentity?.login || profile.id;
 }
 
 export function RoleAvatar(props: { profile: RoleProfile }) {

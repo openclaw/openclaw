@@ -221,25 +221,66 @@ suite.define(() => {
     });
   });
 
-  it("assigns people to a role through users.setRole", async () => {
-    await suite.withPage(pageOptions, async ({ page }) => {
-      const gateway = await openRoles(page, undefined, "?role=collaborator");
-      await page.getByText("What this role allows").waitFor();
-      await page.getByRole("button", { name: "Assign people" }).first().click();
-      const dialog = page.locator(".roles-dialog");
-      await dialog.getByText("Dev Patel").waitFor();
-      await dialog
-        .locator(".roles-picker__row")
-        .filter({ hasText: "Dev Patel" })
-        .locator("input")
-        .check();
-      await proof(page, "roles-assign");
-      await dialog.getByRole("button", { name: "Assign 1" }).click();
-      await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(1);
-      const [request] = await gateway.getRequests("users.setRole");
-      expect(request?.params).toEqual({ profileId: "p-dev", role: "collaborator" });
-    });
-  });
+  it.each(["assign", "duplicate"] as const)(
+    "identifies same-named people before %s",
+    async (action) => {
+      await suite.withPage(pageOptions, async ({ page }) => {
+        const assigning = action === "assign";
+        const people = [
+          profile("p-dev", "Dev Patel", "operator", "default"),
+          profile("p-other", "Dev Patel", "operator", "default"),
+          profile("p-lena", "Lena Fischer", "operator", "default"),
+          { ...profile("p-unnamed", "", "operator", "default"), displayName: null },
+        ];
+        const gateway = await openRoles(
+          page,
+          undefined,
+          assigning ? "?role=collaborator" : "?role=operator",
+          {
+            usersList: { profiles: people },
+          },
+        );
+        await page
+          .getByRole("button", { name: assigning ? "Assign people" : "Duplicate", exact: true })
+          .first()
+          .click();
+        const dialog = page.locator(".roles-dialog");
+        const choices = dialog.getByRole("checkbox");
+        await choices.last().waitFor();
+        expect(await choices.count()).toBe(4);
+        const reads = (await gateway.getRequests("users.list")).length;
+        expect(await dialog.innerText()).not.toContain("@example.test");
+        expect(await dialog.innerText()).not.toContain("p-lena");
+        if (assigning) {
+          await dialog.getByRole("searchbox").fill("p-other");
+          await expect.poll(() => choices.count()).toBe(1);
+        }
+        await dialog.getByRole("checkbox", { name: /Dev Patel.*p-other/u }).check();
+        if (assigning) {
+          await dialog.getByRole("searchbox").fill("");
+        }
+        await dialog.getByRole("checkbox", { name: /Lena Fischer/u }).check();
+        await dialog.getByRole("checkbox", { name: /p-unnamed/u }).check();
+        expect(await dialog.getByRole("checkbox", { name: /Dev Patel.*p-dev/u }).isChecked()).toBe(
+          false,
+        );
+        expect((await gateway.getRequests("users.list")).length).toBe(reads);
+        await proof(page, assigning ? "roles-assign" : "roles-duplicate");
+        await dialog
+          .getByRole("button", { name: assigning ? "Assign 3" : "Duplicate", exact: true })
+          .click();
+        await dialog.waitFor({ state: "hidden" });
+        expect(
+          (await gateway.getRequests("users.setRole")).map((request) => request.params),
+        ).toEqual(
+          ["p-other", "p-lena", "p-unnamed"].map((profileId) => ({
+            profileId,
+            role: assigning ? "collaborator" : "operator-copy",
+          })),
+        );
+      });
+    },
+  );
 
   it("creates a role from a preset", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {

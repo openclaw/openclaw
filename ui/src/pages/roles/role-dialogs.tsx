@@ -127,14 +127,28 @@ function NameField(props: {
 
 function PeoplePicker(props: {
   people: readonly RoleProfile[];
+  query?: string;
   selected: ReadonlySet<string>;
   disabled: (profile: RoleProfile) => boolean;
   detail: (profile: RoleProfile) => string;
   onToggle: (id: string, on: boolean) => void;
 }) {
+  // Keep names disambiguated against the whole picker, even when a search narrows the list.
+  const byLabel = createMemo(() => Map.groupBy(props.people, (p) => profileLabel(p).toLowerCase()));
+  const visible = createMemo(() => {
+    const needle = props.query?.trim().toLowerCase();
+    return needle
+      ? props.people.filter(
+          (p) =>
+            profileLabel(p).toLowerCase().includes(needle) ||
+            p.id.toLowerCase().includes(needle) ||
+            p.githubIdentity?.login.toLowerCase().includes(needle),
+        )
+      : props.people;
+  });
   return (
     <ul class="roles-picker">
-      <For each={props.people}>
+      <For each={visible()}>
         {(profile) => (
           <li>
             <label class="roles-picker__row">
@@ -144,7 +158,17 @@ function PeoplePicker(props: {
                 onChange={(event) => props.onToggle(profile.id, event.currentTarget.checked)}
               />
               <RoleAvatar profile={profile} />
-              <span class="roles-picker__name">{profileLabel(profile)}</span>
+              <span class="roles-picker__name">
+                {profileLabel(profile)}
+                <Show
+                  when={
+                    profileLabel(profile) !== profile.id &&
+                    (byLabel().get(profileLabel(profile).toLowerCase())?.length ?? 0) > 1
+                  }
+                >
+                  <span class="roles-hint">{profile.id}</span>
+                </Show>
+              </span>
               <span class="roles-hint">{props.detail(profile)}</span>
             </label>
           </li>
@@ -302,17 +326,6 @@ function DuplicateRoleDialog(props: DialogProps) {
 function AssignPeopleDialog(props: DialogProps) {
   const [query, setQuery] = createSignal("");
   const picked = selection();
-  const people = createMemo(() => {
-    const needle = query().trim().toLowerCase();
-    return props.roles
-      .profiles()
-      .filter(
-        (profile) =>
-          !needle ||
-          profileLabel(profile).toLowerCase().includes(needle) ||
-          Boolean(profile.githubIdentity?.login.toLowerCase().includes(needle)),
-      );
-  });
   const chosen = () =>
     props.roles.profiles().filter((profile) => picked.selected().has(profile.id));
   return (
@@ -346,7 +359,8 @@ function AssignPeopleDialog(props: DialogProps) {
         />
       </label>
       <PeoplePicker
-        people={people()}
+        people={props.roles.profiles()}
+        query={query()}
         selected={picked.selected()}
         disabled={(profile) => profile.effectiveRole === props.role}
         detail={(profile) =>
