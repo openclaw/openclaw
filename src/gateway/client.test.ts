@@ -541,9 +541,13 @@ describe("GatewayClient close handling", () => {
     },
   );
 
-  it.each(["hello", "close"] as const)(
-    "retries a clean pre-hello close and handles the next %s",
-    async (outcome) => {
+  it.each([
+    ["hello", ""],
+    ["close", ""],
+    ["close", "handshake-timeout"],
+  ] as const)(
+    "retries a clean pre-hello close and handles the next %s (reason: %j)",
+    async (outcome, reason) => {
       vi.useFakeTimers();
       const onClose = vi.fn();
       const onConnectError = vi.fn();
@@ -569,13 +573,13 @@ describe("GatewayClient close handling", () => {
         firstWs.emitOpen();
         emitConnectChallenge(firstWs, "nonce-1", 1_777_777_777_000);
         expect(firstWs.sent.some((frame) => frame.includes('"method":"connect"'))).toBe(true);
-        firstWs.emitClose(1000, "");
+        firstWs.emitClose(1000, reason);
         await vi.advanceTimersByTimeAsync(0);
         expect(onConnectError).not.toHaveBeenCalled();
         expect(logErrorMock).not.toHaveBeenCalledWith(
           expect.stringContaining("gateway connect failed:"),
         );
-        expect(onClose).toHaveBeenNthCalledWith(1, 1000, "", closeInfo);
+        expect(onClose).toHaveBeenNthCalledWith(1, 1000, reason, closeInfo);
 
         await vi.advanceTimersByTimeAsync(1_000);
         expect(wsInstances).toHaveLength(2);
@@ -586,24 +590,16 @@ describe("GatewayClient close handling", () => {
           const connectFrame = JSON.parse(
             secondWs.sent.find((frame) => frame.includes('"method":"connect"')) ?? "{}",
           ) as { id?: string };
-          secondWs.receive({
-            type: "res",
-            id: connectFrame.id,
-            ok: true,
-            payload: {
-              type: "hello-ok",
-              auth: { role: "operator", scopes: ["operator.admin"] },
-            },
-          });
+          emitHelloOk(secondWs, connectFrame.id);
           await vi.advanceTimersByTimeAsync(0);
           expect(onHelloOk).toHaveBeenCalledOnce();
         } else {
-          secondWs.emitClose(1000, "");
+          secondWs.emitClose(1000, reason);
           await vi.advanceTimersByTimeAsync(0);
-          expect(onClose).toHaveBeenNthCalledWith(2, 1000, "", closeInfo);
+          expect(onClose).toHaveBeenNthCalledWith(2, 1000, reason, closeInfo);
           expect(onConnectError).toHaveBeenCalledOnce();
           expect(onConnectError.mock.calls[0]?.[0]).toMatchObject({
-            message: "gateway closed (1000): ",
+            message: `gateway closed (1000): ${reason}`,
           });
           expect(logErrorMock).toHaveBeenCalledWith(
             expect.stringContaining("gateway connect failed:"),

@@ -3,6 +3,7 @@ import type { ErrorShape, EventFrame, HelloOk } from "@openclaw/gateway-protocol
 import type { GatewayClientMode, GatewayClientName } from "@openclaw/gateway-protocol/client-info";
 import type { GatewayProtocolRequestTiming } from "./pending-request.js";
 import type { GatewayProtocolRequestError } from "./protocol-request.js";
+import { PREAUTH_HANDSHAKE_TIMEOUT_REASON } from "./timeouts.js";
 
 export type GatewayClientCloseInfo = {
   phase: "pre-hello" | "post-hello";
@@ -62,7 +63,9 @@ export function describeGatewayClientClose(
     transportValidated,
     connectRequestSent: context.connectRequestSent,
     transientPreHelloCleanClose:
-      !context.helloReceived && context.code === 1000 && context.reason === "",
+      !context.helloReceived &&
+      context.code === 1000 &&
+      (context.reason === "" || context.reason === PREAUTH_HANDSHAKE_TIMEOUT_REASON),
     ...(error ? { connectError: error } : {}),
   };
 }
