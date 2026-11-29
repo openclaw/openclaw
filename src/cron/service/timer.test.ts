@@ -348,6 +348,47 @@ describe("cron service timer seam coverage", () => {
     },
   );
 
+  it.each([false, true])(
+    "checkpoints script state only after successful completion (bestEffort=%s)",
+    async (bestEffort) => {
+      const { storePath } = await makeStorePath();
+      const job = createDueScriptJob({ now });
+      await writeCronStoreSnapshot({
+        storePath,
+        jobs: [
+          {
+            ...job,
+            delivery: { mode: "webhook", to: "https://example.invalid/report", bestEffort },
+            state: { ...job.state, triggerState: "before" },
+          },
+        ],
+      });
+      const state = createCronServiceState({
+        storePath,
+        cronConfig: { triggers: { enabled: true } },
+        runScriptJob: async () => ({
+          status: "ok",
+          notify: "report",
+          stateChanged: true,
+          state: "after",
+        }),
+        sendCronWebhook: async () => ({ status: "not-delivered", error: "HTTP 503" }),
+      });
+      try {
+        await onTimer(state);
+        expect(
+          (await loadCronStore(storePath)).jobs.find((row) => row.id === job.id)?.state,
+        ).toMatchObject({
+          lastRunStatus: "ok",
+          lastDeliveryStatus: "not-delivered",
+          triggerState: bestEffort ? "after" : "before",
+        });
+      } finally {
+        stop(state);
+      }
+    },
+  );
+
   it("delivers nothing and enqueues nothing when notify and wake are absent", async () => {
     const { storePath } = await makeStorePath();
     const enqueueSystemEvent = vi.fn();
