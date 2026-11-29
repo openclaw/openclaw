@@ -318,6 +318,8 @@ providers, Code Mode, and calls through the Tool Search catalog are unchanged;
 declare `catalogMode: "direct-only"` to keep the tool directly visible. Omitting
 the property keeps the default behavior.
 
+On a personal Control UI turn, `toolContext.requesterProfile?.id` identifies the person who started the turn, even if their tab disconnects. It is attribution, not permission or the identity of someone who later steers the turn. `requesterSenderId` remains the transport sender; existing tool and resource permissions are unchanged.
+
 ### Owner-authorized continuations
 
 To participate when the exact parent resumes after an explicit `sessions_yield`,
