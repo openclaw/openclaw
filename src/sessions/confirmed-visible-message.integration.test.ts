@@ -9,6 +9,7 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import {
   sendDurableMessageBatch,
@@ -23,6 +24,7 @@ import { readAssistantDisplayContent } from "../shared/assistant-display-content
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { commitConfirmedVisibleMessage } from "./confirmed-visible-message.js";
 import { beginSessionEffect } from "./session-controller.lifecycle.js";
 
@@ -359,6 +361,65 @@ describe("confirmed visible message ownership", () => {
         expect.objectContaining({ content: [{ type: "text", text: "The visible result" }] }),
       ]);
       expect(await history("agent:main:main", "main-session")).toEqual([]);
+    });
+  });
+
+  it("records an announce in the chat inbound uses, not an isolated session hinted at it", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const dmKey = "agent:main:telegram:direct:123";
+      const isolatedKey = "agent:main:isolated-announce";
+      await replaceSessionEntry(
+        { sessionKey: dmKey, storePath },
+        {
+          sessionId: "dm-session",
+          updatedAt: 1,
+          chatType: "direct",
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "telegram", to: "123" },
+            origin: { provider: "telegram", from: "telegram:123", to: "123", chatType: "direct" },
+          }),
+        },
+      );
+      // The gateway `agent` request stores its channel/to hint as the isolated session's route.
+      await replaceSessionEntry(
+        { sessionKey: isolatedKey, storePath },
+        {
+          sessionId: "isolated-session",
+          updatedAt: 2,
+          delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to: "123" } }),
+        },
+      );
+      const plugin = createOutboundTestPlugin({
+        id: "telegram",
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async () => ({ channel: "telegram", messageId: "announce-message" }),
+        },
+      });
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      );
+      try {
+        await deliverOutboundPayloads({
+          cfg: params.config,
+          channel: "telegram",
+          to: "123",
+          payloads: [{ text: "The announced result" }],
+          session: { key: isolatedKey, agentId: "main" },
+        });
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+      const history = async (sessionKey: string, sessionId: string) =>
+        (await loadTranscriptEvents({ sessionKey, sessionId, storePath }))
+          .map(readTranscriptEventMessage)
+          .filter(Boolean);
+      expect(await history(dmKey, "dm-session")).toEqual([
+        expect.objectContaining({ content: [{ type: "text", text: "The announced result" }] }),
+      ]);
+      expect(await history(isolatedKey, "isolated-session")).toEqual([]);
     });
   });
 
