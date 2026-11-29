@@ -688,6 +688,40 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   });
 });
 
+for (const outcome of ["rejected", "accepted"] as const) {
+  test(`a reconnected reply finishes during a follow-up send (${outcome})`, async () => {
+    const harness = readyHarness("First question");
+    await acknowledge(harness, "first");
+    harness.event("first", "delta", { message: { content: "Partial" } });
+    harness.emitGatewayState({ state: "down" });
+    harness.setGatewayUp();
+    await harness.advanceTime(450);
+    harness.setMessage("Follow-up");
+    const sending = harness.send(false);
+    if (outcome === "accepted") {
+      harness.prepareSend(chatTarget("next"));
+      harness.event("next", "final", { message: { content: "Second answer" } });
+    }
+    harness.event("first", "final", { message: { content: "Complete first answer" } });
+    expectState(harness, { replyText: "Complete first answer", replyState: "", replyError: "" });
+
+    if (outcome === "rejected") {
+      harness.rejectSend("Follow-up failed");
+      await sending;
+      expectState(harness, {
+        replyText: "Complete first answer",
+        draft: "Follow-up",
+        error: "Follow-up failed",
+        sendDisabled: false,
+      });
+    } else {
+      harness.resolveSend(chatTarget("next"));
+      await sending;
+      expectState(harness, { replyText: "Second answer", replyState: "", draft: "" });
+    }
+  });
+}
+
 test("a buffered matching final wins over terminal history recovery", async () => {
   const harness = readyHarness("answer");
   const sending = harness.send(false);

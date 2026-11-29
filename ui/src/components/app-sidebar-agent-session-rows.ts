@@ -348,13 +348,14 @@ export function projectSidebarSessionReference({
   const { rows, childSessionRowsByParent, isChildSessionVisible } = visibility;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
   const own = navigationState.toSidebarSession(scopedRow);
+  const rowsByKey = collectSidebarSessionRowsByKey({
+    rows: [...rows, scopedRow],
+    childRowsByParent: childSessionRowsByParent,
+  });
   const projected = projectSessionTree({
     roots: [scopedRow],
     mainSessionKeys: mainSessionKeys ?? new Set([host.selectedAgentMainSessionKey(agentId)]),
-    rowsByKey: collectSidebarSessionRowsByKey({
-      rows: [...rows, scopedRow],
-      childRowsByParent: childSessionRowsByParent,
-    }),
+    rowsByKey,
     loadingChildKeys: host.sessionData.loadingChildSessionKeys,
     isChildSessionVisible: (parent, key, child) =>
       (!involvedKeys || involvedKeys.has(key)) && isChildSessionVisible(parent, key, child),
@@ -369,7 +370,7 @@ export function projectSidebarSessionReference({
         selectedOwnerId: ownerId,
       }).rows[0]!
     : projected;
-  return { session, own, visibility };
+  return { session, own, visibility, rowsByKey };
 }
 
 /** Home is a navigation root even when its persisted lineage points to itself. */
