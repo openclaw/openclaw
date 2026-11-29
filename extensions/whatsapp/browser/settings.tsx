@@ -90,14 +90,19 @@ export function WhatsAppCard(props: {
   }
   async function logout() {
     const account = props.context.login!.captureLogout();
+    if (!account) {
+      return;
+    }
+    const name = props.snapshot.accounts.find((row) => row.accountId === account.accountId)?.name;
     if (
-      account &&
-      (await props.context.confirm!({
-        title: t("channels.whatsapp.logoutConfirmTitle", { accountId: account.accountId }),
+      await props.context.confirm!({
+        title: name
+          ? t("channels.whatsapp.logoutNamedTitle", { name })
+          : t("channels.whatsapp.logoutConfirmTitle", { accountId: account.accountId }),
         message: t("channels.whatsapp.logoutConfirmMessage", { accountId: account.accountId }),
         confirmLabel: t("common.logout"),
         danger: true,
-      }))
+      })
     ) {
       await account.logout();
     }
