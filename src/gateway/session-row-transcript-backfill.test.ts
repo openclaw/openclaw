@@ -23,7 +23,10 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
-import { backfillSessionRowTranscriptFields, readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
+import {
+  backfillSessionRowTranscriptFields,
+  readVisibleSessionActivityAt,
+} from "./session-row-transcript-backfill.js";
 import { backfillSessionRowTranscriptFieldsInDatabase } from "./session-row-transcript-backfill.worker.js";
 
 const generateConversationLabelWithFallback = vi.hoisted(() => vi.fn());
