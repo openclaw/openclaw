@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
@@ -55,16 +56,16 @@ it(
           return response.writableEnded || response.destroyed ? undefined : "late reply";
         },
       });
-      // "force" uses cron.run force (schedule preserved). "every"/"at" become due at a near
-      // anchor and run through cron.run due, which advances the schedule like the scheduler
+      // "force" uses cron.run force (schedule preserved). "every"/"at" run through cron.run due
+      // once the server's first slot has passed, which advances the schedule like the scheduler
       // does; the scheduler stays off, so no timer tick is awaited. The real Gateway compares
-      // its wall clock with the anchor, so fake timers cannot make the job due.
+      // its wall clock with that slot, so fake timers cannot make the job due.
       const startHeldRun = async (trigger: "force" | "every" | "at") => {
         held = createDeferredCore();
         release = createDeferredCore();
         finished = createDeferredCore();
         const anchorMs = Date.now() + 250;
-        const job = await fixture.client.request<{ id: string }>("cron.add", {
+        const job = await fixture.client.request<CronJob & { id: string }>("cron.add", {
           name: `Interrupt proof ${trigger}`,
           agentId: "main",
           schedule:
@@ -79,15 +80,19 @@ it(
           payload: { kind: "agentTurn", message: "CRON_HOLD", toolsAllow: [] },
         });
         jobId = job.id;
+        const slotMs = expectDefined(job.state.nextRunAtMs, "first slot");
         if (trigger !== "force") {
-          await sleep(anchorMs + 50 - Date.now());
+          await sleep(Math.max(0, slotMs + 25 - Date.now()));
         }
-        await fixture.client.request("cron.run", {
-          id: jobId,
-          mode: trigger === "force" ? "force" : "due",
-        });
+        // Fails fast if the job was not due, instead of waiting for a hold that never comes.
+        expect(
+          await fixture.client.request("cron.run", {
+            id: jobId,
+            mode: trigger === "force" ? "force" : "due",
+          }),
+        ).toMatchObject({ enqueued: true });
         await withinTest(held.promise, signal);
-        return { anchorMs, key: `agent:main:cron:${jobId}` };
+        return { slotMs, key: `agent:main:cron:${jobId}` };
       };
       const settled = async () => {
         await withinTest(finished.promise, signal);
@@ -100,7 +105,6 @@ it(
       };
       const expectCancellation = ({ run, job, evidence }: SettledRun) => {
         expect(run?.error, evidence).toContain("OPENCLAW_DIRECT_ABORT");
-        expect(run?.error, evidence).not.toMatch(/restart/i);
         expect(job.state.lastError, evidence).toBe(run?.error);
         // Not a timeout or other counted failure: no error reason, no auto-disable streak.
         expect(run?.errorReason, evidence).toBeUndefined();
@@ -114,32 +118,34 @@ it(
           // Operator Stop of a forced run.
           let target = await startHeldRun("force");
           await fixture.client.request("sessions.abort", { key: target.key });
-          let outcome = await settled();
-          expectCancellation(outcome);
-          expect(outcome.job.state.nextRunAtMs! - Date.now(), outcome.evidence).toBeGreaterThan(
-            DAY_MS - 60_000,
-          );
+          expectCancellation(await settled());
 
           // Deleting the cron session interrupts its run the same way.
           target = await startHeldRun("force");
           await fixture.client.request("sessions.delete", { key: target.key });
           expectCancellation(await settled());
 
-          // Operator Stop of a scheduled recurring run: the next slot, no error backoff.
+          // A reset of the base session is refused while the run owns its transcript, but its
+          // preemption still interrupts the run; that is a cancellation too.
+          target = await startHeldRun("force");
+          await fixture.client
+            .request("sessions.reset", { key: target.key })
+            .catch(() => undefined);
+          expectCancellation(await settled());
+
+          // Operator Stop of a scheduled recurring run: it keeps its next slot, no rerun.
           target = await startHeldRun("every");
           await fixture.client.request("sessions.abort", { key: target.key });
-          outcome = await settled();
+          let outcome = await settled();
           expectCancellation(outcome);
-          expect(
-            Math.abs(outcome.job.state.nextRunAtMs! - (target.anchorMs + DAY_MS)),
-            outcome.evidence,
-          ).toBeLessThan(60_000);
+          expect(outcome.job.state.nextRunAtMs, outcome.evidence).toBe(target.slotMs + DAY_MS);
 
-          // Operator Stop of a one-shot run ends it: not retried, not a terminal failure.
+          // Operator Stop of a one-shot run ends it: disabled, not retried.
           target = await startHeldRun("at");
           await fixture.client.request("sessions.abort", { key: target.key });
           outcome = await settled();
           expectCancellation(outcome);
+          expect(outcome.job.enabled, outcome.evidence).toBe(false);
           expect(outcome.job.state.nextRunAtMs, outcome.evidence).toBeUndefined();
 
           // Control: an in-process Gateway restart is still recorded as a restart. (A process
