@@ -65,15 +65,10 @@ export async function load(
     return unresolved();
   }
   const availableAgents = listSelectableAgents(loadedAgentsList.agents);
-  const fallbackAgentId = availableAgents.some((agent) => agent.id === loadedAgentsList.defaultId)
-    ? loadedAgentsList.defaultId
-    : availableAgents[0]?.id;
-  const agentId = fallbackAgentId
-    ? resolveAgentId(requestedLocation, availableAgents, fallbackAgentId)
-    : "";
+  const agentId = resolveAgentId(route, availableAgents, loadedAgentsList.defaultId);
   const plain = unresolved(agentId);
   if (!agentId) {
-    return plain;
+    return route.requestedAgentId ? { ...plain, catalogAgentMissing: true } : plain;
   }
   const target = await resolveCreateTarget(gateway, requestedLocation.catalogId, agentId);
   return target ? { ...plain, ...target } : plain;

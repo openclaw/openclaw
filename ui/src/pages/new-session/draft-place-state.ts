@@ -342,7 +342,7 @@ export class DraftPlaceState {
 
   selectedAgent() {
     const agents = this.read().context?.agents.state.agentsList?.agents ?? [];
-    return findSelectableAgent(agents, this.agentIdValue);
+    return this.agentIdValue ? findSelectableAgent(agents, this.agentIdValue) : undefined;
   }
 
   devicePlacementRuntime() {
@@ -408,13 +408,10 @@ export class DraftPlaceState {
     const snapshot = this.read();
     const agents = this.agents();
     const configuredDefault = snapshot.context?.agents.state.agentsList?.defaultId;
-    const fallback = agents.some((agent) => agent.id === configuredDefault)
-      ? (configuredDefault ?? "")
-      : (agents[0]?.id ?? "");
     const keepSelectedAgent =
       options.preserveSelectedAgent && this.agentSelectedByUser && Boolean(this.selectedAgent());
     if (!keepSelectedAgent) {
-      this.agentIdValue = catalog.resolveAgentId(snapshot.data, agents, fallback);
+      this.agentIdValue = catalog.resolveAgentId(snapshot.data, agents, configuredDefault);
       this.agentSelectedByUser = false;
     }
     // Node directories belong to the native host, never Gateway preferences or Git discovery.

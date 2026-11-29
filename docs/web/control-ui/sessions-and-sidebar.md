@@ -918,8 +918,10 @@ The actions beside **Codex** and **Claude Code** appear on hover or keyboard
 focus, and stay visible on touch screens. The main **Filter & sort** button
 stays visible independently of these catalog actions.
 
-The **+** beside **Codex** or **Claude Code** opens a native CLI draft, not an
-OpenClaw Chat. Choose the machine and folder, optionally enter a first prompt,
+The **+** beside **Codex** or **Claude Code** opens a native CLI draft for the
+selected agent, not an OpenClaw Chat. If that agent is no longer available,
+the link offers **New session** instead of opening another agent’s draft.
+Choose the machine and folder, optionally enter a first prompt,
 and press **Start in terminal** or Enter (or your configured submit shortcut).
 The terminal opens with keyboard focus. The CLI uses that
 machine's native account, model, and configuration; OpenClaw does not translate

@@ -227,6 +227,9 @@ const enNewSessionSetup = {
     checkingPlace: "Checking the selected device…",
     agentsUnavailable:
       "No agents are available on this Gateway. Ask an admin to add one before starting a session.",
+    catalogAgentUnavailable: "Agent unavailable",
+    catalogAgentUnavailableBody:
+      "This link is for the agent “{agent}”, which isn’t available. Open New session to choose another agent.",
     loadingAgentDefaults: "Refreshing agent defaults…",
     agentDefaultsUnavailable: "Couldn’t refresh agent defaults. Reload to try again.",
     terminalHostUnavailable:

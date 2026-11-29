@@ -3,6 +3,8 @@ export type NewSessionRouteData = {
   agentId: string;
   /** The agent the URL asked for, which only a navigation can change. */
   requestedAgentId: string;
+  /** A current roster was loaded and did not contain the catalog link's agent. */
+  catalogAgentMissing?: true;
   catalogId: string;
   /** An explicit model for this unsent draft, separate from saved preferences. */
   requestedModel?: string;

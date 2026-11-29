@@ -79,11 +79,12 @@ it.each(["current", "failed", "retired-agent"] as const)(
       outcome === "retired-agent" ? "?agent=old&catalog=claude" : "?catalog=claude",
     );
     expect(ensureList).toHaveBeenCalledTimes(outcome === "retired-agent" ? 0 : 1);
-    expect(data.agentId).toBe(outcome === "failed" ? "" : "current");
-    if (outcome === "failed") {
-      expect(request).not.toHaveBeenCalled();
-    } else {
+    expect(data.agentId).toBe(outcome === "current" ? "current" : "");
+    expect(data.catalogAgentMissing).toBe(outcome === "retired-agent" ? true : undefined);
+    if (outcome === "current") {
       expectCatalog(request, "current");
+    } else {
+      expect(request).not.toHaveBeenCalled();
     }
   },
 );

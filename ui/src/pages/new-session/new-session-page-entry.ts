@@ -1,1 +1,1 @@
-export { NewSessionRoute as renderSolid } from "./new-session-page.tsx";
+export { NewSessionRoute as renderSolid } from "./new-session-route-view.tsx";

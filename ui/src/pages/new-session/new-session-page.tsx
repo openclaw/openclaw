@@ -9,7 +9,6 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
 import { mergeNewSessionPageChrome } from "../../app/mobile-nav-layout.ts";
 import {
@@ -69,7 +68,6 @@ import {
   NewSessionIncognitoControl,
   NewSessionIncognitoNotice,
 } from "./incognito-control-view.tsx";
-import { restoredInstantThreadPage } from "./instant-thread-restore.ts";
 import type { NewSessionRouteData } from "./location.ts";
 import {
   NewSessionPageOwner,
@@ -94,19 +92,6 @@ const preloadSubmissionViews = () => {
   preloadNewSessionSubmission();
   void CreationComposer.preload().catch(() => undefined);
 };
-
-export function NewSessionRoute(props: SolidRouteProps<NewSessionRouteData>) {
-  // Instant-thread handoff parks and restores this exact registered host across route roots.
-  return (
-    <Show
-      when={restoredInstantThreadPage(props.data)}
-      fallback={<openclaw-new-session-page prop:data={props.data} />}
-      keyed
-    >
-      {(page) => page}
-    </Show>
-  );
-}
 
 const pageOwners = new WeakMap<PageHost, NewSessionPageOwner>();
 // Retained draft hosts can reconnect under a fresh native bridge root.

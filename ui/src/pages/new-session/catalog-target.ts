@@ -102,16 +102,22 @@ export function resolvedGroupName(
 }
 
 export function resolveAgentId(
-  data: Pick<NewSessionRouteData, "agentId"> | undefined,
+  data: NewSessionRouteData | undefined,
   availableAgents: readonly { id: string }[],
-  fallback: string,
+  defaultId: string | undefined,
 ): string {
+  if (data?.catalogId && data.requestedAgentId) {
+    const requested = data.requestedAgentId.toLowerCase();
+    return availableAgents.find((agent) => agent.id.toLowerCase() === requested)?.id ?? "";
+  }
   const rawRequested = data?.agentId?.trim();
   const requested = rawRequested ? normalizeAgentId(rawRequested) : undefined;
-  return requested &&
-    availableAgents.some((candidate) => normalizeAgentId(candidate.id) === requested)
-    ? requested
-    : fallback && normalizeAgentId(fallback);
+  return (
+    availableAgents.find((agent) => agent.id === requested)?.id ??
+    availableAgents.find((agent) => agent.id === defaultId)?.id ??
+    availableAgents[0]?.id ??
+    ""
+  );
 }
 
 export function allowsSelectedAgent(
