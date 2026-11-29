@@ -75,7 +75,7 @@ export function projectUpdateRun(
   const managedByOcm = run.target.installationMethod === "ocm";
   const historicalFailure = connected ? projectUpdateRunHistory(run, serving) : null;
   const historicalSuccess = 
-    onnected && !repairRun ? projectHistoricalSucceededUpdateRun(run, serving) : null;
+    connected && !repairRun ? projectHistoricalSucceededUpdateRun(run, serving) : null;
   const historical = historicalFailure ?? historicalSuccess;
   const targetNote =
     historicalFailure && serving && isServingUpdateTarget(run, serving)
