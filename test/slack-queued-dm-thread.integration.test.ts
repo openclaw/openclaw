@@ -43,6 +43,7 @@ const { createSlackDmReplyFixture } = await loadBundledPluginFacade<{
   createSlackDmReplyFixture: (
     cfg: OpenClawConfig,
     runtime: PluginRuntime,
+    channelType: "im" | "mpim",
   ) => (message: { channel: string; user: string; ts: string; text: string }) => Promise<{
     ctx: FinalizedMsgContext;
     deliverFinal(text: string): Promise<unknown>;
@@ -72,8 +73,8 @@ async function deliverQueuedAnswer(drained: FollowupRun) {
   });
 }
 
-async function expectThreadedDmReplies(mode: "first" | "batched") {
-  const channel = "D00000001";
+async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "first" | "batched") {
+  const channel = chatType === "group" ? "G00000001" : "D00000001";
   const user = mode === "first" ? "U00000001" : "U00000002";
   const idleTs = "1700000000.000001";
   const queuedTs = "1700000000.000002";
@@ -87,9 +88,11 @@ async function expectThreadedDmReplies(mode: "first" | "batched") {
           fields.delete("token");
           posts.push(Object.fromEntries(fields));
           if (process.env.OPENCLAW_SLACK_REPLY_WIRE_PROOF === "1") {
-            console.log(mode, "chat.postMessage", JSON.stringify(posts.at(-1)));
+            console.log(chatType, mode, "chat.postMessage", JSON.stringify(posts.at(-1)));
           }
           reply = { ok: true, channel, ts: `1700000001.00000${posts.length}` };
+        } else if (req.url === "/api/conversations.info" && fields.get("channel") === channel) {
+          reply = { ok: true, channel: { id: channel, is_mpim: chatType === "group" } };
         } else if (req.url === "/api/conversations.open" && fields.get("users") === user) {
           reply = { ok: true, channel: { id: channel } };
         } else if (req.url === "/api/users.info" && fields.get("user") === user) {
@@ -118,7 +121,8 @@ async function expectThreadedDmReplies(mode: "first" | "batched") {
                 botToken: "xoxb-loopback",
                 dmPolicy: "open",
                 allowFrom: ["*"],
-                replyToModeByChatType: { direct: mode },
+                dm: { groupEnabled: true, groupChannels: [channel] },
+                replyToModeByChatType: { [chatType]: mode },
                 streaming: { mode: "off" },
               },
             },
@@ -149,12 +153,17 @@ async function expectThreadedDmReplies(mode: "first" | "batched") {
               runtime.state,
               createPluginStateRuntimeStores("slack", () => {}),
             );
-            const prepare = createSlackDmReplyFixture(cfg, runtime);
+            const prepare = createSlackDmReplyFixture(
+              cfg,
+              runtime,
+              chatType === "group" ? "mpim" : "im",
+            );
             const idle = await prepare({ channel, user, ts: idleTs, text: "First question" });
             const { ctx } = await prepare({ channel, user, ts: queuedTs, text: "Next question" });
             const key = ctx.SessionKey;
             assert(key && key === idle.ctx.SessionKey);
             const route = resolveEffectiveReplyRoute({ ctx });
+            expect(route.chatType).toBe(chatType);
             const queued = createQueueTestRun(
               {
                 prompt: "Next question",
@@ -210,7 +219,8 @@ async function expectThreadedDmReplies(mode: "first" | "batched") {
   ]);
 }
 
-it.each(["first", "batched"] as const)(
-  "threads idle and queued standalone Slack DM answers in %s mode",
-  expectThreadedDmReplies,
-);
+it.each([
+  ["direct", "first"],
+  ["direct", "batched"],
+  ["group", "batched"],
+] as const)("threads idle and queued Slack %s DM answers in %s mode", expectThreadedDmReplies);

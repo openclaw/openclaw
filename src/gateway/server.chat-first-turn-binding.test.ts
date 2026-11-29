@@ -208,7 +208,7 @@ it("binds native chat.send through stop, resume, and completed-turn follow-up", 
   expect(events).toContainEqual(
     expect.objectContaining({
       message: expect.objectContaining({
-        content: [{ type: "text", text: partial }],
+        openclawDisplayContent: [{ type: "text", text: partial }],
         openclawAbort: { aborted: true, origin: "stop-command", runId },
       }),
     }),
