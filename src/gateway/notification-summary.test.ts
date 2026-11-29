@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FailoverError } from "../agents/failover/error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { NotificationSummarySource } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
@@ -7,8 +8,8 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn(async (_params: Record<string, unknown>) => ({ text: "Fixed it." })),
 }));
 
-// mock-isolation: The utility route, session entry and transcript are fixtures; the summary
-// composes them and must make exactly one completion attempt.
+// mock-isolation: The utility route, session entry, transcript and model I/O are fixtures;
+// the real utility completion runs the configured chain over them.
 vi.mock("../agents/utility-model.js", () => ({
   resolveUtilityModelRefForAgent: () => "fixture/small",
 }));
@@ -21,15 +22,17 @@ vi.mock("../config/sessions/transcript.js", () => ({
 vi.mock("./session-activity-summary-authority.js", () => ({
   createActivitySummaryAuthority: () => ({ prepare: async () => ({}), release: () => {} }),
 }));
-vi.mock("../agents/utility-completion.js", () => ({
+vi.mock("../agents/utility-completion.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/utility-completion.js")>()),
   prepareUtilityCompletionForAgent: async () => ({
     provider: "fixture",
-    model: "small",
+    model: "first",
+    agentId: "research",
     useUtilityModel: true,
   }),
   hasAvailableUtilityCompletionAuth: async () => true,
-  runUtilityCompletion: mocks.run,
 }));
+vi.mock("../agents/isolated-completion.js", () => ({ runIsolatedCompletion: mocks.run }));
 
 const source: NotificationSummarySource = {
   kind: "agent-finished",
@@ -87,18 +90,33 @@ describe("notification summaries", () => {
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
-  it("makes one utility attempt, without the fallback chain", async () => {
-    const summarize = createNotificationSummarizer({ getRuntimeConfig: () => cfg });
+  it("runs the configured utility chain when its primary model is unusable", async () => {
+    mocks.run.mockImplementation(async (params) => {
+      if (params.model === "first") {
+        throw new FailoverError("This model doesn't support chat; pick another model.", {
+          reason: "format",
+          provider: "fixture",
+          model: "first",
+          code: "model_chat_unsupported",
+        });
+      }
+      return { text: "Fixed it." };
+    });
+    const chained = {
+      agents: {
+        defaults: { utilityModel: { primary: "fixture/first", fallbacks: ["fixture/second"] } },
+      },
+    } as unknown as OpenClawConfig;
+    // A generous bound: cold module loading in the test worker is not model time.
+    const summarize = createNotificationSummarizer({
+      getRuntimeConfig: () => chained,
+      timeoutMs: 60_000,
+    });
 
     await expect(summarize(source)).resolves.toBe("Fixed it.");
-    expect(mocks.run).toHaveBeenCalledTimes(1);
-    const params = mocks.run.mock.calls[0]![0];
-    expect(params).not.toHaveProperty("useUtilityModel");
-    expect(params).toMatchObject({
-      provider: "fixture",
-      model: "small",
-      purpose: "notification-summary",
-    });
+    expect(mocks.run.mock.calls.map(([params]) => params.model)).toEqual(["first", "second"]);
+    const params = mocks.run.mock.calls[1]![0];
+    expect(params).toMatchObject({ provider: "fixture", purpose: "notification-summary" });
     expect(String(params.systemPrompt)).toContain("Never include tool output");
     expect(JSON.parse(String(params.prompt))).toEqual({ request: "Fix login.", reply: "Done." });
   });
