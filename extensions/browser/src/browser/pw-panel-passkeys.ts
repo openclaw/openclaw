@@ -1,4 +1,5 @@
 import type { Frame, Page } from "playwright-core";
+import { PASSKEY_DISMISSAL_MESSAGE } from "./errors.js";
 
 type PanelPasskeyWindow = Window & {
   __openclawPasskeyPending?: (pending: boolean) => Promise<void>;
@@ -7,7 +8,7 @@ type PanelPasskeyWindow = Window & {
 
 // Chrome doesn't expose its native passkey dialog to CDP. Keep the native operation,
 // adding only a signal that an explicit panel gesture can abort, like host Cancel.
-function observePasskeys(): void {
+function observePasskeys(dismissalMessage: string): void {
   const scope: PanelPasskeyWindow = window;
   const prototype = globalThis.CredentialsContainer?.prototype;
   if (scope["__openclawDismissPasskey"]) {
@@ -22,7 +23,7 @@ function observePasskeys(): void {
   const notify = () => void scope["__openclawPasskeyPending"]?.(pending.size > 0).catch(() => {});
   scope["__openclawDismissPasskey"] = () => {
     for (const controller of pending) {
-      controller.abort(new DOMException("The operation was not allowed.", "NotAllowedError"));
+      controller.abort(new DOMException(dismissalMessage, "NotAllowedError"));
     }
     return pending.size > 0;
   };
@@ -97,9 +98,13 @@ export async function watchPanelPasskeys(
         change(frame, pending === true),
       );
       page.on("framedetached", forget);
-      await page.addInitScript(observePasskeys);
+      await page.addInitScript(observePasskeys, PASSKEY_DISMISSAL_MESSAGE);
       await Promise.all(
-        page.frames().map((frame) => frame.evaluate(observePasskeys).catch(() => {})),
+        page
+          .frames()
+          .map((frame) =>
+            frame.evaluate(observePasskeys, PASSKEY_DISMISSAL_MESSAGE).catch(() => {}),
+          ),
       );
     })();
     state = { frames, listeners, ready };

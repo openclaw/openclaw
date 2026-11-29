@@ -56,7 +56,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCREENCAST_E2E === "1")(
                   try {
                     await navigator.credentials.get({publicKey: {challenge: new Uint8Array(32), timeout: 60000}});
                   } catch (error) {
-                    document.querySelector("output").textContent = error.name;
+                    document.querySelector("output").textContent = error.toString();
                   }
                 };
               </script>`,
@@ -81,7 +81,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCREENCAST_E2E === "1")(
           login.evaluate(() => history.replaceState(null, "", "#challenge")),
         ]);
         expect(await dismissPanelPasskey(login)).toBe(true);
-        await expect.poll(() => login.locator("output").textContent()).toBe("NotAllowedError");
+        await expect
+          .poll(() => login.locator("output").textContent())
+          .toBe("NotAllowedError: The operation either timed out or was not allowed.");
         expect(await email.inputValue()).toBe("retained@example.test");
         await expect.poll(() => pending).toBe(false);
         await login.getByRole("button").click();
