@@ -6,6 +6,7 @@ import {
 } from "./active-runtime-registry.js";
 import { normalizePluginId } from "./config-state.js";
 import {
+  isAsyncPluginRegistryLoadBlocked,
   isPluginRegistryLoadInFlight,
   loadOpenClawPlugins,
   loadOpenClawPluginsAsync,
@@ -112,6 +113,7 @@ export async function resolvePluginWebProvidersAsync<TEntry>(
     deps,
     loadOpenClawPluginsAsync,
     async (registry, select) => select(await registry),
+    isAsyncPluginRegistryLoadBlocked,
   );
 }
 
@@ -120,6 +122,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   deps: WebProviderRuntimeResolution<TEntry>,
   loadRegistry: (options: PluginLoadOptions) => TLoaded,
   selectLoaded: (loaded: TLoaded, select: (registry: PluginRegistry) => TEntry[]) => TResult,
+  isLoadBlocked: (options: PluginLoadOptions) => boolean = isPluginRegistryLoadInFlight,
 ): TEntry[] | TResult {
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
@@ -278,7 +281,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
       return providers;
     }
   }
-  if (isPluginRegistryLoadInFlight(loadOptions)) {
+  if (isLoadBlocked(loadOptions)) {
     return [];
   }
   if (hasExplicitEmptyScope) {
@@ -325,9 +328,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     };
     const supplementalLoad = missingPluginIds.length
       ? current.inspection.withSupplementalCache(() =>
-          isPluginRegistryLoadInFlight(supplementalOptions)
-            ? undefined
-            : loadRegistry(supplementalOptions),
+          isLoadBlocked(supplementalOptions) ? undefined : loadRegistry(supplementalOptions),
         )
       : undefined;
     const selectInspected = (supplemental?: PluginRegistry) => {
