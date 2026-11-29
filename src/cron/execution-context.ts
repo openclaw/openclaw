@@ -43,7 +43,10 @@ export type ScheduledRequesterRef =
   | Readonly<{ kind: "unknown" }>;
 
 type ParentlessScheduledPrincipal =
-  /** A parent key without a link. Every decision equals the legacy one until bound. */
+  /**
+   * A parent key without a link. A detached run reads the conversation's current
+   * memory; every other decision equals the legacy one until bound.
+   */
   | Readonly<{ kind: "unbound-parent"; parentSessionKey: string }>
   | Readonly<{ kind: "operator"; basis: "trusted-policy" | "unlinked-legacy" | "operator-source" }>
   | Readonly<{ kind: "ingress"; ingress: ScheduledIngress }>;
@@ -448,6 +451,31 @@ export function buildScheduledExecutionContext(
 
   const channelRequester = job.toolsAllowProvenance?.channelRequester;
   const ownerAccountId = policy?.mode === "account" ? policy.ownerAccountId : undefined;
+  let memory: ScheduledResourceScopes["memory"] = { source: "run-session" };
+  if (principal.kind === "parent") {
+    memory = { source: "parent", parent: principal.parent, owner: authority.owner };
+  } else if (principal.kind === "unbound-parent" && detached && facts.parentRow) {
+    // A key-only link reads its conversation's current memory; board, workspace and
+    // sandbox stay the run's own. A removed or archived conversation keeps run-session.
+    const live = classifyScheduledParent(facts.parentRow);
+    if (typeof live !== "string") {
+      memory = {
+        source: "parent",
+        parent: {
+          agentId: facts.agentId,
+          sessionKey: principal.parentSessionKey,
+          sessionId: live.sessionId,
+          ...(live.lifecycleRevision ? { lifecycleRevision: live.lifecycleRevision } : {}),
+        },
+        // A recorded requester is checked for this occurrence; without one the run's
+        // legacy owner bit decides, as it does for the run's tools.
+        owner:
+          resolveScheduledRequester(job).kind === "unknown"
+            ? authority.owner
+            : facts.requesterCheck?.owner === true,
+      };
+    }
+  }
 
   return {
     status: "ready",
@@ -471,10 +499,7 @@ export function buildScheduledExecutionContext(
         automations: resolveAutomationsScope(job, principal, authority, allow),
       },
       resources: {
-        memory:
-          principal.kind === "parent"
-            ? { source: "parent", parent: principal.parent, owner: authority.owner }
-            : { source: "run-session" },
+        memory,
         boardSessionKey: resourceSessionKey,
         mediaSessionKey: resourceSessionKey,
         // Detached runs without a parent keep the existing main-session redirect.
