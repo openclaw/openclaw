@@ -88,7 +88,6 @@ import {
   closeMaintenanceAgentDatabase,
   closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabases,
-  getOpenClawAgentDatabaseIfOpen,
   refreshAgentDatabaseIdleTimer,
   registerAgentDatabaseHandle,
   retainFailedAgentDatabaseClose,
@@ -139,10 +138,7 @@ export {
   type OpenClawAgentDatabase,
   type OpenClawAgentDatabaseOptions,
 } from "./openclaw-agent-db-contract.js";
-export {
-  deferOpenClawAgentPostCommitPublication,
-  getOpenClawAgentDatabaseIfOpen,
-} from "./openclaw-agent-db-lifecycle.js";
+export { deferOpenClawAgentPostCommitPublication } from "./openclaw-agent-db-lifecycle.js";
 export {
   listOpenClawRegisteredAgentDatabases,
   readOpenClawAgentDatabaseRegistryToken,
