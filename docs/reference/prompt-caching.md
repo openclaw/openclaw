@@ -165,8 +165,11 @@ replay earlier snapshots unchanged. The watch registry and existing read-access
 gates still determine what the model may see; a watch never grants send access.
 
 Embedded turns also carry producer-marked conversation and delivery instructions
-beside the current turn. Subagent role, rules, output format, restrictions, and
-conditional spawning rules remain in the system prompt on launch and follow-up.
+beside the current turn, along with the current exec and elevated state, so channel,
+heartbeat, and inter-session turns in one session share the system prompt. Exec
+authorization still comes from the current turn's execution gates. Subagent role,
+rules, output format, restrictions, and conditional spawning rules remain in the
+system prompt on launch and follow-up.
 The task message carries the actual completion mode, depth, requester, and label.
 Unmarked spawn-profile and attachment additions keep their existing system placement.
 Configured instructions outside the marked conversation section remain in the

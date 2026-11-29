@@ -357,8 +357,7 @@
   outline-offset: 1px;
 }
 
-.chat-queue__error,
-.chat-queue__mentions {
+.chat-queue__error {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -370,8 +369,10 @@
   line-height: 1.35;
 }
 
-.chat-queue__mentions {
-  color: var(--muted);
+.chat-queue__mention {
+  display: inline-block;
+  max-width: 100%;
+  line-height: normal;
 }
 
 .chat-queue__actions {
