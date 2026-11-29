@@ -53,10 +53,11 @@ export function classifyMediaReferenceSource(
   };
 }
 
-/** Rewrites inbound media-store URIs to sandbox-relative paths for staged agent inputs. */
+/** Rewrites inbound media-store URIs to this turn's staged copy, or their flat inbound path. */
 export function resolveMediaReferenceSandboxPath(
   source: string,
   inboundDir = "media/inbound",
+  stagedMediaPaths?: ReadonlyMap<string, string>,
 ): { resolved: string; rewrittenFrom?: string } {
   const normalizedSource = normalizeMediaReferenceSource(source);
   const uri = parseInboundMediaUri(normalizedSource);
@@ -64,28 +65,11 @@ export function resolveMediaReferenceSandboxPath(
     return { resolved: normalizedSource };
   }
   return {
-    resolved: path.posix.join(inboundDir.replace(/\\/g, "/"), uri.id),
+    resolved:
+      stagedMediaPaths?.get(uri.normalizedSource) ??
+      path.posix.join(inboundDir.replace(/\\/g, "/"), uri.id),
     rewrittenFrom: uri.normalizedSource,
   };
-}
-
-/**
- * Sandbox read path for a media:// source: the flat inbound path when a workspace entry exists
- * there, otherwise the turn's staged copy. Returns undefined for sources that are not media-store
- * URIs.
- */
-export async function resolveSandboxMediaStoreReadPath(params: {
-  source: string;
-  stagedMediaPaths?: ReadonlyMap<string, string>;
-  exists: (sandboxPath: string) => Promise<boolean>;
-}): Promise<string | undefined> {
-  const normalizedSource = normalizeMediaReferenceSource(params.source);
-  if (!classifyMediaReferenceSource(normalizedSource).isMediaStoreUrl) {
-    return undefined;
-  }
-  const { resolved, rewrittenFrom } = resolveMediaReferenceSandboxPath(normalizedSource);
-  const stagedPath = rewrittenFrom ? params.stagedMediaPaths?.get(rewrittenFrom) : undefined;
-  return stagedPath && !(await params.exists(resolved)) ? stagedPath : resolved;
 }
 
 /** Resolves inbound media:// URIs or first-level inbound file paths to concrete store files. */

@@ -38,27 +38,29 @@ export async function resolveSandboxedBridgeMediaPath(params: {
   sandbox: SandboxedBridgeMediaPathConfig;
   mediaPath: string;
   inboundFallbackDir?: string;
-  signal?: AbortSignal;
 }): Promise<{ resolved: string; rewrittenFrom?: string }> {
   const mediaPathInfo = params.inboundFallbackDir
-    ? resolveMediaReferenceSandboxPath(params.mediaPath, params.inboundFallbackDir)
+    ? resolveMediaReferenceSandboxPath(
+        params.mediaPath,
+        params.inboundFallbackDir,
+        params.sandbox.stagedMediaPaths,
+      )
     : { resolved: params.mediaPath };
   let filePath = /^file:/iu.test(mediaPathInfo.resolved)
     ? safeFileURLToPath(mediaPathInfo.resolved, "linux")
     : mediaPathInfo.resolved;
   let rewrittenFrom = mediaPathInfo.rewrittenFrom;
-  // Staged copies are keyed by their media:// URI as well as by upload handle.
-  const aliasKey = rewrittenFrom ?? filePath;
-  const stagedMediaPath = params.sandbox.stagedMediaPaths?.get(aliasKey);
+  const stagedMediaPath = rewrittenFrom
+    ? undefined
+    : params.sandbox.stagedMediaPaths?.get(filePath);
   if (stagedMediaPath) {
     // A real workspace entry remains authoritative over the producer's staged alias.
     const directStat = await params.sandbox.bridge.stat({
       filePath,
       cwd: params.sandbox.root,
-      signal: params.signal,
     });
     if (!directStat) {
-      rewrittenFrom = aliasKey;
+      rewrittenFrom = filePath;
       filePath = stagedMediaPath;
     }
   }
@@ -66,7 +68,6 @@ export async function resolveSandboxedBridgeMediaPath(params: {
     const stat = await params.sandbox.bridge.stat({
       filePath,
       cwd: params.sandbox.root,
-      signal: params.signal,
     });
     if (!stat) {
       throw new Error(`Sandbox media reference is not staged: ${rewrittenFrom}`);
@@ -129,7 +130,6 @@ export async function resolveSandboxedBridgeMediaPath(params: {
       const stat = await params.sandbox.bridge.stat({
         filePath: fallbackPath,
         cwd: params.sandbox.root,
-        signal: params.signal,
       });
       if (!stat) {
         throw err;

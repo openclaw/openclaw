@@ -292,6 +292,19 @@ it("uses sandbox workspace for relative read/write/edit", async () => {
   await expectFile(path.join(sandboxDir, "new.txt"), "sandbox edit");
 });
 
+it("reads a media:// ref from the staged copy in a sandbox", async () => {
+  const sandboxDir = tempDirs.make("openclaw-sandbox-");
+  await fs.writeFile(path.join(sandboxDir, "staged.txt"), "staged media", "utf8");
+  const { readTool } = workspaceTools(sandboxDir, {
+    sandbox: createAgentToolsSandboxContext({
+      workspaceDir: sandboxDir,
+      fsBridge: createHostSandboxFsBridge(sandboxDir),
+    }),
+    stagedMediaPaths: new Map([["media://inbound/a.txt", "staged.txt"]]),
+  });
+  expect(await readText(readTool, "sbx-staged", "media://inbound/a.txt")).toContain("staged media");
+});
+
 const APPLY_PATCH_PAYLOAD =
   "*** Begin Patch\n*** Add File: /agent/pwned.txt\n+owned-by-apply-patch\n*** End Patch";
 

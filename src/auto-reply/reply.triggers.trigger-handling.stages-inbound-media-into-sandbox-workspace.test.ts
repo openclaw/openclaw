@@ -4,12 +4,11 @@ import { pathToFileURL } from "node:url";
 import { readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vitest";
 import { resolveSandboxedBridgeMediaPath } from "../agents/sandbox-media-paths.js";
-import type { SandboxFsBridge } from "../agents/sandbox/fs-bridge.js";
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
+import { createSandboxFsBridgeFromResolver } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
 import { MEDIA_MAX_BYTES } from "../media/store.js";
 import { setStateDirEnv } from "../test-helpers/state-dir-env.js";
-import { setTestEnvValue } from "../test-utils/env.js";
 import { CONFIG_DIR } from "../utils.js";
 import { stageSandboxMedia } from "./reply/stage-sandbox-media.js";
 import {
@@ -93,12 +92,9 @@ async function setupSandboxWorkspace(home: string) {
 
 const it = baseTest.extend<{ media: Awaited<ReturnType<typeof setupSandboxWorkspace>> }>({
   media: async ({ task }, use) => {
-    await withSandboxMediaTempHome(`openclaw-staging-${task.id}-`, async (tempHome) => {
-      // macOS tmp is a symlink; staging resolves sources, so the media store must too.
-      const home = await fs.realpath(tempHome);
-      setTestEnvValue("HOME", home);
-      setTestEnvValue("USERPROFILE", home);
-      setStateDirEnv(path.join(home, ".openclaw"));
+    await withSandboxMediaTempHome(`openclaw-staging-${task.id}-`, async (home) => {
+      // Staging resolves its source, so a symlinked temp dir must not hide the media store.
+      setStateDirEnv(join(await fs.realpath(home), ".openclaw"));
       await use(await setupSandboxWorkspace(home));
     });
   },
@@ -203,40 +199,34 @@ describe("stageSandboxMedia", () => {
     );
   });
 
-  it("resolves a media://inbound ref to the staged copy of a channel image", async ({
-    media: m,
-  }) => {
-    const id = "IMG_9854---8705be7d-aa4d-4744-aa9e-607677e85cde.jpg";
-    await m.inbound(id, "jpeg-bytes");
-    const { ctx, result } = await m.stageMedia(`media://inbound/${id}`);
-    const stagedPath = result.staged.get(0)!;
-    const bridge = {
-      stat: async ({ filePath }: { filePath: string }) =>
-        (await fs.stat(join(m.sandboxDir, filePath)).catch(() => null))
-          ? { type: "file", size: 1, mtimeMs: 1 }
-          : null,
-      resolvePath: ({ filePath }: { filePath: string }) => ({
-        hostPath: join(m.sandboxDir, filePath),
-        relativePath: filePath,
-        containerPath: `/work/${filePath}`,
-      }),
-    } as unknown as SandboxFsBridge;
-
-    await expect(
-      resolveSandboxedBridgeMediaPath({
-        sandbox: {
-          root: m.sandboxDir,
-          bridge,
-          workspaceOnly: true,
-          stagedMediaPaths: resolveStagedInputMediaPaths(ctx.media),
-        },
-        mediaPath: `media://inbound/${id}`,
-        inboundFallbackDir: "media/inbound",
-      }),
-    ).resolves.toEqual({
-      resolved: join(m.sandboxDir, stagedPath),
-      rewrittenFrom: `media://inbound/${id}`,
+  it("resolves a media:// ref to the staged copy of a channel image", async ({ media: m }) => {
+    const ref = "media://inbound/IMG_9854.jpg";
+    await m.inbound("IMG_9854.jpg", "jpeg-bytes");
+    const staged = await m.stageMedia(ref);
+    const resolved = await resolveSandboxedBridgeMediaPath({
+      sandbox: {
+        root: m.sandboxDir,
+        bridge: createSandboxFsBridgeFromResolver((filePath) => ({
+          hostPath: join(m.sandboxDir, filePath),
+          relativePath: filePath,
+          containerPath: `/work/${filePath}`,
+        })),
+        stagedMediaPaths: resolveStagedInputMediaPaths(staged.ctx.media),
+      },
+      mediaPath: ref,
+      inboundFallbackDir: "media/inbound",
     });
+    const stagedPath = expectStaged(staged, m.sandboxDir);
+    expect(resolved).toEqual({ resolved: join(m.sandboxDir, stagedPath), rewrittenFrom: ref });
+  });
+
+  it("gives a media:// ref shared by two staged facts no target", () => {
+    const media = ["a", "b"].map((id) => ({
+      path: `media/inbound/openclaw-staged-${id.repeat(8)}-0000-4000-8000-000000000000/input-a.png`,
+      url: "media://inbound/a.png",
+      staged: true,
+    }));
+    expect(resolveStagedInputMediaPaths(media)).toEqual(new Map());
   });
 
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {

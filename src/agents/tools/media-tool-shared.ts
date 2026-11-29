@@ -426,7 +426,6 @@ export async function resolveMediaToolReferenceAccess(params: {
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
   sandbox?: SandboxedBridgeMediaPathConfig | null;
-  signal?: AbortSignal;
 }): Promise<{ resolvedPath: string | null; localRoots: string[]; rewrittenFrom?: string }> {
   const root = normalizeWorkspaceDir(
     params.sandbox?.root ?? params.fsPolicy?.root ?? params.cwd ?? params.workspaceDir,
@@ -452,7 +451,6 @@ export async function resolveMediaToolReferenceAccess(params: {
           sandbox: params.sandbox,
           mediaPath: params.input,
           inboundFallbackDir: "media/inbound",
-          signal: params.signal,
         })
       : { resolved: resolveHostPath() };
   // A policy that lets read open host files lets media tools load the same file.
@@ -553,7 +551,6 @@ export async function loadMediaToolReferences<T>(params: {
       cwd: params.cwd,
       fsPolicy: params.fsPolicy,
       sandbox: params.sandbox,
-      signal: params.signal,
     });
     params.signal?.throwIfAborted();
     if (reference.isDataUrl && params.expectedKind !== "image") {

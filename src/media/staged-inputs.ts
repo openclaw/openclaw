@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { compileFunction } from "node:vm";
 import { root as fsRoot, sanitizeUntrustedFileName, type Root } from "../infra/fs-safe.js";
-import { parseInboundMediaUri } from "./inbound-media-uri.js";
 import type { MediaFact } from "./media-facts.js";
 
 /** Existing per-file allowance for staging task inputs. */
@@ -106,19 +105,7 @@ export function stagedInputFileName(name: string): string {
   return sanitizeUntrustedFileName(`input-${name}`, "input-attachment");
 }
 
-/** The staged fact's canonical `media://inbound/<id>` URL, if it names one. */
-function stagedInputMediaUri(fact: MediaFact): string | undefined {
-  try {
-    return fact.url ? parseInboundMediaUri(fact.url)?.normalizedSource : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Maps producer-stamped upload handles and the managed media:// URIs of staged inputs to
- * exact private paths for the current turn.
- */
+/** Maps upload handles and media:// references to exact private paths for the current turn. */
 export function resolveStagedInputMediaPaths(
   media: readonly MediaFact[] | undefined,
 ): ReadonlyMap<string, string> {
@@ -134,14 +121,10 @@ export function resolveStagedInputMediaPaths(
       continue;
     }
     const fileName = fact.path.slice(prefix.length);
-    const aliases: string[] = [];
+    const aliases = fact.url?.startsWith("media://") ? [fact.url] : [];
     if (/^file_[^/\\]+$/u.test(fileName)) {
       const extension = path.posix.extname(fileName);
       aliases.push(fileName, ...(extension ? [fileName.slice(0, -extension.length)] : []));
-    }
-    const mediaUri = stagedInputMediaUri(fact);
-    if (mediaUri) {
-      aliases.push(mediaUri);
     }
     for (const alias of aliases) {
       if (ambiguous.has(alias)) {

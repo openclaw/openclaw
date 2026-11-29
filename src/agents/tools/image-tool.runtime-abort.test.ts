@@ -12,7 +12,6 @@ import type {
 } from "../../plugin-sdk/media-understanding.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import {
   createRequiredImageTool,
   createMinimaxImageConfig,
@@ -209,41 +208,6 @@ describe("image tool run abort", () => {
       }
     },
   );
-
-  it("aborts the sandbox stat for a staged reference", async () => {
-    vi.stubEnv("MINIMAX_API_KEY", "minimax-test");
-    installAbortImageDeps(async () => imageMedia(), makeDescribeSpies());
-    const root = tempDirs.make("openclaw-image-abort-");
-    const controller = new AbortController();
-    const statStarted = createDeferredCore<AbortSignal | undefined>();
-    const releaseStat = createDeferredCore<null>();
-    const tool = createRequiredImageTool({
-      config: createMinimaxImageConfig(),
-      agentDir: root,
-      sandbox: {
-        root,
-        bridge: {
-          ...createHostSandboxFsBridge(root),
-          stat: async ({ signal }) => {
-            statStarted.resolve(signal);
-            return await racePromiseWithAbortSignal(releaseStat.promise, signal);
-          },
-        },
-        stagedMediaPaths: new Map([["media://inbound/a.png", "staged-a.png"]]),
-      },
-    });
-    const args = { prompt: "Describe.", paths: ["media://inbound/a.png"] };
-    const execution = tool.execute("t1", args, controller.signal);
-    const assertion = expect(execution).rejects.toThrow(/abort/i);
-    try {
-      expect(await statStarted.promise).toBe(controller.signal);
-      controller.abort();
-      await assertion;
-    } finally {
-      releaseStat.resolve(null);
-      await Promise.allSettled([execution, assertion]);
-    }
-  });
 
   it("stops remaining downloads and skips the provider call when aborted mid-run", async () => {
     vi.stubEnv("MINIMAX_API_KEY", "minimax-test");

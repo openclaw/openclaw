@@ -1,26 +1,21 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { createSandboxedReadTool, createSandboxedWriteTool } from "./agent-tools.read.js";
 import { createSandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
-import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it.each(["access", "read", "stat", "staged"] as const)(
+it.each(["access", "read", "stat"] as const)(
   "releases the same file after aborting a sandbox %s command",
   async (phase) => {
     const root = tempDirs.make("sandbox-file-queue-abort-");
     await fs.writeFile(path.join(root, "same.txt"), "original\n");
     await fs.writeFile(path.join(root, "other.txt"), "independent\n");
-    // A staged reference holds on the check for a real workspace entry at its flat path.
-    const firstPath = phase === "staged" ? "media://inbound/same.txt" : "same.txt";
-    const heldPath = `/workspace/${phase === "staged" ? "media/inbound/" : ""}same.txt`;
     const entered = createDeferred();
     const release = createDeferred();
     const commandAborted = vi.fn();
@@ -32,7 +27,12 @@ it.each(["access", "read", "stat", "staged"] as const)(
         backend: {
           async runShellCommand({ script, args = [], signal }) {
             const identity = args[2] === "1";
-            if (!held && !identity && args[0] === heldPath && (phase !== "read" || statCompleted)) {
+            if (
+              !held &&
+              !identity &&
+              args[0] === "/workspace/same.txt" &&
+              (phase !== "read" || statCompleted)
+            ) {
               held = true;
               entered.resolve();
               const abort = () => {
@@ -60,16 +60,12 @@ it.each(["access", "read", "stat", "staged"] as const)(
       },
     });
     const controller = new AbortController();
-    const read = createSandboxedReadTool({
-      root: "/workspace",
-      bridge,
-      stagedMediaPaths: new Map([["media://inbound/same.txt", "same.txt"]]),
-    });
+    const read = createSandboxedReadTool({ root: "/workspace", bridge });
     const firstTool =
       phase === "stat" ? createSandboxedWriteTool({ root: "/workspace", bridge }) : read;
     const first = firstTool.execute(
       "run-a",
-      { path: firstPath, content: "replacement" },
+      { path: "same.txt", content: "replacement" },
       controller.signal,
     );
     const rejected = expect(first).rejects.toThrow(/abort/i);
@@ -81,20 +77,7 @@ it.each(["access", "read", "stat", "staged"] as const)(
         retryFinished = true;
         return result;
       });
-      // Calls from one assistant message are admitted in order, so a read that is still resolving
-      // its path holds that message's later calls; another message's calls proceed.
-      const readUnrelated = () => read.execute("unrelated", { path: "other.txt" });
-      const unrelated =
-        phase === "staged"
-          ? runWithAgentToolExecutionContext(
-              {
-                assistantMessage: makeAssistantMessageFixture(),
-                toolCall: { type: "toolCall", id: "unrelated", name: "read", arguments: {} },
-              },
-              readUnrelated,
-            )
-          : readUnrelated();
-      await expect(unrelated).resolves.toMatchObject({
+      await expect(read.execute("unrelated", { path: "other.txt" })).resolves.toMatchObject({
         content: [{ type: "text", text: expect.stringContaining("independent") }],
       });
       expect(retryFinished).toBe(false);
