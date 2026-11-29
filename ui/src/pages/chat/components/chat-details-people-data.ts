@@ -1,18 +1,7 @@
 import type { AuthenticatedUser } from "../../../app/user-profile.ts";
+import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
-
-export function resolveDetailsSession(details: ChatDetailsProps | undefined) {
-  const selected = details?.selectedSession;
-  const cached = !details?.sessionFactsReady && details?.cachedDetails?.session;
-  return selected && cached
-    ? {
-        ...selected,
-        createdActor: selected.createdActor ?? cached.createdActor,
-        participantCount: selected.participantCount ?? cached.participantCount,
-      }
-    : selected;
-}
 
 export function desktopDetailsPeopleState(
   details: ChatDetailsProps | undefined,

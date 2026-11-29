@@ -2,7 +2,11 @@
 import { beforeEach, expect, it } from "vitest";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
-import { groupsOf, message as chatMessage } from "./chat-thread-fixtures.test-support.ts";
+import {
+  groupsOf,
+  messagesOf,
+  message as chatMessage,
+} from "./chat-thread-fixtures.test-support.ts";
 import { createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
 
@@ -71,6 +75,32 @@ it.each(["1. hello", "1.\nhello"])("does not treat ordered-list markers as prose
       searchQuery: "1.\thello",
     }),
   ).toEqual([]);
+});
+
+it("finds a sent skill by its current display name without labeling literal references", () => {
+  const sent = user("Review $agent_transcript now", 1_000);
+  const props = {
+    messages: [
+      sent,
+      assistant("Review $agent_transcript now", 1_001),
+      user("Review `$agent_transcript` now", 1_002),
+    ],
+    searchOpen: true,
+    searchQuery: "Review Agent Transcript now",
+  };
+  const skillCommands = [
+    {
+      key: "agent_transcript",
+      name: "agent_transcript",
+      description: "Review a conversation",
+      source: "skill",
+      skillReferenceable: true,
+      skillDisplayName: "Agent Transcript",
+    },
+  ] as const;
+  expect(messageGroups(props)).toEqual([]);
+  expect(messagesOf(messageGroups({ ...props, skillCommands }))).toEqual([sent]);
+  expect(messageGroups(props)).toEqual([]);
 });
 
 it("keeps selected mention labels literal while searching surrounding formatting", () => {

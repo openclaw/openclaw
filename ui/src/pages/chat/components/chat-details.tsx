@@ -12,15 +12,15 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuHandle } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
-import { projectGateway } from "../../../lib/reactive/application.ts";
-import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
 import type { MobileDetailsBindings } from "../chat-details-mobile-host-content.tsx";
+import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
+import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { DesktopDetailsContent } from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
@@ -35,10 +35,6 @@ import {
 } from "./chat-details-geometry.ts";
 import { ChatDetailsLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
-import {
-  desktopDetailsPeopleState,
-  desktopPeopleSnapshotUpdate,
-} from "./chat-details-people-data.ts";
 import "../../../styles/chat/details.css";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -139,32 +135,29 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const canDock = (wide = wideEnough()) => !isMobile() && isConversationAnchor() && wide;
   const wantsPanel = () => intent() === "open" || (intent() === "auto" && canDock());
   const [observers, setObservers] = createSignal<DesktopDetailsObservers>();
-  const app = useOptionalApplication();
-  const gateway = app ? projectGateway(app.gateway) : undefined;
-  const self = () => gateway?.read().snapshot.selfUser;
-  const people = createMemo(() => desktopDetailsPeopleState(props.chat, self()));
-  // Capture here, not in the section: a settled personal pane has no mounted Details body.
-  const peopleReceipt = createMemo(() =>
-    desktop() ? desktopPeopleSnapshotUpdate(props.chat, self(), people()) : undefined,
-  );
   const [sections, setSections] = createSignal(0);
   const retainSection = () => {
     setSections((count) => count + 1);
     return () => setSections((count) => count - 1);
   };
   const knownContent = createMemo(() => {
+    if (!desktop()) {
+      return false;
+    }
     const chat = props.chat;
     const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
     return Boolean(
+      chat?.environment?.placement ||
       chat?.progressCard ||
       chat?.progressCardError === "access-denied" ||
-      people() === "shown" ||
       (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
       chat?.githubPublication?.result?.status === "published" ||
       (observers()?.hasKnownContent() ??
-        (environment
-          ? environment.worktree || environment.branch
-          : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch)),
+        // Two distinct identities establish a People section even before the viewer is known.
+        (projectSessionPeople(resolveDetailsSession(chat)).length > 1 ||
+          (environment
+            ? environment.worktree || environment.branch
+            : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch))),
     );
   });
   const available = () =>
@@ -330,7 +323,8 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   };
   const toggle = (event: MouseEvent) => {
     panel.toggleAttribute("data-instant", event.detail === 0);
-    if (opened()) {
+    // Automatic docking can reserve space before the panel is visible.
+    if (opened() && sessionOpened()) {
       close(false, true);
       return;
     }
@@ -559,12 +553,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       mobile={props.mobile ? "" : undefined}
       hidden={!available()}
     >
-      <Show when={peopleReceipt()} keyed>
-        {(receipt) => {
-          onSettled(() => receipt.write({ selfOnlyPeople: receipt.selfOnlyPeople }));
-          return null;
-        }}
-      </Show>
       {/* An open panel can use its cache immediately; unknown closed sessions discover off the chat boot path. */}
       <Show
         when={visible() && observeDesktop() && !props.contentPending && !discoveryAdmitted()}

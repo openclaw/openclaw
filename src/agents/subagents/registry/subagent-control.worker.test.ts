@@ -46,7 +46,7 @@ import { abortControlledSubagents } from "../cancel-descendants.js";
 import { resolveStoredSubagentCapabilities } from "../spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../spawn/subagent-session-store.js";
 import { holdQueuedSwarmRun, releaseSwarmRun, reserveSwarmRun } from "../swarm/swarm-scheduler.js";
-import { killSessionSubagentRuns } from "./subagent-control-kill.js";
+import { killSessionSubagentRuns, killSubagentRunAdmin } from "./subagent-control-kill.js";
 import { adoptSubagentProgressDraft } from "./subagent-progress-draft.js";
 import {
   childKey,
@@ -727,6 +727,28 @@ describe("subagent progress drafts", () => {
       expectCard(draft, write === "rejected" ? 0 : 1);
     },
   );
+
+  it("shows a child stopped while its sibling runs as stopped, not failed", async () => {
+    const draft = await adoptCohort();
+    const native = await admitNativeRun("a", childKey("a"));
+    try {
+      const result = await killSubagentRunAdmin({
+        cfg: getRuntimeConfig(),
+        sessionKey: childKey("a"),
+        agentId: "main",
+        expectedRunId: "a",
+      });
+      expect(result).toMatchObject({ found: true, killed: true });
+      await fixture.settle();
+    } finally {
+      await native.finish();
+    }
+    const childItems = draft.push.mock.calls
+      .map(([item]) => item)
+      .filter((item) => item.itemId === "a" && item.kind === "subagent");
+    expect(childItems.at(-1)).toMatchObject({ phase: "end", status: "stopped" });
+    expect(childItems.map((item) => item.status)).not.toContain("failed");
+  });
 
   it("keeps the card until an uninterruptible child finishes", async () => {
     const draft = await adoptCohort(["a"]);

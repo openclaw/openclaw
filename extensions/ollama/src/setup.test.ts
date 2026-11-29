@@ -417,16 +417,37 @@ describe("ollama setup", () => {
     ]);
   });
 
-  it("accepts cloud model kimi-k2.5:cloud in non-interactive mode without pulling", async () => {
-    const modelId = "kimi-k2.5:cloud";
+  it.each([
+    { modelId: "gemma4:cloud", capabilities: ["vision", "tools"], input: ["text", "image"] },
+    { modelId: "kimi-k3:cloud", capabilities: ["tools"], input: ["text"] },
+    { modelId: "kimi-k3:cloud", capabilities: undefined, input: ["text", "image"] },
+    { modelId: "uncatalogued:cloud", capabilities: undefined, input: ["text"] },
+  ])(
+    "uses advertised or fallback input for unlisted $modelId ($capabilities)",
+    async ({ modelId, capabilities, input }) => {
+      const { fetchMock, configure } = startNonInteractive({
+        tags: [],
+        showResponse: (name) =>
+          name === modelId && capabilities
+            ? jsonResponse({ capabilities })
+            : new Response(null, { status: 404 }),
+      });
+      const result = await configure({ customModelId: modelId });
 
-    const { fetchMock, configure } = startNonInteractive({ tags: [] });
-    const result = await configure({ customModelId: modelId });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(result.models?.providers?.ollama?.models?.map((model) => model.id)).toContain(modelId);
-    expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
-  });
+      expect(result.models?.providers?.ollama?.models).toContainEqual(
+        expect.objectContaining({
+          id: modelId,
+          input,
+          compat: expect.objectContaining({ supportsTools: true }),
+        }),
+      );
+      expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
+      expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
+        "/api/tags",
+        "/api/show",
+      ]);
+    },
+  );
 
   it("propagates unreachable guidance to the caller without exiting", async () => {
     const { configure, runtime, nextConfig } = startNonInteractive({

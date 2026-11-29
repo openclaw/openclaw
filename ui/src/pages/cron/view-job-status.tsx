@@ -7,6 +7,24 @@ import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { formatCronSchedule } from "../../lib/presenter.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import type { CronProps } from "./view-types.ts";
+export function describeScriptCopy(
+  job: CronJob | null | undefined,
+  owners: CronProps["ownerOptions"],
+): string | undefined {
+  const source = job?.payloadSource;
+  if (source?.kind !== "scriptCopy") {
+    return undefined;
+  }
+  if (!source.runAsProfileId) {
+    return t("cron.form.scriptCopyNeedsPermissions");
+  }
+  const name = owners?.find((owner) => owner.value === source.runAsProfileId)?.label;
+  return name && name !== source.runAsProfileId
+    ? t("cron.form.scriptCopyRunsAs", { name })
+    : t("cron.form.scriptCopyRunsAsCreator");
+}
+
 export function describeJobSchedule(job: CronJob): string {
   if (job.schedule.kind !== "event") {
     return formatCronSchedule(job);

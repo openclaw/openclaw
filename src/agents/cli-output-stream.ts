@@ -220,7 +220,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     const parsedSessionId = pickCliSessionId(parsed, params.backend);
     if (parsedSessionId && parsedSessionId !== sessionId) {
       sessionId = parsedSessionId;
-      params.onSessionId?.(parsedSessionId);
+      // A rejected Claude launch reports an ID for diagnostics without creating a transcript.
+      const rejectedBeforeFirstTurn =
+        claudeStreamJson &&
+        parsed.type === "result" &&
+        parsed.is_error === true &&
+        parsed.num_turns === 0;
+      if (!rejectedBeforeFirstTurn) {
+        params.onSessionId?.(parsedSessionId);
+      }
     }
   };
 
@@ -230,6 +238,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       backendId: params.providerId,
       backend: params.backend,
       parse: params.parseJsonlLifecycleEvent,
+      observe: params.onJsonlLine,
     });
     if (lifecycle) {
       if ("errorText" in lifecycle) {

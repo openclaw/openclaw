@@ -15,7 +15,7 @@ extensions/amazon-bedrock/register.sync.runtime.ts	10
 extensions/amazon-bedrock/stream.runtime.ts	8
 extensions/anthropic-vertex/region.ts	1
 extensions/anthropic-vertex/stream-runtime.ts	4
-extensions/anthropic/cli-backend.ts	2
+extensions/anthropic/cli-backend.ts	1
 extensions/anthropic/config-defaults.ts	2
 extensions/anthropic/session-catalog-history.ts	2
 extensions/anthropic/session-catalog-listing.ts	1
@@ -1444,7 +1444,6 @@ src/cli/program/register.migrate.ts	7
 src/cli/program/register.onboard.ts	26
 src/cli/program/register.setup.ts	2
 src/cli/program/register.status-health-sessions.ts	7
-src/cli/run-main.ts	1
 src/cli/secrets-cli.ts	2
 src/cli/secrets-store-cli.ts	1
 src/cli/session-ref.ts	1

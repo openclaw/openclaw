@@ -87,7 +87,8 @@ async function patchCliSessionBindingInStore(
   return committed;
 }
 
-type CliSessionForkStoreParams = Required<CliSessionStoreTarget> & {
+type CliSessionForkStoreParams = Required<Omit<CliSessionStoreTarget, "sessionStore">> & {
+  sessionStore?: Record<string, SessionEntry>;
   expectedCliSessionId: string;
   assertCommitAllowed?: SessionSourceAssertion;
 };
@@ -100,7 +101,7 @@ function getCliSessionForkSource(entry: SessionEntry, params: CliSessionForkStor
 async function patchCliSessionForkBinding(
   params: CliSessionForkStoreParams,
   updateBinding: (binding: CliSessionBinding) => CliSessionBinding | undefined,
-  entry = params.sessionStore[params.sessionKey],
+  entry = params.sessionStore?.[params.sessionKey],
 ): Promise<SessionEntry | undefined> {
   if (!entry || !getCliSessionForkSource(entry, params)) {
     return undefined;
@@ -125,7 +126,7 @@ async function patchCliSessionForkBinding(
 
 /** Arm a checkpointed fork before retrying a stalled resume. */
 export async function armCliSessionForkInStore(
-  params: CliSessionForkStoreParams,
+  params: CliSessionForkStoreParams & Required<Pick<CliSessionStoreTarget, "sessionStore">>,
 ): Promise<SessionEntry | undefined> {
   return await patchCliSessionForkBinding(params, (binding) =>
     binding.forkNextResume === true ? undefined : { ...binding, forkNextResume: true },
@@ -134,8 +135,14 @@ export async function armCliSessionForkInStore(
 
 /** The admitted CLI lane owns launch; only a distinct native successor consumes the durable marker. */
 export function buildCliSessionForkRunParams(
-  params: CliSessionForkStoreParams & { abortSignal?: AbortSignal },
-  onEntryPatched: (entry: SessionEntry) => void,
+  params: CliSessionForkStoreParams &
+    (
+      | { expectedSession: InternalSessionEntry | undefined }
+      | { sessionStore: Record<string, SessionEntry> }
+    ) & {
+      abortSignal?: AbortSignal;
+    },
+  onEntryPatched?: (entry: SessionEntry) => void,
 ) {
   const { agentId, sessionKey, storePath, expectedCliSessionId } = params;
   const assertCurrent = composeSessionSourceAssertion(
@@ -145,7 +152,8 @@ export function buildCliSessionForkRunParams(
       params.abortSignal?.throwIfAborted();
     },
   );
-  const expected = params.sessionStore[sessionKey];
+  const expected =
+    "expectedSession" in params ? params.expectedSession : params.sessionStore[sessionKey];
   let claimed: SessionEntry | undefined;
   return {
     claimCliSessionFork: async () => {
@@ -182,9 +190,49 @@ export function buildCliSessionForkRunParams(
       if (!persisted) {
         throw new Error("CLI session fork successor could not be persisted");
       }
-      onEntryPatched(persisted);
+      onEntryPatched?.(persisted);
     },
   };
+}
+
+/** A native result can update continuity only for the binding it resumed. */
+function getResumedCliSessionBinding(
+  entry: SessionEntry,
+  provider: string,
+  resultBinding: CliSessionBinding | undefined,
+): CliSessionBinding | undefined {
+  const stored = getCliSessionBinding(entry, provider);
+  return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
+}
+
+/** Compaction rewrites the native transcript, not its account, cursor, or reuse fingerprints. */
+export async function persistCliCompactionCheckpoint(
+  params: CliSessionStoreTarget & {
+    expectedSession: InternalSessionEntry;
+    binding: CliSessionBinding;
+    assertCommitAllowed?: SessionSourceAssertion;
+  },
+): Promise<void> {
+  await patchCliSessionBindingInStore({
+    ...params,
+    preserveActivity: true,
+    skipMaintenance: true,
+    update: (entry) => {
+      const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
+      if (
+        !current ||
+        current.forkNextResume ||
+        current.resumeCheckpointId === params.binding.resumeCheckpointId
+      ) {
+        return false;
+      }
+      setCliSessionBinding(entry, params.provider, {
+        ...current,
+        resumeCheckpointId: params.binding.resumeCheckpointId,
+      });
+      return true;
+    },
+  });
 }
 
 /** A rejected continuity write cannot erase completed effects or reopen model fallback. */
@@ -236,15 +284,10 @@ export async function persistCliSessionBindingResult(
         if (!params.preserveBinding) {
           return applyCliSessionBindingResult(entry, params.provider, meta);
         }
-        const binding = getCliSessionBinding(entry, params.provider);
         const resultBinding = meta?.cliSessionBinding;
+        const binding = getResumedCliSessionBinding(entry, params.provider, resultBinding);
         const transcriptCursor = resultBinding?.transcriptCursor;
-        if (
-          meta?.clearCliSessionBinding === true ||
-          !binding ||
-          binding.sessionId !== resultBinding?.sessionId ||
-          !transcriptCursor
-        ) {
+        if (meta?.clearCliSessionBinding === true || !binding || !transcriptCursor) {
           return false;
         }
         // Preserved completions acknowledge input only in the native session they resumed.

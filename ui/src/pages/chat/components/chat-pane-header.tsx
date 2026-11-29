@@ -85,7 +85,7 @@ export function ChatPaneHeader(props: ChatPaneHeaderProps) {
     return () => props.setDashboardControls?.(undefined);
   });
   const Details = (detailsProps: {
-    placement: Parameters<typeof ChatPanePlacement>[0];
+    placement?: Parameters<typeof ChatPanePlacement>[0];
     onOpenMachine: () => void;
   }) => {
     const chat = createMemo(() => {

@@ -98,7 +98,7 @@ it.each(["", " The tool returned amber."])(
       const projected = boundInFlightRunSnapshotForChatHistory({
         snapshot: source,
         messages: encoded,
-        getMessagesBytes: () => encoded.byteLength,
+        messagesBytes: encoded.byteLength,
         maxBytes: encoded.byteLength + jsonUtf8Bytes(explicit),
       });
       if (expectOpaque) {

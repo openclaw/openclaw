@@ -28,6 +28,11 @@ const enChatToolOperations = {
       },
       operationLabels: {
         automations: {
+          default: {
+            action: "Automation action",
+            running: "Using the automation tool",
+            done: "Automation action completed",
+          },
           status: {
             action: "Check automation service",
             running: "Checking automation service",
