@@ -98,13 +98,15 @@ function prepareStream(
       !input.runAbortController.signal.aborted
     );
   };
-  const shouldRunBeforeAgentFinalize =
-    attempt.operation !== "settled-tool-finalization" &&
-    hookRunner?.hasHooks("before_agent_finalize");
+  const canRevise = attempt.operation !== "settled-tool-finalization";
+  const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
+  const settlingChildren =
+    attempt.inputProvenance?.kind === "inter_session" &&
+    attempt.inputProvenance.sourceTool === "subagent_settle";
   const completionCheck =
-    attempt.operation !== "settled-tool-finalization" &&
-    !attempt.silentExpected &&
-    resolveReplyExpectation(attempt) !== "optional"
+    canRevise &&
+    (settlingChildren ||
+      (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
       ? attempt.completionCheck
       : undefined;
   const onBeforeTerminalDelivery: Parameters<
@@ -273,14 +275,13 @@ function prepareStream(
               }
             }
             const currentState = input.getRunState();
+            const userToolWork =
+              (attempt.currentInboundEventKind === "user_request" ||
+                attempt.inputProvenance?.kind === "external_user") &&
+              event.messages.some((message) => message.role === "toolResult");
             if (
               !completionCheck ||
-              (!completionCheck.unfinishedPlan &&
-                !(
-                  (attempt.currentInboundEventKind === "user_request" ||
-                    attempt.inputProvenance?.kind === "external_user") &&
-                  event.messages.some((message) => message.role === "toolResult")
-                )) ||
+              (!completionCheck.unfinishedPlan && !settlingChildren && !userToolWork) ||
               completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||

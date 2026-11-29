@@ -232,6 +232,40 @@ it("advances tool work without requiring a plan or Goal", async () => {
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
 });
 
+it("checks the original assignment after a child settles", async () => {
+  const repair = vi.fn(async (_id: string) => ({
+    content: [{ type: "text" as const, text: "ok" }],
+    details: {},
+  }));
+  const { session } = await createTestSession({
+    customTools: [{ ...createStubTool("repair"), execute: repair }],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false, checked: false },
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      terminalReplyExpectation: "optional",
+      silentExpected: true,
+    },
+  });
+  mockTurns(
+    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
+    (model, context) => {
+      const reminder = JSON.stringify(context.messages.at(-1)?.content);
+      expect(reminder).toContain("If nothing can advance");
+      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
+    },
+    "Verified.",
+  );
+  await session.prompt(
+    "One child cannot deploy without operator approval. Another found an independent, repairable failure. Finish everything that can advance.",
+  );
+  await prepared.subscription.waitForPendingEvents();
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["independent-repair"]);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+});
+
 it.each(["no pending plan", "consumed check", "optional status", "authored silence"])(
   "does not continue after %s",
   async (state) => {
