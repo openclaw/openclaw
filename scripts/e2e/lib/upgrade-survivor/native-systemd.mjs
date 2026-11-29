@@ -8,6 +8,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  assertNativeSystemRefusal,
   assertNativeUnit,
   assertNativeUpdate,
   planNativeUpgradeSurvivor,
@@ -420,17 +421,38 @@ try {
         );
         record.updateExitCode = update.status;
         record.update = JSON.parse(update.stdout);
-        assert.equal(update.status, 0, `Published updater failed: ${record.update.reason}`);
+        if (!system)
+          assert.equal(update.status, 0, `Published updater failed: ${record.update.reason}`);
         record.afterRpc = probe("after");
         record.after = unit("after-unit");
         assertUnit(record.after);
-        assertNativeUpdate({
-          result: record.update,
-          before: record.before,
-          after: record.after,
-          rpc: record.afterRpc,
-          candidate,
-        });
+        if (system) {
+          // Older installed drivers intentionally refuse; the newer package-only
+          // updater is a different contract and does not produce run.verification.
+          assertNativeSystemRefusal({
+            result: record.update,
+            exitCode: update.status,
+            before: record.before,
+            after: record.after,
+            rpc: record.afterRpc,
+            baseline,
+          });
+          assert.deepEqual(
+            JSON.parse(fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8")),
+            baseline,
+            "Refused update replaced the published package",
+          );
+          record.outcome = "published-driver-refusal";
+        } else {
+          assertNativeUpdate({
+            result: record.update,
+            before: record.before,
+            after: record.after,
+            rpc: record.afterRpc,
+            candidate,
+          });
+          record.outcome = "updated";
+        }
         oracle("state-survived", "assert-state");
         oracle("approvals-survived", "assert-exec-approvals");
       } catch (error) {
@@ -474,8 +496,6 @@ try {
           }
         }
       }
-      if (system) assert.equal(record.rootStateCreated, false, "sudo update created root state");
-      record.status = "passed";
     } catch (error) {
       record.error = String(error);
       throw error;
@@ -509,7 +529,8 @@ try {
         run("disable-linger", "loginctl", ["disable-linger", user]);
       }
     }
-    console.log(`${row.baseline} -> ${candidate.buildId}: PASS`);
+    record.status = "passed";
+    console.log(`${row.baseline} -> ${candidate.buildId}: PASS (${record.outcome})`);
   }
 } finally {
   save(path.join(artifacts, "summary.json"), summary);

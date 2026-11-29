@@ -44,6 +44,28 @@ export function assertNativeUnit(unit, { home, uid }) {
   assert(unit.ControlGroup.endsWith("/openclaw-gateway.service"));
 }
 
+// Shipped updaters cannot delegate another account's state to candidate admission.
+export function assertNativeSystemRefusal({ result, exitCode, before, after, rpc, baseline }) {
+  assert.equal(exitCode, 1, "Published cross-account updater must refuse");
+  assert.equal(result.status, "error");
+  assert.equal(result.reason, "service-account-mismatch");
+  assert(
+    result.failedStep?.failureFacts?.some(
+      (fact) => fact.check === "candidate-admission" && fact.code === "service-account-mismatch",
+    ),
+    "Refusal did not come from candidate admission",
+  );
+  assert.equal(result.run, undefined, "Refused update must not record an update run");
+  assert.equal(after.MainPID, before.MainPID, "Refused update restarted the service");
+  assert.equal(rpc.rpc?.ok, true, "Published Gateway is no longer reachable");
+  assert.equal(rpc.rpc.server.version, baseline.version);
+  assert.equal(
+    rpc.rpc.server.buildId,
+    baseline.buildId,
+    "Refused update changed the serving build",
+  );
+}
+
 export function assertNativeUpdate({ result, before, after, rpc, candidate }) {
   assert.equal(result.status, "ok", `Native update failed: ${result.reason}`);
   assert.equal(result.run?.status, "succeeded", "Updater did not record success");

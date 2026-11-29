@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertNativeSystemRefusal,
   assertNativeUnit,
   assertNativeUpdate,
   planNativeUpgradeSurvivor,
@@ -39,6 +40,40 @@ describe("native upgrade survivor", () => {
     });
     expect(() => planNativeUpgradeSurvivor({ flow: "manual" })).toThrow("Unknown native");
     expect(() => planNativeUpgradeSurvivor({ baselines: ["latest"] })).toThrow("exact published");
+  });
+
+  it("requires a cross-account refusal to preserve the published package service", () => {
+    const baseline = { version: "2026.11.11", buildId: "published-build" };
+    const unit = { MainPID: "5101" };
+    const result = {
+      status: "error",
+      reason: "service-account-mismatch",
+      failedStep: {
+        failureFacts: [{ check: "candidate-admission", code: "service-account-mismatch" }],
+      },
+    };
+    const evidence = {
+      result,
+      exitCode: 1,
+      before: unit,
+      after: unit,
+      rpc: { rpc: { ok: true, server: baseline } },
+      baseline,
+    };
+    expect(() => assertNativeSystemRefusal(evidence)).not.toThrow();
+    expect(() => assertNativeSystemRefusal({ ...evidence, exitCode: 0 })).toThrow("must refuse");
+    expect(() => assertNativeSystemRefusal({ ...evidence, after: { MainPID: "5102" } })).toThrow(
+      "restarted the service",
+    );
+    expect(() =>
+      assertNativeSystemRefusal({ ...evidence, result: { ...result, failedStep: {} } }),
+    ).toThrow("candidate admission");
+    expect(() =>
+      assertNativeSystemRefusal({
+        ...evidence,
+        rpc: { rpc: { ok: true, server: { ...baseline, buildId: "candidate-build" } } },
+      }),
+    ).toThrow("changed the serving build");
   });
 
   it("rejects manual starts and failed updates even when candidate RPC is healthy", () => {
