@@ -283,6 +283,57 @@ export async function abortChatRunsForSessionKeyWithPartials(
         },
         stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
       });
+    } else if (params.announceRunStopped) {
+      // A user's run-less Stop also stops what the stopped turns started: each stopped run
+      // cascades to its own descendants, as an exact-run Stop does. Work it did not stop,
+      // such as a preserved side run, another person's run or an earlier finished turn,
+      // keeps its children. Every turn's children are captured before the parents stop.
+      if (prepare) {
+        await prepare();
+      }
+      const cfg = params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig();
+      const lifecycleRevision = params.session?.ok
+        ? params.session.value.entry?.lifecycleRevision
+        : undefined;
+      const stopTurns = async (
+        runIds: readonly string[],
+      ): Promise<Awaited<ReturnType<typeof abortControlledSubagents>>[]> => {
+        const [runId, ...rest] = runIds;
+        if (runId === undefined) {
+          plan.abort();
+          return [];
+        }
+        let inner: Awaited<ReturnType<typeof abortControlledSubagents>>[] = [];
+        const own = await abortControlledSubagents({
+          cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          requesterTurnRunId: runId,
+          lifecycleRevision,
+          assertCurrent: params.assertCurrent,
+          beforeKill: async () => {
+            inner = await stopTurns(rest);
+            return result.runIds.includes(runId);
+          },
+          stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
+        });
+        return [own, ...inner];
+      };
+      // One failure is the answer; otherwise report every stopped child.
+      descendants = (await stopTurns(plan.selectedRunIds)).reduce<typeof descendants>(
+        (merged, next) =>
+          !next || merged?.status === "error"
+            ? merged
+            : !merged || next.status === "error"
+              ? next
+              : {
+                  ...merged,
+                  killed: merged.killed + next.killed,
+                  execAborted: merged.execAborted || next.execAborted,
+                },
+        undefined,
+      );
     } else {
       if (prepare) {
         await prepare();
