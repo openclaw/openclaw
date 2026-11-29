@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { resolvePreauthHandshakeTimeoutMs } from "../../../packages/gateway-client/src/timeouts.js";
+import {
+  PREAUTH_HANDSHAKE_TIMEOUT_REASON,
+  resolvePreauthHandshakeTimeoutMs,
+} from "../../../packages/gateway-client/src/timeouts.js";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { GATEWAY_STARTUP_PENDING_CLOSE_CAUSE } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getRuntimeConfig } from "../../config/io.js";
@@ -219,7 +222,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   const handshakeTimer = setTimeout(() => {
     if (!client) {
       handshakeState = "failed";
-      setCloseCause("handshake-timeout", {
+      setCloseCause(PREAUTH_HANDSHAKE_TIMEOUT_REASON, {
         handshakeMs: Date.now() - openedAt,
         endpoint,
         phase: lastHandshakePhase,
@@ -230,7 +233,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       if (connectionKind === "worker") {
         close(1008, "invalid-handshake");
       } else {
-        close();
+        close(1000, PREAUTH_HANDSHAKE_TIMEOUT_REASON);
       }
     }
   }, handshakeTimeoutMs);

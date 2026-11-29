@@ -492,7 +492,7 @@ it.each(["direct", "preauth"])("bounds %s shutdown", async (delivery) => {
   expect(socket.send).not.toHaveBeenCalled();
   expect(socket.close).toHaveBeenCalledExactlyOnceWith(
     preauth ? 1000 : 1008,
-    preauth ? "" : "slow consumer",
+    preauth ? "handshake-timeout" : "slow consumer",
   );
   expect(socket.terminate).not.toHaveBeenCalled();
   const draining = connectionWork.drain();

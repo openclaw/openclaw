@@ -87,6 +87,11 @@ timeout: progress does not extend it. The client connect watchdog and server
 preauth timeout share this default. Operators can override the server budget with
 `OPENCLAW_HANDSHAKE_TIMEOUT_MS`; configure connecting clients with the same budget.
 
+If the deadline expires before a WebSocket client registers, the Gateway closes
+with code `1000` and reason `handshake-timeout`. Older Gateways send the same code
+with no reason. Before dispatching an RPC, the OpenClaw client retries either
+pre-hello close once and reports a second close to the caller.
+
 When the Gateway already holds a named canonical owner and its local-owner
 binding, initial connections and reconnects reuse those profile facts. Committed
 profile writes update the retained catalog; creating an owner, adopting a missing
