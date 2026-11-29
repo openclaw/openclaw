@@ -29,66 +29,13 @@ const deviceIssueMessageKeys = {
 
 export type RealtimeTalkDeviceIssue = keyof typeof deviceIssueMessageKeys;
 
-type RealtimeTalkDeviceDiscovery = {
+export type RealtimeTalkDeviceDiscovery = {
   devices: RealtimeTalkInputDevice[];
   permissionRequired: boolean;
   issue: RealtimeTalkDeviceIssue | null;
 };
 
 export type RealtimeTalkDeviceKind = "audioinput" | "videoinput";
-
-function normalizeDevices(
-  devices: MediaDeviceInfo[],
-  kind: RealtimeTalkDeviceKind,
-): RealtimeTalkInputDevice[] {
-  const normalized: RealtimeTalkInputDevice[] = [];
-  const seen = new Set<string>();
-  for (const device of devices) {
-    const deviceId = device.deviceId.trim();
-    // Chromium exposes a synthetic `default` alias. The picker already owns a
-    // provider-neutral System default entry, so listing the alias duplicates it.
-    if (device.kind !== kind || !deviceId || deviceId === "default" || seen.has(deviceId)) {
-      continue;
-    }
-    seen.add(deviceId);
-    normalized.push({
-      deviceId,
-      label:
-        device.label.trim() ||
-        t(
-          kind === "audioinput"
-            ? "chat.composer.microphoneFallback"
-            : "chat.composer.cameraFallback",
-          { number: String(normalized.length + 1) },
-        ),
-    });
-  }
-  return normalized;
-}
-
-function deviceDetailsHidden(devices: MediaDeviceInfo[], kind: RealtimeTalkDeviceKind): boolean {
-  const inputs = devices.filter((device) => device.kind === kind);
-  return inputs.length === 0 || inputs.some((device) => !device.deviceId || !device.label);
-}
-
-const deviceIssueByMediaErrorName = new Map<string, RealtimeTalkDeviceIssue>([
-  ["NotAllowedError", "permission-blocked"],
-  ["NotFoundError", "none-found"],
-  ["NotReadableError", "busy"],
-  ["InvalidStateError", "page-inactive"],
-]);
-
-export function mediaDeviceErrorName(error: unknown): string | undefined {
-  // WebKit shipped OverconstrainedError as Error instead of DOMException.
-  if (error instanceof DOMException) {
-    return error.name;
-  }
-  return error instanceof Error && error.name === "OverconstrainedError" ? error.name : undefined;
-}
-
-export function deviceIssueFromError(error: unknown): RealtimeTalkDeviceIssue {
-  return deviceIssueByMediaErrorName.get(mediaDeviceErrorName(error) ?? "") ?? "failed";
-}
 
 export function realtimeTalkDeviceIssueMessage(
   issue: RealtimeTalkDeviceIssue,
@@ -132,33 +79,12 @@ async function discoverRealtimeTalkDevices(
     if (!permissionRequestedAtStart && requestPermission()) {
       return discoverRealtimeTalkDevices(requestPermission, kind);
     }
+    const { deviceIssueFromError } = await import("./device-discovery.ts");
     return { devices: [], permissionRequired: false, issue: deviceIssueFromError(error) };
   }
-  const permissionRequired = deviceDetailsHidden(entries, kind);
-  // Permission intent belongs to the caller's live surface, not the earlier
-  // enumeration. There is no asynchronous gap between this check and the probe.
-  if (!permissionRequired || !devices.getUserMedia || !requestPermission()) {
-    return { devices: normalizeDevices(entries, kind), permissionRequired, issue: null };
-  }
-
-  try {
-    const probe = await devices.getUserMedia(
-      kind === "audioinput" ? { audio: true } : { video: true },
-    );
-    probe.getTracks().forEach((track) => track.stop());
-    entries = await devices.enumerateDevices();
-    return {
-      devices: normalizeDevices(entries, kind),
-      permissionRequired: deviceDetailsHidden(entries, kind),
-      issue: null,
-    };
-  } catch (error) {
-    return {
-      devices: normalizeDevices(entries, kind),
-      permissionRequired,
-      issue: deviceIssueFromError(error),
-    };
-  }
+  // Start enumeration on the opening gesture; the closed picker needs none of the device-list code.
+  const { completeDeviceDiscovery } = await import("./device-discovery.ts");
+  return completeDeviceDiscovery(devices, entries, kind, requestPermission);
 }
 
 export async function discoverRealtimeTalkInputs(
