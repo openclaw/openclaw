@@ -524,16 +524,29 @@ class ChatComposerDraftTest {
   }
 
   @Test
-  fun guardedReplacementPreservesComposerEditsMadeWhileActionWasInFlight() {
-    val draft =
-      ChatDraft(
-        text = "rewound text",
-        placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
-      )
+  fun emptyDraftGuardFollowsOwnerResolutionAndRemembersRetypedInput() {
+    val store = ChatComposerTextDraftStore()
+    val alias = ChatComposerOwner("gateway", "main", "main")
+    val canonical = alias.copy(sessionKey = "agent:main:main")
+    val guard = store.captureForRestore(alias)
+    assertEquals(setOf(alias), store.migrateMatching(canonical, canonical.sessionKey))
+    store[canonical] = "newer work"
+    store[canonical] = ""
+    assertTrue(guard.edited)
+  }
 
-    assertEquals(null, mergeChatDraft(draft, "typed while waiting"))
-    assertEquals("rewound text", mergeChatDraft(draft, "before"))
+  @Test
+  fun guardedReplacementPreservesComposerEditsMadeWhileActionWasInFlight() {
+    val owner = ChatComposerOwner("gateway", "main", "first")
+    val store = ChatComposerTextDraftStore()
+    store[owner] = "before"
+    val draft = ChatDraft(text = "rewound text", placement = ChatDraftPlacement.Replace, expectedInput = store.captureForRestore(owner))
+
+    store[owner.copy(sessionKey = "second")] = "another draft"
+    store[owner] = "before"
+    assertEquals("rewound text", mergeChatDraft(draft, store[owner]))
+    store[owner] = "typed while waiting"
+    assertNull(mergeChatDraft(draft, store[owner]))
   }
 
   @Test
@@ -542,7 +555,7 @@ class ChatComposerDraftTest {
       ChatDraft(
         text = "",
         placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
+        expectedInput = ChatDraftTextGuard("before"),
         acceptsEmptyText = true,
       )
 

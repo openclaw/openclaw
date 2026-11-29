@@ -12,6 +12,7 @@ import ai.openclaw.app.chat.VoiceNoteRecorderState
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.listSaver
 import kotlinx.coroutines.CancellationException
+import java.util.WeakHashMap
 
 internal const val CHAT_COMPOSER_MAX_DRAFT_OWNERS = 16
 internal const val CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS = 64 * 1024
@@ -32,12 +33,26 @@ internal data class ChatComposerDraftSnapshot(
   val pendingSends: List<PendingChatComposerSend> = emptyList(),
 )
 
+internal class ChatDraftTextGuard(
+  val text: String,
+) {
+  @Volatile var edited = false
+    private set
+
+  fun observe(value: String) {
+    if (value != text) edited = true
+  }
+}
+
 internal class ChatComposerTextDraftStore(
   initial: ChatComposerDraftSnapshot = ChatComposerDraftSnapshot(),
   private val onSnapshotChanged: (ArrayList<String>) -> Unit = {},
 ) {
   private val drafts = mutableStateMapOf<ChatComposerOwner, String>()
   private val recency = ArrayDeque<ChatComposerOwner>()
+
+  // Only live rewind/fork requests and their pending deliveries retain a guard.
+  private val restoreGuards = WeakHashMap<ChatDraftTextGuard, ChatComposerOwner>()
   private val pendingSends = LinkedHashMap<String, PendingChatComposerSend>()
 
   init {
@@ -50,6 +65,21 @@ internal class ChatComposerTextDraftStore(
 
   operator fun get(owner: ChatComposerOwner): String = drafts[owner].orEmpty()
 
+  fun captureForRestore(owner: ChatComposerOwner): ChatDraftTextGuard =
+    synchronized(restoreGuards) {
+      ChatDraftTextGuard(this[owner]).also { restoreGuards[it] = owner }
+    }
+
+  private fun publishSnapshot() {
+    synchronized(restoreGuards) {
+      restoreGuards.entries.removeAll { (guard, owner) ->
+        guard.observe(this[owner])
+        guard.edited
+      }
+    }
+    onSnapshotChanged(snapshot())
+  }
+
   operator fun set(
     owner: ChatComposerOwner,
     value: String,
@@ -57,7 +87,7 @@ internal class ChatComposerTextDraftStore(
     recency.remove(owner)
     if (value.isEmpty()) {
       drafts.remove(owner)
-      onSnapshotChanged(snapshot())
+      publishSnapshot()
       return
     }
     if (owner !in drafts) {
@@ -67,7 +97,7 @@ internal class ChatComposerTextDraftStore(
     }
     drafts[owner] = value
     recency.addLast(owner)
-    onSnapshotChanged(snapshot())
+    publishSnapshot()
   }
 
   fun migrate(
@@ -75,6 +105,18 @@ internal class ChatComposerTextDraftStore(
     to: ChatComposerOwner,
   ) {
     if (from == to) return
+    val movedGuard = synchronized(restoreGuards) {
+      var moved = false
+      restoreGuards.replaceAll { _, owner ->
+        if (owner == from) {
+          moved = true
+          to
+        } else {
+          owner
+        }
+      }
+      moved
+    }
     val draft = drafts.remove(from)
     val existing = drafts[to]
     var changed = false
@@ -85,7 +127,7 @@ internal class ChatComposerTextDraftStore(
       }
     }
     if (draft == null) {
-      if (changed) onSnapshotChanged(snapshot())
+      if (changed || movedGuard) publishSnapshot()
       return
     }
     recency.remove(from)
@@ -99,7 +141,8 @@ internal class ChatComposerTextDraftStore(
     mainSessionKey: String,
   ): Set<ChatComposerOwner> {
     val sources =
-      (recency + pendingSends.values.map(PendingChatComposerSend::owner))
+      (recency + pendingSends.values.map(PendingChatComposerSend::owner) +
+        synchronized(restoreGuards) { restoreGuards.values.toList() })
         .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
     sources.forEach { source -> migrate(from = source, to = to) }
     return sources
@@ -122,7 +165,7 @@ internal class ChatComposerTextDraftStore(
       drafts.remove(owner)
       recency.remove(owner)
     }
-    onSnapshotChanged(snapshot())
+    publishSnapshot()
     return true
   }
 
@@ -141,7 +184,7 @@ internal class ChatComposerTextDraftStore(
         recency.addLast(pending.owner)
       }
     }
-    onSnapshotChanged(snapshot())
+    publishSnapshot()
     return pending
   }
 
@@ -155,7 +198,7 @@ internal class ChatComposerTextDraftStore(
     if (owners.isEmpty() && !removedPending) return
     owners.forEach(drafts::remove)
     recency.removeAll(owners::contains)
-    onSnapshotChanged(snapshot())
+    publishSnapshot()
   }
 
   internal fun snapshot(): ArrayList<String> {
@@ -358,7 +401,7 @@ internal fun mergeChatDraft(
   currentOwner: ChatComposerOwner? = null,
 ): String? {
   if (draft?.owner != null && draft.owner != currentOwner) return null
-  if (draft?.expectedExistingText != null && draft.expectedExistingText != currentInput) return null
+  if (draft?.expectedInput?.let { it.edited || it.text != currentInput } == true) return null
   val text = draft?.text?.takeIf { draft.acceptsEmptyText || it.isNotBlank() } ?: return null
   return when (draft.placement) {
     ChatDraftPlacement.Replace -> text
