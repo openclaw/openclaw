@@ -1,8 +1,4 @@
 import { builtinDeveloperProfiles } from "../../../../src/shared/dictation-developer-builtins.ts";
-import {
-  DeveloperProfileRegistry,
-  parseDeveloperProfile,
-} from "../../../../src/shared/dictation-developer-profiles.ts";
 import type {
   DeveloperPlan,
   DeveloperProfile,
@@ -11,7 +7,6 @@ import { createDeveloperPlan } from "../../../../src/shared/dictation-developer.
 import { applyDictationPlan } from "../../../../src/shared/dictation-refinement.ts";
 import {
   DEFAULT_DEVELOPER_DICTATION_SETTINGS,
-  DEVELOPER_DICTATION_MAX_PROFILES,
   normalizeDeveloperDictationSettings,
   requiresDeveloperDictationReview,
   type DeveloperDictationSettings,
@@ -50,7 +45,6 @@ export class ComposerDeveloperSyntax extends EventTarget {
   private generation = 0;
   private current: Review | null = null;
   private rawSettings: unknown;
-  private registry = new DeveloperProfileRegistry();
   private configError = false;
   private explicitProseFallback = false;
   settings = DEFAULT_DEVELOPER_DICTATION_SETTINGS;
@@ -74,7 +68,7 @@ export class ComposerDeveloperSyntax extends EventTarget {
   }
 
   get profiles() {
-    return this.registry.profiles;
+    return builtinDeveloperProfiles;
   }
   get invalidSettings() {
     return this.configError;
@@ -112,18 +106,6 @@ export class ComposerDeveloperSyntax extends EventTarget {
         : normalizeDeveloperDictationSettings(this.rawSettings);
     this.configError = !settings;
     this.settings = settings ?? DEFAULT_DEVELOPER_DICTATION_SETTINGS;
-    const authored: DeveloperProfile[] = [];
-    const seen = new Set<string>();
-    for (const profile of this.settings.profiles) {
-      const parsed = parseDeveloperProfile(profile);
-      if (!parsed.ok || seen.has(parsed.profile.id)) {
-        this.configError = true;
-        break;
-      }
-      seen.add(parsed.profile.id);
-      authored.push(parsed.profile);
-    }
-    this.registry = new DeveloperProfileRegistry([...builtinDeveloperProfiles, ...authored]);
   }
 
   configure(
@@ -141,47 +123,12 @@ export class ComposerDeveloperSyntax extends EventTarget {
     this.changed();
   }
 
-  importProfile(json: string): boolean {
-    this.refreshSettings();
-    if (this.configError) {
-      return false;
-    }
-    const registry = new DeveloperProfileRegistry(this.registry.profiles);
-    const parsed = parseDeveloperProfile(json);
-    const result = parsed.ok
-      ? registry.import(json, registry.get(parsed.profile.id)?.revision)
-      : parsed;
-    if (!result.ok) {
-      this.notice = t("chat.dictation.developer.importFailed");
-      this.changed();
-      return false;
-    }
-    const authored = this.settings.profiles.filter((saved) => {
-      const savedProfile = parseDeveloperProfile(saved);
-      return !savedProfile.ok || savedProfile.profile.id !== result.profile.id;
-    });
-    if (authored.length >= DEVELOPER_DICTATION_MAX_PROFILES) {
-      this.notice = t("chat.dictation.developer.profileLimit");
-      this.changed();
-      return false;
-    }
-    this.cancel();
-    this.options.saveSettings({
-      ...this.settings,
-      profileId: result.profile.id,
-      locale: result.profile.locale,
-      profiles: [...authored, json],
-    });
-    this.refreshSettings();
-    this.notice = t("chat.dictation.developer.imported");
-    this.changed();
-    return true;
-  }
-
   exportProfile(): string {
-    return this.configError || !this.registry.get(this.settings.profileId)
-      ? JSON.stringify(this.rawSettings, null, 2)
-      : this.registry.export(this.settings.profileId);
+    const profile = this.profiles.find(({ id }) => id === this.settings.profileId);
+    // Keep the envelope exportable even after selecting a built-in replacement.
+    const exported =
+      this.configError || !profile || this.settings.profiles.length ? this.rawSettings : profile;
+    return JSON.stringify(exported, null, 2);
   }
 
   useProseFallback() {
@@ -209,7 +156,9 @@ export class ComposerDeveloperSyntax extends EventTarget {
       target: target ?? { isCurrent: () => false, insert: () => false },
       settings: this.settings,
       configuration: JSON.stringify(this.rawSettings),
-      profile: this.configError ? undefined : this.registry.get(this.settings.profileId),
+      profile: this.configError
+        ? undefined
+        : this.profiles.find(({ id }) => id === this.settings.profileId),
       raw: "",
       choices: {},
       omitted: new Set(),

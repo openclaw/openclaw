@@ -189,14 +189,14 @@ it.each([
     kind: "native",
     content: "CR/CRLF",
     initial: "before",
-    raw: "start code A windows newline B bare return C end code",
+    raw: "literal words A\r\nB\rC end literal",
     expected: "A\r\nB\rC",
   },
   {
     kind: "rich",
     content: "CR/CRLF",
     initial: "before",
-    raw: "start code A windows newline B bare return C end code",
+    raw: "literal words A\r\nB\rC end literal",
     expected: "A\r\nB\rC",
   },
   { kind: "native", content: "whitespace-only draft", initial: "", raw: exact, expected: " \t\n " },
@@ -211,21 +211,6 @@ it.each([
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     try {
-      const builtin = builtinDeveloperProfiles[0]!;
-      expect(
-        view.owner.importProfile(
-          JSON.stringify({
-            ...builtin,
-            id: "windows-code",
-            name: "Windows code",
-            symbols: [
-              ...builtin.symbols,
-              { spoken: "windows newline", text: "\r\n" },
-              { spoken: "bare return", text: "\r" },
-            ],
-          }),
-        ),
-      ).toBe(true);
       view.capture(raw);
       expect(view.owner.review?.text).toBe(expected);
       if (expected.includes("\r")) {
@@ -469,14 +454,8 @@ it("undoes the last preview edit locally and exposes literal character names wit
   expect(view.container.textContent).toContain("newline (U+000A)");
 });
 
-it("retains pending profile input and an export when syntax settings are collapsed", async () => {
+it("retains a profile export when syntax settings are collapsed", async () => {
   const view = await fixture();
-  const pending = '{"name": "profile in progress';
-  const input = view.container.querySelector<HTMLTextAreaElement>(
-    ".developer-syntax fieldset textarea",
-  )!;
-  input.value = pending;
-  input.dispatchEvent(new InputEvent("input", { bubbles: true, data: pending }));
   view.button("Show profile export").click();
   flush();
   const exported = () =>
@@ -491,34 +470,24 @@ it("retains pending profile input and an export when syntax settings are collaps
     await toggleSyntaxSettings(view.container, open);
     expect(panel.hidden).toBe(!open);
   }
-  expect(
-    view.container.querySelector<HTMLTextAreaElement>(".developer-syntax fieldset textarea")!.value,
-  ).toBe(pending);
   expect(JSON.parse(exported()!.value).id).toBe("en-us-plain-code");
 });
 
-it("retains authored bytes on disable or failed import and checks a newer persisted revision", async () => {
-  const view = await fixture();
+it("keeps saved custom profiles exportable but does not apply them", async () => {
   const profile = { ...builtinDeveloperProfiles[0]!, id: "my-code", name: "My code", revision: 1 };
   const authored = JSON.stringify(profile, null, 2);
-  expect(view.owner.importProfile(authored)).toBe(true);
-  view.owner.configure({ enabled: false });
-  expect((loadSettings().developerDictation as DeveloperDictationSettings).profiles).toEqual([
-    authored,
-  ]);
-  expect(view.owner.importProfile('{"schemaVersion":99}')).toBe(false);
-  expect((loadSettings().developerDictation as DeveloperDictationSettings).profiles).toEqual([
-    authored,
-  ]);
-  const otherPane = JSON.stringify({ ...profile, revision: 3 });
-  patchSettings({
-    developerDictation: { ...enabled, profileId: profile.id, profiles: [otherPane] },
-  });
-  expect(view.owner.importProfile(JSON.stringify({ ...profile, revision: 2 }))).toBe(false);
-  expect((loadSettings().developerDictation as DeveloperDictationSettings).profiles).toEqual([
-    otherPane,
-  ]);
-  expect(JSON.parse(view.owner.exportProfile()).revision).toBe(3);
+  const saved = { ...enabled, profileId: profile.id, profiles: [authored] };
+  patchSettings({ developerDictation: saved });
+  const view = await fixture();
+  expect(view.owner.profiles).toEqual(builtinDeveloperProfiles);
+  expect(view.container.querySelector(".developer-syntax fieldset textarea")).toBeNull();
+  expect(JSON.parse(view.owner.exportProfile())).toEqual(saved);
+  view.capture();
+  expect(view.owner.review?.text).toBeNull();
+  view.owner.configure({ profileId: "en-us-plain-code" });
+  expect(loadSettings().developerDictation).toEqual({ ...saved, profileId: "en-us-plain-code" });
+  view.capture();
+  expect(view.owner.review?.text).toBe("customer_account_id");
 });
 
 it("preserves unknown saved records and requires an explicit Prose fallback", async () => {
@@ -539,7 +508,7 @@ it.each([{ enabled: false }, { mode: "prose" as const }])(
     const saved = { ...enabled, ...baseline, profiles: ["not a profile"] };
     patchSettings({ developerDictation: saved });
     const view = await fixture();
-    expect(view.owner.invalidSettings).toBe(true);
+    expect(view.owner.invalidSettings).toBe(false);
     expect(view.owner.capture()).toBeUndefined();
     expect(view.owner.blocksSend).toBe(false);
     expect(loadSettings().developerDictation).toEqual(saved);

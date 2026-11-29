@@ -133,7 +133,6 @@ export function DeveloperSyntaxContent(
 }
 
 function DeveloperSyntaxSettings(props: DeveloperSyntaxPanelProps) {
-  const [importText, setImportText] = createSignal("");
   const [exportText, setExportText] = createSignal("");
   const owner = () => props.readOwner();
   return (
@@ -185,33 +184,22 @@ function DeveloperSyntaxSettings(props: DeveloperSyntaxPanelProps) {
             value={owner()?.settings.profileId ?? "en-us-plain-code"}
             onChange={(event) => owner()?.configure({ profileId: event.currentTarget.value })}
           >
+            <Show
+              when={
+                owner()?.settings.profileId &&
+                !owner()?.profiles.some(({ id }) => id === owner()?.settings.profileId)
+              }
+            >
+              <option value={owner()?.settings.profileId} disabled>
+                {owner()?.settings.profileId}
+              </option>
+            </Show>
             <For each={owner()?.profiles ?? []}>
               {(profile) => <option value={profile.id}>{profileLabel(profile)}</option>}
             </For>
           </select>
         </label>
         <p>{t("chat.dictation.developer.grammar")}</p>
-        <label class="field">
-          {t("chat.dictation.developer.importLabel")}
-          <textarea
-            rows="3"
-            value={importText()}
-            maxlength="65536"
-            dir="ltr"
-            onInput={(event) => setImportText(event.currentTarget.value)}
-          />
-        </label>
-        <button
-          class="btn btn--sm"
-          type="button"
-          onClick={() => {
-            if (owner()?.importProfile(importText())) {
-              setImportText("");
-            }
-          }}
-        >
-          {t("chat.dictation.developer.import")}
-        </button>
       </fieldset>
       <button
         class="btn btn--sm"
