@@ -2,6 +2,7 @@ import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/in
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ScopeUpgradeState } from "../app/device-scope-upgrade-availability.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
+import type { QuestionPrompt } from "../app/question-prompt.ts";
 import type { CustodianAlert } from "./custodian-alert-contract.ts";
 import type { IconName } from "./icon-data.ts";
 import {
@@ -10,6 +11,7 @@ import {
   type SidebarAttentionKind,
 } from "./sidebar-attention-dismissals.ts";
 import type { IssueTab } from "./sidebar-issues-tabs.ts";
+import type { InboxReview } from "./sidebar-review-requests.ts";
 
 type SidebarInboxEntryBase<
   Category extends Exclude<IssueTab, "all">,
@@ -21,9 +23,9 @@ type SidebarInboxEntryBase<
   severity: Severity;
 };
 
-export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
+export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "requests"> & {
   type: "attention";
-  kind: Exclude<SidebarAttentionKind, "scopeUpgrade" | "outbox">;
+  kind: Exclude<SidebarAttentionKind, "scopeUpgrade" | "outbox" | "assignment">;
   icon: IconName;
   label: string;
   detail: string;
@@ -40,7 +42,9 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
 
 export type SidebarInboxEntry =
   | SidebarAttentionItem
-  | (SidebarInboxEntryBase<"approvals"> & {
+  | (SidebarInboxEntryBase<"requests", "neutral"> & { type: "review"; review: InboxReview })
+  | (SidebarInboxEntryBase<"requests"> & { type: "question"; question: QuestionPrompt })
+  | (SidebarInboxEntryBase<"requests"> & {
       type: "approval";
       approval: ExecApprovalRequest;
     })
@@ -85,6 +89,10 @@ function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
   switch (entry.type) {
     case "approval":
       return entry.approval.createdAtMs;
+    case "question":
+      return entry.question.createdAtMs;
+    case "review":
+      return entry.review.createdAt;
     case "mention":
       return entry.mention.createdAt;
     case "attention":
@@ -96,6 +104,8 @@ function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
 
 export function buildSidebarInboxEntries(params: {
   approvals: readonly ExecApprovalRequest[];
+  questions?: readonly QuestionPrompt[];
+  reviews?: readonly InboxReview[];
   attention: readonly SidebarAttentionItem[];
   outbox?: readonly Extract<SidebarInboxEntry, { type: "outbox" }>[];
   mentions: readonly MentionInboxItem[];
@@ -105,7 +115,7 @@ export function buildSidebarInboxEntries(params: {
   const approvals: SidebarInboxEntry[] = params.approvals.map((approval) => ({
     type: "approval",
     approval,
-    category: "approvals",
+    category: "requests",
     dismissal: null,
     requiresAction: true,
     severity: "warning",
@@ -125,6 +135,22 @@ export function buildSidebarInboxEntries(params: {
   // Newest first. Live states have no arrival time, so they stay on top; ties keep action order.
   const entries: SidebarInboxEntry[] = [
     ...approvals,
+    ...(params.reviews ?? []).map((review): SidebarInboxEntry => ({
+      type: "review",
+      review,
+      category: "requests",
+      requiresAction: true,
+      severity: "neutral",
+      dismissal: review.dismissal,
+    })),
+    ...(params.questions ?? []).map((question): SidebarInboxEntry => ({
+      type: "question",
+      category: "requests",
+      question,
+      dismissal: null,
+      requiresAction: true,
+      severity: "warning",
+    })),
     ...(params.outbox ?? []),
     ...(params.update?.severity === "error" ? [params.update] : []),
     ...(params.scopeUpgrade ? [params.scopeUpgrade] : []),
@@ -150,7 +176,7 @@ export function sidebarInboxTabCounts(
   const actionEntries = entries.filter((entry) => entry.requiresAction);
   return {
     all: actionEntries.length,
-    approvals: actionEntries.filter((entry) => entry.category === "approvals").length,
+    requests: actionEntries.filter((entry) => entry.category === "requests").length,
     mentions: actionEntries.filter((entry) => entry.category === "mentions").length,
     system: actionEntries.filter((entry) => sidebarInboxEntryMatchesTab(entry, "system")).length,
   };

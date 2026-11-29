@@ -138,12 +138,7 @@ function AppSidebarContent(
     ];
     return () => stops.forEach((stop) => stop());
   });
-  owner.attention = createSessionAttention(
-    context,
-    owner.attentionQuestions,
-    host,
-    () => props.navigationVisible,
-  );
+  owner.attention = createSessionAttention(context, host, () => props.navigationVisible);
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {
     const router = props.router;

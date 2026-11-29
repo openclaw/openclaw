@@ -49,7 +49,7 @@ export function ToastNotice(props: {
   const lane = () => props.lane;
   const dismiss = (reason: "action" | "dismiss") => props.onDismiss?.(reason);
   const content = createMemo(() => toast().message);
-  const hasAction = () => Boolean(toast().actionLabel && toast().onAction);
+  const hasAction = () => Boolean(toast().actionLabel && (toast().actionHref || toast().onAction));
   const [singleRow, setSingleRow] = createSignal(false);
   let swipeStart: Touch | undefined;
   let contentElement!: HTMLDivElement;

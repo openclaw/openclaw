@@ -9,6 +9,10 @@ export function inboxEntryIdentity(
   recoveryScope: string | undefined,
 ): string {
   switch (entry.type) {
+    case "review":
+      return JSON.stringify([entry.type, entry.review.target.route, entry.review.id]);
+    case "question":
+      return JSON.stringify([entry.type, entry.question.id]);
     case "approval":
       return JSON.stringify([entry.type, entry.approval.id]);
     case "mention":

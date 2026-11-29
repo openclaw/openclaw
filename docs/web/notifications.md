@@ -12,6 +12,12 @@ OpenClaw can ping you when something needs your attention, including an exec or 
 
 This page covers those two surfaces. It does not control channel reaction notifications, Android notification forwarding, or iOS background push. The mobile apps register for push through their own node paths. See [iOS](/platforms/ios) and [Nodes](/nodes).
 
+## In-app Inbox and alerts
+
+**Inbox → Requests** collects decisions and handoffs: pending questions, approvals, sessions another person assigned to you, device and channel access requests you can review, and owned sessions with workspace changes that need review. **Answer question** and **Review request** open the existing decision surface. Opening a request is not approval. Answering, deciding, or reassigning elsewhere removes the obsolete request. You can dismiss a session handoff in this browser without changing who owns the session.
+
+A new mention, question, approval you can decide, personal handoff, or device pairing request can show a live in-app notice. Closing the notice leaves the item in the Inbox. Reconnecting restores current requests without replaying alerts. A visible conversation does not need another alert for the same session. Channel pairing requests stay in the Inbox rather than interrupting chat. Successful background work and routine automation activity do not become Inbox items. These in-app behaviors do not require browser notification permission or enable any new lock-screen notifications.
+
 ## Which surface you get
 
 What the Notifications page controls depends on where you opened it:

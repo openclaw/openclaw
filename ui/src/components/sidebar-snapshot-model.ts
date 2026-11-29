@@ -17,9 +17,11 @@ export function snapshotIssuesCount(entries: readonly SidebarInboxEntry[]): numb
         ? [entry.sessionKey]
         : entry.type === "approval"
           ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
-          : entry.type === "mention"
-            ? [entry.mention.sessionKey]
-            : [];
+          : entry.type === "question"
+            ? [entry.question.sessionKey]
+            : entry.type === "mention"
+              ? [entry.mention.sessionKey]
+              : [];
     return entry.requiresAction && !keys.some((key) => isIncognitoSessionKey(key));
   }).length;
 }

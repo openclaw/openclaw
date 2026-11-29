@@ -6,7 +6,7 @@ import type {
   MentionsListResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { flush } from "../test-helpers/solid-settle.ts";
-import { showMentionNotification } from "./mention-notification.ts";
+import { showInboxNotification } from "./inbox-notification.ts";
 import { createMentionsCapability } from "./mentions.ts";
 import { client, createGatewayHarness, type RequestFn } from "./overlays-access.test-support.ts";
 import "../lib/toast-host.tsx";
@@ -48,7 +48,8 @@ it.each(["queued", "displayed"] as const)(
     });
     const context = { gateway: harness.gateway, basePath: "", navigate: vi.fn() };
     const capability = createMentionsCapability(harness.gateway, {
-      onArrival: (item, signal) => showMentionNotification(context, item, signal),
+      onArrival: (item, signal) =>
+        showInboxNotification(context, { kind: "mention", item }, signal),
     });
     const host = document.createElement("openclaw-toast-host");
     const settle = async () => {

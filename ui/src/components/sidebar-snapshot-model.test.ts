@@ -114,7 +114,7 @@ it("omits private session contributions from the saved Inbox count", () => {
   };
   const approval: SidebarInboxEntry = {
     type: "approval",
-    category: "approvals",
+    category: "requests",
     severity: "warning",
     dismissal: null,
     requiresAction: true,

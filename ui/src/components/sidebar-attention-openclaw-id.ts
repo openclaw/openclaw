@@ -85,7 +85,7 @@ function joinRequestAttention(
 ): SidebarAttentionItem {
   return {
     type: "attention",
-    category: "system",
+    category: "requests",
     kind: "openClawIdRequest",
     severity: "warning",
     icon: "users",
@@ -185,7 +185,7 @@ export async function readOpenClawIdAttention(
       ...pendingAt(nowMs).map((request) => joinRequestAttention(request, nowMs)),
       ...pendingBrowsers(nowMs).map((request): SidebarAttentionItem => ({
         type: "attention",
-        category: "system",
+        category: "requests",
         kind: "openClawIdBrowserRequest",
         severity: "warning",
         icon: "monitor",

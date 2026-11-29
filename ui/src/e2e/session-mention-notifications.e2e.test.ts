@@ -148,6 +148,92 @@ suite.define(() => {
     }
   });
 
+  it("opens the exact live question from Requests, without turning a dismissed toast into an answer", async () => {
+    const context = await suite.browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    const question = {
+      id: "release-question",
+      questions: [
+        {
+          questionId: "ship",
+          header: "Release",
+          question: "Which release channel should we use?",
+          options: [{ label: "Stable" }, { label: "Beta" }],
+        },
+      ],
+      agentId: "main",
+      sessionKey: reviewKey,
+      status: "pending",
+      createdAtMs: Date.now(),
+      expiresAtMs: Date.now() + 600_000,
+    };
+    const gateway = await installMockGateway(page, {
+      sessionKey: otherKey,
+      sessions: rows,
+      featureMethods: [
+        ...defaultControlUiFeatureMethods,
+        "question.list",
+        "question.get",
+        "question.resolve",
+      ],
+      methodResponses: {
+        "question.list": { questions: [] },
+        "question.get": { question },
+        "question.resolve": { status: "answered", answers: { answers: { ship: ["Stable"] } } },
+      },
+    });
+    try {
+      await page.goto(suite.server.baseUrl + "new");
+      await waitForControlUiRoute(page, { pathname: "/new", routeId: "new-session" });
+      await gateway.waitForRequest("question.list");
+      const approval = {
+        id: "review-release",
+        canDecide: true,
+        createdAtMs: Date.now(),
+        expiresAtMs: Date.now() + 60_000,
+        request: { agentId: "main", sessionKey: reviewKey, command: "git status" },
+      };
+      await gateway.emitGatewayEvent("exec.approval.requested", approval);
+      const review = page.locator('.app-toast a[href="/approve/review-release"]');
+      await expect.poll(() => review.isVisible()).toBe(true);
+      await gateway.emitGatewayEvent("exec.approval.resolved", {
+        id: approval.id,
+        decision: "deny",
+      });
+      await expect.poll(() => review.count()).toBe(0);
+      expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
+      await gateway.emitGatewayEvent("question.requested", question);
+      const toast = page.locator(".app-toast").filter({ hasText: "An agent needs your answer" });
+      await expect.poll(() => toast.isVisible()).toBe(true);
+      expect(await toast.getByRole("link", { name: "Answer question" }).getAttribute("href")).toBe(
+        "/ask/release-question",
+      );
+      await toast.getByRole("button", { name: "Dismiss" }).click();
+      await page.locator("openclaw-app-sidebar .sidebar-issues-button").click();
+      await page.getByRole("tab", { name: /Requests/ }).click();
+      await page.locator("summary").filter({ hasText: "Which release channel" }).click();
+      const answer = page.getByRole("link", { name: "Answer question" });
+      await expect.poll(() => answer.isVisible()).toBe(true);
+      await page.screenshot({
+        path: suite.artifactDir + "/inbox-requests.png",
+        animations: "disabled",
+      });
+      expect(await gateway.getRequests("question.resolve")).toHaveLength(0);
+      await answer.click();
+      await page.waitForURL("**/ask/release-question");
+      await expect
+        .poll(() =>
+          page
+            .getByText("Which release channel should we use?", { exact: true })
+            .first()
+            .isVisible(),
+        )
+        .toBe(true);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("suppresses either visible desktop pane but allows a hidden mobile pane", async () => {
     const context = await suite.browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const page = await context.newPage();

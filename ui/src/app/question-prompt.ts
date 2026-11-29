@@ -261,6 +261,7 @@ function recordQuestionResolution(
 export function handleQuestionPromptEvent(
   state: QuestionPromptState,
   event: Pick<GatewayEventFrame, "event" | "payload">,
+  onArrival?: (question: QuestionPrompt) => void,
 ): boolean {
   if (event.event === "question.requested") {
     // SAFETY: This named Gateway event carries its validated canonical question record.
@@ -278,6 +279,8 @@ export function handleQuestionPromptEvent(
     storeQuestionRecord(state, record.id, record, previous);
     scheduleExpiry(state);
     state.onChange();
+    const arrived = !previous && onArrival ? state.prompts.get(record.id) : undefined;
+    if (arrived?.status === "pending" && arrived.expiresAtMs > Date.now()) onArrival?.(arrived);
     return true;
   }
   if (event.event !== "question.resolved") {

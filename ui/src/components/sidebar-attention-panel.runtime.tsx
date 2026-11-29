@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
+import { watchInboxTab } from "../app/inbox-notification.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
@@ -50,6 +51,7 @@ import {
 } from "./sidebar-issue-item.tsx";
 import { ISSUE_TABS, type IssueTab } from "./sidebar-issues-tabs.ts";
 import { renderSidebarOutboxItem as SidebarOutboxItem } from "./sidebar-outbox-item.tsx";
+import { SidebarRequestItem } from "./sidebar-request-item.tsx";
 import { HubTabs } from "./solid/hub-tabs.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Menu, type MenuItem } from "./solid/menu.tsx";
@@ -217,6 +219,18 @@ function SidebarInboxItem(props: {
           />
         )}
       </Match>
+      <Match
+        when={props.entry.type === "review" || props.entry.type === "question" ? props.entry : null}
+      >
+        {(entry) => (
+          <SidebarRequestItem
+            entry={entry()}
+            basePath={props.readContext().basePath}
+            navigate={props.panel.onNavigate}
+            dismiss={dismiss}
+          />
+        )}
+      </Match>
       <Match when={props.entry.type === "approval" ? props.entry : null}>
         {(entry) => (
           <SidebarApprovalItem
@@ -371,6 +385,7 @@ export function SidebarAttentionPanel(
   };
   onSettled(() => {
     const releaseModal = registerModalSurface(panel);
+    const stopTab = watchInboxTab(context.gateway, selectedTab);
     const stopApprovals = context.overlays?.subscribe((snapshot) => {
       if (!snapshot.approvalBusy) {
         approvalDecision.retire();
@@ -391,6 +406,7 @@ export function SidebarAttentionPanel(
       active = false;
       approvalDecision.retire();
       stopApprovals?.();
+      stopTab();
       releaseModal();
       releaseGesture?.();
     };

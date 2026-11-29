@@ -8,6 +8,7 @@ import { projectGateway, projectSidebarAttention } from "../lib/reactive/applica
 import { useApplication, useOptionalApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { useVisiblePoll } from "../lib/reactive/visible-poll.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { showToast } from "../lib/toast.ts";
 import "../styles/sidebar-attention-floating.css";
@@ -44,6 +45,10 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   const [panelOpen, setPanelOpen] = createSignal(() => {
     routeScope();
     return false;
+  });
+  // Channel pairing has no arrival event. Like Channels, refresh only while someone is looking.
+  useVisiblePoll(30_000, () => context.sidebarAttention.refreshReviews(true), {
+    enabled: panelOpen,
   });
   const [panelPosition, setPanelPosition] = createSignal<SidebarAttentionPanelPosition>({
     left: 8,
@@ -109,6 +114,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
       return;
     }
     context.scopeUpgrade.activate(runtime.ScopeUpgradeOwner);
+    context.sidebarAttention.refreshReviews();
     panelRuntime = runtime;
     setPanelPosition(runtime.sidebarAttentionPanelPosition(trigger));
     setPanelOpen(true);
