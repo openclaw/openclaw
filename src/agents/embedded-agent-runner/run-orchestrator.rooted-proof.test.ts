@@ -9,7 +9,11 @@ import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generati
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { configFor, modelDefinition } from "../model-auth.fixtures.test-support.js";
-import { scopePreparedModelRuntimeLease } from "../prepared-model-runtime-generation-scope.js";
+import {
+  getPreparedModelRuntimeBorrowedSnapshot,
+  getPreparedModelRuntimePluginGeneration,
+  scopePreparedModelRuntimeLease,
+} from "../prepared-model-runtime-generation-scope.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   loadPublishedGatewayReplyDispatchRuntime,
@@ -40,7 +44,7 @@ afterAll(async () => {
 });
 
 it.each([false, true])(
-  "reuses configured plugins outside the canonical workspace (admitted=%s)",
+  "runs in an admitted generation and reuses configured plugins outside the canonical workspace (admitted=%s)",
   async (admitted) => {
     const taskWorkspace = state.statePath("cron-task");
     await state.writeText("cron-task/task.txt", "task fixture");
@@ -107,6 +111,14 @@ it.each([false, true])(
         )
       : undefined;
     preparation.mockImplementationOnce(async ({ toolBase }) => {
+      // Detached runs (queued follow-ups, session events) have no admitting parent. They must
+      // still read routes from their own admitted publication, or subscription-only routes
+      // vanish from the transport-less native catalog rows.
+      const generation = expectDefined(
+        getPreparedModelRuntimePluginGeneration(),
+        "admitted plugin generation",
+      );
+      expect(getPreparedModelRuntimeBorrowedSnapshot(generation)).toBeDefined();
       expect(toolBase.toolsRaw.some((tool) => tool.name === "llm-task")).toBe(true);
       const read = expectDefined(
         toolBase.toolsRaw.find((tool) => tool.name === "read"),
