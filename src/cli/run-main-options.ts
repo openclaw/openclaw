@@ -2,6 +2,19 @@ import type { Command as CommanderCommand, Option as CommanderOption } from "com
 import { FLAG_TERMINATOR, isValueToken } from "../infra/cli-root-options.js";
 import { normalizeRootNoColorArgv } from "./argv.js";
 
+export function isCommanderParseExit(error: unknown): error is { exitCode: number } {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const candidate = error as { code?: unknown; exitCode?: unknown };
+  return (
+    typeof candidate.exitCode === "number" &&
+    Number.isInteger(candidate.exitCode) &&
+    typeof candidate.code === "string" &&
+    candidate.code.startsWith("commander.")
+  );
+}
+
 function findCommandOption(command: CommanderCommand, token: string): CommanderOption | undefined {
   const equalsIndex = token.indexOf("=");
   const flag = equalsIndex === -1 ? token : token.slice(0, equalsIndex);
