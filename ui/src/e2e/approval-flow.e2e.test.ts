@@ -196,6 +196,59 @@ suite.define(() => {
     expect(await modal.locator(".exec-approval-source").count()).toBe(0);
   });
 
+  it("distinguishes identically named requesters without deciding a sibling request", async () => {
+    const agents = [
+      { id: "main", name: "Harbor" },
+      { id: "qa-east", name: "Triage" },
+      { id: "qa-west", name: "Triage" },
+    ];
+    const { page, gateway, request } = await openChat({
+      sessionKey: activeSessionKey,
+      methodResponses: {
+        "agents.list": { agents, defaultId: "main", mainKey: "main", scope: "agent" },
+      },
+    });
+    await request("command", "printf ready", 1_000);
+    const title = "Review test summary";
+    const requesters = [
+      ["first", "qa-east"],
+      ["second", "qa-west"],
+    ] as const;
+    for (const [id, agentId] of requesters) {
+      await gateway.emitGatewayEvent("plugin.approval.requested", {
+        id,
+        createdAtMs: 2_000,
+        expiresAtMs: Date.now() + 60_000,
+        canDecide: id === "second",
+        request: { title, agentId, sessionKey: activeSessionKey },
+      });
+    }
+    await inlineApproval(page, "command").getByRole("button", { name: "2 more pending" }).click();
+    const modal = page.locator("openclaw-exec-approval .exec-approval-card");
+    for (const [id, agentId] of requesters) {
+      const name = `Triage (${agentId})`;
+      const row = modal.getByRole("button", {
+        name: `Review approval from ${name}: ${title}`,
+        exact: true,
+      });
+      await row.getByText(name, { exact: true }).waitFor();
+      await row.click();
+      expect(await modal.getAttribute("data-approval-id")).toBe(id);
+      expect(await modal.locator('[data-approval-chip="agent"]').textContent()).toBe(name);
+      const allow = modal.getByRole("button", { name: "Allow once", exact: true });
+      if (id === "first") {
+        expect(await allow.isDisabled()).toBe(true);
+      } else {
+        await allow.click();
+      }
+    }
+    expect((await gateway.waitForRequest("plugin.approval.resolve")).params).toEqual({
+      id: "second",
+      decision: "allow-once",
+    });
+    expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
+  });
+
   it("keeps no-auth Inbox approvals readable while blocking decisions", async () => {
     const { page, request } = await openChat({
       omitConnectHelloAuth: true,
