@@ -2629,6 +2629,11 @@ openclaw-worktrees-page .settings-row:has(.worktree-row__name) {
   }
 }
 
+.worktree-row__reason {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .worktree-row__name,
 .worktree-row__details summary {
   white-space: nowrap;
