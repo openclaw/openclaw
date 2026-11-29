@@ -1196,7 +1196,7 @@ describe("tui command handlers", () => {
       const selector = firstMockArg(harness.openOverlay, "openOverlay") as SelectableOverlay;
       expect(selector.items).toEqual([]);
     } else {
-      expect(harness.openOverlay).not.toHaveBeenCalled();
+      expect(harness.closeOverlay).toHaveBeenCalledExactlyOnceWith(harness.overlayHandle);
     }
     expect(harness.addSystem).not.toHaveBeenCalled();
   });

@@ -10,6 +10,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
@@ -28,11 +29,15 @@ import {
 import {
   consumeSelectedSystemEventEntries,
   enqueueSystemEventEntry,
+  peekSystemEventEntries,
+  peekSystemEvents,
 } from "../../infra/system-events.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import * as transcriptInject from "./chat-transcript-inject.js";
@@ -120,6 +125,77 @@ function installNativeCancellation(
 }
 
 describe("descendant cascade ownership", () => {
+  it.for(["session", "exact run"] as const)(
+    "tells the requester's next turn which children a %s Stop canceled",
+    async (scope) => {
+      const childKey = "agent:main:subagent:stopped-research";
+      await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+      await writeSession(childKey, "stopped-research");
+      await registerDescendant("stopped-research", childKey, {
+        label: "Layout research",
+        // A session Stop also reaches children that an earlier, finished turn started.
+        requesterTurnRunId: scope === "session" ? "earlier-turn" : "parent-turn",
+      });
+      const parent = mainRun({ connId: "request-owner" });
+      const respond = await stop({
+        // The session Stop arrives while the parent itself is idle.
+        handler: scope === "session" ? cascade : handleChatAbortRequestWithLifecycle,
+        context: createChatAbortContext({
+          sources: scope === "session" ? [] : [["parent-turn", parent]],
+        }),
+        request:
+          scope === "session"
+            ? { sessionKey: mainIdentity.sessionKey }
+            : { sessionKey: mainIdentity.sessionKey, runId: "parent-turn" },
+        client: requestOwner,
+      });
+
+      expect(requireLastRespondCall(respond)[0]).toBe(true);
+      expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
+        endedReason: "subagent-killed",
+      });
+      expect(peekSystemEvents(mainIdentity.sessionKey)).toEqual([
+        `${scope === "session" ? "An explicit session Stop from a connected app" : "An explicit Stop of your turn"} ` +
+          "canceled 1 running sub-agent: Layout research. It won't report back. Check its session " +
+          "before relying on any partial work, and don't restart it unless the user asks.",
+      ]);
+      consumeSelectedSystemEventEntries(
+        mainIdentity.sessionKey,
+        peekSystemEventEntries(mainIdentity.sessionKey),
+      );
+    },
+  );
+
+  it("does not describe access-loss cancellation as an explicit Stop", async () => {
+    const childKey = "agent:main:subagent:access-loss-child";
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    await writeSession(childKey, "access-loss-child");
+    await registerDescendant("access-loss-child", childKey, { requesterTurnRunId: "parent-turn" });
+    const parent = mainRun({ connId: "request-owner" });
+    const { id: profileId } = ensureProfileForEmail("removed-member@example.test");
+    parent.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
+      profileId,
+      scopes: [],
+    });
+    await stop({
+      context: createChatAbortContext({ sources: [["parent-turn", parent]] }),
+      request: { sessionKey: mainIdentity.sessionKey },
+      handler: async ({ context }) => {
+        await stopWorkStartedBy(context, {
+          profileId,
+          sessionKey: mainIdentity.sessionKey,
+          stopReason: "access-removed",
+        });
+      },
+    });
+
+    expect(parent.input.abortSignal.aborted).toBe(true);
+    expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+    expect(peekSystemEvents(mainIdentity.sessionKey)).toEqual([]);
+  });
+
   it.for(["session", "exact run"])(
     "keeps text produced during %s Stop preparation",
     async (scope, { signal }) => {

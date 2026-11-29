@@ -106,7 +106,7 @@ const sessionAttachment = (entry: SessionFileEntry) =>
 export function DesktopWorkspaceContents(props: { workspace: SessionWorkspaceProps }) {
   const presented = useContext(ContentPresentation);
   // Catalog layout does not grant desktop reader/pinning behavior to an imported session.
-  const defaultCatalog = () => props.workspace.presentation === undefined;
+  const defaultCatalog = createMemo(() => props.workspace.presentation === undefined);
   const sessionDisplay = () =>
     defaultCatalog()
       ? SESSION_FILES_DISPLAY_DEFAULTS
@@ -118,37 +118,22 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
   const [treeScroll, setTreeScroll] = createSignal<HTMLDivElement>();
   const [treeContent, setTreeContent] = createSignal<HTMLElement>();
   const [sessionScroll, setSessionScroll] = createSignal<HTMLDivElement>();
-  // Directory records mutate in place; retain only the immutable browser inputs
-  // so navigation publications do not rebuild and re-sort the complete tree.
-  const catalogInputs = createMemo(
-    () => ({
-      list: props.workspace.list,
-      directories: Object.fromEntries(
-        Object.entries(props.workspace.directories ?? {}).map(([path, directory]) => [
-          path,
-          { browser: directory.browser },
-        ]),
-      ),
-    }),
+  const list = createMemo(() => props.workspace.list);
+  // A pending directory has no rows. Only accepted listings change the catalog.
+  const directoryBrowsers = createMemo(
+    () =>
+      defaultCatalog()
+        ? []
+        : Object.values(props.workspace.directories ?? {})
+            .map((directory) => directory.browser)
+            .filter((browser) => browser !== undefined),
     {
-      equals: (previous, next) => {
-        const paths = Object.keys(next.directories);
-        return (
-          previous.list === next.list &&
-          Object.keys(previous.directories).length === paths.length &&
-          paths.every(
-            (path) => previous.directories[path]?.browser === next.directories[path]?.browser,
-          )
-        );
-      },
+      equals: (previous, next) =>
+        previous.length === next.length && previous.every((browser, i) => browser === next[i]),
     },
   );
   const catalog = createMemo(() =>
-    projectWorkspaceCatalog(
-      catalogInputs().list,
-      defaultCatalog() ? {} : catalogInputs().directories,
-      defaultCatalog() ? "session" : "project",
-    ),
+    projectWorkspaceCatalog(list(), directoryBrowsers(), defaultCatalog() ? "session" : "project"),
   );
   const navigation = () => props.workspace.navigation;
   // Default Files leaves catalog visibility to its panel, not desktop navigation.

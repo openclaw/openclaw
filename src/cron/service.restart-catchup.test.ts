@@ -300,6 +300,26 @@ describe("CronService restart catch-up", () => {
     expect(deps.requestHeartbeat).not.toHaveBeenCalled();
   });
 
+  it("keeps a rate-limit retry preserved by a manual run until its scheduled time", async () => {
+    const retryAt = time("2025-12-13T04:30:00Z");
+    vi.setSystemTime(time("2025-12-13T04:05:01Z"));
+    await using h = await restartFixture({
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "retry" },
+      state: {
+        lastRunAtMs: time("2025-12-13T04:01:00Z"),
+        lastRunStatus: "error",
+        lastErrorReason: "rate_limit",
+        nextRunAtMs: retryAt,
+        forcePreservedNextRunAtMs: retryAt,
+      },
+    });
+    expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(retryAt);
+    vi.setSystemTime(retryAt);
+    await onTimer(h.state);
+    expect(h.deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
+  });
+
   it("marks interrupted recurring jobs failed instead of replaying them on startup", async () => {
     const runningAtMs = time("2025-12-13T16:30:00Z");
     await using h = await restartFixture({
