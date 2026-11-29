@@ -433,14 +433,13 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     if (!this.stopRequested && !this.executionStopped) {
       this.stopRequested = true;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
-        // An idle pool unreferenced this port; the pending stop keeps the process alive.
-        this.port.ref();
         this.host.send({ type: "stop", id: this.id });
         this.stopDeadlineAt = performance.now() + ENDPOINT_STOP_DEADLINE_MS;
+        // The host closes the data port before acknowledging on the control port.
+        // Keep the deadline referenced until finish() joins the stop.
         this.stopDeadline = setTimeout(() => {
           this.host.fail(new Error(`${this.kind} endpoint did not stop`));
         }, ENDPOINT_STOP_DEADLINE_MS);
-        this.stopDeadline.unref();
       } else {
         this.host.fail(new Error(`${this.kind} endpoint required physical termination`));
       }
