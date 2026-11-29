@@ -337,8 +337,13 @@ function projectCurrentChannelContext(
 ) {
   const currentChannelProvider = options?.currentChannelProvider;
   const currentChannelId = options?.currentChannelId;
+  // WebChat turns address their own session; only a target-less internal context means
+  // the ambient channel drifted, so the session key's external route stands in for it.
   const sessionDelivery =
-    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL ? inferred : null;
+    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL &&
+    currentChannelId !== options?.agentSessionKey
+      ? inferred
+      : null;
 
   if (!sessionDelivery?.to) {
     return {
