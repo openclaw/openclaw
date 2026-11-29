@@ -62,6 +62,13 @@ function mockHealthyResponse() {
   fetchWithSsrFGuardMock.mockResolvedValue({ response: { ok: true }, release: async () => {} });
 }
 
+function useFakePromiseTimers() {
+  vi.useFakeTimers();
+  // Keep the named promise-timer binding on the same fake clock.
+  vi.spyOn(timersPromises, "setTimeout").mockImplementation(promisify(globalThis.setTimeout));
+  syncBuiltinESMExports();
+}
+
 function guardedStream(events: string[], name: string, release: () => Promise<void>, status = 200) {
   return {
     response: new Response(
@@ -214,14 +221,10 @@ describe("qa suite gateway helpers", () => {
   });
 
   it("retries healthy gateway responses until their guard releases successfully", async () => {
-    vi.useFakeTimers();
-    const sleep = vi.spyOn(timersPromises, "setTimeout");
+    useFakePromiseTimers();
     const released = createDeferred<void>();
     let settled = Promise.resolve();
     try {
-      // Keep the named promise-timer binding on the same fake clock.
-      sleep.mockImplementation(promisify(globalThis.setTimeout));
-      syncBuiltinESMExports();
       const events: string[] = [];
       fetchWithSsrFGuardMock
         .mockResolvedValueOnce(
@@ -284,6 +287,7 @@ describe("qa suite gateway helpers", () => {
   });
 
   it("observes a saved-but-deferred patch until its exact revision is active without rewriting it", async () => {
+    useFakePromiseTimers();
     mockHealthyResponse();
     const cause = Object.assign(new Error("plugin busy"), {
       name: "GatewayClientRequestError",
@@ -302,9 +306,16 @@ describe("qa suite gateway helpers", () => {
         appliedConfigHash: "new",
       });
     env.gateway.call = call;
-    await expect(
-      patchConfig({ env, patch: { memory: {} }, restartDelayMs: 0, restartSettleBufferMs: 0 }),
-    ).resolves.toMatchObject({ ok: true, hash: "saved" });
+    const patching = patchConfig({
+      env,
+      patch: { memory: {} },
+      restartDelayMs: 0,
+      restartSettleBufferMs: 0,
+    });
+    await Promise.all([
+      expect(patching).resolves.toMatchObject({ ok: true, hash: "saved" }),
+      vi.advanceTimersByTimeAsync(250),
+    ]);
     expect(call.mock.calls.map(([method]) => method)).toEqual([
       "config.get",
       "config.patch",
