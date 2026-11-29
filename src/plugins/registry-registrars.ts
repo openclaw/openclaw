@@ -343,7 +343,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     record: PluginRecord,
     input: Parameters<OpenClawPluginApi["registerTool"]>[0],
     opts?: OpenClawPluginToolOptions,
-    runtime?: OpenClawPluginApi["runtime"],
+    services?: Parameters<typeof resolveHostToolOperation>[3],
   ) => {
     if (pluginsWithChannelRegistrationConflict.has(record.id)) {
       return;
@@ -364,11 +364,16 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     let hostOperation: ReturnType<typeof resolveHostToolOperation>;
     if (typeof input !== "function" && "hostOperation" in input) {
       const name = opts?.name;
-      if (!runtime || typeof name !== "string" || !declaredNames.has(name) || opts?.names?.length) {
+      if (
+        !services ||
+        typeof name !== "string" ||
+        !declaredNames.has(name) ||
+        opts?.names?.length
+      ) {
         reportRegistrationError(record, "a host operation requires one declared tool name");
         return;
       }
-      hostOperation = resolveHostToolOperation(record, name, input, runtime);
+      hostOperation = resolveHostToolOperation(record, name, input, services);
       if (!hostOperation) {
         reportRegistrationError(record, `unsupported host tool operation for ${name}`);
         return;

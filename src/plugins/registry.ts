@@ -240,6 +240,8 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
         registration: true,
         admittedRuntime: true,
       })?.() === true;
+    const readRunContext = (get: Parameters<typeof getPluginRunContext>[0]["get"]) =>
+      shouldAccessRunContext() ? getPluginRunContext({ pluginId: record.id, get }) : undefined;
     const boundRegistrars = Object.fromEntries(
       Object.entries(registrars).map(([name, register]) => [
         name,
@@ -265,6 +267,7 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
       registrationMode === "cli-metadata"
         ? createUnavailableRuntime(registrationMode, record.id)
         : resolvePluginRuntime(record, registrationMode);
+    const hostToolServices = { runtime, getRunContext: readRunContext };
     const api = buildPluginApi({
       id: record.id,
       name: record.name,
@@ -337,10 +340,10 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
                     message: `tool promptGuidance blocked by plugins.entries.${record.id}.hooks.allowPromptModification=false`,
                   });
                   const { promptGuidance: _blocked, ...rest } = options;
-                  bound.registerTool(tool, rest, runtime);
+                  bound.registerTool(tool, rest, hostToolServices);
                   return;
                 }
-                bound.registerTool(tool, options, runtime);
+                bound.registerTool(tool, options, hostToolServices);
               },
               registerAgentToolResultMiddleware: (handler, options) => {
                 bound.registerAgentToolResultMiddleware(handler, options, params.hookPolicy);
@@ -462,10 +465,7 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
                 shouldAccessRunContext()
                   ? setPluginRunContext({ pluginId: record.id, patch })
                   : false,
-              getRunContext: (get) =>
-                shouldAccessRunContext()
-                  ? getPluginRunContext({ pluginId: record.id, get })
-                  : undefined,
+              getRunContext: readRunContext,
               clearRunContext: (paramsLocal) => {
                 if (!shouldAccessRunContext()) {
                   return;

@@ -135,7 +135,7 @@ describe useful arguments to the model. This applies to MCP tools too.
 
 Register a host operation when OpenClaw can perform the entire tool call. For
 example, this tool reads the JSON that your plugin published with
-`api.runContext.setRunContext` under the `notes` namespace of the current run:
+`api.runContext.setRunContext` under the `notes` namespace of the current run.
 
 ```ts
 api.registerTool(
@@ -154,7 +154,8 @@ available in an agent run. A successful call can allow model fallback.
 
 Use `{ hostOperation: "packaged" }` to select the implementation from your
 plugin's `tool-operations-api` module. Export `getHostToolOperation(name, runtime)`
-and return the tool factory for that declared name. Installed packages execute
+and return `{ create }` for that declared name. The optional `prepareRead(args)`
+can return a predicate that checks the completed result. Installed packages execute
 normally. OpenClaw consults the package's read verifier only when both its
 loaded plugin entry and the operation come from the same package in OpenClaw's
 own distribution. This also verifies the owner of services used by the tool,

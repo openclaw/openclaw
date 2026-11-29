@@ -1,6 +1,7 @@
 // Verifies optional plugin tool registration and absence handling.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getEventListeners } from "node:events";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1517,7 +1518,7 @@ describe("resolvePluginTools optional tools", () => {
         `,
       });
       const context = { ...createContext(), runId: "installed-run" };
-      setRegistry(
+      const registry = setRegistry(
         [
           createNamedToolEntry("external-notes", "lookup_note", {
             origin: "global",
@@ -1526,6 +1527,12 @@ describe("resolvePluginTools optional tools", () => {
           }),
         ],
         context.config,
+      );
+      const owner = expectDefined(registry.plugins[0], "installed package record");
+      const artifact = path.join(root, "tool-operations-api.js");
+      expectDefined(getPluginInstance(owner), "installed plugin instance").bindModuleLoader(
+        createRequire(path.join(root, "index.js")),
+        (source) => source === artifact,
       );
       const [tool] = resolvePluginTools(createResolveToolsParams({ context }));
       const result = await expectDefined(tool, "installed tool").execute("lookup", {});

@@ -6,7 +6,7 @@ import { textResult } from "../agents/tools/tool-results.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isPluginInPackageBundledRoots } from "./bundled-dir.js";
-import { getPluginRunContext } from "./host-hook-runtime.js";
+import type { OpenClawPluginApi } from "./plugin-api.types.js";
 import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
 import { getPluginLoadedEntry } from "./plugin-runtime-artifact-binding.js";
 import { loadValidatedPublicSurfaceModule } from "./public-surface-loader.js";
@@ -32,7 +32,10 @@ export function resolveHostToolOperation(
   record: PluginRecord,
   name: string,
   declaration: OpenClawPluginHostTool,
-  runtime: PluginRuntime,
+  services: {
+    runtime: PluginRuntime;
+    getRunContext: OpenClawPluginApi["runContext"]["getRunContext"];
+  },
 ): OpenClawHostToolOperation | undefined {
   const pluginId = record.id;
   if ("execute" in declaration || "create" in declaration) {
@@ -59,12 +62,7 @@ export function resolveHostToolOperation(
                 parameters: Type.Object({}, { additionalProperties: false }),
                 execute: async () =>
                   textResult(
-                    JSON.stringify(
-                      getPluginRunContext({
-                        pluginId,
-                        get: { runId, namespace },
-                      }) ?? null,
-                    ),
+                    JSON.stringify(services.getRunContext({ runId, namespace }) ?? null),
                     {},
                   ),
               }
@@ -111,7 +109,6 @@ export function resolveHostToolOperation(
               ...location,
               pluginId,
               origin: record.origin,
-              ...(hostOwned ? { capturedSource: true } : {}),
               surfaceLabel: `tool operations for ${pluginId}`,
             });
             if (
@@ -120,7 +117,7 @@ export function resolveHostToolOperation(
             ) {
               throw new Error(`Invalid host tool operation surface for ${pluginId}`);
             }
-            const resolved: unknown = surface.getHostToolOperation(name, runtime);
+            const resolved: unknown = surface.getHostToolOperation(name, services.runtime);
             if (!isHostToolOperation(resolved)) {
               throw new Error(`Unknown host-packaged tool operation ${pluginId}/${name}`);
             }

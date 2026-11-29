@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResult } from "../agents/runtime/index.js";
 import {
   PLUGIN_INLINE_VIEW_MAX_BYTES,
@@ -69,11 +70,11 @@ export function bindPluginInlineViewInvocation<T extends AgentToolResult<unknown
   if (!descriptor || descriptor.pluginId !== pluginId) {
     return result;
   }
-  return {
+  return copyInternalToolResultState(result, {
     ...result,
     details: {
       ...details,
       pluginInlineViewInvocation: { pluginId, toolName, toolCallId },
     },
-  };
+  });
 }
