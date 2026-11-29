@@ -11,10 +11,6 @@ import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
 } from "../../agents/requester-origin.js";
-import {
-  isSubagentEnvelopeSession,
-  isVisibleSpawnedSession,
-} from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
@@ -244,6 +240,9 @@ export async function captureSessionEventTargetForHost(
     // A hidden subagent reports to its requester through the completion handoff, so its event
     // turns (an exec wake after sessions_yield) stay out of the chat. A session bound to its own
     // conversation (a thread-bound spawn, a persistent ACP session) still replies there.
+    // Loaded lazily: subagent capabilities import this module's graph (runtime import cycle).
+    const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
+      await import("../../agents/subagents/spawn/subagent-capabilities.js");
     const hiddenSubagent =
       deliver === undefined &&
       isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
