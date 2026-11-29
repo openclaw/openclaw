@@ -634,12 +634,19 @@ export type PinoLikeLogger = {
   fatal: (...args: unknown[]) => void;
 };
 
-export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSettings> {
+/**
+ * `file` is absent when the default log directory cannot be resolved. The file
+ * transport then drops records with a warning that names the cause; readers
+ * report the path as unavailable instead of failing.
+ */
+export async function getResolvedLoggerSettings(): Promise<
+  Omit<LoggerResolvedSettings, "file"> & { file?: string }
+> {
   const settings = getRuntimeSettings();
   const target = getRuntimeFileTarget(settings);
   return {
     level: settings.level,
-    file: await fileLogTransport.resolveTarget(target),
+    file: await fileLogTransport.resolveTarget(target).catch(() => undefined),
     maxFileBytes: settings.maxFileBytes,
   };
 }
