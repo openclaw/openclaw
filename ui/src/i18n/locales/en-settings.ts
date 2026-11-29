@@ -101,12 +101,10 @@ const enSettings = {
       avatarBot: "Blobster",
       avatarGenerate: "Generate",
       avatarUpload: "Upload",
-      avatarReset: "Reset",
       avatarPresets: "All Blobster presets",
       avatarPrompt: "Describe your blobster…",
       avatarUse: "Use avatar",
       avatarDiscard: "Discard",
-      avatarRegenerate: "Generate again",
       avatarGenerating: "Generating…",
       avatarPreparing: "Preparing avatar…",
       avatarPermission: "Connect with permission to update agent identity to generate an avatar.",
@@ -116,13 +114,16 @@ const enSettings = {
       avatarUploadHint:
         "Choose an image up to 2 MB. It will be resized for sessions and the sidebar.",
       chooseImage: "Choose image…",
-      replaceImage: "Replace image…",
       imageUnusable: "Couldn’t use that image. Choose an image file up to 2 MB.",
       imageTooDetailed: "Couldn’t save that avatar. Try a simpler image.",
-      fileHint: "Saving mirrors identity fields to IDENTITY.md; configured values take precedence.",
     },
     overview: {
       modelSelection: "Model selection",
+      modelSelectionHelp: "Choose overrides for this agent, or inherit the defaults from Models.",
+      inheritBehaviorHelp:
+        "Inherit default: use the shared setting, or the model’s own policy when no shared preference is set.",
+      editFallbackChain: "Edit fallback chain",
+      automaticFallbacks: "Default ({models})",
       primaryModel: "Primary model",
       primaryModelDefault: "Primary model (default)",
       notSet: "Not set",
@@ -134,6 +135,11 @@ const enSettings = {
       utilityModelInheritAutomatic: "Automatic",
       utilityModelDisabled: "Disabled for this agent",
       utilityModelFallbacks: "This agent's utility fallbacks: {models}",
+      subagentModel: "Subagent model",
+      subagentWithoutDefault:
+        "If neither this agent nor Models sets a subagent model, a child of the same agent keeps its starting session’s model. A child started under another agent uses that agent’s own model.",
+      subagentModelHelp:
+        "Runs subagents and agent-started sessions that run as this agent. Inherit the Models page default or choose one for this agent only.",
       inheritDefaultThinking: "Inherit default ({level})",
       fallbacks: "Fallbacks",
       addFallback: "Add fallback…",
@@ -228,8 +234,6 @@ const enSettings = {
     files: {
       emptyDraft: "Empty draft",
       minRead: "{count} min read",
-      markdownPreview: "Markdown preview",
-      extensionPreview: "{ext} preview",
       preview: "Preview",
       expandPreview: "Expand preview",
       collapsePreview: "Collapse preview",
@@ -478,7 +482,6 @@ const enSettings = {
   configForm: {
     redactedPlaceholder: "[redacted - click reveal to view]",
     sectionHelp: "Help for {section}",
-    advancedDivider: "Advanced",
     advancedSettings: "Advanced settings",
     hideValue: en.configForm.hideValue,
     revealValue: en.configForm.revealValue,
@@ -501,15 +504,11 @@ const enSettings = {
     invalidNumber: "Enter a value within the allowed range and step.",
     draftRejected: "This setting could not be saved. Your draft is still here.",
     unsupportedArray: "Unsupported array schema. Use Raw mode.",
-    itemCountOne: "{count} item",
-    itemCount: "{count} items",
     add: "Add",
-    noItems: "No items yet.",
     removeItem: "Remove item",
     customEntries: "Custom entries",
     addEntry: "Add entry",
     key: "Key",
-    removeEntry: "Remove entry",
     removeEntryKey: "Remove entry: {key}",
     renameRejected: "Rename not applied. The original key was kept. {reason}",
     secretSaved: "Saved",
@@ -659,6 +658,8 @@ const enSettings = {
     plugin: "Plugin: {id}",
     optional: "Optional",
     inPreview: "Included in preview",
+    blockedGlobally: "Blocked by global settings",
+    allowedGlobally: "Allowed by global settings",
     disabledByOverride: "Disabled by agent override.",
     enabledByProfile: "Enabled by the current profile.",
     enabledByOverride: "Enabled by agent override.",
@@ -766,6 +767,7 @@ const enSettings = {
     testProvider: "Test {provider}",
     testing: "Searching…",
     query: "Search query",
+    queryTooLong: "Shorten the search query to {limit} characters or fewer.",
     queryPlaceholder: "What would you like to find?",
     queryDefault: "OpenClaw documentation",
     success: "Search succeeded",
@@ -1066,7 +1068,6 @@ const enSettings = {
       repositoryProfile:
         "Choose an existing cloud device profile. Add a profile first if none are configured.",
       preparedPool: "Enter a non-negative whole number or leave the field empty.",
-      settingsSaveFailed: "Couldn’t save these settings. Reload the config and try again.",
       setupEnvRequiresSetup: "Enter a setup command or clear the setup environment names.",
       readyWorkers: "Enter a whole number of zero or more, or leave ready cloud devices empty.",
       suspendAfter:
@@ -1084,6 +1085,7 @@ const enSettings = {
       noAccounts: "No saved accounts for this provider yet.",
       connectAccount: "Add an account",
       apiKeyHint: "Use an API key from your provider account.",
+      apiKeyFor: "{provider} API key",
       compareMethods: "Compare sign-in methods",
       noProviders: "No providers available yet.",
       discover: "On this Gateway",
@@ -1092,7 +1094,7 @@ const enSettings = {
         "Sign in and enable this provider for this agent without changing the active model.",
       nativeDone: "Provider enabled. The active model has not changed.",
       setupDescription:
-        "Choose how to connect. Verifying an API key or token can also set this agent's active model.",
+        "Choose how to connect. Setup can also verify and select a model for this agent.",
       done: "Provider credentials saved.",
       statusRefreshFailed: "Sign-in saved, but refreshing status failed. Retry",
       startChat: "Start a new chat with {model}",
@@ -1211,6 +1213,11 @@ const enSettings = {
       sourceExternal: "External CLI",
       sourceInherited: "Shared account",
       sourceSaved: "Saved in OpenClaw",
+      nameManagedByConfig: "Name managed in configuration",
+      renameAccount: "Rename",
+      renameAccountFor: "Rename {account}",
+      accountName: "Account name",
+      accountNamePlaceholder: "Leave blank to use the default",
     },
     apiKey: {
       label: "API key",
@@ -1231,6 +1238,14 @@ const enSettings = {
       checkUnavailable:
         "API key saved, but OpenClaw couldn’t check it. Use Test access to try again.",
       authModeBlocked: "API key changes aren’t available with the current sign-in method.",
+    },
+    voice: {
+      title: "Talk, speech, and transcription",
+      detail:
+        "Sign in with ChatGPT doesn’t include {provider} voice. API usage is billed separately from your ChatGPT plan.",
+      providerDetail:
+        "Signing in with {provider} doesn’t include voice. Voice API usage is billed separately.",
+      status: "API key needed",
     },
     probe: {
       test: "Test access",
@@ -1259,6 +1274,20 @@ const enSettings = {
       title: "Sign out of {account}?",
       confirm:
         "The saved sign-in for {provider} is removed from OpenClaw. You can add this account again later.",
+      loggingOut: "Signing out…",
+      done: "Signed out",
+      deviceAction: "Sign out on this device",
+      deviceActionFor: "Sign out {account} on this device",
+    },
+    disconnect: {
+      action: "Disconnect account",
+      actionFor: "{action}: {account}",
+      title: "{action}?",
+      confirm:
+        "OpenClaw asks the provider to revoke its access for {account}, then removes the saved sign-in from this Gateway. Other devices and agents that use this sign-in stop working. To remove it from this Gateway only, use Sign out on this device.",
+      failed: "Couldn’t disconnect {account}",
+      retry: "Try again",
+      manage: "Manage connected apps",
     },
     remove: {
       action: "Remove provider",
@@ -1304,6 +1333,13 @@ const enSettings = {
       automaticUnavailable: "No recommended small model",
       disabled: "Disabled",
       fallback: "Fallback model",
+      subagent: "Subagent model",
+      subagentHelpLabel: "About the subagent model",
+      subagentHelpPurpose:
+        "Runs subagents and the sessions agents start. An agent’s own subagent model, or a model named in the request, takes priority.",
+      subagentHelpInherit:
+        "Not set: a child of the same agent keeps the model of the session that started it. A child started under another agent uses that agent’s own model.",
+      subagentInherit: "Not set",
       utilityFallback: "Utility fallback model",
       utilityOverridesTitle: "Agents with their own utility settings:",
       utilityOverridesOthers: "Other agents use this default.",
@@ -1367,7 +1403,6 @@ const enSettings = {
   },
   updates: {
     device: {
-      title: "This Mac",
       version: "App version",
       versionBuild: "{version} (build {build})",
       automatic: "Check for updates automatically",
@@ -1458,10 +1493,8 @@ const enSettings = {
       attemptedAt: "Attempted",
       beforeUpdate: "Before update",
       afterAttempt: "After attempt",
-      attemptInstallKind: "Attempt install type",
       attemptReason: "Reason code",
       failedStep: "Failure details",
-      viewDetails: "View details",
       recoveryActions: "Recovery",
       diagnoseFailure: "Diagnose update",
       checkStatus: "Check status",
@@ -1478,7 +1511,6 @@ const enSettings = {
       reportError: "Couldn’t prepare or submit the report. Check its status before trying again.",
       openIssue: "Open GitHub issue",
       openPrefilledIssue: "Open prefilled issue",
-      savedReport: "Saved report",
       troubleshoot: "Troubleshoot updates",
       cliFallback: "CLI fallback",
       showCliFallback: "Show terminal commands",
@@ -1696,7 +1728,6 @@ const enSettings = {
         "OpenClaw activity identifies this Mac without extra permissions. Enable this to also detect activity in other apps. Shares only idle duration, never keys, pointer positions, app names, or window titles. Requires Accessibility.",
     },
     deviceTalk: {
-      title: "This Mac",
       wakeEnabled: "Voice wake",
       unsupported:
         "Voice wake is unavailable on this Mac. It requires macOS 26 or newer and on-device recognition for the selected language.",
@@ -1885,6 +1916,8 @@ const enSettings = {
       testAllBrowsersHint: "Tests include browsers registered by other people on this Gateway.",
       sendingTest: "Sending test…",
       updateFailed: "Couldn’t complete the notification request. Try again.",
+      retryAgentSelection: "Couldn’t confirm the selection. Reopen to review and retry.",
+      reviewAgentSelection: "Couldn’t confirm your last save. Review your selection and try again.",
       testError: "Not sent",
       testOutcome: "Test notification",
       testQueued: "Test notification queued",
@@ -1947,7 +1980,6 @@ const enSettings = {
       themeUnavailable: "{id} is unavailable. Using Claw for now.",
       background: {
         title: "Background",
-        hint: "Choose your background. Only your view changes.",
         source: "Artwork",
         presentation: "Style",
         faded: "Faded",
@@ -1965,7 +1997,6 @@ const enSettings = {
         choose: "Choose image…",
         replace: "Replace…",
         remove: "Remove",
-        imageAlt: "Your background image",
         formats: "JPEG, PNG, WebP · up to 8 MiB",
         newSession: "New session page",
         sessions: "Sessions",
@@ -2063,7 +2094,7 @@ const enSettings = {
         lobster: "Lobster",
         empty: "No lobsters unlocked in this browser yet.",
         localCollection: "Unlocked in this browser. Your collection is not synced.",
-        unavailable: "This lobster is not unlocked in this browser. Using Default until it is.",
+        unavailable: "This lobster isn’t unlocked in this browser. Using Default until it is.",
       },
       textSize: "Text size",
     },
@@ -2258,9 +2289,13 @@ const enSettings = {
       description: "These plugins add features to your memory engine. You can use more than one.",
       activeMemory: {
         title: activeMemoryPresentation.memoryAddon.label,
+        knowledgeDescription:
+          "Recalls relevant Knowledge records before a reply. Knowledge does not support private conversation transcript recall.",
       },
       memoryWiki: {
         title: memoryWikiPresentation.memoryAddon.label,
+        knowledgeDescription:
+          "Browse and search the selected agent’s Knowledge records alongside compiled wiki insights.",
       },
       toggleAriaLabel: "Enable or disable {plugin}",
       changeFailed: "Couldn’t update {plugin}. Try again.",
@@ -2277,12 +2312,10 @@ const enSettings = {
       frequency: {
         label: "Schedule (cron)",
         help: "Schedule for the full dreaming sweep (light, REM, then deep). Leave empty for the plugin default.",
-        placeholder: "0 3 * * *",
       },
       timezone: {
         label: "Timezone",
         help: "IANA timezone used to interpret the cron cadence.",
-        placeholder: "Europe/Vienna",
         default: "Gateway local timezone",
       },
       model: {
@@ -2347,9 +2380,6 @@ const enSettings = {
           "Token budget for each promoted snippet. Provenance stays attached.",
         minPatternStrength: "Minimum pattern strength",
         minPatternStrengthHelp: "Strength a recurring pattern must reach to be reported.",
-      },
-      agentScope: {
-        rowTitle: "Agent",
       },
       unsupported: {
         title: "Dreaming settings",

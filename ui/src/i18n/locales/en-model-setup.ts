@@ -12,8 +12,6 @@ const enModelSetup = {
       returnToModels: "Back to Models",
     },
     heading: "Set up a model",
-    intro:
-      "OpenClaw finds saved accounts and local models on the computer running OpenClaw. Choose one to begin; nothing is selected, tested, installed, or saved automatically.",
     loading: "Loading models…",
     testing: "Asking the selected model for a quick reply…",
     retry: "Retry",
@@ -25,14 +23,10 @@ const enModelSetup = {
       useCurrent: "Verify & use selected model",
     },
     verify: {
-      title: "Selected model",
       button: "Check model",
       retry: "Try again",
-      checkAgain: "Check again",
       checkingButton: "Checking…",
-      checking: "Asking {modelRef} for a quick reply…",
-      ready: "Ready",
-      readyIn: "Ready · {latencyMs} ms",
+      providerUnavailable: "{provider} isn’t responding.",
     },
     access: {
       adminRequired: "You need admin access to set up models.",
@@ -48,14 +42,7 @@ const enModelSetup = {
       testingButton: "Testing…",
     },
     nativeModels: {
-      title: "Use an installed agent",
-      body: "Choose a model from an installed agent. It keeps its own sign-in and tools. Use saves your choice without running the setup test.",
       choose: "Choose a model",
-      use: "Use",
-      saving: "Saving…",
-      empty:
-        "No models from installed agents yet. Check the installed app, then open the picker again.",
-      unconfirmed: "Availability not confirmed",
     },
     empty: {
       title: "Recommended installs",
@@ -98,6 +85,7 @@ const enModelSetup = {
       openChat: "Start chatting",
       continueSetup: "Continue setup",
       stayHere: "Stay in settings",
+      configuredModel: "Configured model",
     },
     utility: {
       role: "Setup & utility",
@@ -145,6 +133,7 @@ const enModelSetup = {
       prepareStarting: "Starting local model setup…",
       checking: "Checking your model setup…",
       working: "Working…",
+      controlsLoadFailed: "Couldn’t load this step. Reload the page to start over.",
       continue: "Continue",
       submit: "Submit",
       openSignIn: "Open sign-in",
@@ -197,7 +186,7 @@ const enModelSetup = {
       gatewayReconnecting: "Disconnected. Waiting to reconnect…",
       notComplete: "You’re signed in, but model setup isn’t complete yet.",
     },
-    providerConnected: "{provider} is ready",
+    providerConnected: "{provider} connected",
   },
 } satisfies TranslationMap;
 
