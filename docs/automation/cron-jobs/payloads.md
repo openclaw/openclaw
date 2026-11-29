@@ -314,11 +314,10 @@ that session's current account choice, including an explicit switch made in that
 session. Keys in the environment or provider config, AWS SDK credential chains and
 credentialless models also work, and job creation does not require a stored account.
 
-Managed updates and the standard container entrypoint run repairing Doctor before
-activation. A manual source upgrade must include `openclaw doctor --fix` before
-starting the Gateway. After a state upgrade, Doctor restores a recorded account whose
-authorization moved with the upgrade; it backs up cron state before committing and
-leaves jobs without a recorded account unchanged.
+After a state upgrade, Gateway boot and `openclaw doctor --fix` restore a recorded
+account whose authorization moved with the upgrade, including after a container image
+replacement. They back up cron state before committing and leave jobs without a
+recorded account unchanged.
 
 For a CLI-runtime automation with no recorded account, the CLI account selector decides
 as it does interactively. When it selects a stored profile, the run forwards that

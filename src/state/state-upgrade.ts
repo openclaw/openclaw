@@ -70,6 +70,7 @@ import {
   stateUpgradeRefusal,
   type DatabaseTarget,
 } from "./state-upgrade-databases.js";
+import { readAppliedUpgradeShadowRoots } from "./state-upgrade-receipts.js";
 import {
   beginStateUpgradeRestore,
   pruneGenerations,
@@ -403,10 +404,11 @@ export async function upgradeStateDirectory(params: {
     try {
       admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
       const inventory = await inspectCronJobsForDoctor({ env });
+      // Only a recorded account can need its authorization restored, and only an applied
+      // upgrade receipt can prove the restore; unbound jobs select their account at run time.
       if (
-        inventory.jobs.some(
-          ({ definition }) => definition && definition.inferenceBinding === undefined,
-        )
+        inventory.jobs.some(({ definition }) => definition?.inferenceBinding !== undefined) &&
+        readAppliedUpgradeShadowRoots(resolveStateDir(env)).length > 0
       ) {
         logStateMigrationResult(
           await maybeRepairCronInferenceBindings({ cfg: config, env, shouldRepair: true }),
