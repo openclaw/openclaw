@@ -19,7 +19,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { messageSearchDestination } from "../../lib/sessions/route-navigation.ts";
+import { messageSearchDestination } from "../../lib/sessions/transcript-search.ts";
 import {
   TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
   type TranscriptSearchResult,

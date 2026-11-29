@@ -5,7 +5,7 @@ import {
   pathForRoute,
   type RouteId,
 } from "../app-route-paths.ts";
-import { messageSearchDestination } from "../lib/sessions/route-navigation.ts";
+import { messageSearchDestination } from "../lib/sessions/transcript-search.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 import { SESSION_ACTION_PREFIX } from "./command-palette-session-search.ts";
 import type { CommandPaletteState } from "./command-palette-state.ts";

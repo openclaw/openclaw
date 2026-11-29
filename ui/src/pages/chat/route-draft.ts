@@ -34,18 +34,6 @@ export function locationWithoutDraft(
   return { ...location, ...destination, search: search ? `?${search}` : "" };
 }
 
-export function draftSearchFromLocation(location: RouteLocation): string {
-  const search = new URLSearchParams();
-  const { draft, focusComposer } = sessionRouteHints(location);
-  if (draft) {
-    search.set("draft", draft);
-  }
-  if (focusComposer) {
-    search.set(SESSION_COMPOSER_FOCUS_PARAM, "1");
-  }
-  return search.size > 0 ? "?" + search.toString() : "";
-}
-
 // A one-shot route draft belongs only to its matching pane until the page consumes it.
 export function routeDraft(
   data: RouteDraftData | null | undefined,

@@ -445,6 +445,9 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             messageId:
               runtime.routeMessageId &&
               runtime.presented &&
+              (transcriptPosition.read() ||
+                !state?.chatMessages.length ||
+                runtime.replyNavigationId === runtime.routeMessageId) &&
               state &&
               getChatHistoryLoadState(state).phase === "committed"
                 ? runtime.routeMessageId
@@ -455,7 +458,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
               commitRender();
             }
             if (next.messageId && next.messageId !== previous?.messageId) {
-              void runtime.openRouteMessage(next.messageId);
+              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
             }
             if (next.presented) {
               minutePoll.start();

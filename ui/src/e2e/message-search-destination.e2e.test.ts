@@ -152,7 +152,19 @@ suite.define(() => {
     const popup = context.waitForEvent("page");
     await match.click({ button: "middle" });
     const next = await popup;
-    await next.locator('[data-entry-id="budget-decision-17"].chat-bubble--reply-target').waitFor();
+    await next.bringToFront();
+    const target = next.locator('[data-entry-id="budget-decision-17"]');
+    await target.locator(".chat-text").getByText(earlier[1]!.content, { exact: true }).waitFor();
+    await expect
+      .poll(() =>
+        target.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const thread = element.closest(".chat-thread")!.getBoundingClientRect();
+          return box.top >= thread.top && box.bottom <= thread.bottom;
+        }),
+      )
+      .toBe(true);
+    await page.bringToFront();
     expect(page.url()).toBe(src);
     expect(await match.isVisible()).toBe(true);
     await page.locator(".cmd-palette__input").fill("Field trip planning");
