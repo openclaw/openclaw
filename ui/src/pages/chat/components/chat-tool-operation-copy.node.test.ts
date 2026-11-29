@@ -7,6 +7,20 @@ import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 const search = { id: "search", name: "web_search" };
 
+it.each(["automations", "cron"])(
+  "describes the recorded %s operation without guessing when arguments are missing",
+  (name) => {
+    const card = { id: "automation", name };
+    expect(catalogToolOperation(card, "succeeded")?.label).toBe("Automation action completed");
+    expect(catalogToolOperation({ ...card, args: { action: "list" } }, "succeeded")?.label).toBe(
+      "Listed automations",
+    );
+    expect(catalogToolOperation({ ...card, args: '{"action":"add"}' }, "running")?.label).toBe(
+      "Creating automation",
+    );
+  },
+);
+
 it.each([{ count: 5 }, { query: " \n ", count: 5 }, { query: 7, count: 5 }])(
   "keeps the phase label when there is no search text: %j",
   (args) => {
