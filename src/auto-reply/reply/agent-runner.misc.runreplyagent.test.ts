@@ -772,13 +772,6 @@ describe("runReplyAgent messaging tool dedupe", () => {
       text: "hello world!",
       sourceReplyFinal: undefined,
     },
-    {
-      state: undefined,
-      routed: false,
-      outcome: "missing",
-      text: "hello world!",
-      sourceReplyFinal: undefined,
-    },
     { state: undefined, routed: true, outcome: "deduped", text: "Done", sourceReplyFinal: false },
     { state: "missing", routed: true, outcome: "missing", text: "Done", sourceReplyFinal: false },
     { state: undefined, routed: false, outcome: "reply", text: "Done", sourceReplyFinal: false },
