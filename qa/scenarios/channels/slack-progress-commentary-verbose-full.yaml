@@ -5,13 +5,17 @@ scenario:
   coverage:
     primary:
       - agent-runtime.streaming-replies
+  gatewayConfigPatch:
+    tools:
+      codeMode: false
+      toolSearch: false
   execution:
     kind: flow
     channel: slack
     timeoutMs: 90000
     retryCount: 1
     suiteIsolation: isolated
-    isolationReason: Overrides Slack progress presentation and the agent verbose default.
+    isolationReason: Counts the start and output of one direct shell exec under full verbosity.
 flow:
   module: ./live-transports/slack/scenario-runtime.js
   call: runSlackScenario
