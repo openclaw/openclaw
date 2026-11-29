@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CliSessionBinding, InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   sessionEntryCommitGuardOptions,
   composeSessionSourceAssertion,
@@ -27,6 +28,14 @@ type CliSessionStoreTarget = {
   sessionStore?: Record<string, SessionEntry>;
 };
 
+function sameCliSessionWriter(entry: InternalSessionEntry, expected: InternalSessionEntry) {
+  return (
+    entry.sessionId === expected.sessionId &&
+    entry.lifecycleRevision === expected.lifecycleRevision &&
+    entry.activeWriterRunId === expected.activeWriterRunId
+  );
+}
+
 async function patchCliSessionBindingInStore(
   params: CliSessionStoreTarget & {
     expectedSession: InternalSessionEntry;
@@ -48,11 +57,7 @@ async function patchCliSessionBindingInStore(
     { agentId: params.agentId, sessionKey, storePath },
     (entry) => {
       // Native ids can survive reset. Publication belongs to the exact local lifecycle/writer.
-      if (
-        entry.sessionId !== expected.sessionId ||
-        entry.lifecycleRevision !== expected.lifecycleRevision ||
-        entry.activeWriterRunId !== expected.activeWriterRunId
-      ) {
+      if (!sameCliSessionWriter(entry, expected)) {
         return null;
       }
       const next = { ...entry };
@@ -87,48 +92,39 @@ type CliSessionForkStoreParams = Required<CliSessionStoreTarget> & {
   assertCommitAllowed?: SessionSourceAssertion;
 };
 
+function getCliSessionForkSource(entry: SessionEntry, params: CliSessionForkStoreParams) {
+  const binding = entry.cliSessionBindings?.[params.provider];
+  return binding?.sessionId === params.expectedCliSessionId ? binding : undefined;
+}
+
 async function patchCliSessionForkBinding(
   params: CliSessionForkStoreParams,
   updateBinding: (binding: CliSessionBinding) => CliSessionBinding | undefined,
+  entry = params.sessionStore[params.sessionKey],
 ): Promise<SessionEntry | undefined> {
-  const { provider, sessionKey, sessionStore, expectedCliSessionId } = params;
-  const entry = sessionStore[sessionKey];
-  if (!entry || entry.cliSessionBindings?.[provider]?.sessionId !== expectedCliSessionId) {
+  if (!entry || !getCliSessionForkSource(entry, params)) {
     return undefined;
   }
   return await patchCliSessionBindingInStore({
     ...params,
     expectedSession: entry,
     update: (current) => {
-      const binding = current.cliSessionBindings?.[provider];
-      if (binding?.sessionId !== expectedCliSessionId) {
+      const binding = getCliSessionForkSource(current, params);
+      if (!binding) {
         return false;
       }
       const nextBinding = updateBinding(binding);
       if (!nextBinding) {
         return false;
       }
-      setCliSessionBinding(current, provider, nextBinding);
+      setCliSessionBinding(current, params.provider, nextBinding);
       return true;
     },
   });
 }
 
-/** Clears the one-shot fork marker before the resumed CLI process starts. */
-async function consumeCliSessionForkInStore(
-  params: CliSessionForkStoreParams,
-): Promise<SessionEntry | undefined> {
-  return await patchCliSessionForkBinding(params, (binding) => {
-    if (binding.forkNextResume !== true) {
-      return undefined;
-    }
-    const { forkNextResume: _forkNextResume, ...consumedBinding } = binding;
-    return consumedBinding;
-  });
-}
-
-/** Arms a fork marker for recovery, or re-arms one after a failed CLI turn. */
-export async function restoreCliSessionForkInStore(
+/** Arm a checkpointed fork before retrying a stalled resume. */
+export async function armCliSessionForkInStore(
   params: CliSessionForkStoreParams,
 ): Promise<SessionEntry | undefined> {
   return await patchCliSessionForkBinding(params, (binding) =>
@@ -136,67 +132,59 @@ export async function restoreCliSessionForkInStore(
   );
 }
 
-/** Share fork publication and cancellation rules across command and live reply callers. */
+/** The admitted CLI lane owns launch; only a distinct native successor consumes the durable marker. */
 export function buildCliSessionForkRunParams(
   params: CliSessionForkStoreParams & { abortSignal?: AbortSignal },
   onEntryPatched: (entry: SessionEntry) => void,
-): {
-  claimCliSessionFork: () => Promise<boolean>;
-  restoreCliSessionFork: () => Promise<void>;
-  persistCliSessionForkSuccessor: (successorCliSessionId: string) => Promise<void>;
-} {
-  const activeParams = {
-    ...params,
-    assertCommitAllowed: composeSessionSourceAssertion(
-      [params.assertCommitAllowed],
-      (assertSource) => {
-        assertSource();
-        params.abortSignal?.throwIfAborted();
-      },
-    ),
-  };
+) {
+  const { agentId, sessionKey, storePath, expectedCliSessionId } = params;
+  const assertCurrent = composeSessionSourceAssertion(
+    [params.assertCommitAllowed],
+    (assertSource) => {
+      assertSource();
+      params.abortSignal?.throwIfAborted();
+    },
+  );
+  const expected = params.sessionStore[sessionKey];
+  let claimed: SessionEntry | undefined;
   return {
     claimCliSessionFork: async () => {
-      const claimed = await consumeCliSessionForkInStore(activeParams);
-      if (claimed) {
-        onEntryPatched(claimed);
+      if (!expected || !getCliSessionForkSource(expected, params)) {
+        return false;
       }
-      return Boolean(claimed);
-    },
-    restoreCliSessionFork: async () => {
-      // Cancellation can restore an unspent marker, but a released owner cannot.
-      const restored = await restoreCliSessionForkInStore(params);
-      if (restored) {
-        onEntryPatched(restored);
+      const current = await readSessionEntryInWorker(
+        { agentId, sessionKey, storePath, readConsistency: "latest" },
+        assertCurrent,
+      );
+      if (
+        claimed ||
+        !current ||
+        !sameCliSessionWriter(current, expected) ||
+        !getCliSessionForkSource(current, params)?.forkNextResume
+      ) {
+        return false;
       }
+      claimed = current;
+      return true;
     },
-    persistCliSessionForkSuccessor: async (successorCliSessionId) => {
-      const persisted = await persistCliSessionForkSuccessorInStore({
-        ...activeParams,
-        successorCliSessionId,
-      });
+    persistCliSessionForkSuccessor: async (successorCliSessionId: string) => {
+      const persisted =
+        claimed &&
+        successorCliSessionId !== expectedCliSessionId &&
+        (await patchCliSessionForkBinding(
+          { ...params, assertCommitAllowed: assertCurrent },
+          (binding) =>
+            binding.forkNextResume
+              ? { ...binding, sessionId: successorCliSessionId, forkNextResume: undefined }
+              : undefined,
+          claimed,
+        ));
       if (!persisted) {
         throw new Error("CLI session fork successor could not be persisted");
       }
       onEntryPatched(persisted);
     },
   };
-}
-
-/** Rebinds a claimed fork without bypassing its retained account/environment checks. */
-async function persistCliSessionForkSuccessorInStore(
-  params: CliSessionForkStoreParams & {
-    successorCliSessionId: string;
-  },
-): Promise<SessionEntry | undefined> {
-  if (params.successorCliSessionId === params.expectedCliSessionId) {
-    return undefined;
-  }
-  return await patchCliSessionForkBinding(params, (binding) =>
-    binding.forkNextResume === true
-      ? undefined
-      : { ...binding, sessionId: params.successorCliSessionId },
-  );
 }
 
 /** A rejected continuity write cannot erase completed effects or reopen model fallback. */
