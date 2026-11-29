@@ -330,7 +330,7 @@ export async function readStartupEntryState(
 export async function resolveFallbackRuntime(
   env: GatewayServiceEnv,
   installedCommand?: GatewayServiceCommandConfig | null,
-  mode: "observe" | "control" = "observe",
+  mode: "observe" | "control" | "terminate" = "observe",
   deadlineMs?: number,
 ): Promise<GatewayServiceRuntime> {
   const unknownRuntime = (detail: string): GatewayServiceRuntime => ({
@@ -394,10 +394,21 @@ export async function resolveFallbackRuntime(
 
   const shouldInspectProcess = process.platform === "win32" && Boolean(installedArguments?.length);
   const snapshot = shouldInspectProcess ? readWindowsProcessSnapshot() : null;
-  const processPid =
-    snapshot && installedArguments
-      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+  // Stop the restart owner and its tree; status must still identify the serving child.
+  const supervisorPid =
+    mode === "terminate" && snapshot && installedArguments
+      ? findInstalledProcessPid(
+          snapshot,
+          port,
+          [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG],
+          () => true,
+        )
       : null;
+  const processPid =
+    supervisorPid ??
+    (snapshot && installedArguments
+      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+      : null);
   if (processPid) {
     return {
       status: "running",
@@ -406,7 +417,7 @@ export async function resolveFallbackRuntime(
     };
   }
   // Control must match persisted argv; a same-port gateway may belong to another checkout.
-  const requireCommandOwnership = mode === "control" && process.platform === "win32";
+  const requireCommandOwnership = mode !== "observe" && process.platform === "win32";
   if (requireCommandOwnership) {
     if (!installedArguments?.length) {
       return unknownRuntime(`persisted command unavailable for gateway port ${port}.`);
@@ -517,7 +528,7 @@ export async function waitForFallbackTakeoverRuntime(
 async function resolveControllableFallbackRuntime(
   env: GatewayServiceEnv,
 ): Promise<GatewayServiceRuntime> {
-  const runtime = await resolveFallbackRuntime(env, undefined, "control");
+  const runtime = await resolveFallbackRuntime(env, undefined, "terminate");
   if (runtime.status === "unknown") {
     throw new Error(runtime.detail ?? "Could not verify Windows login item ownership.");
   }
