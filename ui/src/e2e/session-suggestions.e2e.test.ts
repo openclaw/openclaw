@@ -607,6 +607,12 @@ suite.define(() => {
     await expect(next.locator("details")).toHaveAttribute("open", "");
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await expect(row).toHaveCount(0);
+
+    await gateway.deferNext(method);
+    await next.getByRole("button", { name: "Dismiss Alice's suggestion" }).click();
+    await expect(next).toHaveCount(0);
+    await expect(composer).toBeFocused();
+    await gateway.resolveDeferred(method, { suggestion: { ...second, state: "dismissed" } });
   });
 
   it("loads an owner edit without replacing a newer composer draft", async () => {

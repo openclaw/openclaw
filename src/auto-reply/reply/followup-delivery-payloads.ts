@@ -14,10 +14,9 @@ import {
   resolveReplyToMode,
 } from "./reply-threading.js";
 
-/** Normalizes delivery content, applies threading, and dedupes message-tool sends. */
-export function resolveFollowupDeliveryPayloads(params: {
+type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
-  payloads: ReplyPayload[];
+  implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
   originatingChannel?: string;
@@ -25,13 +24,19 @@ export function resolveFollowupDeliveryPayloads(params: {
   originatingReplyToMode?: ReplyToMode;
   originatingTo?: string;
   originatingThreadId?: string | number;
+};
+
+type FollowupDeliveryOptions = {
   reasoningPayloadsEnabled?: boolean;
   commentaryPayloadsEnabled?: boolean;
   sentMediaUrls?: string[];
   sentTargets?: MessagingToolSend[];
   sentTexts?: string[];
   onDeliveredTerminalDuplicate?: () => void;
-}): ReplyPayload[] {
+};
+
+/** One threading budget for every deliverable batch of a queued answer. */
+export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
   const replyMessageProvider = resolveOriginMessageProvider({
     originatingChannel: params.originatingChannel,
     provider: params.messageProvider,
@@ -53,32 +58,47 @@ export function resolveFollowupDeliveryPayloads(params: {
         ...(accountId ? { accountId } : {}),
       }
     : undefined;
-  const sanitizedPayloads = params.payloads.flatMap((payload) =>
-    (payload.isReasoning === true && params.reasoningPayloadsEnabled !== true) ||
-    (payload.isCommentary === true && params.commentaryPayloadsEnabled !== true)
-      ? []
-      : (normalizeReplyPayload(payload, { applyChannelTransforms: false }) ?? []),
-  );
   const applyReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
-  return sanitizedPayloads.flatMap((payload) =>
-    filterMessagingToolReplyPayload({
-      payload: applyReplyToMode.preview(
-        setReplyPayloadMetadata(applyReplyTagsToPayload({ payload }), {
-          replyDelivery,
-          ...(replyDeliverySource ? { replyDeliverySource } : {}),
-        }),
-      ),
-      config: params.cfg,
-      messageProvider: replyMessageProvider,
-      messagingToolSentTargets: params.sentTargets,
-      originatingTo: params.originatingTo,
-      originatingThreadId: params.originatingThreadId,
-      accountId,
-      sentMediaUrls: params.sentMediaUrls,
-      sentTexts: params.sentTexts,
-      onDeliveredTerminalDuplicate: params.onDeliveredTerminalDuplicate,
-    })
-      .filter(isRenderablePayload)
-      .map(applyReplyToMode),
-  );
+  return (payloads: ReplyPayload[], options: FollowupDeliveryOptions = {}): ReplyPayload[] => {
+    const sanitizedPayloads = payloads.flatMap((payload) =>
+      (payload.isReasoning === true && options.reasoningPayloadsEnabled !== true) ||
+      (payload.isCommentary === true && options.commentaryPayloadsEnabled !== true)
+        ? []
+        : (normalizeReplyPayload(payload, { applyChannelTransforms: false }) ?? []),
+    );
+    return sanitizedPayloads.flatMap((payload) =>
+      filterMessagingToolReplyPayload({
+        payload: applyReplyToMode.preview(
+          setReplyPayloadMetadata(
+            applyReplyTagsToPayload({
+              payload,
+              replyToMode,
+              implicitReplyToId: params.implicitReplyToId,
+            }),
+            {
+              replyDelivery,
+              ...(replyDeliverySource ? { replyDeliverySource } : {}),
+            },
+          ),
+        ),
+        config: params.cfg,
+        messageProvider: replyMessageProvider,
+        messagingToolSentTargets: options.sentTargets,
+        originatingTo: params.originatingTo,
+        originatingThreadId: params.originatingThreadId,
+        accountId,
+        sentMediaUrls: options.sentMediaUrls,
+        sentTexts: options.sentTexts,
+        onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
+      })
+        .filter(isRenderablePayload)
+        .map(applyReplyToMode),
+    );
+  };
+}
+
+export function resolveFollowupDeliveryPayloads(
+  params: FollowupDeliveryRoute & FollowupDeliveryOptions & { payloads: ReplyPayload[] },
+): ReplyPayload[] {
+  return createFollowupPayloadPreparer(params)(params.payloads, params);
 }
