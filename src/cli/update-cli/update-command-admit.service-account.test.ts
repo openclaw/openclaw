@@ -51,7 +51,9 @@ let root: string;
 let stateDir: string;
 let contextPath: string;
 let stdout: string;
-let packageOwnerUid: number;
+let serviceNode: string;
+// Fixture paths reported as not root-protected; everything else in the fixture tree reads as root's.
+let unprotected: Map<string, { uid: number } | "group-writable">;
 const unit: SystemdServiceReadTarget = {
   scope: "system",
   unitName: "openclaw-gateway.service",
@@ -66,7 +68,6 @@ const account = (username: string, uid: number) => ({
   shell: "/bin/sh",
 });
 const otherInstall = ["/usr/bin/node", "/opt/other/openclaw/dist/index.js"];
-const serviceNode = "/usr/bin/node";
 const docsPointer =
   "This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account.";
 
@@ -114,6 +115,18 @@ function editContext(edit: (context: UpdateAdmissionContext) => void) {
   fs.writeFileSync(contextPath, JSON.stringify(context), { mode: 0o600 });
 }
 
+/** A Node binary with npm beside it, as a Node tarball or distro package lays them out. */
+function writeNode(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "node"), "");
+  fs.writeFileSync(path.join(dir, "npm"), "");
+  return path.join(dir, "node");
+}
+
+function isSelfOrAncestor(file: string, of: string) {
+  return file === of || of.startsWith(file.endsWith(path.sep) ? file : `${file}${path.sep}`);
+}
+
 function runNodeAt(file: string) {
   Object.defineProperty(process, "execPath", { ...execPath, value: file });
 }
@@ -143,7 +156,9 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   Object.defineProperty(process, "platform", { ...platform, value: "linux" });
   vi.spyOn(os, "userInfo").mockReturnValue(account("root", 0));
-  home = dirs.make("service-account-admission-");
+  // Real paths: admission walks the real path of Node, npm and the package.
+  home = fs.realpathSync(dirs.make("service-account-admission-"));
+  serviceNode = writeNode(path.join(home, "node", "bin"));
   stateDir = path.join(home, "root-state");
   contextPath = path.join(home, "context.json");
   fs.mkdirSync(stateDir);
@@ -168,12 +183,21 @@ beforeEach(() => {
   systemd.findScope.mockReset().mockResolvedValue(unit);
   systemd.readCommand.mockReset();
   writeInstall(path.join(home, "prefix", "lib", "node_modules", "openclaw"));
-  // The fixture tree belongs to the test user; admission sees the owner a root install reports.
-  packageOwnerUid = 0;
+  // The fixture tree and its ancestors belong to the test user; admission sees the owner and
+  // mode a root install reports, except for paths a case marks as unprotected.
+  unprotected = new Map();
   const lstat = fs.promises.lstat;
   vi.spyOn(fs.promises, "lstat").mockImplementation(async (target, options) => {
     const stat = await lstat(target, options);
-    return target === root ? Object.assign(stat, { uid: packageOwnerUid }) : stat;
+    const file = String(target);
+    if (!isSelfOrAncestor(home, file) && !isSelfOrAncestor(file, home)) {
+      return stat;
+    }
+    const marked = unprotected.get(file);
+    return Object.assign(stat, {
+      uid: typeof marked === "object" ? marked.uid : 0,
+      mode: marked === "group-writable" ? stat.mode | 0o020 : stat.mode & ~0o022,
+    });
   });
 });
 
@@ -213,7 +237,7 @@ describe("candidate admission for a system unit run by another account", () => {
       {
         code: "service-account-mismatch",
         message,
-        nextAction: `This installed updater cannot safely update another account's state. After a verified backup as the service account (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo env 'PATH=/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin' npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'`,
+        nextAction: `This installed updater cannot safely update another account's state. After a verified backup as the service account (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo env 'PATH=${path.dirname(serviceNode)}:/usr/sbin:/usr/bin:/sbin:/bin' npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'`,
       },
     ]);
     expect(verdict.facts.checks).toEqual([
@@ -224,7 +248,7 @@ describe("candidate admission for a system unit run by another account", () => {
   it.runIf(fs.existsSync("/bin/sh"))(
     "quotes an escaped unit name and paths with a space or a quote so the shell passes them unchanged",
     async () => {
-      const node = "/opt/no'de js/bin/node";
+      const node = writeNode(path.join(home, "no'de js", "bin"));
       const unitName = "openclaw\\x2dgateway.service";
       writeInstall(path.join(home, "npm prefix", "lib", "node_modules", "openclaw"));
       runNodeAt(node);
@@ -244,7 +268,7 @@ describe("candidate admission for a system unit run by another account", () => {
         { encoding: "utf8" },
       );
       expect(argv.split("\n")).toEqual([
-        `<env><PATH=/opt/no'de js/bin:/usr/sbin:/usr/bin:/sbin:/bin><npm><install><-g><--prefix><${path.join(home, "npm prefix")}><--allow-scripts=openclaw><openclaw@${verdict.facts.candidateVersion}>`,
+        `<env><PATH=${path.dirname(node)}:/usr/sbin:/usr/bin:/sbin:/bin><npm><install><-g><--prefix><${path.join(home, "npm prefix")}><--allow-scripts=openclaw><openclaw@${verdict.facts.candidateVersion}>`,
         `<systemctl><reset-failed><${unitName}>`,
         `<systemctl><restart><${unitName}>`,
         "",
@@ -257,11 +281,43 @@ describe("candidate admission for a system unit run by another account", () => {
       name: "the update runs as another non-root account",
       setup: () => vi.spyOn(os, "userInfo").mockReturnValue(account("admin", 1000)),
     },
-    { name: "another account owns the package root", setup: () => (packageOwnerUid = 1000) },
+    {
+      name: "another account owns the package root",
+      setup: () => unprotected.set(root, { uid: 1000 }),
+    },
+    {
+      name: "the service account owns the Node directory",
+      setup: () => unprotected.set(path.dirname(serviceNode), { uid: 1000 }),
+    },
+    {
+      name: "the service account owns the Node binary",
+      setup: () => unprotected.set(serviceNode, { uid: 1000 }),
+    },
+    {
+      name: "the Node directory's parent is group-writable",
+      setup: () => unprotected.set(path.dirname(path.dirname(serviceNode)), "group-writable"),
+    },
+    {
+      name: "the Node directory is a link to a user-writable directory",
+      setup: () => {
+        writeNode(path.join(home, "user-node", "bin"));
+        unprotected.set(path.join(home, "user-node"), { uid: 1000 });
+        fs.symlinkSync(path.join(home, "user-node", "bin"), path.join(home, "node-link"));
+        serviceAndCandidateRunNode(path.join(home, "node-link", "node"));
+      },
+    },
+    {
+      name: "npm is not beside Node",
+      setup: () => fs.rmSync(path.join(path.dirname(serviceNode), "npm")),
+    },
+    {
+      name: "the run selects an npm registry the line cannot carry",
+      setup: () => vi.stubEnv("npm_config_registry", "https://registry.example.invalid/"),
+    },
     { name: "the unit runs another Node", setup: () => runNodeAt("/usr/local/bin/node") },
     {
       name: "Node's directory holds a PATH separator",
-      setup: () => serviceAndCandidateRunNode("/opt/node:24/bin/node"),
+      setup: () => serviceAndCandidateRunNode(writeNode(path.join(home, "node:24", "bin"))),
     },
     {
       // Shipped drivers redact e-mail-like text (v2026.11.12 diagnostic-support-redaction.ts:42).
@@ -312,6 +368,27 @@ describe("candidate admission for a system unit run by another account", () => {
 
     expect(verdict.verdict).toBe("refuse");
     expect(verdict.reasons[0]?.nextAction).toBe(docsPointer);
+  });
+
+  it("keeps the docs pointer when the shipped drivers would cut the line", async () => {
+    runNodeAt(serviceNode);
+    const printed = (await admit()).reasons[0]?.nextAction ?? "";
+    // Published drivers cut nextAction at 1,021 characters (update-candidate-admission.ts:193).
+    const fill = (length: number) =>
+      Array.from({ length }, (_, index) => (index % 100 === 99 ? path.sep : "p")).join("");
+    for (const [extra, fits] of [
+      [1021 - printed.length, true],
+      [1022 - printed.length, false],
+    ] as const) {
+      // The fill replaces the default prefix directory name "prefix".
+      writeInstall(
+        path.join(home, fill(extra + "prefix".length), "lib", "node_modules", "openclaw"),
+      );
+      stdout = "";
+      const nextAction = (await admit()).reasons[0]?.nextAction;
+      expect(nextAction === docsPointer).toBe(!fits);
+      expect(nextAction?.length).toBe(fits ? 1021 : docsPointer.length);
+    }
   });
 
   it("identifies a custom unit skipped by discovery for its account", async () => {
