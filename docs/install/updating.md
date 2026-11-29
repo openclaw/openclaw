@@ -200,27 +200,31 @@ not repeat the same update command. Replace the package manually:
 
 3. Replace the package with its owning package manager, then restart and inspect
    the existing unit. When root ran a registry update without `--no-restart`,
-   the package is a root-owned npm global install and Node is in
-   `/usr/local/bin`, `/usr/bin` or `/bin`, the refusal prints this line after the
-   backup reminder, filled in with the package prefix, the exact target version
-   and the unit name:
+   the package is a root-owned npm global install and the unit runs the same
+   Node binary as the updater, the refusal prints this line after the backup
+   reminder, filled in with the Node directory, the package prefix, the exact
+   target version and the unit name. For example, with Node in `/usr/local/bin`,
+   target 2026.11.12 and the default unit:
 
    ```bash
-   sudo npm install -g --prefix '/usr/local' --allow-scripts=openclaw openclaw@<version> && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'
+   sudo env 'PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' npm install -g --prefix '/usr/local' --allow-scripts=openclaw openclaw@2026.11.12 && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
 
-   `--prefix` keeps npm on the installed package instead of a second copy.
+   Replace the Node directory in `PATH=`, the `--prefix` directory, the version
+   and the unit name with your own. `PATH=` lets root's npm and its install
+   scripts find the Node that runs the service even when sudo's `secure_path`
+   leaves that directory out. `--prefix` keeps npm on the installed package
+   instead of a second copy. `--allow-scripts=openclaw` lets npm 12 run
+   OpenClaw's install scripts; npm 11.15 and earlier warn that the option is
+   unknown and install normally.
    While npm replaces the files, the running Gateway can notice the new package,
    restart into the partly written tree and fail until npm finishes; on a slow
    install systemd can then stop retrying the unit. `reset-failed` clears that
    start limit so the final restart is not refused. If the install is
-   interrupted, run the same line again.
-   `--allow-scripts=openclaw` lets npm 12 run OpenClaw's install scripts; npm
-   11.15 and earlier warn that the option is unknown and install normally. In
-   other layouts the refusal links here; use the package manager and prefix that
-   own the installed package.
+   interrupted, run the same line again. In other layouts the refusal links
+   here; use the package manager and prefix that own the installed package.
 
 Substitute the actual account, paths, package manager, and unit name. Retain the
 verified backup until the updated service is healthy.

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveStateDir } from "../../config/paths.js";
 import {
   findSystemdServiceAccountMismatch,
   type SystemdServiceAccountMismatch,
@@ -9,6 +10,7 @@ import { gatewayServiceCommandMatchesRoot } from "../../daemon/service-layout.js
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
 import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
+import { redactSupportString } from "../../logging/diagnostic-support-redaction.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 
@@ -16,9 +18,6 @@ const SYSTEM_SERVICE_UPDATE_DOCS =
   "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account";
 
 const INSPECTION_TIMEOUT_MS = 10_000;
-
-// Default sudo secure_path directories: a Node elsewhere (nvm, /opt) leaves `sudo npm` unresolved.
-const SUDO_PATH_NODE_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin"]);
 
 /** Shipped drivers must not check another account's state from their candidate process. */
 export async function inspectSystemServiceAccountForAdmission(params: {
@@ -32,25 +31,32 @@ export async function inspectSystemServiceAccountForAdmission(params: {
     return undefined;
   }
   const invoker = os.userInfo();
-  // Print a command only for a registry update of a root-owned npm global package that root's
-  // sudo npm can reach, and only when the operator did not defer the restart.
   const prefix = path.resolve(params.root, "../../..");
+  // A Gateway that restarted into the half-written package can leave the unit start-limited.
+  const unit = shellEscape(mismatch.unitName);
+  // sudo's secure_path may omit the running Node's directory, so npm gets that PATH itself.
+  const nodeDir = path.dirname(process.execPath);
+  const npmPath = shellEscape(`PATH=${nodeDir}:/usr/sbin:/usr/bin:/sbin:/bin`);
+  const command = `After a verified backup as the service account (${SYSTEM_SERVICE_UPDATE_DOCS}), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo env ${npmPath} npm install -g --prefix ${shellEscape(prefix)} --allow-scripts=openclaw openclaw@${params.candidateVersion} && sudo systemctl reset-failed ${unit} && sudo systemctl restart ${unit}`;
+  // Print it only for a registry update of a root-owned npm global package whose unit already runs
+  // this Node, when shipped drivers print the line unredacted.
   const packageRoot =
     invoker.uid === 0 &&
     params.context.installation.packageManager === "npm" &&
     params.context.target.source === "registry" &&
     !params.context.request.noRestart &&
     params.root === path.join(prefix, "lib", "node_modules", "openclaw") &&
-    SUDO_PATH_NODE_DIRS.has(path.dirname(process.execPath))
+    mismatch.programArguments[0] === process.execPath &&
+    !nodeDir.includes(":") &&
+    redactSupportString(command, { env: params.env, stateDir: resolveStateDir(params.env) }) ===
+      command
       ? await fs.lstat(params.root).catch(() => undefined)
       : undefined;
-  // A Gateway that restarted into the half-written package can leave the unit start-limited.
-  const unit = shellEscape(mismatch.unitName);
   return {
     message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${invoker.username}; the candidate cannot check that account's state.`,
     nextAction: `This installed updater cannot safely update another account's state. ${
       packageRoot?.isDirectory() && packageRoot.uid === 0
-        ? `After a verified backup as the service account (${SYSTEM_SERVICE_UPDATE_DOCS}), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo npm install -g --prefix ${shellEscape(prefix)} --allow-scripts=openclaw openclaw@${params.candidateVersion} && sudo systemctl reset-failed ${unit} && sudo systemctl restart ${unit}`
+        ? command
         : `Follow the manual package replacement and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`
     }`,
   };

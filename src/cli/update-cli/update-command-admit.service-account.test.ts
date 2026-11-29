@@ -66,6 +66,7 @@ const account = (username: string, uid: number) => ({
   shell: "/bin/sh",
 });
 const otherInstall = ["/usr/bin/node", "/opt/other/openclaw/dist/index.js"];
+const serviceNode = "/usr/bin/node";
 const docsPointer =
   "This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account.";
 
@@ -74,7 +75,7 @@ function mismatch(overrides: Partial<SystemdServiceAccountMismatch> = {}) {
     unitName: unit.unitName,
     unitPath: unit.unitPath,
     serviceUser: "openclaw",
-    programArguments: ["/usr/bin/node", path.join(root, "dist", "index.js"), "gateway"],
+    programArguments: [serviceNode, path.join(root, "dist", "index.js"), "gateway"],
     workingDirectory: "",
     ...overrides,
   });
@@ -117,6 +118,14 @@ function runNodeAt(file: string) {
   Object.defineProperty(process, "execPath", { ...execPath, value: file });
 }
 
+/** The candidate and the unit run the same Node binary at `file`. */
+function serviceAndCandidateRunNode(file: string) {
+  runNodeAt(file);
+  systemd.readCommand.mockRejectedValue(
+    mismatch({ programArguments: [file, path.join(root, "dist", "index.js"), "gateway"] }),
+  );
+}
+
 async function admit(): Promise<UpdateAdmissionVerdict> {
   await updateAdmitCommand(contextPath);
   const verdict = parseUpdateAdmissionVerdict(JSON.parse(stdout));
@@ -146,7 +155,8 @@ beforeEach(() => {
     }
   }
   for (const [key, value] of Object.entries({
-    HOME: home,
+    // Root's home stays apart from the package prefix: shipped drivers redact paths under it.
+    HOME: path.join(home, "root-home"),
     OPENCLAW_HOME: undefined,
     OPENCLAW_PROFILE: undefined,
     OPENCLAW_CONFIG_PATH: undefined,
@@ -192,7 +202,7 @@ describe("candidate admission for a system unit run by another account", () => {
   });
 
   it("prints the exact root npm command for a root-owned global npm package", async () => {
-    runNodeAt("/usr/local/bin/node");
+    runNodeAt(serviceNode);
     const verdict = await admit();
 
     // The driver asked for `latest`; the command names the candidate's exact version.
@@ -203,7 +213,7 @@ describe("candidate admission for a system unit run by another account", () => {
       {
         code: "service-account-mismatch",
         message,
-        nextAction: `This installed updater cannot safely update another account's state. After a verified backup as the service account (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'`,
+        nextAction: `This installed updater cannot safely update another account's state. After a verified backup as the service account (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account), replace the package and restart the unit as root, and run the same line again if the install is interrupted: sudo env 'PATH=/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin' npm install -g --prefix '${path.join(home, "prefix")}' --allow-scripts=openclaw openclaw@${verdict.facts.candidateVersion} && sudo systemctl reset-failed 'openclaw-gateway.service' && sudo systemctl restart 'openclaw-gateway.service'`,
       },
     ]);
     expect(verdict.facts.checks).toEqual([
@@ -212,13 +222,15 @@ describe("candidate admission for a system unit run by another account", () => {
   });
 
   it.runIf(fs.existsSync("/bin/sh"))(
-    "quotes an escaped unit name and a prefix with a space so the shell passes them unchanged",
+    "quotes an escaped unit name and paths with a space or a quote so the shell passes them unchanged",
     async () => {
-      runNodeAt("/usr/bin/node");
-      const unitName = "openclaw-gateway@prod\\x2deu.service";
+      const node = "/opt/no'de js/bin/node";
+      const unitName = "openclaw\\x2dgateway.service";
       writeInstall(path.join(home, "npm prefix", "lib", "node_modules", "openclaw"));
+      runNodeAt(node);
       systemd.findScope.mockImplementation(async (_env, options) => {
-        options?.onAccountMismatch?.(mismatch({ unitName }).mismatch);
+        const programArguments = [node, path.join(root, "dist", "index.js"), "gateway"];
+        options?.onAccountMismatch?.(mismatch({ unitName, programArguments }).mismatch);
         return null;
       });
       const verdict = await admit();
@@ -232,7 +244,7 @@ describe("candidate admission for a system unit run by another account", () => {
         { encoding: "utf8" },
       );
       expect(argv.split("\n")).toEqual([
-        `<npm><install><-g><--prefix><${path.join(home, "npm prefix")}><--allow-scripts=openclaw><openclaw@${verdict.facts.candidateVersion}>`,
+        `<env><PATH=/opt/no'de js/bin:/usr/sbin:/usr/bin:/sbin:/bin><npm><install><-g><--prefix><${path.join(home, "npm prefix")}><--allow-scripts=openclaw><openclaw@${verdict.facts.candidateVersion}>`,
         `<systemctl><reset-failed><${unitName}>`,
         `<systemctl><restart><${unitName}>`,
         "",
@@ -246,7 +258,27 @@ describe("candidate admission for a system unit run by another account", () => {
       setup: () => vi.spyOn(os, "userInfo").mockReturnValue(account("admin", 1000)),
     },
     { name: "another account owns the package root", setup: () => (packageOwnerUid = 1000) },
-    { name: "Node is outside sudo's default path", setup: () => runNodeAt("/opt/node/bin/node") },
+    { name: "the unit runs another Node", setup: () => runNodeAt("/usr/local/bin/node") },
+    {
+      name: "Node's directory holds a PATH separator",
+      setup: () => serviceAndCandidateRunNode("/opt/node:24/bin/node"),
+    },
+    {
+      // Shipped drivers redact e-mail-like text (v2026.11.12 diagnostic-support-redaction.ts:42).
+      name: "a shipped driver would redact a template unit name",
+      setup: () =>
+        systemd.readCommand.mockRejectedValue(mismatch({ unitName: "openclaw@prod.service" })),
+    },
+    {
+      // Paths under root's home and state become `~` and `$OPENCLAW_STATE_DIR` (same file, :207-208).
+      name: "the package is under root's home",
+      setup: () =>
+        writeInstall(path.join(home, "root-home", "npm", "lib", "node_modules", "openclaw")),
+    },
+    {
+      name: "the package is under the selected state directory",
+      setup: () => writeInstall(path.join(stateDir, "npm", "lib", "node_modules", "openclaw")),
+    },
     {
       name: "the driver installs a local artifact",
       setup: () => editContext((context) => (context.target.source = "artifact")),
@@ -274,7 +306,7 @@ describe("candidate admission for a system unit run by another account", () => {
       },
     },
   ])("keeps the docs pointer when $name", async ({ setup }) => {
-    runNodeAt("/usr/local/bin/node");
+    runNodeAt(serviceNode);
     setup();
     const verdict = await admit();
 
