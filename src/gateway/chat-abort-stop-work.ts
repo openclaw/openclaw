@@ -1,6 +1,13 @@
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
+import type { TranscriptPin } from "../config/sessions/session-delivery-generation.types.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../config/sessions/transcript-lease.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
+import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import {
   getRpcSourceIdentity,
   isRpcSourceQueued,
@@ -28,6 +35,9 @@ import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 
 /** Stop labels on the aborted run; its partial output shows as interrupted. */
 type AccessLossStopReason = "access-removed" | "access-reduced";
+
+/** The conversation a stopped run belonged to: its key and the incarnation reset retires. */
+type StoppedConversation = { chat: ChatRef; pin: TranscriptPin };
 
 /**
  * Stops the work one person started, because a permission writer removed or lowered that
@@ -71,7 +81,15 @@ export async function stopWorkStartedBy(
   await commands.settle().catch((error: unknown) => {
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  const bySession = new Map<string, { agentId?: string; runs: number; saves: Promise<void>[] }>();
+  const bySession = new Map<
+    string,
+    {
+      agentId?: string;
+      runs: number;
+      saves: Promise<void>[];
+      conversation?: StoppedConversation;
+    }
+  >();
   for (const session of stopped) {
     if (!session) {
       continue;
@@ -81,25 +99,57 @@ export async function stopWorkStartedBy(
       group = { agentId: session.agentId, runs: 0, saves: [] };
       bySession.set(session.sessionKey, group);
     }
+    // Runs in one session share its conversation; keep the first snapshot that resolved it.
+    group.conversation ??= session.conversation;
     group.runs++;
     if (session.deferredSave) {
       group.saves.push(session.deferredSave);
     }
   }
-  for (const [stoppedKey, { agentId, runs: count, saves }] of bySession) {
+  for (const [stoppedKey, { agentId, runs: count, saves, conversation }] of bySession) {
     // A stopped run recorded this profile when it started, so its display entry exists.
     const name = getResidentUserProfileDisplay(profileId).displayName ?? "a former member";
     const warn = (message: string) =>
       context.logGateway.warn(`Could not record stopped runs in ${stoppedKey}: ${message}`);
     const recordNotice = async () => {
-      const notice = await injectGatewayAssistantMessage(context, {
-        sessionKey: stoppedKey,
-        agentId,
-        message: accessLossStopText(count, name),
-        literal: true,
-      });
-      if (!notice.ok) {
-        warn(notice.error.message);
+      // Reset keeps the transcript id and starts a new conversation; the notice belongs to the
+      // one these runs were stopped in, so it holds that conversation's incarnation.
+      // Accepted edges: an incognito session's lease checks only at acquire, so a reset (a
+      // delete) after it logs a warning instead of the info line, and a re-created incognito
+      // session under the same key is not fenced. A reset racing an unrelated inject failure
+      // is logged as a reset.
+      let lease: TranscriptLease | undefined;
+      try {
+        lease =
+          conversation &&
+          (await acquireTranscriptLease(conversation.chat, conversation.pin, {
+            exact: "lifecycle",
+          }));
+        const notice = await injectGatewayAssistantMessage(
+          context,
+          {
+            sessionKey: stoppedKey,
+            agentId,
+            message: accessLossStopText(count, name),
+            literal: true,
+          },
+          lease?.assertCurrent,
+        );
+        if (!notice.ok) {
+          // The inject reports a revoked hold as an ordinary failure; ask the hold itself.
+          lease?.assertCurrent();
+          warn(notice.error.message);
+        }
+      } catch (error) {
+        if (!isSessionDeliveryGenerationRevokedError(error)) {
+          warn(formatErrorMessage(error));
+          return;
+        }
+        context.logGateway.info(
+          `Access-loss notice not recorded in ${stoppedKey}: the conversation was reset or deleted.`,
+        );
+      } finally {
+        lease?.release();
       }
     };
     // A producer can retain execution after cancellation. Only its session notice waits for it,
@@ -169,7 +219,27 @@ async function stopRun(
   if (descendants?.status === "error") {
     throw new Error(descendants.error);
   }
+  const stoppedIn = session.ok ? session.value : undefined;
+  const conversation: StoppedConversation | undefined =
+    stoppedIn?.storePath && stoppedIn.entry?.sessionId
+      ? {
+          chat: chatRef({
+            agentId: stoppedIn.agentId,
+            storePath: stoppedIn.storePath,
+            sessionKey: stoppedIn.canonicalKey,
+          }),
+          pin: {
+            sessionId: stoppedIn.entry.sessionId,
+            lifecycleRevision: stoppedIn.entry.lifecycleRevision,
+          },
+        }
+      : undefined;
   return aborted
-    ? { sessionKey, agentId, deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined }
+    ? {
+        sessionKey,
+        agentId,
+        conversation,
+        deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined,
+      }
     : undefined;
 }
