@@ -1,4 +1,5 @@
 import { createSignal, Errored, For, Loading, Show } from "solid-js";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -6,6 +7,7 @@ import { SettingsLoadingSkeleton, SettingsPage } from "../../components/solid/se
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerSkillWorkshopEnglish } from "../../i18n/locales/en-skill-workshop.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import "../../styles/chat/text.css";
@@ -69,9 +71,11 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
     return current && current.agentId === props.view().agentId ? current.query : "";
   };
   const setQuery = (value: string) => setSearch({ agentId: props.view().agentId, query: value });
-  // Without a selection (the last draft was discarded, another agent was picked) the list shows.
+  // A named page without a viewer is unavailable, not a request for the start page.
+  const target = () => props.view().pageTarget;
+  const pageRequested = () => Boolean(target().skill || target().draft);
   const detail = () =>
-    props.view().pageOpen && !props.view().plugin && props.view().snapshot && props.view().viewer;
+    pageRequested() && !props.view().plugin && props.view().snapshot && props.view().viewer;
   return (
     <>
       <Show when={!detail()}>
@@ -119,13 +123,35 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
                       </Errored>
                     </Loading>
                     <Show when={props.view().snapshot}>
-                      <StartPage
-                        view={props.view}
-                        reads={props.reads}
-                        page={page}
-                        query={query()}
-                        onQuery={setQuery}
-                      />
+                      <Show
+                        when={pageRequested()}
+                        fallback={
+                          <StartPage
+                            view={props.view}
+                            reads={props.reads}
+                            page={page}
+                            query={query()}
+                            onQuery={setQuery}
+                          />
+                        }
+                      >
+                        <InlineAlert
+                          tone="info"
+                          action={
+                            <a
+                              class="btn btn--sm"
+                              href={pathForRoute("skill-workshop", props.view().context.basePath)}
+                              onClick={(event) => handleNavigationClick(event, page.close)}
+                            >
+                              {t("skillWorkshop.backToWorkshop")}
+                            </a>
+                          }
+                        >
+                          {target().draft
+                            ? t("skillWorkshop.missingDraft")
+                            : t("skillWorkshop.missingSkill", { name: target().skill ?? "" })}
+                        </InlineAlert>
+                      </Show>
                     </Show>
                   </>
                 }
