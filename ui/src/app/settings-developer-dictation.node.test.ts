@@ -62,12 +62,13 @@ describe("developer dictation settings", () => {
     expect(loaded.developerDictation).toEqual(stored);
     patchSettings({ gatewayUrl, navWidth: 330 });
     expect(loadSettings(gatewayUrl).developerDictation).toEqual(stored);
-    // The current writer retains this field when a caller omits it; this is not a binary downgrade.
     const { developerDictation: _retained, ...callerWithoutField } = loadSettings(gatewayUrl);
     saveSettings(callerWithoutField);
-    expect(
-      JSON.parse(localStorage.getItem(settingsKeyForGateway(gatewayUrl))!).developerDictation,
-    ).toEqual(stored);
+    const key = settingsKeyForGateway(gatewayUrl);
+    expect(JSON.parse(localStorage.getItem(key)!).developerDictation).toEqual(stored);
+    // Model the observed older UI startup rewrite; no released binary is run here.
+    localStorage.setItem(key, JSON.stringify({ gatewayUrl, navWidth: 315 }));
+    expect(loadSettings(gatewayUrl)).toMatchObject({ navWidth: 315, developerDictation: stored });
   });
 
   it("does not normalize unknown versions or malformed envelopes into enabled settings", () => {

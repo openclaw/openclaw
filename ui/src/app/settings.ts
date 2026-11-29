@@ -108,6 +108,7 @@ type SettingsStorageFallback = {
 };
 
 const SETTINGS_KEY_PREFIX = "openclaw.control.settings.v1:";
+const DEVELOPER_DICTATION_KEY_PREFIX = "openclaw.control.developerDictation.v1:";
 const LEGACY_SETTINGS_KEY = "openclaw.control.settings.v1";
 export const NAV_WIDTH_MIN = 240;
 export const NAV_WIDTH_MAX = 400;
@@ -354,6 +355,15 @@ export function loadSettings(gatewayUrl = livePreferenceOwner?.gatewayUrl()): Ui
   return { ...preferences, token: loadSessionToken(preferences.gatewayUrl) };
 }
 
+function loadDeveloperDictationBackup(storage: Storage | null, gatewayUrl: string): unknown {
+  try {
+    const key = DEVELOPER_DICTATION_KEY_PREFIX + gatewayOriginScope(gatewayUrl);
+    return safeParseJson(storage?.getItem(key) ?? "");
+  } catch {
+    return undefined;
+  }
+}
+
 export function loadUiPreferences(
   requestedGatewayUrl = configuredUiDevGateway()?.gatewayUrl,
 ): UiPreferences {
@@ -402,8 +412,20 @@ export function loadUiPreferences(
     const source =
       (selectedGatewayUrl ? readSettingsForGateway(storage, selectedGatewayUrl) : null) ??
       (targetGatewayUrl ? null : readSettingsForGateway(storage, defaultUrl));
+    const developerDictation =
+      source?.parsed.developerDictation ??
+      (source?.available === false
+        ? undefined
+        : loadDeveloperDictationBackup(
+            storage,
+            source?.gatewayUrl ?? selectedGatewayUrl ?? defaultUrl,
+          ));
     if (!source) {
-      return { ...defaults, background: loadBackgroundPreference(defaults.gatewayUrl) };
+      return {
+        ...defaults,
+        developerDictation,
+        background: loadBackgroundPreference(defaults.gatewayUrl),
+      };
     }
     const parsed = source.parsed;
     const parsedGatewayUrl = source.gatewayUrl;
@@ -449,7 +471,7 @@ export function loadUiPreferences(
       realtimeTalkInputDeviceId: normalizeOptionalString(parsed.realtimeTalkInputDeviceId),
       realtimeTalkVideoDeviceId: normalizeOptionalString(parsed.realtimeTalkVideoDeviceId),
       composerHoldToRecord: booleanSetting("composerHoldToRecord"),
-      developerDictation: parsed.developerDictation,
+      developerDictation,
       talkCameraAutoEnable:
         typeof parsed.talkCameraAutoEnable === "boolean" ? parsed.talkCameraAutoEnable : undefined,
       chatSplitLayout: normalizeChatSplitLayout(parsed.chatSplitLayout),
@@ -612,7 +634,10 @@ export function saveSettings(
     realtimeTalkVideoDeviceId: normalizeOptionalString(next.realtimeTalkVideoDeviceId),
     composerHoldToRecord: next.composerHoldToRecord === false ? false : undefined,
     // Unsupported profiles remain exportable across rollback and unrelated preference writes.
-    developerDictation: next.developerDictation ?? source?.parsed.developerDictation,
+    developerDictation:
+      next.developerDictation ??
+      source?.parsed.developerDictation ??
+      (available ? loadDeveloperDictationBackup(storage, next.gatewayUrl) : undefined),
     talkCameraAutoEnable: next.talkCameraAutoEnable,
     chatSplitLayout: next.chatSplitLayout || undefined,
     // Right dock is the default; only the opt-in bottom dock persists.
@@ -674,13 +699,25 @@ export function saveSettings(
     openLinksExternally: next.openLinksExternally === true ? true : undefined,
   };
   saveBackgroundPreference(next.gatewayUrl, next.background);
-  const serialized = JSON.stringify(persisted);
   settingsFallback = { key: scopedKey, record: persisted, pendingNavigation };
   try {
     const { pageUrl } = deriveDefaultGatewayUrl();
     const selectionKey = currentGatewaySelectionKeyForPage(pageUrl);
     if (available && storage) {
-      storage.setItem(scopedKey, serialized);
+      storage.setItem(scopedKey, JSON.stringify(persisted));
+      // Older UIs rewrite the general record. Keep a backup that is only read
+      // when the primary envelope is absent.
+      if (persisted.developerDictation !== undefined) {
+        const key = DEVELOPER_DICTATION_KEY_PREFIX + scope;
+        try {
+          const value = JSON.stringify(persisted.developerDictation);
+          if (storage.getItem(key) !== value) {
+            storage.setItem(key, value);
+          }
+        } catch {
+          // The primary copy already succeeded; do not interrupt settings saving.
+        }
+      }
       if (options.selectGateway || storage.getItem(selectionKey) == null) {
         storage.setItem(selectionKey, next.gatewayUrl);
       }
