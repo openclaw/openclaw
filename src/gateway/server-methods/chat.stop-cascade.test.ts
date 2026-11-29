@@ -75,7 +75,7 @@ function createGuardedStopFixture() {
   });
   const otherRun = createActiveRun(other.sessionKey, { ...other, runId: "other-owner" });
   registerRpcSource("other-owner", otherRun);
-  const send = (sessionKey: string, extra: Record<string, unknown> = {}) =>
+  const send = (sessionKey: string, extra: Record<string, unknown>) =>
     invokeChatAbortHandler({
       handler: (options) =>
         handleChatSend({
