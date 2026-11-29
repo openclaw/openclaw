@@ -13,26 +13,19 @@ export type SubagentCompletion = {
   outcome?: SubagentCompletionOutcome;
 };
 
-const SUBAGENT_COMPLETION_OUTCOMES = ["failed", "killed", "timeout"] as const;
+const SUBAGENT_COMPLETION_OUTCOMES = ["failed", "interrupted", "killed", "timeout"] as const;
 type SubagentCompletionOutcome = (typeof SUBAGENT_COMPLETION_OUTCOMES)[number];
 
 function readOutcome(value: unknown): SubagentCompletionOutcome | undefined {
   return SUBAGENT_COMPLETION_OUTCOMES.find((outcome) => outcome === value);
 }
 
-/** A child's terminal producer status as a display fact; an unknown end yields none. */
+/** A child's `subagentWorkerOutcomeStatus` as a display fact; an unknown end yields none. */
 export function subagentCompletionForOutcome(
   child: { runId: string; sessionKey: string; label?: string },
   status: string | undefined,
-  killed = false,
 ): SubagentCompletion | undefined {
-  const outcome = killed
-    ? "killed"
-    : status === "timeout"
-      ? "timeout"
-      : status === "error"
-        ? "failed"
-        : undefined;
+  const outcome = status === "error" ? "failed" : readOutcome(status);
   return outcome || status === "ok" ? { ...child, ...(outcome ? { outcome } : {}) } : undefined;
 }
 
