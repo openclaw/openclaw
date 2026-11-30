@@ -1658,6 +1658,63 @@ ensure_candidate_selector_registry() {
   candidate_selector_registry=1
 }
 
+record_stopped_gateway_wal() {
+  node --input-type=module - "$OPENCLAW_STATE_DIR" "$1" <<'NODE'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+const database = path.join(process.argv[2], "state/openclaw.sqlite");
+const files = ["", "-wal", "-shm", "-journal"].flatMap((suffix) => {
+  const file = database + suffix;
+  return fs.existsSync(file) ? [{ name: path.basename(file), bytes: fs.statSync(file).size }] : [];
+});
+if (process.argv[3] === "before-update") {
+  assert(files.some((file) => file.name.endsWith("-wal") && file.bytes > 0), "WAL proof requires a nonempty state database WAL");
+}
+fs.writeSync(1, `WAL_CLASSIFIER_SIDECARS ${JSON.stringify({ stage: process.argv[3], database, files })}\n`);
+NODE
+}
+
+seed_stopped_gateway_wal() {
+  local wal_status=0
+  node --input-type=module - "$OPENCLAW_STATE_DIR" "$1" <<'NODE' || wal_status=$?
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+const file = path.join(process.argv[2], "state/openclaw.sqlite");
+const stage = process.argv[3];
+const marker = JSON.stringify({ proof: "stopped-gateway-wal", value: "survives-update-and-restart" });
+const key = "e2e.wal-classifier-proof";
+const db = new DatabaseSync(file);
+db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+db.prepare("INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, updated_at_ms=excluded.updated_at_ms").run(key, marker, Date.now());
+fs.writeSync(1, `WAL_CLASSIFIER_CRASH ${JSON.stringify({ stage, database: file, markerCommitted: true, signal: "SIGKILL" })}\n`);
+process.kill(process.pid, "SIGKILL");
+NODE
+  if [ "$wal_status" -ne 137 ]; then
+    echo "WAL proof writer did not end with SIGKILL: $wal_status" >&2
+    return 1
+  fi
+  record_stopped_gateway_wal "$1"
+}
+
+assert_stopped_gateway_wal_replayed() {
+  node --input-type=module - "$OPENCLAW_STATE_DIR" <<'NODE'
+import assert from "node:assert/strict";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+const database = path.join(process.argv[2], "state/openclaw.sqlite");
+const db = new DatabaseSync(database, { readOnly: true });
+try {
+  const row = db.prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?").get("e2e.wal-classifier-proof");
+  assert.deepEqual(JSON.parse(row?.value_json ?? "null"), { proof: "stopped-gateway-wal", value: "survives-update-and-restart" }, "Stopped Gateway WAL marker was lost during restart");
+  console.log(`WAL_CLASSIFIER_REPLAY ${JSON.stringify({ database, markerReadable: true })}`);
+} finally {
+  db.close();
+}
+NODE
+}
+
 has_pending_update_activation() {
   node --input-type=module - "$1" <<'NODE'
 import fs from "node:fs";
@@ -1675,6 +1732,7 @@ activate_pending_update() {
     node "$fixture" prepared "$before" "$receipt" "$expected_version" "$OPENCLAW_STATE_DIR" "${receipt}.trial" || return "$?"
   fi
   resident_install=1
+  record_stopped_gateway_wal before-trial || return "$?"
   start_gateway || return "$?"
   # The release-update lane grants this same twelve-minute settlement budget.
   node --input-type=module - "$receipt" "$OPENCLAW_STATE_DIR" <<'NODE' || return "$?"
@@ -1715,6 +1773,7 @@ NODE
     >"$probe_json" 2>"${probe_json}.err" || return "$?"
   node "$fixture" activated "$receipt" "$settled_json" "$probe_json" "$expected_version" \
     "$ARTIFACT_ROOT/pending-activation.json" || return "$?"
+  assert_stopped_gateway_wal_replayed || return "$?"
   if [ -f "$OPENCLAW_STATE_DIR/git-install/releases/.trial" ]; then
     cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
   fi
@@ -1842,6 +1901,9 @@ update_candidate() {
     CURRENT_PHASE="recovery-update-command"
   fi
   update_outcome="failed"
+  if [ "$SCENARIO" = base ] && [ "$UPDATE_RESTART_MODE" = manual ]; then
+    seed_stopped_gateway_wal before-update || return "$?"
+  fi
   if [ "$SCENARIO" = "recovery-cleanup" ]; then
     # Keep sampler output outside the old updater's JSON and join its process group.
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs \
