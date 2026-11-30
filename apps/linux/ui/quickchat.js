@@ -1263,7 +1263,10 @@ async function send(openDashboard) {
   updateSendButton();
   try {
     let expectedReply = draftStopTarget;
-    if (!expectedReply && activeReply && !activeReply.terminalState) {
+    if (
+      !expectedReply && message.toLowerCase() === "/stop" && activeReply &&
+      (!activeReply.terminalState || activeReply.terminalState === "disconnected")
+    ) {
       expectedReply = {
         gatewayGeneration: activeReply.gatewayGeneration,
         sessionKey: activeReply.sessionKey,
