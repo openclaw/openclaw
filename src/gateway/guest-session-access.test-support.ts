@@ -65,7 +65,6 @@ async function startInvitedGuestGateway(
   const alice = ensureProfileForEmail("alice@committed-mention.example.test");
   const bob = ensureProfileForEmail("bob@committed-mention.example.test");
   const carol = ensureProfileForEmail("carol@committed-mention.example.test");
-  // dave is a second member with carol's role and scopes.
   const dave = ensureProfileForEmail("dave@committed-mention.example.test");
   setDisplayName(alice.id, "Alice");
   setUserProfileRole(alice.id, options.approvalOwnership ? "guest" : "administrator");
@@ -326,7 +325,6 @@ async function startInvitedGuestGateway(
       invited = await connectInvited();
       await gateway.server.startupSettled;
     },
-    /** Connects dave, or carol from another device, with carol's role and scopes; not kept across restart. */
     async connectMember(who: "carol" | "dave", device: string) {
       const client = await connectMember(`${who}@committed-mention.example.test`, device);
       cleanup.defer(() => disconnectGatewayClient(client));

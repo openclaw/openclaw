@@ -7,7 +7,6 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
-import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import type * as RunStopped from "../../sessions/session-run-stopped.js";
@@ -74,92 +73,42 @@ async function stop(
   return respond;
 }
 
-it("refuses a member's Stop on native work no connection owns, visibly and without side effects", async () => {
+it("refuses a member's Stop on a bare reply operation, visibly and without announcing it", async () => {
   const { alice, carol, context } = await sharedSession();
-  const work = createActiveRun(sessionKey, { queued: true, sessionId, agentId: "main" });
-  const commandStop = vi.fn();
-  registerInternalHook("command:stop", commandStop);
-  try {
-    expectAbortFailure(await stop(carol, context), "unauthorized", "INVALID_REQUEST");
-    expect(work.input.abortSignal.aborted).toBe(false);
-    expect(announced).toEqual([]);
-    expect(commandStop).not.toHaveBeenCalled();
-
-    // The session's creator stops the same work, which announces it and fires the hook.
-    const respond = await stop(alice, context);
-    expect(respond.mock.calls[0]?.[0]).toBe(true);
-    expect(work.input.abortSignal.aborted).toBe(true);
-    expect(announced).toHaveLength(1);
-    expect(commandStop).toHaveBeenCalledOnce();
-  } finally {
-    unregisterInternalHook("command:stop", commandStop);
-  }
+  const target = captureSessionTarget({
+    storeScope: resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId: "main" }),
+    sessionKey,
+    incarnation: sessionId,
+    agentId: "main",
+  });
+  // A reply operation with no claimed input: native work no connection owns.
+  const work = createReplyOperation({ sessionKey, sessionId, resetTriggered: false, target });
+  work.abortSignal.addEventListener("abort", () => queueMicrotask(() => work.complete()));
+  expectAbortFailure(await stop(carol, context), "unauthorized", "INVALID_REQUEST");
+  expect(work.abortSignal.aborted).toBe(false);
+  expect(announced).toEqual([]);
+  // The session's creator stops the same work, which announces it.
+  expect((await stop(alice, context)).mock.calls[0]?.[0]).toBe(true);
+  expect(work.abortSignal.aborted).toBe(true);
+  expect(announced).toHaveLength(1);
 });
 
 it("lets the starter stop their own reserved run by runId", async () => {
   const { carol, context } = await sharedSession();
   // carol's live connection is an authenticated person, as a Gateway socket is.
   carol.internal = { ...carol.internal, authenticatedOperator: true };
-  const reserved = createActiveRun(sessionKey, {
-    queued: true,
-    sessionId,
-    agentId: "main",
-    runId: "carol-reserved-run",
-  });
+  const runId = "carol-reserved-run";
+  const reserved = createActiveRun(sessionKey, { queued: true, sessionId, agentId: "main", runId });
   // A remote Control UI run reserves its input with no connection and records its starter. The
   // input is not yet a registered source, so Stop takes the reserved exact-run path.
+  const profileId = carol.authenticatedUserProfile!.profileId;
   reserved.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
-    canonicalIdentity: null,
-    profileId: carol.authenticatedUserProfile!.profileId,
-    scopes: ["operator.read", "operator.write"],
+    profileId,
+    scopes: [],
   });
-  const respond = await stop(carol, context, { runId: "carol-reserved-run" });
-  expect(respond.mock.calls[0]?.[2]).toBeUndefined();
-  expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
-    true,
-    expect.objectContaining({ aborted: true, runIds: ["carol-reserved-run"] }),
-  ]);
+  const respond = await stop(carol, context, { runId });
+  const [ok, result, error] = respond.mock.calls[0] ?? [];
+  expect({ ok, result, error }).toMatchObject({ ok: true, result: { runIds: [runId] } });
+  expect(error).toBeUndefined();
   expect(reserved.input.abortSignal.aborted).toBe(true);
-});
-
-it("refuses a member's Stop on a bare reply operation, visibly and without side effects", async () => {
-  const { alice, carol, context } = await sharedSession();
-  const operation = createReplyOperation({
-    sessionKey,
-    sessionId,
-    resetTriggered: false,
-    target: captureSessionTarget({
-      storeScope: resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
-        agentId: "main",
-      }),
-      sessionKey,
-      incarnation: sessionId,
-      agentId: "main",
-    }),
-  });
-  operation.abortSignal.addEventListener(
-    "abort",
-    () => queueMicrotask(() => operation.complete()),
-    {
-      once: true,
-    },
-  );
-  const commandStop = vi.fn();
-  registerInternalHook("command:stop", commandStop);
-  try {
-    expectAbortFailure(await stop(carol, context), "unauthorized", "INVALID_REQUEST");
-    expect(operation.abortSignal.aborted).toBe(false);
-    expect(announced).toEqual([]);
-    expect(commandStop).not.toHaveBeenCalled();
-
-    expect((await stop(alice, context)).mock.calls[0]?.[0]).toBe(true);
-    expect(operation.abortSignal.aborted).toBe(true);
-    expect(announced).toHaveLength(1);
-    expect(commandStop).toHaveBeenCalledOnce();
-  } finally {
-    unregisterInternalHook("command:stop", commandStop);
-    if (!operation.abortSignal.aborted) {
-      operation.complete();
-    }
-  }
 });

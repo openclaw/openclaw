@@ -408,7 +408,6 @@ describe("sessions.abort agent scope", () => {
     projectSession(context, { key, agentId: "main", sessionId: "weixin-session" });
 
     try {
-      // The channel reply records no owner; an administrator stops it.
       const respond = await callSessions(
         "sessions.abort",
         { key },
@@ -446,7 +445,6 @@ describe("sessions.abort agent scope", () => {
     mockSession(persisted ? "queued-session" : undefined);
     const queued = createQueuedRun(key, "queued-session");
     const context = createContext();
-    // The queued input records no owner; without a creator to match, an administrator stops it.
     const respond = await callSessions(
       "sessions.abort",
       { key, clearQueued: true },

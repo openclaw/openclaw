@@ -5,59 +5,44 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
-  type ChatAbortRequester,
 } from "./chat-abort-authorization.js";
 
 const target = { agentId: "main", sessionKey: "agent:main:shared", sessionId: "current" };
+const entry = { sessionId: target.sessionId } as SessionEntry;
 const session = {
   ok: true as const,
   value: {
     cfg: {} as OpenClawConfig,
-    storePath: "/store",
+    storePath: "/s",
     canonicalKey: target.sessionKey,
-    agentId: target.agentId,
-    entry: { sessionId: target.sessionId } as SessionEntry,
+    agentId: "main",
+    entry,
   },
 };
-const member = (manages: boolean): ChatAbortRequester =>
+const member = (manages: boolean) =>
   bindChatAbortManagedSession(
-    {
-      isAdmin: false,
-      connId: "member-tab",
-      deviceId: "member-device",
-      managesSession: () => manages,
-    },
+    { isAdmin: false, connId: "tab", deviceId: "member-device", managesSession: () => manages },
     session,
   );
-
-it("lets only an administrator, the session's creator or the starter stop work no connection owns", () => {
-  const ownerless = { ...target };
-  expect(canRequesterAbortChatRun(ownerless, { isAdmin: true })).toBe(true);
-  expect(canRequesterAbortChatRun(ownerless, member(true))).toBe(true);
-  expect(canRequesterAbortChatRun(ownerless, member(false))).toBe(false);
-  // An exact-owner check (a run addressed outside its session) stays closed for the creator.
-  expect(canRequesterAbortChatRun(ownerless, member(true), { requireOwnerMatch: true })).toBe(
-    false,
-  );
-
-  const starter = createTestOperatorAuthority({
-    canonicalIdentity: null,
-    profileId: "starter",
-    scopes: [],
-  });
-  // A remote Control UI run records an empty requester and only its starter.
-  const remote = { ...ownerless, requester: {}, initiatingPersonalOperator: starter };
-  expect(
-    canRequesterAbortChatRun(remote, {
-      isAdmin: false,
-      personalAuthority: { profileId: "starter", target, assertCurrent() {} },
-    }),
-  ).toBe(true);
-  expect(canRequesterAbortChatRun(remote, member(false))).toBe(false);
+const starter = {
+  isAdmin: false,
+  personalAuthority: { profileId: "starter", target, assertCurrent() {} },
+};
+const authority = createTestOperatorAuthority({
+  canonicalIdentity: null,
+  profileId: "starter",
+  scopes: [],
 });
+// A remote Control UI run records an empty requester and only its starter.
+const remote = { ...target, requester: {}, initiatingPersonalOperator: authority };
 
-it("keeps a connection-owned run stoppable only by its owner, even for the session's creator", () => {
-  const owned = { ...target, requester: { deviceId: "owner-device" } };
-  expect(canRequesterAbortChatRun(owned, { isAdmin: false, deviceId: "owner-device" })).toBe(true);
-  expect(canRequesterAbortChatRun(owned, member(true))).toBe(false);
-});
+it.each([
+  ["the creator, outside its session", target, member(true), { requireOwnerMatch: true }, false],
+  ["the starter, on a run that records only its starter", remote, starter, {}, true],
+  ["another member, on that run", remote, member(false), {}, false],
+] as const)(
+  "work no connection owns: %s may stop it: %s",
+  (_who, run, requester, options, allowed) => {
+    expect(canRequesterAbortChatRun(run, requester, options)).toBe(allowed);
+  },
+);

@@ -1,5 +1,4 @@
 import { vi } from "vitest";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -98,23 +97,6 @@ export function fixture() {
       }),
     });
   return { params, controller, operation, reserveInput };
-}
-export const person = (profileId: string) =>
-  createTestOperatorAuthority({ profileId, scopes: ["operator.write"] });
-export const BASE_SOURCE_KEY = "agent:main:goal-base-turn";
-/** The base turn's own finished source, with the person its ingress admitted. */
-export function bindBaseSource(f: ReturnType<typeof fixture>, starter: ReturnType<typeof person>) {
-  // Its own mailbox leaves the Goal session with no queued turn, as after a real turn ends.
-  f.params.base.controllerInput = reserveSessionControllerSource(BASE_SOURCE_KEY, {
-    policy: f.params.settings,
-    target: captureSessionTarget({
-      storeScope: "/fixture/base-turn/sessions.json",
-      sessionKey: BASE_SOURCE_KEY,
-      agentId: "main",
-      incarnation: "base-turn-session",
-    }),
-    adapter: { initiatingPersonalOperator: starter },
-  });
 }
 export function retainedGoal(existingChild?: SubagentRunRecord) {
   const f = fixture();
