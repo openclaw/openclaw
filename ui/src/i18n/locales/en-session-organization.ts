@@ -243,6 +243,22 @@ const enSessionOrganization = {
     archiveTreeChanged:
       "The session tree changed. Nothing was archived. Open the menu and try again.",
     sessionMovedToTopLevel: "Session moved to top level",
+    moveFrom: "From",
+    moveServerCloud: "Server & cloud",
+    moveShowMore: "Show more",
+    moveShowLess: "Show less",
+    restartSessionTitle: "Restart this session?",
+    restartSessionDescription: "Choose where “{session}” should restart.",
+    restartSessionWarning:
+      "The session restarts from its last saved workspace on the selected destination. Changes that the previous device didn’t upload may be lost.",
+    restartSessionAction: "Restart session",
+    dispatchLocalSessionNotice:
+      "Continue the same session on a configured cloud device or paired device. The active reply must finish before moving.",
+    dispatchSessionTitle: "Choose a device",
+    dispatchSessionDescription: "Choose where “{session}” should continue.",
+    dispatchSessionNotice:
+      "This repository is only available on devices, so the Gateway can’t run this session locally.",
+    dispatchSessionAction: "Continue on device",
     moveSessionTitle: sharedSessions.moveSessionTitle,
     moveSessionDescription: "Choose where “{session}” should continue.",
     moveSessionNoReplayWarning:

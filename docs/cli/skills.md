@@ -86,9 +86,11 @@ OpenClaw does not download from skills.sh. These entries are shown as
 **Not scanned by ClawHub**, and that trust state is preserved through updates
 and verification. Claimed or ClawHub-scanned skills use `@owner/<slug>`.
 `install git:owner/repo[@ref]` clones an unmanaged Git skill, and `install
-./path` copies a local skill directory. Both fail before copying when the root
-`SKILL.md` is not loadable under the same content rules: frontmatter with a
-description, within `skills.limits.maxSkillFileBytes`. A hardlinked source file
+./path` copies a local skill directory. Use `openclaw skills install .` from the
+skill directory, or `openclaw skills install ..` from a child directory. Both
+Git and local installs fail before copying when the root `SKILL.md` is not
+loadable under the same content rules: frontmatter with a description, within
+`skills.limits.maxSkillFileBytes`. A hardlinked source file
 is copied as a new file, so that link does not fail the check. By default, `install`,
 `update`, and `verify` target the active workspace `skills/` directory; with
 `--global`, they target the shared managed skills directory. `list`/`info`/`check`
@@ -380,9 +382,11 @@ openclaw skills workshop restore release-notes --version <version-id>
 | `archive <name> [--reason <text>]`             | Hides the skill from its agent. The skill stays restorable.                                                                      |
 | `restore <name> [--version <id>]`              | Restores the newest saved version, or the named one. The current live copy is saved first, so restore is undoable.               |
 
-Every Workshop command accepts `--agent <id>` and `--json`. `archive` and
-`restore` act as `user` in the change feed. When an archive returns a saved version, its printed Undo
-command includes `--agent <id>` and `--version <id>`. It restores that snapshot
+Every Workshop command accepts `--agent <id>` and `--json`. With a remote Gateway,
+`--agent <id>` selects an agent on that Gateway; it does not need to exist on the client.
+
+`archive` and `restore` act as `user` in the change feed. When an archive returns a saved version,
+its printed Undo command includes `--agent <id>` and `--version <id>`. It restores that snapshot
 even if your current directory selects another agent or the skill has newer
 versions. If the snapshot has expired, the command reports an error. Running
 `restore` without `--version` still selects the newest saved version.

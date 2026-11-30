@@ -17,6 +17,16 @@ In built-in chat runs and supported local or cloud-worker Codex sessions, OpenCl
 pursuing an active goal after a normal turn finishes, even when the model ends with a final reply instead of calling
 another tool. A goal is not a reminder, cron job, or standing order.
 
+A scheduled automation in the same conversation can work on an active goal, but completing that
+automation does not start a separate Goal turn. Recurring jobs keep their schedule, and one-shot
+jobs can explicitly [rearm themselves](/automation/cron-jobs/payloads). To continue in chat instead,
+send a message or resume the Goal.
+
+Background command completions from an automation also do not start a separate Goal turn when
+handled without a Gateway restart. After a restart, stored completions still wake the conversation,
+but because their records do not distinguish scheduled runs from chat, they can start a separate
+Goal turn.
+
 Local Codex sessions also support explicit Resume of an existing goal. Resume
 retains the goal identity, objective, and conversation history. If current work is
 still active, wait for it to settle before retrying Resume.

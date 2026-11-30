@@ -43,7 +43,7 @@ import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 
-async function fixture(interruptible: boolean, signal: AbortSignal, fallback = false) {
+async function fixture(interruptible: boolean, signal: AbortSignal, fallback: boolean) {
   const cfg = rolePolicyConfig();
   setRuntimeConfigSnapshot(cfg);
   const client = roleClient("write", "steer-owner");
