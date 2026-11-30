@@ -3,7 +3,7 @@ import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics"
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import type { AssistantHistoryMessage } from "../../../llm/types.js";
+import { hasRuntimeContextMarker, type AssistantHistoryMessage } from "../../../llm/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../../agent-compaction-constants.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -298,9 +298,26 @@ async function recoverContextPressure(
   // declining would return this to the same-model rate-limit retry that reported the refusal.
   const ceiling = readProviderRequestSizeCeiling(errorText);
   if (ceiling) {
+    const messages = input.attempt.messagesSnapshot;
+    const currentUserIndex = messages.findLastIndex(
+      (message) =>
+        message.role === "user" &&
+        !message.synthetic &&
+        !message.operatorMessage &&
+        !hasRuntimeContextMarker(message),
+    );
+    const hasChatHistory = messages.some(
+      (message, index) =>
+        message.role === "compactionSummary" ||
+        message.role === "branchSummary" ||
+        (index < currentUserIndex &&
+          message.role === "assistant" &&
+          message.stopReason !== "error" &&
+          message.stopReason !== "aborted"),
+    );
     log.warn(
       `[context-overflow-recovery] provider request-size ceiling for ${input.modelSelection.provider}/${input.modelSelection.model}; ` +
-        `livenessState=blocked suggestedAction=choose_higher_limit kind=${isCompactionFailure ? "compaction_failure" : "context_overflow"} ` +
+        `livenessState=blocked suggestedAction=${hasChatHistory ? "reset_or_new" : "choose_higher_limit"} kind=${isCompactionFailure ? "compaction_failure" : "context_overflow"} ` +
         `compaction=skipped retry=skipped`,
     );
     return {
@@ -309,7 +326,9 @@ async function recoverContextPressure(
       errorText,
       userText:
         `This request needs ${ceiling.requested.toLocaleString("en-US")} tokens. Your limit is ${ceiling.limit.toLocaleString("en-US")}. ` +
-        "Try another model or provider." +
+        (hasChatHistory
+          ? "Try /reset (or /new) to start a fresh session."
+          : "Try another model or provider.") +
         renderRecoverySideEffectCaution(input.attempt),
     };
   }
