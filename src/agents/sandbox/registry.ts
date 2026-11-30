@@ -216,10 +216,11 @@ export async function beginSandboxRegistryRemoval(
   entry: SandboxRegistryEntry,
   guard: WorkspaceStateGuard,
 ): Promise<SandboxRegistryEntry | null> {
-  return executeRegistry(
+  const started = await executeRegistry(
     { type: "sandboxRegistry.beginRemoval", input: { entry, reserveRuntime: true } },
     guard,
   );
+  return started?.entry ?? null;
 }
 
 export async function removeSandboxRegistryRuntime(
@@ -246,16 +247,19 @@ export async function removeSandboxRegistryRuntime(
     prune: options.prune,
   };
   return withSandboxRegistrySettlement(context, async () => {
-    const selected = await executeRegistry(
+    const started = await executeRegistry(
       { type: "sandboxRegistry.beginRemoval", input },
       options.guard,
       undefined,
       context,
     );
     assertCurrent();
-    if (!selected) {
+    if (!started) {
       return;
     }
+    const selected = started.entry;
+    // The state the live row held when this removal began, not the caller's snapshot.
+    const priorRuntimeState = started.priorRuntimeState;
     const remove = async (current: SandboxRegistryEntry) => {
       assertCurrent();
       const identity = { ...context.admission.identity };
@@ -265,13 +269,13 @@ export async function removeSandboxRegistryRuntime(
           await removeRuntime(current);
         } catch (error) {
           if (error instanceof SandboxRuntimeRemovalRefusedError) {
-            // A refused removal removed nothing, so the row goes back to the state the caller saw.
+            // A refused removal removed nothing, so the row goes back to the state its removal read.
             await executeRegistry(
               {
                 type: "sandboxRegistry.write",
                 input: {
                   operation: "restoreRemoval",
-                  entry: { ...generation, runtimeState: entry.runtimeState },
+                  entry: { ...generation, runtimeState: priorRuntimeState },
                 },
               },
               options.guard,

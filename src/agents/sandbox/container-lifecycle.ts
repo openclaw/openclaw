@@ -21,9 +21,9 @@ export class SandboxRuntimeInUseError extends SandboxRuntimeRemovalRefusedError 
   override name = "SandboxRuntimeInUseError";
 }
 const sandboxContainerLifecycleQueue = new KeyedAsyncQueue();
-// Matches the engine's stderr when the named container does not exist (Docker and Podman wordings).
-const absentContainerError =
-  /no such (?:container|object)|does not exist|no container with name or id .* found/iu;
+// Matches the engine's stderr when the named container does not exist. Podman's absent-name line ends in
+// `no such container`; its prefix alone is not matched, since a mixed failure line can carry that prefix too.
+const absentContainerError = /no such (?:container|object)|does not exist/iu;
 const pendingLifecycles = new Map<string, number>();
 const activeExecs = new Map<string, number>();
 

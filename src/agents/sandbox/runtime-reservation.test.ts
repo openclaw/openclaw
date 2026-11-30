@@ -276,8 +276,74 @@ describe("durable sandbox runtime generations", () => {
     await expectRuntime("reserved-1", { runtimeState: "ready" });
   });
 
+  it("restores the live state a removal read, not the caller's stale snapshot", async () => {
+    await updateRegistry({
+      containerName: "reserved-stale",
+      backendId: "reserved-test",
+      sessionKey: "agent:test:stale",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      runtimeState: "ready",
+    });
+    // The caller's snapshot is older than the live row: it still says pending.
+    const snapshot: registry.SandboxRegistryEntry = {
+      containerName: "reserved-stale",
+      backendId: "reserved-test",
+      sessionKey: "agent:test:stale",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      runtimeState: "pending",
+    };
+    await expect(
+      registry.removeSandboxRegistryRuntime(snapshot, async () => {
+        throw new SandboxRuntimeInUseError(
+          "Sandbox runtime reserved-stale still owns an active command",
+        );
+      }),
+    ).rejects.toThrow(SandboxRuntimeInUseError);
+    await expectRuntime("reserved-stale", { runtimeState: "ready" });
+  });
+
+  it("does not restore over a row that a newer generation replaced during removal", async () => {
+    const old: registry.SandboxRegistryEntry = {
+      containerName: "reserved-replaced",
+      backendId: "reserved-test",
+      sessionKey: "agent:test:replaced",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      runtimeState: "ready",
+    };
+    await updateRegistry(old);
+    await expect(
+      registry.removeSandboxRegistryRuntime(old, async () => {
+        // A new generation takes the name while the old generation's removal is in flight.
+        await registry.removeRegistryEntry("reserved-replaced");
+        await updateRegistry({ ...old, createdAtMs: 2 });
+        throw new SandboxRuntimeInUseError(
+          "Sandbox runtime reserved-replaced still owns an active command",
+        );
+      }),
+    ).rejects.toThrow(SandboxRuntimeInUseError);
+    await expectRuntime("reserved-replaced", { createdAtMs: 2, runtimeState: "ready" });
+  });
+
+  it("keeps a Podman removal failure whose line also names an absent container", async () => {
+    const absent = 'no container with name or ID "podman-mixed" found: no such container';
+    const mixed =
+      'Error: no container with name or ID "podman-mixed" found: device or resource busy while removing layer';
+    vi.mocked(execContainer)
+      .mockResolvedValueOnce({ code: 125, stdout: "", stderr: absent })
+      .mockResolvedValueOnce({ code: 125, stdout: "", stderr: mixed });
+    await expect(
+      removeSandboxContainerRuntime(PODMAN_SANDBOX_ENGINE, "podman-mixed"),
+    ).rejects.toThrow(/Failed to remove .* sandbox runtime podman-mixed/u);
+  });
+
   it("settles a Podman name that is already absent as removed", async () => {
-    const absent = "no container with name or id podman-absent found";
+    const absent = 'no container with name or ID "podman-absent" found: no such container';
     vi.mocked(execContainer)
       .mockResolvedValueOnce({ code: 125, stdout: "", stderr: absent })
       .mockResolvedValueOnce({ code: 125, stdout: "", stderr: absent });
