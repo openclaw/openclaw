@@ -239,7 +239,6 @@ struct OpenClawRoundNavigationButton<Glyph: View>: View {
 
 struct OpenClawSidebarControlButton: View {
     let action: OpenClawSidebarHeaderAction
-    var glass: Glass = .identity
 
     private static let chatMenuGlyph = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8)).image { _ in
         UIColor.black.setFill()
@@ -249,7 +248,7 @@ struct OpenClawSidebarControlButton: View {
 
     var body: some View {
         self.identified(self.button.buttonStyle(.plain))
-            .glassEffect(self.glass, in: Circle())
+            .glassEffect(.regular.interactive(), in: Circle())
             .opacity(self.action.isShown ? 1 : 0)
     }
 
@@ -302,7 +301,6 @@ struct OpenClawSidebarControlButton: View {
 struct OpenClawSidebarToolbarItem: ToolbarContent {
     let action: OpenClawSidebarHeaderAction
     let placement: ToolbarItemPlacement
-    var glass: Glass = .identity
 
     @ToolbarContentBuilder
     var body: some ToolbarContent {
@@ -315,7 +313,7 @@ struct OpenClawSidebarToolbarItem: ToolbarContent {
 
     private var item: some ToolbarContent {
         ToolbarItem(placement: self.placement) {
-            OpenClawSidebarControlButton(action: self.action, glass: self.glass)
+            OpenClawSidebarControlButton(action: self.action)
         }
         // The button owns its background; do not add a second one in the toolbar.
         .sharedBackgroundVisibility(.hidden)

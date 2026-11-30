@@ -1,3 +1,4 @@
+import CoreImage
 import XCTest
 
 extension OpenClawSnapshotUITests {
@@ -73,6 +74,29 @@ extension OpenClawSnapshotUITests {
 
     private func sidebarButton(in app: XCUIApplication) -> XCUIElement? {
         app.buttons.matching(identifier: "RootTabs.Sidebar.Show").allElementsBoundByIndex.first { $0.isHittable }
+    }
+
+    func testSessionsSidebarButtonHasVisibleRoundBackground() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone Sessions header")
+        self.launchApp(for: Self.sessionRowsTarget, appearance: "dark")
+        let app = try XCTUnwrap(self.app)
+        let button = try XCTUnwrap(self.sidebarButton(in: app))
+        let image = try XCTUnwrap(CIImage(image: button.screenshot().image))
+        let context = CIContext()
+        // At this height the middle is inside the circle and the corner is outside. Neither touches the glyph.
+        func brightness(at fraction: CGFloat) -> Int {
+            let point = CGRect(x: image.extent.width * fraction, y: image.extent.height * 0.9, width: 1, height: 1)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(
+                image,
+                toBitmap: &pixel,
+                rowBytes: 4,
+                bounds: point,
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB())
+            return (Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2])) / 3
+        }
+        XCTAssertGreaterThan(abs(brightness(at: 0.5) - brightness(at: 0.05)), 5)
     }
 
     /// The header dot is the fallback for approvals the page does not list: gone while Needs you shows them,
