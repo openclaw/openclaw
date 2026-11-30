@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import { text } from "node:stream/consumers";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import {
@@ -28,7 +29,12 @@ function directOptions(cfg: OpenClawConfig, live = () => true) {
   return { cfg, assertDirectAdapterHandoff };
 }
 function withSlackApi(
-  respond: (url: string, attempt: number, response: ServerResponse) => object | Promise<object>,
+  respond: (
+    url: string,
+    attempt: number,
+    response: ServerResponse,
+    body: URLSearchParams,
+  ) => object | Promise<object>,
   run: (cfg: OpenClawConfig, paths: string[]) => Promise<void>,
   slack: NonNullable<OpenClawConfig["channels"]>["slack"] = {},
 ) {
@@ -41,8 +47,9 @@ function withSlackApi(
     (request, response) => {
       const url = request.url ?? "";
       paths.push(url);
-      request.resume();
-      void Promise.resolve(respond(url, paths.length, response)).then((payload) => {
+      const attempt = paths.length;
+      void text(request).then(async (body) => {
+        const payload = await respond(url, attempt, response, new URLSearchParams(body));
         response.setHeader("content-type", "application/json");
         response.end(JSON.stringify(payload));
       });
@@ -61,6 +68,52 @@ afterEach(() => {
   vi.unstubAllEnvs();
   clearSlackThreadParticipationCache();
   resetPluginRuntimeStateForTest();
+});
+
+it("reports the accepted threaded broadcast from the native Slack send action", async () => {
+  const threadId = "1712345678.111111";
+  const messageId = "1712345678.222222";
+  const to = "channel:C123";
+  const message = "**finished**";
+  let posted: Record<string, string> = {};
+  await withSlackApi(
+    (_url, _attempt, _response, body) => {
+      posted = Object.fromEntries(body);
+      return { ok: true, channel: "C456", ts: messageId };
+    },
+    async (cfg, paths) => {
+      const adapter = createSlackActions("slack");
+      const ctx: ChannelMessageActionContext = {
+        channel: "slack",
+        action: "send",
+        cfg,
+        requesterAccountId: "default",
+        toolContext: {
+          currentChannelProvider: "slack",
+          currentChannelId: "team:T123:channel:C123",
+        },
+        params: { to, message, threadId, replyBroadcast: true },
+      };
+      expect(await adapter.prepareSendPayload!({ ctx, to, payload: { text: message } })).toBeNull();
+      const result = await adapter.handleAction!(ctx);
+      expect(paths).toEqual([POST]);
+      expect(posted).toMatchObject({
+        channel: "C123",
+        text: "*finished*",
+        thread_ts: threadId,
+        reply_broadcast: "true",
+      });
+      expect(result.details).toMatchObject({ ok: true, result: { messageId, channelId: "C456" } });
+      expect(result.content).toEqual([{ type: "text", text: JSON.stringify(result.details) }]);
+      expect(JSON.stringify(result)).not.toContain("finished");
+      expect(Reflect.get(result, Symbol.for("openclaw.messageAction.sentPost"))).toEqual({
+        channelId: "C456",
+        teamId: "T123",
+        messageIds: [messageId],
+        text: posted.text,
+      });
+    },
+  );
 });
 
 it.each(["core", "DM", "native"])("rechecks authority after %s preparation", async (stage) => {
@@ -92,7 +145,7 @@ it.each(["core", "DM", "native"])("rechecks authority after %s preparation", asy
           results: [{ messageId: "171234.1" }],
         });
       } else {
-        const rows = ["Account", "Acme"].map((text) => [{ type: "raw_text", text }]);
+        const rows = ["Account", "Acme"].map((cell) => [{ type: "raw_text", text: cell }]);
         const options = dm ? { threadTs: "171234.1" } : { blocks: [{ type: "data_table", rows }] };
         await expect(
           sendMessageSlack(to, "Pipeline", { ...authority, ...options }),

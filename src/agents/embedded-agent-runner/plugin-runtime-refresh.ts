@@ -4,16 +4,17 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import {
   filterMessagingToolMediaDuplicates,
+  getMatchingMessagingToolReplyTargets,
   filterMessagingToolReplyPayload,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
-  normalizeTextForComparison,
+  currentMessagingToolText,
+  visibleMessageText,
   progressPostKey,
   resolveCurrentSourceMessagingToolPartial,
-  visibleMessagingToolEvidence,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import {
   captureAgentPluginRuntimeRefresh,
@@ -154,36 +155,27 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         accountId: params.agentAccountId,
         messagingToolSentTargets: delivery.messagingToolSentTargets,
       };
-      const projectProgress = () => {
-        const visible = visibleMessagingToolEvidence(
-          delivery.messagingToolSentTargets,
-          delivery.messagingToolSentTexts,
-        );
-        route.messagingToolSentTargets = visible.messagingToolSentTargets;
-        const decision = resolveMessagingToolPayloadDedupe(route);
-        const sentTexts = decision.shouldDedupePayloads
-          ? decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
-            ? decision.routeSentTexts
-            : visible.messagingToolSentTexts
-          : [];
-        const sentMediaUrls = decision.shouldDedupePayloads
-          ? decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
-            ? decision.routeSentMediaUrls
-            : delivery.messagingToolSentMediaUrls
-          : [];
-        return {
-          currentSourceMessagingToolSentTexts: sentTexts.map((text) => ({
-            text: text.trim(),
-            normalized: normalizeTextForComparison(text),
-          })),
-          sentMediaUrls,
-          globalTexts: visible.messagingToolSentTexts,
-        };
-      };
+      const matchingTargets = getMatchingMessagingToolReplyTargets(route);
+      const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
+      const sourceTexts =
+        decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+          ? matchingTargets.map(
+              (target) => target[progressPostKey] ?? currentMessagingToolText(target) ?? "",
+            )
+          : decision.shouldDedupePayloads
+            ? delivery.messagingToolSentTexts
+            : [];
       const partial = {
-        ...projectProgress(),
         currentSourceMessagingToolHeldPartial: undefined as string | undefined,
+        currentSourceMessagingToolSentTexts: sourceTexts.map((value) =>
+          typeof value === "string" ? visibleMessageText(value) : value,
+        ),
       };
+      const sentMediaUrls = decision.shouldDedupePayloads
+        ? decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
+          ? decision.routeSentMediaUrls
+          : delivery.messagingToolSentMediaUrls
+        : [];
       const toolOnlySourceDelivered =
         params.sourceReplyDeliveryMode === "message_tool_only" &&
         (delivery.didDeliverSourceReplyViaMessageTool ||
@@ -192,19 +184,13 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         filterMessagingToolReplyPayload({
           ...route,
           payload,
-          sentTexts: partial.globalTexts,
+          sentTexts: delivery.messagingToolSentTexts,
           sentMediaUrls: delivery.messagingToolSentMediaUrls,
         }).filter((next) => next === payload || hasReplyPayloadContent(next));
 
       return {
         ...params,
         onAssistantMessageStart: () => {
-          // A tool in this generation may have deleted an earlier generation's progress.
-          if (
-            route.messagingToolSentTargets.some((target) => target[progressPostKey]?.size === 0)
-          ) {
-            Object.assign(partial, projectProgress());
-          }
           partial.currentSourceMessagingToolHeldPartial = undefined;
           return callbacks.onAssistantMessageStart?.();
         },
@@ -233,7 +219,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
               };
               const filtered = filterMessagingToolMediaDuplicates({
                 payloads: [next],
-                sentMediaUrls: partial.sentMediaUrls,
+                sentMediaUrls,
               })[0];
               return filtered && hasReplyPayloadContent(filtered)
                 ? callbacks.onPartialReply?.(filtered)

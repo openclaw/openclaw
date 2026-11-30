@@ -98,6 +98,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
     : [];
   const record = recordAgentHarnessMessagingDelivery({
     facts: params.telemetry,
+    messageAction: params.toolName === "message" ? params.args.action : undefined,
     text: readFirstString(params.args, ["text", "message", "body", "content"]),
     mediaUrls,
     target: params.messagingTarget ?? {
@@ -110,7 +111,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
     },
     sourceReplyFinal: params.sourceReplyFinal,
   });
-  if (mediaUrls.length > 0) {
+  if (mediaUrls.length > 0 && record) {
     params.telemetry.confirmedMediaDeliveries.push({
       kind: "outbound",
       target: record,
@@ -150,8 +151,12 @@ export function recordAgentHarnessMessagingDelivery(
   params: AgentHarnessMessagingDeliveryParams & {
     target: MessagingToolSend;
     sourceReplyPayload?: undefined;
+    messageAction?: undefined;
   },
 ): MessagingToolSend;
+export function recordAgentHarnessMessagingDelivery(
+  params: AgentHarnessMessagingDeliveryParams & { sourceReplyPayload?: undefined },
+): MessagingToolSend | undefined;
 export function recordAgentHarnessMessagingDelivery(
   params: AgentHarnessMessagingDeliveryParams,
 ): MessagingToolSend | MessagingToolSourceReplyPayload | undefined;
@@ -165,6 +170,11 @@ export function recordAgentHarnessMessagingDelivery(
     const record = { ...sourceReplyPayload, ...finality };
     facts.messagingToolSourceReplyPayloads.push(record);
     return record;
+  }
+  // An edit or deletion changes an existing post. Its receipt updates that post;
+  // the mutation's arguments never prove a separate message or attachment was sent.
+  if (params.messageAction === "edit" || params.messageAction === "delete") {
+    return undefined;
   }
   const sentText = projectMessagingToolText(
     text ?? target?.text,
@@ -221,6 +231,7 @@ export function recordAgentHarnessToolResultMedia(params: {
 
 type AgentHarnessMessagingDeliveryParams = {
   facts: AgentHarnessMessagingDeliveryFacts;
+  messageAction?: unknown;
   sourceReplyPayload?: MessagingToolSourceReplyPayload;
   target?: MessagingToolSend;
   text?: string;

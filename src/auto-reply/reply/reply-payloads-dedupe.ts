@@ -3,8 +3,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import {
-  deliveredMessageTextKey,
-  hasExactMessagingToolText,
+  currentMessagingToolText,
+  progressPostKey,
   normalizeTextForComparison,
 } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
@@ -145,7 +145,7 @@ function resolveOriginThreadIdForPayload(
   return originThreadId;
 }
 
-function getMatchingMessagingToolReplyTargets(
+export function getMatchingMessagingToolReplyTargets(
   params: MessagingToolDedupeRouteParams,
 ): MessagingToolSend[] {
   const provider = normalizeProviderForComparison(params.messageProvider);
@@ -232,12 +232,14 @@ function getMatchingMessagingToolReplyTargets(
   });
 }
 
-export function resolveMessagingToolPayloadDedupe(params: MessagingToolDedupeRouteParams) {
+export function resolveMessagingToolPayloadDedupe(
+  params: MessagingToolDedupeRouteParams,
+  matchingTargets = getMatchingMessagingToolReplyTargets(params),
+) {
   const sentTargets = params.messagingToolSentTargets ?? [];
-  const matchingTargets = getMatchingMessagingToolReplyTargets(params);
   const matchingRoute = matchingTargets.length > 0;
   const routeSentTexts = matchingTargets.flatMap((target) => {
-    const text = target[deliveredMessageTextKey] ?? target.text;
+    const text = currentMessagingToolText(target);
     return text?.trim() ? [text] : [];
   });
   const routeSentMediaUrls = matchingTargets.flatMap(
@@ -250,7 +252,10 @@ export function resolveMessagingToolPayloadDedupe(params: MessagingToolDedupeRou
     matchingRoute,
     routeSentTexts,
     routeSentMediaUrls,
-    useGlobalSentTextEvidenceFallback: allTargetsMatchRoute && routeSentTexts.length === 0,
+    useGlobalSentTextEvidenceFallback:
+      allTargetsMatchRoute &&
+      routeSentTexts.length === 0 &&
+      !matchingTargets.some((target) => target[progressPostKey]),
     useGlobalSentMediaUrlEvidenceFallback: allTargetsMatchRoute && routeSentMediaUrls.length === 0,
   };
 }
@@ -261,7 +266,8 @@ function isMessagingToolReplyDuplicate(
   matchingRoute: boolean,
 ): boolean {
   if (!payload.btw?.question.trim()) {
-    return matchingRoute && hasExactMessagingToolText(sentTexts, payload.text);
+    const text = payload.text?.trim();
+    return Boolean(matchingRoute && text && sentTexts.some((sent) => sent.trim() === text));
   }
   // A repeated answer alone cannot prove that a different side question was delivered.
   const rendered = normalizeTextForComparison(formatBtwTextForExternalDelivery(payload) ?? "");

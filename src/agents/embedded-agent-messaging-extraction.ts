@@ -357,7 +357,7 @@ export function extractMessagingToolSendResult(
     ...pending,
     ...(post ? { [progressPostKey]: post } : {}),
     ...(routedAccountId ? { accountId: routedAccountId } : {}),
-    ...(text ? { [deliveredMessageTextKey]: text } : {}),
+    ...(text !== undefined ? { [deliveredMessageTextKey]: text } : {}),
   };
   const providerId = normalizeChannelId(confirmed.provider);
   const extracted = providerId

@@ -14,10 +14,9 @@ import {
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
 import {
-  normalizeTextForComparison,
+  visibleMessageText,
   progressPostKey,
   projectMessagingToolText,
-  visibleMessagingToolEvidence,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   isDeliveredCoreCurrentChannelWidgetResult,
@@ -287,18 +286,6 @@ export async function prepareToolExecutionEnd(
 
   const messagingArgs = applyCurrentMessageProvider(toolName, startArgs, ctx.params.messageChannel);
   const isMessagingInvocation = isMessagingTool(toolName);
-  if (toolName === "message" && startArgs.action === "delete") {
-    const { messagingToolSentTargets: targets, messagingToolSentTexts: texts } = ctx.state;
-    const visible = visibleMessagingToolEvidence(targets, texts);
-    ctx.state.currentSourceMessagingToolSentTexts =
-      ctx.state.currentSourceMessagingToolSentTexts.filter(
-        (sent) => sent[progressPostKey]?.size !== 0,
-      );
-    if (visible.messagingToolSentTargets !== targets) {
-      targets.splice(0, targets.length, ...visible.messagingToolSentTargets);
-      texts.splice(0, texts.length, ...visible.messagingToolSentTexts);
-    }
-  }
   const isMessagingSend = isMessagingInvocation && isMessagingToolSendAction(toolName, startArgs);
   const hasMessagingTargetEvidence =
     isMessagingInvocation && isMessagingToolTargetEvidenceAction(toolName, startArgs);
@@ -343,6 +330,19 @@ export async function prepareToolExecutionEnd(
   const extractionResult = applyToolSendReceiptForExtraction(result, toolSendReceiptResult);
   const confirmedMessageTarget =
     messageTarget && extractMessagingToolSendResult(messageTarget, extractionResult);
+  const deliveredToCurrentRoute =
+    didDeliverMessagingResult &&
+    isDeliveredMessagingToolSendToCurrentSource({
+      send: confirmedMessageTarget,
+      config: ctx.params.config,
+      currentProvider: ctx.params.messageChannel,
+      currentAccountId: ctx.params.currentAccountId,
+      currentChannelId: ctx.params.currentChannelId,
+      currentMessagingTarget: ctx.params.currentMessagingTarget,
+      currentThreadId: ctx.params.currentThreadId,
+      sessionKey: ctx.params.sessionKey,
+      deliveredPayload: extractionResult,
+    });
   const deliveredMessageToolSourceReply =
     didDeliverMessagingResult &&
     isDeliveredMessageToolOnlySourceReplyResult({
@@ -352,17 +352,7 @@ export async function prepareToolExecutionEnd(
       result,
       hookResult: toolSendReceiptResult,
       isError: isToolError,
-      allowExplicitSourceRoute: isDeliveredMessagingToolSendToCurrentSource({
-        send: confirmedMessageTarget,
-        config: ctx.params.config,
-        currentProvider: ctx.params.messageChannel,
-        currentAccountId: ctx.params.currentAccountId,
-        currentChannelId: ctx.params.currentChannelId,
-        currentMessagingTarget: ctx.params.currentMessagingTarget,
-        currentThreadId: ctx.params.currentThreadId,
-        sessionKey: ctx.params.sessionKey,
-        deliveredPayload: extractionResult,
-      }),
+      allowExplicitSourceRoute: deliveredToCurrentRoute,
       deliveryConfirmed: didDeliverMessagingResult,
     });
   const deliveredCurrentSourceReply =
@@ -402,21 +392,20 @@ export async function prepareToolExecutionEnd(
     });
     ctx.trimMessagingToolSent();
   }
+  const post = messageDelivery?.[progressPostKey];
+  const sourceReplyText = deliveredMessageToolSourceReply
+    ? (deliveredText ?? readMessageToolSourceReplyText(startArgs))
+    : deliveredToCurrentRoute && isMessagingSend && !messageDelivery?.partialDelivery
+      ? sentText.text
+      : undefined;
+  if (post || sourceReplyText) {
+    ctx.state.currentSourceMessagingToolSentTexts.push(
+      post ?? visibleMessageText(sourceReplyText ?? ""),
+    );
+    ctx.trimMessagingToolSent();
+  }
   if (deliveredCurrentSourceReply) {
     ctx.state.messageToolOnlySourceReplyDelivered = true;
-    if (deliveredMessageToolSourceReply) {
-      const sourceReplyText = deliveredText ?? readMessageToolSourceReplyText(startArgs);
-      if (sourceReplyText) {
-        ctx.state.currentSourceMessagingToolSentTexts.push({
-          ...(messageDelivery?.[progressPostKey]
-            ? { [progressPostKey]: messageDelivery[progressPostKey] }
-            : {}),
-          text: sourceReplyText.trim(),
-          normalized: normalizeTextForComparison(sourceReplyText),
-        });
-        ctx.trimMessagingToolSent();
-      }
-    }
     ctx.params.onDeliveredMessageToolOnlySourceReply?.();
   }
   if (didDeliverMessagingResult && isMessagingSend) {

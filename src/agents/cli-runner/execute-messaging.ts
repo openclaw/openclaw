@@ -2,9 +2,10 @@ import type { McpLoopbackToolCallStart } from "../../gateway/mcp-http.loopback-r
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
 import {
-  deliveredMessageTextKey,
+  currentMessagingToolText,
   progressPostKey,
   projectMessagingToolText,
+  visibleMessagingToolEvidence,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
 import { extractMessagingToolSend } from "../embedded-agent-messaging-extraction.js";
@@ -54,8 +55,8 @@ export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): stri
       send.threadId,
       send.threadImplicit,
       send.threadSuppressed,
-      send[progressPostKey] ? [...send[progressPostKey]] : undefined,
-      send[deliveredMessageTextKey] ?? send.text,
+      send[progressPostKey]?.messageIds,
+      currentMessagingToolText(send),
       send.mediaUrls,
     ]),
   );
@@ -101,7 +102,10 @@ export function projectVisibleCliMessagingEvidence(
   recordedTexts: ReadonlySet<string>,
   deliveredViaTool: boolean,
 ) {
-  const targets = [...recordedTargets].filter((target) => target[progressPostKey]?.size !== 0);
+  const { messagingToolSentTargets: targets } = visibleMessagingToolEvidence(
+    [...recordedTargets],
+    [],
+  );
   const texts = new Set(recordedTexts);
   for (const target of targets) {
     if (target[progressPostKey] && target.text) {
@@ -111,7 +115,7 @@ export function projectVisibleCliMessagingEvidence(
   return {
     didDeliverSourceReplyViaMessageTool:
       deliveredViaTool ||
-      targets.some((target) => target[progressPostKey] && target.sourceReplyFinal === false),
+      targets.some((target) => target[progressPostKey]?.text && target.sourceReplyFinal === false),
     messagingToolSentTexts: [...texts],
     messagingToolSentTargets: targets,
   };

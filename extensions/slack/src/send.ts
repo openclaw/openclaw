@@ -58,10 +58,8 @@ import {
   type SlackPostMessageIdentity,
 } from "./post-message-identity.js";
 import type { SlackUnfurlOptions } from "./post-message-payload.js";
-import {
-  resolveSlackQuestionActionIds,
-  SLACK_QUESTION_FINALIZATION_BLOCKS,
-} from "./reply-action-ids.js";
+import type { SLACK_QUESTION_FINALIZATION_BLOCKS } from "./reply-action-ids.js";
+import { annotateSlackPostResult } from "./send-results.js";
 import { recordSlackThreadParticipation } from "./sent-thread-cache.js";
 import { cacheSlackDmChannelId, readCachedSlackDmChannelId } from "./slack-dm-channel-cache.js";
 import { canonicalizeSlackApiTargetId, parseSlackTarget } from "./target-parsing.js";
@@ -843,21 +841,14 @@ export async function sendMessageSlack(
       const reportDelivery = async (
         result: SlackSendResult,
         deliveredBlocks?: (Block | KnownBlock)[],
+        acceptedText?: string,
       ) => {
-        // Fallback can split blocks across several sends; identify controls on the
-        // actual posted card so uploads and text chunks cannot steal finalization.
-        // Keep private accepted blocks so finalization can retain unrelated controls.
-        const slackQuestionActionIds = resolveSlackQuestionActionIds(deliveredBlocks);
-        const deliveryResult = slackQuestionActionIds.length
-          ? {
-              ...result,
-              meta: {
-                ...result.meta,
-                slackQuestionActionIds,
-                [SLACK_QUESTION_FINALIZATION_BLOCKS]: deliveredBlocks,
-              },
-            }
-          : result;
+        const deliveryResult = annotateSlackPostResult(
+          result,
+          delivery.teamId,
+          deliveredBlocks,
+          acceptedText,
+        );
         deliveredResults.push(deliveryResult);
         await opts.onDeliveryResult?.(deliveryResult);
         return deliveryResult;
@@ -924,10 +915,9 @@ export async function sendMessageSlack(
         const { response } = posted;
         sendIdentity = posted.identity;
         lastMessageId = response.ts;
-        deliveredChannelId =
-          (typeof response.channel === "string"
-            ? normalizeOptionalString(response.channel)
-            : null) ?? deliveredChannelId;
+        const confirmedChannelId = normalizeOptionalString(response.channel);
+        deliveredChannelId = confirmedChannelId ?? deliveredChannelId;
+        const acceptedText = blocks || opts.mediaUrl ? "" : posted.acceptedText;
         const responseThreadTs = resolvePostedMessageThreadTs(response);
         canonicalDeliveredThreadTs ??= responseThreadTs;
         return await reportDelivery(
@@ -938,6 +928,7 @@ export async function sendMessageSlack(
             responseThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs),
           ),
           part.blocks,
+          confirmedChannelId ? acceptedText : undefined,
         );
       };
       if (blocks && opts.mediaUrl) {

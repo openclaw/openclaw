@@ -20,7 +20,10 @@ import { findFinalTagMatches } from "../shared/text/final-tags.js";
 import { hasOrphanReasoningCloseBoundary } from "../shared/text/reasoning-tags.js";
 import { trimTextPreservingCode } from "../shared/text/text-projection.js";
 import type { BlockChunkMetadata } from "./embedded-agent-block-chunker.js";
-import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  normalizeTextForComparison,
+  visibleMessagingToolEvidence,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   shouldSuppressSourceReplyOutput,
@@ -125,7 +128,6 @@ export function createStreamRendering({
   pushAssistantText,
   shouldSkipAssistantText,
 }: StreamRenderingParams) {
-  const messagingToolSentTexts = state.messagingToolSentTexts;
   const partialReplyDirectiveAccumulator = createStreamingDirectiveAccumulator();
   let reasoningProjection = createAssistantThinkingStream();
   const coveredBlockSources = new Map<
@@ -407,10 +409,18 @@ export function createStreamRendering({
       ? [chunk.trim(), blockReplySuffix.trim()]
       : [chunk.trim()];
     const isMessagingDuplicate =
-      state.currentSourceMessagingToolSentTexts.some((sent) => repeatedTexts.includes(sent.text)) ||
-      messagingToolSentTexts.some(
-        (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
-      );
+      state.currentSourceMessagingToolSentTexts.some(
+        (sent) => sent.text && repeatedTexts.includes(sent.text.trim()),
+      ) ||
+      // Legacy subscriptions without a source route can only compare their visible aggregate.
+      (!params.currentChannelId &&
+        !params.currentMessagingTarget &&
+        visibleMessagingToolEvidence(
+          state.messagingToolSentTargets,
+          state.messagingToolSentTexts,
+        ).messagingToolSentTexts.some(
+          (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
+        ));
     if (isMessagingDuplicate) {
       if (prefixReplayCandidate) {
         markBlockReplyTextHandled();

@@ -15,6 +15,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import {
   initialReplyOperationState,
   replyOperationWaitReasons,
+  startReplyInput,
   transitionReplyOperation,
   type ReplyOperationEvent,
   type ReplyOperationResult,
@@ -86,8 +87,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let staleExpiryReason: replyRunSettle.ReplyOperationStaleReason | undefined;
   let terminalRecovery = false;
   let acceptedSteeredInboundAudio = false;
-  let sourceReplyDelivered = false;
-  let sourceReplyProgress: NonNullable<ReplyOperation["sourceReplyProgress"]> = [];
+  let sourceReply = startReplyInput();
   const sourceReplyListeners = new Set<() => void>();
   // A recorded yield ends the turn's work before settlement records it as the result.
   const ended = () => state.result !== null || state.phase === "yielded";
@@ -377,10 +377,10 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       return acceptedSteeredInboundAudio;
     },
     get sourceReplyDelivered() {
-      return sourceReplyDelivered;
+      return sourceReply.delivered;
     },
     get sourceReplyProgress() {
-      return sourceReplyProgress;
+      return sourceReply.progress;
     },
     get toolAuthorityFingerprint() {
       return toolAuthority.toolAuthorityFingerprint;
@@ -465,12 +465,11 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     },
     markSteeredInputAccepted({ inboundAudio }) {
       acceptedSteeredInboundAudio ||= inboundAudio;
-      sourceReplyDelivered = false;
-      sourceReplyProgress = [];
+      sourceReply = startReplyInput(sourceReply);
     },
     markSourceReplyDelivered() {
-      if (!sourceReplyDelivered) {
-        sourceReplyDelivered = true;
+      if (!sourceReply.delivered) {
+        sourceReply.delivered = true;
         sourceReplyListeners.forEach((listener) => listener());
       }
     },

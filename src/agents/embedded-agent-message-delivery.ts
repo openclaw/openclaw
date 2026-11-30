@@ -11,8 +11,11 @@ import type { MessageActionResult } from "../infra/outbound/message-action-contr
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
+  applyProgressPostMutation,
   deliveredMessageTextKey,
+  visibleMessageText,
   progressPostKey,
+  readMessageReceiptTeamId,
   type ProgressPost,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
@@ -31,8 +34,58 @@ export function readDeliveredMessageText(result: unknown): string | undefined {
     : undefined;
 }
 
+// Only a live host receipt carries this symbol; serialized provider data cannot supply it.
+function hasProgressPost(fact: object): fact is { [progressPostKey]: ProgressPost } {
+  return progressPostKey in fact;
+}
+
+const sentPostKey = Symbol.for("openclaw.messageAction.sentPost");
+
+function confirmedSendPost(
+  result: Extract<MessageActionResult, { kind: "send" }>,
+  delivery: EmbeddedMessageDeliveryFact,
+) {
+  if (result.handledBy === "plugin") {
+    const native = result.toolResult;
+    const post =
+      native && sentPostKey in native ? asOptionalRecord(native[sentPostKey]) : undefined;
+    if (
+      !post ||
+      typeof post.text !== "string" ||
+      typeof post.channelId !== "string" ||
+      !Array.isArray(post.messageIds) ||
+      !post.messageIds.every((id): id is string => typeof id === "string")
+    ) {
+      return undefined;
+    }
+    return {
+      channelId: post.channelId,
+      teamId: typeof post.teamId === "string" ? post.teamId.toUpperCase() : undefined,
+      messageIds: post.messageIds,
+      text: post.text,
+    };
+  }
+  if (result.deliveredText === undefined) {
+    return undefined;
+  }
+  const physical = result.sendResult?.result;
+  const receipt = physical && "receipt" in physical ? physical.receipt : undefined;
+  const target = physical && "target" in physical ? physical.target : undefined;
+  return {
+    channelId: target?.kind === "channel" ? target.id : undefined,
+    teamId: readMessageReceiptTeamId(receipt?.parts[0]),
+    messageIds: receipt?.platformMessageIds.length
+      ? receipt.platformMessageIds
+      : delivery.primaryPlatformMessageId
+        ? [delivery.primaryPlatformMessageId]
+        : [],
+    text: result.deliveredText,
+  };
+}
+
 export type EmbeddedMessageDeliveryFact = {
-  [progressPostKey]?: ReadonlySet<string>;
+  [deliveredMessageTextKey]?: string;
+  [progressPostKey]?: ProgressPost;
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -54,78 +107,56 @@ export function recordSourceReplySettlement({
   delivery: EmbeddedMessageDeliveryFact | undefined;
   currentSourceReply: boolean;
   final: boolean | undefined;
-  operation: Pick<ReplyOperation, "markSourceReplyDelivered"> | undefined;
+  operation: Pick<ReplyOperation, "markSourceReplyDelivered" | "sourceReplyProgress"> | undefined;
   progress: ProgressPost[] | undefined;
 }) {
   if (result.dryRun) {
     return;
   }
-  const progressDelivery =
-    currentSourceReply && delivery?.status === "settled" && !delivery.partialDelivery
-      ? delivery
-      : undefined;
-  if (progressDelivery && final !== false) {
-    progressDelivery.sourceReplyDelivered = true;
+  if (result.kind === "action" && posts) {
+    applyProgressPostMutation(
+      posts,
+      result.action,
+      result.channel,
+      result.accountId,
+      result.toolResult,
+    );
+  }
+  if (!currentSourceReply || delivery?.status !== "settled" || delivery.partialDelivery) {
+    return;
+  }
+  if (final !== false) {
     // A later stall cannot erase a final answer that the transport already confirmed.
+    delivery.sourceReplyDelivered = true;
     operation?.markSourceReplyDelivered();
+  }
+  if (result.kind !== "send") {
     return;
   }
-  if (!posts) {
+  const confirmed = confirmedSendPost(result, delivery);
+  if (!confirmed) {
     return;
   }
-  if (result.kind === "send" && result.deliveredText && progressDelivery) {
-    const physical = result.sendResult?.result;
-    const receipt = physical && "receipt" in physical ? physical.receipt : undefined;
-    const target = physical && "target" in physical ? physical.target : undefined;
-    const post: ProgressPost = {
-      channel: result.channel,
-      accountId: result.accountId,
-      channelId: target?.kind === "channel" ? target.id : undefined,
-      messageIds: new Set(
-        receipt?.platformMessageIds.length
-          ? receipt.platformMessageIds
-          : progressDelivery.primaryPlatformMessageId
-            ? [progressDelivery.primaryPlatformMessageId]
-            : [],
-      ),
-      text: result.deliveredText,
-    };
+  // Empty means no whole text was proven; callers must not fall back to the requested text.
+  delivery[deliveredMessageTextKey] = confirmed.text;
+  if (!posts || final !== false || !confirmed.text) {
+    return;
+  }
+  const text = operation?.sourceReplyProgress === posts ? confirmed.text : "";
+  const post: ProgressPost = {
+    ...confirmed,
+    channel: result.channel,
+    accountId: result.accountId,
+    ...visibleMessageText(text),
+  };
+  if (text) {
     posts.push(post);
-    if (posts.length > MAX_MESSAGING_HISTORY_ENTRIES) {
-      posts.shift();
-    }
-    if (post.messageIds.size) {
-      progressDelivery[progressPostKey] = post.messageIds;
-    }
-  } else if (result.kind === "action" && result.action === "delete" && posts.length) {
-    // A generic ok cannot identify the message the adapter actually removed.
-    const payload = asOptionalRecord(result.payload);
-    const deletion = asOptionalRecord(payload?.deletedMessage);
-    if (
-      payload?.ok !== true ||
-      !deletion ||
-      typeof deletion.messageId !== "string" ||
-      typeof deletion.channelId !== "string"
-    ) {
-      return;
-    }
-    const settled = projectPluginMessageDeliveryFact(payload);
-    if (settled?.status !== "settled" || settled.partialDelivery) {
-      return;
-    }
-    for (let i = posts.length - 1; i >= 0; i--) {
-      const post = posts[i];
-      if (
-        post?.channel === result.channel &&
-        post.accountId === result.accountId &&
-        post.channelId === deletion.channelId &&
-        post.messageIds.has(deletion.messageId)
-      ) {
-        post.messageIds.clear();
-        posts.splice(i, 1);
-      }
+    const expired = posts.length > MAX_MESSAGING_HISTORY_ENTRIES ? posts.shift() : undefined;
+    if (expired) {
+      Object.assign(expired, visibleMessageText(""));
     }
   }
+  delivery[progressPostKey] = post;
 }
 
 const NON_DELIVERY_IDS = new Set(["skipped", "suppressed"]);
@@ -558,10 +589,7 @@ export function readEmbeddedMessageDeliveryFact(
   }
   return {
     status: fact.status,
-    // Only the live producer can attach this non-serialized receipt to its fact.
-    ...(progressPostKey in fact && fact[progressPostKey] instanceof Set
-      ? { [progressPostKey]: fact[progressPostKey] }
-      : {}),
+    ...(hasProgressPost(fact) ? { [progressPostKey]: fact[progressPostKey] } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }
       : {}),

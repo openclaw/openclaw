@@ -19,7 +19,6 @@ import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
-import { hasExactMessagingToolText } from "../../embedded-agent-helpers/messaging-dedupe.js";
 import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
@@ -600,6 +599,7 @@ async function completeEmbeddedRun(
           ? { disposition: "silent" as const }
           : input.prepared.preparedTerminalReply.terminalReply;
   let sourceReplyDeliveryState = input.prepared.sourceReplyDeliveryState;
+  const visibleFinal = input.prepared.finalAssistantVisibleText?.trim();
   if (
     input.runParams.confirmSourceProgress &&
     !input.pluginHarnessOwnsTransport &&
@@ -612,11 +612,10 @@ async function completeEmbeddedRun(
     !input.attempt.yieldDetected &&
     stopReason === "stop" &&
     terminalReply.disposition === "visible" &&
-    input.prepared.preparedTerminalReply.text.trim() ===
-      input.prepared.finalAssistantVisibleText?.trim() &&
-    hasExactMessagingToolText(
-      input.runParams.replyOperation?.sourceReplyProgress?.map((post) => post.text),
-      input.prepared.finalAssistantVisibleText,
+    visibleFinal &&
+    input.prepared.preparedTerminalReply.text.trim() === visibleFinal &&
+    input.runParams.replyOperation?.sourceReplyProgress?.some(
+      (post) => post.text.trim() === visibleFinal,
     )
   ) {
     // The final, not the progress send, completes this input. Keep the payload for normal

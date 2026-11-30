@@ -136,8 +136,8 @@ async function withLocalSource(
           config: { resolveAccount: () => ({ enabled: true }), isConfigured: () => true },
         }),
         actions: {
-          describeMessageTool: () => ({ actions: ["send", "delete"] }),
-          supportsAction: ({ action }) => action === "send" || action === "delete",
+          describeMessageTool: () => ({ actions: ["send", "edit", "delete"] }),
+          supportsAction: ({ action }) => ["send", "edit", "delete"].includes(action),
           resolveExecutionMode: () => "local",
           handleAction,
           ...(options.prepared
@@ -504,15 +504,15 @@ it("counts only surviving progress posts for final confirmation and duplicate fi
           recordEmbeddedToolReceipt(ctx, toolCallId, result.details, true);
           await endTool(ctx, { ...call, result: { details: {} } });
         }
-        const expectVisible = async (visible: boolean) => {
+        const expectVisible = async (finalText: string, visible: boolean) => {
           const resolved = await resolveTerminal({
-            assistant: textAssistant(text),
+            assistant: textAssistant(finalText),
             attemptOverrides: {
               messagingToolSentTexts: ctx.state.messagingToolSentTexts,
               messagingToolSentTargets: ctx.state.messagingToolSentTargets,
             },
-            finalAssistantVisibleText: text,
-            payloadsWithToolMedia: [{ text }],
+            finalAssistantVisibleText: finalText,
+            payloadsWithToolMedia: [{ text: finalText }],
             sourceReplyDeliveryState: "missing",
             runParams: {
               confirmSourceProgress: true,
@@ -521,47 +521,70 @@ it("counts only surviving progress posts for final confirmation and duplicate fi
             },
           });
           expectComplete(resolved);
+          expect(
+            JSON.stringify({
+              targets: resolved.result.messagingToolSentTargets,
+              texts: resolved.result.messagingToolSentTexts,
+            }),
+          ).not.toContain(editText);
           const remaining = filterMessagingToolReplyPayload({
-            payload: { text },
+            payload: { text: finalText },
             messageProvider: "discord",
             originatingTo: target,
             messagingToolSentTargets: resolved.result.messagingToolSentTargets,
             sentTexts: resolved.result.messagingToolSentTexts,
           });
           expect([resolved.result.sourceReplyDeliveryState, remaining]).toEqual(
-            visible ? ["delivered", []] : ["missing", [{ text }]],
+            visible ? ["delivered", []] : ["missing", [{ text: finalText }]],
           );
         };
         for (const messageId of ["first", "second"]) {
           sendDiscord.mockResolvedValueOnce({ channelId: "12345", messageId });
           await invoke(messageId, { action: "send", message: text, final: false });
         }
-        handleAction.mockResolvedValueOnce(
-          jsonResult({ ok: true, deletedMessage: { channelId: "12345", messageId: "first" } }),
-        );
-        await invoke("remove-first", { action: "delete", messageId: "first" });
-        await expectVisible(true);
-        await expect(
-          tool.execute("remove-elsewhere", {
-            action: "delete",
-            channel: "discord",
-            target: "channel:67890",
-            messageId: "second",
-          }),
-        ).rejects.toThrow("requires the exact current conversation and account");
-        handleAction.mockResolvedValueOnce(
-          jsonResult({ ok: true, deletedMessage: { channelId: "12345", messageId: "other" } }),
-        );
-        await invoke("remove-other", { action: "delete", messageId: "other" });
+        const editText = "Now running checks.";
+        async function mutate(
+          action: "edit" | "delete",
+          messageId: string,
+          replacement?: string,
+          channelId = "12345",
+        ) {
+          // The provider returns its applied physical post separately from the public ok receipt.
+          const result = Object.assign(jsonResult({ ok: true }), {
+            [Symbol.for("openclaw.messageAction.appliedMutation")]: {
+              channelId,
+              messageId,
+              text: replacement,
+            },
+          });
+          handleAction.mockResolvedValueOnce(result);
+          await invoke(action + messageId, {
+            action,
+            messageId,
+            ...(replacement && { message: replacement }),
+          });
+        }
+        await mutate("edit", "first", editText);
+        await expectVisible(editText, true);
+        await expectVisible(text, true); // The independent second post still says this.
+        await mutate("delete", "second");
+        await expectVisible(text, false);
+        await mutate("edit", "first", editText); // A settled no-op does not erase a visible post.
+        await expectVisible(editText, true);
+        await mutate("edit", "first", text);
+        await expectVisible(editText, false);
+        await mutate("delete", "first", undefined, "67890");
+        await expectVisible(text, true);
         handleAction.mockResolvedValueOnce(jsonResult({ ok: false, error: "not_found" }));
-        await invoke("not-found", { action: "delete", messageId: "second" });
-        await invoke("preview", { action: "delete", messageId: "second", dryRun: true });
-        await expectVisible(true);
-        handleAction.mockResolvedValueOnce(
-          jsonResult({ ok: true, deletedMessage: { channelId: "12345", messageId: "second" } }),
+        await invoke("not-found", { action: "edit", messageId: "first", message: editText });
+        handleAction.mockRejectedValueOnce(new Error("write rejected"));
+        await expect(invoke("rejected", { action: "delete", messageId: "first" })).rejects.toThrow(
+          "write rejected",
         );
-        await invoke("remove-second", { action: "delete", messageId: "second" });
-        await expectVisible(false);
+        await invoke("preview", { action: "delete", messageId: "first", dryRun: true });
+        await expectVisible(text, true);
+        await mutate("delete", "first");
+        await expectVisible(text, false);
       },
       { prepared: true },
     );

@@ -37,7 +37,7 @@ import { parseSlackBlocksInput } from "./blocks-input.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
-import { mergeSlackSendResults } from "./send-results.js";
+import { slackActionSendResult, slackPostMutationResult } from "./send-results.js";
 import type { SlackSendResult } from "./send.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { parseSlackTarget, resolveSlackChannelId, slackContextTargetsMatch } from "./targets.js";
@@ -80,8 +80,7 @@ export const slackActionRuntime = {
   createSlackChannel: bindSlackAction((runtime) => runtime.createSlackChannel),
   deleteSlackMessage: bindSlackAction((runtime) => runtime.deleteSlackMessage),
   downloadSlackFile: bindSlackAction((runtime) => runtime.downloadSlackFile),
-  editSlackMessage: bindSlackAction((runtime) => runtime.editSlackMessage),
-  editSlackRenderedMessage: bindSlackAction((runtime) => runtime.editSlackRenderedMessage),
+  applySlackMessageEdit: bindSlackAction((runtime) => runtime.applySlackMessageEdit),
   getSlackMemberInfo: bindSlackAction((runtime) => runtime.getSlackMemberInfo),
   listSlackConversations: bindSlackAction((runtime) => runtime.listSlackConversations),
   resolveSlackTokenWorkspace: bindSlackAction((runtime) => runtime.resolveSlackTokenWorkspace),
@@ -533,7 +532,7 @@ export async function handleSlackAction(
           });
         }
 
-        return jsonResult({ ok: true, result: mergeSlackSendResults(sentResults) });
+        return slackActionSendResult(sentResults);
       }
       case "uploadFile": {
         const to = readStringParam(params, "to", { required: true });
@@ -555,50 +554,46 @@ export async function handleSlackAction(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const result = await sendSlackMessage(destination, initialComment ?? "", {
+        await sendSlackMessage(destination, initialComment ?? "", {
           ...buildSendOpts(destination, forceDocument),
           mediaUrl: filePath,
           ...(filename ? { uploadFileName: filename } : {}),
           ...(title ? { uploadTitle: title } : {}),
         });
 
-        return jsonResult({ ok: true, result });
+        return slackActionSendResult(sentResults);
       }
-      case "editMessage": {
+      case "editMessage":
+      case "deleteMessage": {
         const target = resolveChannelTarget();
-        const { channelId } = target;
-        const messageId = readStringParam(params, "messageId", {
-          required: true,
-        });
-        const content = readStringParam(params, "content", {
-          allowEmpty: true,
-        });
+        const { channelId, teamId } = target;
+        const messageId = readStringParam(params, "messageId", { required: true });
+        if (action === "deleteMessage") {
+          await assertReadTargetAllowed(target);
+          await slackActionRuntime.deleteSlackMessage(
+            channelId,
+            messageId,
+            buildActionOpts("write", teamId),
+          );
+          return slackPostMutationResult(target, account.accountId, messageId);
+        }
+        const content = readStringParam(params, "content", { allowEmpty: true });
         const blocks = slackActionRuntime.parseSlackBlocksInput(params.blocks);
         if (!content && !blocks) {
           throw new Error("Slack editMessage requires content or blocks.");
         }
         await assertReadTargetAllowed(target);
-        const writeOpts = buildActionOpts("write", target.teamId);
-        const edit =
-          context?.preparedEditText === undefined
-            ? slackActionRuntime.editSlackMessage
-            : slackActionRuntime.editSlackRenderedMessage;
-        await edit(channelId, messageId, context?.preparedEditText ?? content ?? "", {
-          ...writeOpts,
-          blocks,
-        });
-        return jsonResult({ ok: true });
-      }
-      case "deleteMessage": {
-        const target = resolveChannelTarget();
-        const { channelId } = target;
-        const messageId = readStringParam(params, "messageId", {
-          required: true,
-        });
-        await assertReadTargetAllowed(target);
-        const writeOpts = buildActionOpts("write", target.teamId);
-        await slackActionRuntime.deleteSlackMessage(channelId, messageId, writeOpts);
-        return jsonResult({ ok: true, deletedMessage: { channelId, messageId } });
+        const text = await slackActionRuntime.applySlackMessageEdit(
+          channelId,
+          messageId,
+          context?.preparedEditText ?? content ?? "",
+          {
+            ...buildActionOpts("write", teamId),
+            blocks,
+            ...(context?.preparedEditText !== undefined ? { textIsSlackMrkdwn: true } : {}),
+          },
+        );
+        return slackPostMutationResult(target, account.accountId, messageId, text);
       }
       case "readMessages": {
         const target = resolveChannelTarget();

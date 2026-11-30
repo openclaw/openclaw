@@ -321,6 +321,7 @@ export async function postSlackMessageBestEffort(params: {
   const timestamp = requireSlackPostMessageTimestamp(posted.response);
   return {
     ...posted,
+    acceptedText: posted.response.message?.text ?? basePayload.text,
     response: { ...posted.response, ts: timestamp },
   };
 }

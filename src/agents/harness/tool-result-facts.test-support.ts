@@ -31,7 +31,12 @@ export function recordTelemetry(
     Partial<
       Pick<
         TelemetryParams,
-        "telemetry" | "args" | "isError" | "messagingDelivered" | "mediaDeliveryConfirmed"
+        | "telemetry"
+        | "args"
+        | "isError"
+        | "messagingDelivered"
+        | "mediaDeliveryConfirmed"
+        | "messagingTarget"
       >
     >,
 ) {

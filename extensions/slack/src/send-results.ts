@@ -1,5 +1,90 @@
+import type { Block, KnownBlock } from "@slack/web-api";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { jsonResult } from "openclaw/plugin-sdk/tool-results";
+import {
+  resolveSlackQuestionActionIds,
+  SLACK_QUESTION_FINALIZATION_BLOCKS,
+} from "./reply-action-ids.js";
 import type { SlackSendResult } from "./send.js";
+
+const teamKey = Symbol.for("openclaw.messageAction.teamId");
+const acceptedTextKey = Symbol("slack.acceptedPostText");
+type SlackPostPart = SlackSendResult["receipt"]["parts"][number] & {
+  [teamKey]?: string;
+  [acceptedTextKey]?: string;
+};
+
+/** Retain the physical post's scope and controls before reporting or merging its delivery. */
+export function annotateSlackPostResult(
+  result: SlackSendResult,
+  teamId?: string,
+  blocks?: (Block | KnownBlock)[],
+  acceptedText?: string,
+): SlackSendResult {
+  const parts: SlackPostPart[] = result.receipt.parts;
+  for (const part of parts) {
+    if (teamId) {
+      part[teamKey] = teamId;
+    }
+    if (acceptedText !== undefined) {
+      part[acceptedTextKey] = acceptedText;
+    }
+  }
+  const slackQuestionActionIds = resolveSlackQuestionActionIds(blocks);
+  return slackQuestionActionIds.length
+    ? {
+        ...result,
+        meta: {
+          ...result.meta,
+          slackQuestionActionIds,
+          [SLACK_QUESTION_FINALIZATION_BLOCKS]: blocks,
+        },
+      }
+    : result;
+}
+
+export function slackActionSendResult(results: readonly SlackSendResult[]) {
+  const result = mergeSlackSendResults(results);
+  const parts: readonly SlackPostPart[] = result.receipt?.parts ?? [];
+  const first = parts[0];
+  const channelId = first?.raw?.channelId;
+  const teamId = first?.[teamKey]?.toUpperCase();
+  const sameRoute =
+    channelId &&
+    results.every((r) => r.receipt?.parts.length) &&
+    parts.every(
+      (part) =>
+        part.raw?.channelId === channelId &&
+        part[teamKey]?.toUpperCase() === teamId &&
+        part[acceptedTextKey] !== undefined,
+    );
+  // Split, structured, and unproven sends must not fall back to the requested text.
+  return Object.assign(jsonResult({ ok: true, result }), {
+    [Symbol.for("openclaw.messageAction.sentPost")]: {
+      channelId: sameRoute ? channelId : "",
+      ...(sameRoute && teamId ? { teamId } : {}),
+      messageIds: sameRoute ? result.receipt.platformMessageIds : [],
+      text: sameRoute && parts.length === 1 ? (first?.[acceptedTextKey] ?? "") : "",
+    },
+  });
+}
+
+export function slackPostMutationResult(
+  target: { channelId: string; teamId?: string },
+  accountId: string,
+  messageId: string,
+  text?: string,
+) {
+  return Object.assign(jsonResult({ ok: true }), {
+    [Symbol.for("openclaw.messageAction.appliedMutation")]: {
+      channelId: target.channelId,
+      teamId: target.teamId?.toUpperCase(),
+      accountId,
+      messageId,
+      ...(text === undefined ? {} : { text }),
+    },
+  });
+}
 
 export function mergeSlackSendResults(results: readonly SlackSendResult[]): SlackSendResult {
   const lastResult = results.at(-1);
