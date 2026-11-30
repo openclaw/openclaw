@@ -1,7 +1,5 @@
 import { afterEach } from "vitest";
 
-type RequestModule = typeof import("./mcp-http.request.js");
-
 /**
  * Production waits a fixed five seconds for native authority. Timeout cases shorten it
  * through `ms`; `onEnter` fires when a request reads the bound, which is the moment it
@@ -14,16 +12,10 @@ afterEach(() => {
   nativeAuthorityWait.onEnter = undefined;
 });
 
-/** Module-mock factory: the real request module with only the wait bound overridable. */
-export async function mockNativeAuthorityWait(
-  importOriginal: () => Promise<RequestModule>,
-): Promise<RequestModule> {
-  const actual = await importOriginal();
-  return {
-    ...actual,
-    resolveMcpNativeToolAllowlistWaitTimeoutMs: () => {
-      nativeAuthorityWait.onEnter?.();
-      return nativeAuthorityWait.ms ?? actual.resolveMcpNativeToolAllowlistWaitTimeoutMs();
-    },
+/** Override only the wait bound; callers retain the real request module exports. */
+export function createNativeAuthorityWaitBound(resolveProductionBound: () => number): () => number {
+  return () => {
+    nativeAuthorityWait.onEnter?.();
+    return nativeAuthorityWait.ms ?? resolveProductionBound();
   };
 }
