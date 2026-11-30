@@ -212,7 +212,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
     }
 
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
-        guard ActivityPillsFixture.isEnabled, !ActivityPillsFixture.goalOnly,
+        guard ActivityPillsFixture.isEnabled, !ActivityPillsFixture.goalOnly, !ActivityPillsFixture.statusMarks,
               let key = sessionKeys.first, ActivityPillsFixture.child(forKey: key) == nil else { return nil }
         let store = self.store
         Task {
@@ -681,8 +681,8 @@ actor LocalFixtureChatStore {
             thinkingLevel: self.thinkingLevel,
             // The progress card is read only for a session whose owner the history names.
             sessionInfo: OpenClawChatSessionInfo(
-                hasActiveRun: self.activeRunID != nil,
-                activeRunIds: self.activeRunID.map { [$0] },
+                hasActiveRun: self.historyRunID(normalizedSessionKey) != nil,
+                activeRunIds: self.historyRunID(normalizedSessionKey).map { [$0] },
                 key: owner.map { "agent:\($0):\(normalizedSessionKey)" },
                 agentId: owner),
             inFlightRun: startupSnapshot ?? self.duplicateReplaySessionKey.flatMap { _ in
