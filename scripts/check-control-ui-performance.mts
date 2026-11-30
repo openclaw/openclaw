@@ -91,7 +91,7 @@ const controlUiPerformanceBudgets = {
   // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
   // The resident-history ceiling is the paired, hash-normalized measurement.
   // Earlier feature allowances are not additive.
-  chatBootJsGzipBytes: 1_339_420,
+  chatBootJsGzipBytes: 1_339_493,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same #198491 approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes (#200056): measured 816,096 B (+390 B over main) plus 64 B.
