@@ -4,18 +4,19 @@ import { resolveChatModelSetup, requiresChatModelSetup } from "./chat-model-setu
 
 type ModelSetup = Parameters<typeof resolveChatModelSetup>[0];
 
+const agentWithModel = (primary: string) => ({ id: "main", model: { primary } });
+
 const loaded = {
   catalog: false,
   connected: true,
-  agentsLoaded: true,
-  selectedAgentFound: true,
+  selectedAgent: { id: "main" },
   modelCatalogState: { hasSnapshot: true, status: "ready" as const },
 };
 
 it.each([
   ["missing model route", {}, true],
-  ["configured model", { agentModel: "openai/gpt-5.4" }, false],
-  ["unresolved agent", { agentsLoaded: false, selectedAgentFound: false }, false],
+  ["configured model", { selectedAgent: agentWithModel("openai/gpt-5.4") }, false],
+  ["unresolved agent", { selectedAgent: undefined }, false],
 ] as const)("requiresChatModelSetup: %s", (_name, overrides, required) => {
   expect(requiresChatModelSetup({ ...loaded, ...overrides })).toBe(required);
 });
@@ -52,7 +53,7 @@ it.each(["missing-auth", "auth-failed"] as const)(
     ) =>
       resolveChatModelSetup({
         ...loaded,
-        agentModel: "openai/gpt-4.1-mini",
+        selectedAgent: agentWithModel("openai/gpt-4.1-mini"),
         chatModelCatalog: catalog,
         modelOverrides: {},
         sessionKey: "agent:main:worker-test",
@@ -106,7 +107,7 @@ it("reads credential readiness from the session's selected runtime route", () =>
   const banner = (base: boolean, choice: boolean, runtime?: string) =>
     resolveChatModelSetup({
       ...loaded,
-      agentModel: "anthropic/claude-opus-5-5",
+      selectedAgent: agentWithModel("anthropic/claude-opus-5-5"),
       chatModelCatalog: [
         {
           id: "claude-opus-5-5",
@@ -141,7 +142,7 @@ it("offers Models for a rejected sign-in instead of setup or chat commands", () 
   const setup: string[] = [];
   const banner = resolveChatModelSetup({
     ...loaded,
-    agentModel: "gemini/gemini-flash",
+    selectedAgent: agentWithModel("gemini/gemini-flash"),
     chatModelCatalog: [
       {
         id: "gemini-flash",
@@ -213,7 +214,7 @@ it.each(["auth-failed", "cooldown"] as const)(
       expect(
         requiresChatModelSetup({
           ...loaded,
-          agentModel: "example/model",
+          selectedAgent: agentWithModel("example/model"),
           chatModelCatalog: [entry],
           modelAuthStatusResult: { ts: 1, providers: [] },
         }),
@@ -224,7 +225,11 @@ it.each(["auth-failed", "cooldown"] as const)(
 
 it.each([
   ["empty catalog with a configured model", { chatModelCatalog: [] }, false],
-  ["empty catalog with no model configured", { chatModelCatalog: [], agentModel: "" }, true],
+  [
+    "empty catalog with no model configured",
+    { chatModelCatalog: [], selectedAgent: agentWithModel("") },
+    true,
+  ],
   ["unavailable built-in default", {}, true],
   ["auth still loading", { modelAuthStatusResult: null }, false],
   ["auth read failed", { modelAuthStatusResult: { ts: 0, providers: [] } }, false],
@@ -314,7 +319,7 @@ it.each([
     expect(
       requiresChatModelSetup({
         ...loaded,
-        agentModel: "openai/gpt-6-astra",
+        selectedAgent: agentWithModel("openai/gpt-6-astra"),
         chatModelCatalog: [
           { id: "gpt-6-astra", name: "GPT-6-Astra", provider: "openai", available: false },
         ],

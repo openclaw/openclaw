@@ -142,17 +142,13 @@ export function requiresNewSessionModelSetup(options: {
   if (!gateway.placementPolicyReady) {
     return false;
   }
-  const selectedAgent = place.selectedAgent();
-  const agents = snapshot.context?.agents.state;
   return place.modelControl.requiresModelSetup({
     catalog:
       catalog.isTarget(snapshot.data) ||
       place.remotePlacement ||
       Boolean(pendingPlacement.sessionKey),
     connected: gateway.connected,
-    agentsLoaded: Boolean(agents?.agentsList),
-    selectedAgentFound: selectedAgent !== undefined,
-    agentModel: selectedAgent?.model?.primary,
+    selectedAgent: place.selectedAgent(),
   });
 }
 

@@ -29,6 +29,8 @@ The **Add account** search and command palette session-settings workspace
 search use the same comparison-only matching. Filtering does not start sign-in or
 change the selected provider, device, or project.
 
+Choosing **Set up a model** from a chat or a new session opens **Models** for that agent. You can switch agents in Settings before connecting an account.
+
 In **Models**, choose **Add account** to save a provider sign-in or API key for an agent.
 **Accounts** lists saved access; keys supplied by config or the environment stay
 managed at their source. **Sign out** removes a saved sign-in. Removing a provider
