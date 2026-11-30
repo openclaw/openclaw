@@ -378,5 +378,9 @@ export function handleAssistantFailureAfterRecovery(
     previousRetryFailoverReason,
     traceAttempts: [],
     suspensionSessionId: "session:transport-drop",
+    transcriptContinuationFallback:
+      fixture.recovery.action === "proceed"
+        ? fixture.recovery.transcriptContinuationFallback
+        : undefined,
   });
 }
