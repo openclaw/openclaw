@@ -159,14 +159,16 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       return;
     }
     const isError = evt.data.isError === true || isToolResultError(evt.data.result);
-    const resultContentSource = evt.data.resultContentSource === "network" ? "network" : undefined;
+    const { resultContentSource } = evt.data;
     transcript?.noteToolEvent({
       phase,
       toolName,
       toolCallId,
       result: evt.data.result,
       isError,
-      ...(resultContentSource ? { resultContentSource } : {}),
+      ...(resultContentSource === "network" || resultContentSource === "untrusted-memory"
+        ? { resultContentSource }
+        : {}),
     });
     onAgentToolResult?.({
       toolName,

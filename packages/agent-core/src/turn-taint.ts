@@ -1,73 +1,54 @@
-import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
+import type { ToolResultMessage } from "@openclaw/llm-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type {
-  AgentMessage,
-  ObservedToolResultContentSource,
-  ToolResultContentSource,
-} from "./types.js";
+import {
+  attachInternalToolResultContentSource,
+  getInternalToolResultContentSource,
+} from "./internal-hooks.js";
+import type { AgentMessage, ObservedToolResultContentSource } from "./types.js";
 
-type TurnTaintMetadata = {
-  resultContentSource?: ToolResultContentSource;
-  turnTainted?: true;
-};
-
-function readTurnTaintMetadata(message: AgentMessage): TurnTaintMetadata | undefined {
-  const metadata = Reflect.get(message, "__openclaw");
-  const record = asOptionalRecord(metadata);
-  if (!record) {
-    return undefined;
-  }
-  return {
-    ...(record.resultContentSource === "network"
-      ? { resultContentSource: record.resultContentSource }
-      : {}),
-    ...(record.turnTainted === true ? { turnTainted: true } : {}),
-  };
-}
-
-export function toolResultTaintsTurn(message: ToolResultMessage): boolean {
-  const metadata = readTurnTaintMetadata(message);
-  return metadata?.turnTainted === true || metadata?.resultContentSource === "network";
+export function messageTaintsTurn(message: AgentMessage): boolean {
+  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  return (
+    metadata?.turnTainted === true ||
+    metadata?.resultContentSource === "network" ||
+    (message.role === "toolResult" && getInternalToolResultContentSource(message) !== undefined)
+  );
 }
 
 export function isActiveTurnTainted(messages: readonly AgentMessage[]): boolean {
-  const boundary = messages.findLast((message) => {
-    if (message.role === "user") {
-      return true;
-    }
-    const metadata = readTurnTaintMetadata(message);
-    return metadata?.turnTainted === true || metadata?.resultContentSource === "network";
-  });
+  const boundary = messages.findLast(
+    (message) => message.role === "user" || messageTaintsTurn(message),
+  );
   return boundary !== undefined && boundary.role !== "user";
 }
 
-export function withAssistantTurnTaint(
-  message: AssistantMessage,
+export function withAssistantTurnTaint<T extends Extract<AgentMessage, { role: "assistant" }>>(
+  message: T,
   tainted: boolean,
-): AssistantMessage {
-  if (!tainted) {
-    return message;
-  }
-  const taintedMessage = {
-    ...message,
-    __openclaw: { ...readTurnTaintMetadata(message), turnTainted: true },
-  } satisfies AssistantMessage & { __openclaw: TurnTaintMetadata };
-  return taintedMessage;
+): T {
+  return tainted
+    ? {
+        ...message,
+        __openclaw: { ...asOptionalRecord(Reflect.get(message, "__openclaw")), turnTainted: true },
+      }
+    : message;
 }
 
-export function withToolResultContentSource(
-  message: ToolResultMessage,
+export function withToolResultContentSource<T extends ToolResultMessage>(
+  message: T,
   source: ObservedToolResultContentSource | undefined,
-): ToolResultMessage {
+): T {
   if (!source) {
     return message;
   }
-  const sourcedMessage = {
+  if (source === "untrusted-memory") {
+    return attachInternalToolResultContentSource(message, source);
+  }
+  return {
     ...message,
     __openclaw: {
-      ...readTurnTaintMetadata(message),
-      ...(source === "untrusted-memory" ? { turnTainted: true } : { resultContentSource: source }),
+      ...asOptionalRecord(Reflect.get(message, "__openclaw")),
+      resultContentSource: source,
     },
-  } satisfies ToolResultMessage & { __openclaw: TurnTaintMetadata };
-  return sourcedMessage;
+  };
 }

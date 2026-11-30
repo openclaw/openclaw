@@ -1,4 +1,9 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  withAssistantTurnTaint,
+  withToolResultContentSource,
+} from "../../../packages/agent-core/src/turn-taint.js";
+import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/types.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import {
@@ -20,7 +25,7 @@ type CliDispatchTranscriptToolEvent = {
   args?: Record<string, unknown>;
   result?: unknown;
   isError?: boolean;
-  resultContentSource?: "network";
+  resultContentSource?: ObservedToolResultContentSource;
 };
 
 // The CLI writes no OpenClaw transcript. Mirror tools immediately for live readers,
@@ -43,6 +48,7 @@ export function createCliDispatchTranscriptRecorder(params: {
 }) {
   let tail: Promise<void> = Promise.resolve();
   let lastAssistantText = "";
+  let lastAssistantTainted = false;
   let lastWrittenAssistantText = "";
   let finalized = false;
   let turnTainted = false;
@@ -106,7 +112,7 @@ export function createCliDispatchTranscriptRecorder(params: {
   const buildZeroUsageAssistantMessage = (
     content: AssistantBuildParams["content"],
     stopReason: AssistantBuildParams["stopReason"],
-    tainted = turnTainted,
+    tainted: boolean,
   ) => {
     const message = buildAssistantMessage({
       model,
@@ -114,12 +120,16 @@ export function createCliDispatchTranscriptRecorder(params: {
       stopReason,
       usage: buildUsageWithNoCost({}),
     });
-    return tainted ? ({ ...message, __openclaw: { turnTainted: true } } as AgentMessage) : message;
+    return withAssistantTurnTaint(message, tainted);
   };
-  const appendAssistantSnapshot = (text: string, stopReason: "aborted" | "stop") => {
+  const appendAssistantSnapshot = (
+    text: string,
+    stopReason: "aborted" | "stop",
+    tainted: boolean,
+  ) => {
     if (text && text !== lastWrittenAssistantText) {
       lastWrittenAssistantText = text;
-      enqueue(() => buildZeroUsageAssistantMessage([{ type: "text", text }], stopReason));
+      enqueue(() => buildZeroUsageAssistantMessage([{ type: "text", text }], stopReason, tainted));
     }
   };
 
@@ -158,23 +168,26 @@ export function createCliDispatchTranscriptRecorder(params: {
         );
         return;
       }
-      turnTainted ||= event.resultContentSource === "network";
-      enqueue(() => ({
-        role: "toolResult",
-        toolCallId,
-        toolName: event.toolName,
-        content: normalizeToolResultContent(event.result),
-        details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
-        isError: event.isError === true,
-        timestamp: Date.now(),
-        ...(event.resultContentSource
-          ? { __openclaw: { resultContentSource: event.resultContentSource } }
-          : {}),
-      }));
+      turnTainted ||= event.resultContentSource !== undefined;
+      enqueue(() =>
+        withToolResultContentSource(
+          {
+            role: "toolResult",
+            toolCallId,
+            toolName: event.toolName,
+            content: normalizeToolResultContent(event.result),
+            details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
+            isError: event.isError === true,
+            timestamp: Date.now(),
+          },
+          event.resultContentSource,
+        ),
+      );
     },
     noteAssistantText: (text: string) => {
       if (!finalized && text.trim()) {
         lastAssistantText = text;
+        lastAssistantTainted = turnTainted;
       }
     },
     // Flush before the CLI child settles so timeout salvage can read partial text.
@@ -182,12 +195,17 @@ export function createCliDispatchTranscriptRecorder(params: {
       if (finalized) {
         return;
       }
-      appendAssistantSnapshot(lastAssistantText.trim(), "aborted");
+      appendAssistantSnapshot(lastAssistantText.trim(), "aborted", lastAssistantTainted);
     },
     finalize: async (finalText?: string) => {
       if (!finalized) {
         finalized = true;
-        appendAssistantSnapshot(finalText?.trim() || lastAssistantText.trim(), "stop");
+        const text = finalText?.trim();
+        appendAssistantSnapshot(
+          text || lastAssistantText.trim(),
+          "stop",
+          text ? turnTainted : lastAssistantTainted,
+        );
       }
       await tail;
       await selected.then(

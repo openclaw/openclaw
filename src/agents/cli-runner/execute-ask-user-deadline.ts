@@ -1,8 +1,11 @@
+import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/types.js";
 import type * as Loopback from "../../gateway/mcp-http.loopback-runtime.js";
 import { resolveQuestionTimeoutMs } from "../tools/ask-user-tool-normalization.js";
 
 type McpTerminalOutcome = Loopback.McpLoopbackToolCallTerminalOutcome;
-export type CliToolTerminalOutcome = McpTerminalOutcome | { outcome: "completed" };
+export type CliToolTerminalOutcome = (McpTerminalOutcome | { outcome: "completed" }) & {
+  resultContentSource?: ObservedToolResultContentSource;
+};
 export type CliLoopbackCall = {
   admitted: Loopback.McpLoopbackToolCallStart;
   current: Loopback.McpLoopbackToolCallStart;

@@ -7,6 +7,7 @@ import {
   installJournalMessageWriteHook,
   createJournalSession,
   emitReplayGroup,
+  event,
   transcriptMessages,
 } from "./attempt-transcript-journal.test-helpers.js";
 import { createAttemptGate } from "./attempt.test-support.js";
@@ -25,6 +26,49 @@ async function memoryFixture() {
 }
 
 describe("Copilot caller-owned transcript", () => {
+  it("marks only subsequent assistant rows after a classified recall", async () => {
+    const { manager, journal, session, bridge } = await memoryFixture();
+    await journal.persistInitialUser();
+    session.emit(event("user.message", "initial-user", { content: "inspect both files" }));
+    const assistant = (
+      id: string,
+      toolRequests?: Array<{ name: string; toolCallId: string; arguments: object }>,
+    ) =>
+      session.emit(
+        event("assistant.message", id, { messageId: id, content: "note", toolRequests }),
+      );
+    assistant("call", [{ name: "memory_get", toolCallId: "recall", arguments: {} }]);
+    session.emit(
+      event("tool.execution_start", "start", {
+        toolCallId: "recall",
+        toolName: "memory_get",
+        arguments: {},
+      }),
+    );
+    bridge.completeTool({
+      toolCallId: "recall",
+      toolName: "memory_get",
+      isError: false,
+      resultContentSource: "untrusted-memory",
+    });
+    session.emit(
+      event("tool.execution_complete", "result", {
+        toolCallId: "recall",
+        success: true,
+        result: { content: "note" },
+      }),
+    );
+    assistant("after");
+    bridge.flushTranscriptProjection();
+    await journal.barrier("recall answer");
+    const rows = transcriptMessages(manager.getEntries()).map(({ message }) => message);
+    expect(rows.map((row) => row.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+    expect(rows.filter((row) => Reflect.get(row, "__openclaw")?.turnTainted === true)).toEqual([
+      rows[3],
+    ]);
+    expect(rows[2]).not.toHaveProperty("__openclaw.resultContentSource");
+    bridge.detach();
+  });
   it.each([false, true])(
     "preserves group hooks and replay identity (blocked: %s)",
     async (blocked) => {

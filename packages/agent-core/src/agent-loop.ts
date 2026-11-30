@@ -70,7 +70,7 @@ import {
   createFailureMessage,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
-import { isActiveTurnTainted, toolResultTaintsTurn, withAssistantTurnTaint } from "./turn-taint.js";
+import { isActiveTurnTainted, messageTaintsTurn, withAssistantTurnTaint } from "./turn-taint.js";
 import type {
   AgentContext,
   AgentLoopConfig,
@@ -338,7 +338,7 @@ async function runLoop(
         ? combineExecutedToolBatches(config, message, batches)
         : undefined;
       const toolResults = executedToolBatch?.messages ?? [];
-      turnTainted ||= toolResults.some(toolResultTaintsTurn);
+      turnTainted ||= toolResults.some(messageTaintsTurn);
       hasMoreToolCalls =
         streamed.continuationRequired ||
         (message.stopReason === "stop" &&

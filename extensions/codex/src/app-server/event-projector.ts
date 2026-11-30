@@ -14,7 +14,7 @@ import {
 } from "./event-projector-items.js";
 import { CodexTurnProjection, type CodexAppServerToolTelemetry } from "./event-projector-result.js";
 import { buildCodexSteeringMessagesSnapshot } from "./event-projector-snapshot.js";
-import type { CodexToolProgressProjection } from "./event-projector-tool-progress.js";
+import type { CodexDynamicToolProjection } from "./event-projector-tool-progress.js";
 import {
   extractRawResponseItemText,
   readCodexErrorNotificationMessage,
@@ -361,14 +361,12 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     }
   }
 
-  recordDynamicToolResult(
-    params: Parameters<CodexToolProgressProjection["recordDynamicToolResult"]>[0] & {
-      details?: unknown;
-    },
-  ): void {
+  recordDynamicToolResult(params: CodexDynamicToolProjection): void {
     this.toolSearchEvidenceProjection?.recordDynamicToolResult(params);
     this.toolProgressProjection.recordDynamicToolResult(params);
-    const source = this.options.resolveDynamicToolResultContentSource?.(params.tool);
+    const source =
+      this.options.resolveDynamicToolResultContentSource?.(params.tool) ??
+      params.resultContentSource;
     this.toolTranscriptProjection.recordDynamicToolResult(params, source);
   }
 

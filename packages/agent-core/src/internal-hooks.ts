@@ -235,9 +235,11 @@ export function attachInternalToolResultContentSource<T extends object>(
 }
 
 export function getInternalToolResultContentSource(
-  value: object,
+  value: unknown,
 ): ObservedToolResultContentSource | undefined {
-  return toolResultContentSourceByValue.get(value);
+  return typeof value === "object" && value !== null
+    ? toolResultContentSourceByValue.get(value)
+    : undefined;
 }
 
 /** Carry private commit ownership through result transforms and message construction. */

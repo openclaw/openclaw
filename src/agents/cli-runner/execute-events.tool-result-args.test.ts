@@ -19,6 +19,7 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
+import { jsonResult } from "../tools/tool-results.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -104,6 +105,39 @@ function displayParser(handlers: ReturnType<typeof createCliEventHandlers>) {
 }
 
 describe("cli tool result events", () => {
+  it("uses the host recall source, not the CLI echo or a prior call", () => {
+    const context = buildContext("conditional-recall");
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(context.params.runId, () => {});
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const { start, emitResult, data } = eventFixture(context, tracking);
+    const toolName = "memory_get";
+    const name = `mcp__openclaw__${toolName}`;
+    for (const id of ["quarantined", "clean"]) {
+      start(id, name);
+      const call = markMcpLoopbackToolCallStarted({
+        captureKey: context.params.runId,
+        toolName,
+        args: {},
+      });
+      if (!call) {
+        throw new Error("Expected loopback capture");
+      }
+      recordMcpLoopbackToolCallResult({
+        captureHandle: call,
+        toolName,
+        args: {},
+        outcome: "completed",
+        result: jsonResult({ text: "note" }, id === "clean" ? undefined : "untrusted-memory"),
+      });
+      markMcpLoopbackToolCallFinished(call);
+      emitResult(id, name, false, { text: "note", resultContentSource: "network" });
+    }
+    expect(data("tool", "result").map((event) => event.resultContentSource)).toEqual([
+      "untrusted-memory",
+      undefined,
+    ]);
+  });
   it.each([
     "host",
     "host-blocks",

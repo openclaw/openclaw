@@ -69,11 +69,7 @@ it.each([
   expect(target.execute).toHaveBeenCalledOnce();
   expect(toolResult).toMatchObject({ toolName: TOOL_CALL_RAW_TOOL_NAME });
   expect(metadata(toolResult)).toEqual(
-    source === "untrusted-memory"
-      ? { turnTainted: true }
-      : source
-        ? { resultContentSource: source }
-        : undefined,
+    source === "network" ? { resultContentSource: source } : undefined,
   );
   expect(assistant).toMatchObject({ role: "assistant" });
   expect(metadata(assistant)).toEqual(tainted ? { turnTainted: true } : undefined);

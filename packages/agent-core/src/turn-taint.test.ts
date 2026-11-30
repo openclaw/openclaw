@@ -24,6 +24,9 @@ it("checks current turn taint without reading history before its user boundary",
     },
   });
   expect(isActiveTurnTainted(observed)).toBe(false);
+  messages[1001] = withToolResultContentSource(result, "untrusted-memory");
+  expect(isActiveTurnTainted(observed)).toBe(true);
+  expect(messages[1001]).not.toHaveProperty("__openclaw");
   messages[1001] = withToolResultContentSource(result, "network");
   expect(isActiveTurnTainted(observed)).toBe(true);
   messages.push(user("next turn"));
