@@ -247,7 +247,7 @@ src/acp/runtime/session-meta-source.worker.ts	4
 src/acp/runtime/session-meta-write.worker.ts	6
 src/acp/session-new-ordering.ts	2
 src/acp/translator.agent-events.ts	6
-src/acp/translator.disconnects.ts	3
+src/acp/translator.disconnects.ts	2
 src/acp/translator.prompt-stream.ts	5
 src/agents/admitted-run-context.ts	15
 src/agents/agent-bundle-mcp-manager-catalog.ts	7
@@ -731,7 +731,7 @@ src/gateway/agent-turn/agent-delivery-phase.ts	2
 src/gateway/agent-turn/agent-job.ts	4
 src/gateway/agent-turn/agent-request-routing.ts	3
 src/gateway/agent-turn/agent-run-admission-revalidation.ts	1
-src/gateway/agent-turn/agent-run-dispatch.ts	4
+src/gateway/agent-turn/agent-run-dispatch.ts	2
 src/gateway/agent-turn/agent-run-execution-phase.ts	2
 src/gateway/agent-turn/agent-run-final-media.ts	6
 src/gateway/agent-turn/agent-run-subagent.ts	7
@@ -852,7 +852,7 @@ src/gateway/server-methods/chat-abort-authorization.ts	12
 src/gateway/server-methods/chat-abort-exact-run.ts	4
 src/gateway/server-methods/chat-abort-handler.ts	11
 src/gateway/server-methods/chat-abort-session-plan.ts	10
-src/gateway/server-methods/chat-aborted-partial.ts	7
+src/gateway/server-methods/chat-aborted-partial.ts	5
 src/gateway/server-methods/chat-history-handler.ts	2
 src/gateway/server-methods/chat-history-recovery.ts	2
 src/gateway/server-methods/chat-history-session-read.ts	6

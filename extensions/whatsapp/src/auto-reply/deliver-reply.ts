@@ -51,6 +51,7 @@ export function createWhatsAppReplyTransportContext(msg: AdmittedWebInboundMessa
   const admission = msg.admission;
   return {
     accountId: admission.accountId,
+    suppressReplyQuotes: admission.account.replyToMode === "off",
     conversationId: admission.conversation.id,
     conversationKind: admission.conversation.kind,
     chatJid: msg.platform.chatJid,

@@ -153,6 +153,9 @@ suite.define(() => {
           await pane.getByRole("button", { name: "Close search" }).click();
         }
         await thread.locator(".chat-bubble").first().waitFor();
+        if (following) {
+          await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+        }
         await waitForTranscriptScrollIdle(thread);
         if (following) {
           expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
