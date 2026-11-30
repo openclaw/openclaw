@@ -55,7 +55,7 @@ manual qualification can run all three majors. See the
 | Headless macOS CLI                                | Supported                               | Real PostgreSQL CLI, interactive setup and Gateway runs.                                                                                                                                                                       |
 | Headless macOS node host                          | Supported, qualified scope              | Pairing, command invocation and reconnect after a Gateway restart. See [app and node qualification](#app-and-node-qualification).                                                                                              |
 | Control UI Devices page                           | Supported, qualified scope              | Browser pairing and listing a paired node. See [app and node qualification](#app-and-node-qualification).                                                                                                                      |
-| Android, iPhone and iPad apps                     | Supported for the verified client flows | Setup-code pairing, reconnect, `device.info` and approval decisions. See [app and node qualification](#app-and-node-qualification).                                                                                            |
+| Android, iPhone and iPad apps                     | Supported for the verified client flows | Setup-code pairing, reconnect, `device.info` and approvals on an Android emulator and iPhone and iPad simulators. See [app and node qualification](#app-and-node-qualification).                                               |
 | Native Windows + PostgreSQL                       | Supported                               | Native Windows client and PG17 server, including fresh backup restore; [qualification and limits](#native-windows-qualification).                                                                                              |
 | Native Windows managed service                    | Supported                               | Install, readiness, turns, graceful stop, restart continuity and data-preserving uninstall; [qualification](#native-windows-qualification).                                                                                    |
 | Native Windows package update with PG state       | Qualification pending                   | 2026.11.5 supports PostgreSQL state and agent stores. A published-package upgrade on Windows still needs qualification. [Evidence](#native-windows-qualification).                                                             |
@@ -75,8 +75,8 @@ version; a schema-version change alone does not require one.
 ## App and node qualification
 
 Remote apps and nodes connect with the Gateway address and pairing credentials.
-On Android, iPhone and iPad, pair with the setup code from `openclaw qr`. On a
-Mac, use [remote control](/platforms/mac/remote) to connect to an existing
+For Android, iPhone and iPad, generate a setup code with [`openclaw qr`](/cli/qr)
+using a Gateway URL the device can reach. On a Mac, use [remote control](/platforms/mac/remote) to connect to an existing
 Gateway. Only the Gateway host needs the PostgreSQL connection secret.
 
 These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.
