@@ -165,6 +165,26 @@ describe("replaceDirectoryContents", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps a host file replaced by a sandbox link (merge: %s)",
+    async (merge) => {
+      await writeFiles(target, { "config.json": "original", "deleted.txt": "obsolete" });
+      const baseline = new Map<string, string>();
+      await captureMirrorBaseline(target, { entries: baseline });
+      await fs.symlink("missing", path.join(source, "config.json"));
+      await expect(
+        replaceDirectoryContents({
+          sourceDir: source,
+          targetDir: target,
+          merge: merge ? { baseline, recoveryRoot: outside } : undefined,
+        }),
+      ).rejects.toThrow('OpenShell mirror conflict at "config.json"');
+      await expectFiles(target, { "config.json": "original" });
+      await expectPathMissing(path.join(target, "deleted.txt"));
+      expect(await fs.readdir(outside)).toEqual([]);
+    },
+  );
+
   it("unlinks target hardlinks before replacing host content", async () => {
     await fs.writeFile(path.join(outside, "original.txt"), "host-only");
     await fs.link(path.join(outside, "original.txt"), path.join(target, "a.txt"));
