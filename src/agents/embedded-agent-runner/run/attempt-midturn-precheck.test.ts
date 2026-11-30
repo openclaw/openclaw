@@ -724,7 +724,6 @@ describe("warm summary admission at the request boundary", () => {
       session,
       contextTokenBudget: model.contextWindow,
       reserveTokens: 2_000,
-      maxOutputTokens: model.maxTokens,
       runId,
       isToolBoundarySafe: () => true,
       timeoutMs: 30_000,
