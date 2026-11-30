@@ -380,7 +380,15 @@ async function inspectUpdateStatus(
   ].map(safeMessage);
   const migrationWarningsError = migrationWarningErrors.filter(Boolean).join("\n");
   const { releaseStatus, packageActivation, packageActivationError, packageReleases, releaseRows } =
-    await inspectUpdateReleaseStatus({ root, config, update, inspect, remainingMs, safeMessage });
+    await inspectUpdateReleaseStatus({
+      root,
+      config,
+      update,
+      progressUnavailable,
+      inspect,
+      remainingMs,
+      safeMessage,
+    });
 
   if (opts.json) {
     defaultRuntime.writeJson({
@@ -481,6 +489,9 @@ async function inspectUpdateStatus(
         ]
       : []),
     ...(gitLabel ? [{ Item: "Git", Value: gitLabel }] : []),
+    ...(progressUnavailable && releaseStatus?.notice
+      ? [{ Item: "Release notice", Value: releaseStatus.notice }]
+      : []),
     {
       Item: "Update",
       Value: progressUnavailable

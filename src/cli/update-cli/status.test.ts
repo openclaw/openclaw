@@ -773,6 +773,12 @@ it("reports temporarily unavailable progress during offline maintenance", async 
     packageManager: "npm",
     registry: { latestVersion: "9999.0.0" },
   });
+  const selected = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install", "openclaw");
+  await fs.mkdir(selected, { recursive: true });
+  await fs.writeFile(
+    path.join(selected, "package.json"),
+    JSON.stringify({ name: "openclaw", version: "9999.0.1" }),
+  );
   const run = createUpdateRun({ trigger: "cli" });
   recordUpdateRunPhase(run.runId, "validating");
   const databasePath = statePathFor();
@@ -802,11 +808,17 @@ it("reports temporarily unavailable progress during offline maintenance", async 
   } finally {
     await owner.close();
   }
-  expect((await jsonStatus()).activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
+  const released = await jsonStatus();
+  expect(released.activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
+  expect(released.releaseStatus.notice).toContain("update --tag");
   expect(report).toMatchObject({
     runStatusPending: "offline-maintenance",
     availability: { available: true },
   });
+  expect(report.releaseStatus.notice).toContain("not downgraded");
+  expect(output).toContain("not downgraded");
+  expect(report.releaseStatus.notice).not.toContain("update --tag");
+  expect(output).not.toContain("update --tag");
   expect(output).not.toContain("Update available");
   expect(report).not.toHaveProperty("activeRun");
   expect(report).not.toHaveProperty("lastRun");
