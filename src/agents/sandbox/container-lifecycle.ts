@@ -11,13 +11,19 @@ import { containerHasTerminated } from "./container-inspect.js";
 
 const log = createSubsystemLogger("docker");
 
-/** A removal the active-exec guard refused: nothing was removed, so the registry restores the prior row state. */
-export class SandboxRuntimeInUseError extends Error {
+/** A removal refused before any runtime was removed: the registry restores the prior row state. */
+export class SandboxRuntimeRemovalRefusedError extends Error {
+  override name = "SandboxRuntimeRemovalRefusedError";
+}
+
+/** A removal the active-exec guard refused. */
+export class SandboxRuntimeInUseError extends SandboxRuntimeRemovalRefusedError {
   override name = "SandboxRuntimeInUseError";
 }
 const sandboxContainerLifecycleQueue = new KeyedAsyncQueue();
-// Matches the engine's stderr when the named container does not exist.
-const absentContainerError = /no such (?:container|object)|does not exist/iu;
+// Matches the engine's stderr when the named container does not exist (Docker and Podman wordings).
+const absentContainerError =
+  /no such (?:container|object)|does not exist|no container with name or id .* found/iu;
 const pendingLifecycles = new Map<string, number>();
 const activeExecs = new Map<string, number>();
 
@@ -401,7 +407,7 @@ export async function removeSandboxContainerRuntime(
       });
       if (holder.code !== 0 && !absentContainerError.test(holder.stderr)) {
         const detail = holder.stderr.trim() || holder.stdout.trim() || `exit ${holder.code}`;
-        throw new Error(
+        throw new SandboxRuntimeRemovalRefusedError(
           `Sandbox runtime ${name} owner could not be identified; refusing name-based removal: ${detail}`,
         );
       }

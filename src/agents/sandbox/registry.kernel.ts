@@ -34,6 +34,7 @@ export type SandboxRegistryOperations = {
 };
 export type SandboxRegistryWrite =
   | { operation: "update"; entry: SandboxRegistryEntry }
+  | { operation: "restoreRemoval"; entry: SandboxRegistryEntry }
   | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
   | { operation: "removeBrowser"; containerName: string }
   | {
@@ -251,6 +252,15 @@ export function writeSandboxRegistryInDatabase(
   }
   if (write.operation === "removeBrowser") {
     removeRegistryRowInDatabase(db, "browser", write.containerName);
+    return;
+  }
+  if (write.operation === "restoreRemoval") {
+    // Undoes a refused removal: the caller's prior state is written exactly, absence included, and the removal fence is not asserted.
+    const { runtimeState, ...rest } = write.entry;
+    insertSandboxRegistryRowInDatabase(
+      db,
+      containerEntryToRow(runtimeState === undefined ? rest : { ...rest, runtimeState }),
+    );
     return;
   }
   if (write.operation === "remove") {

@@ -14,7 +14,7 @@ import {
 } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
-import { SandboxRuntimeInUseError } from "./container-lifecycle.js";
+import { SandboxRuntimeRemovalRefusedError } from "./container-lifecycle.js";
 import {
   assertSandboxRegistryFactsCurrent,
   captureSandboxRegistryFacts,
@@ -264,13 +264,13 @@ export async function removeSandboxRegistryRuntime(
         try {
           await removeRuntime(current);
         } catch (error) {
-          if (error instanceof SandboxRuntimeInUseError) {
+          if (error instanceof SandboxRuntimeRemovalRefusedError) {
             // A refused removal removed nothing, so the row goes back to the state the caller saw.
             await executeRegistry(
               {
                 type: "sandboxRegistry.write",
                 input: {
-                  operation: "update",
+                  operation: "restoreRemoval",
                   entry: { ...generation, runtimeState: entry.runtimeState },
                 },
               },

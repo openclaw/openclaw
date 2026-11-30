@@ -18,7 +18,8 @@ import type {
   SandboxBackendManager,
 } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
-import { SandboxRuntimeInUseError } from "./container-lifecycle.js";
+import { DOCKER_SANDBOX_ENGINE, execContainer, PODMAN_SANDBOX_ENGINE } from "./container-engine.js";
+import { removeSandboxContainerRuntime, SandboxRuntimeInUseError } from "./container-lifecycle.js";
 import { resolveSandboxContext } from "./context.js";
 import { removeSandboxContainer } from "./manage.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
@@ -32,6 +33,11 @@ vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
   syncWorkspaceSkills: async () => [],
 }));
 vi.mock("../../skills/runtime/remote.js", () => ({ getRemoteSkillEligibility: () => undefined }));
+// Removal tests drive the real lifecycle; the engine seam delegates unless a test scripts one reply.
+vi.mock("./container-engine.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./container-engine.js")>();
+  return { ...actual, execContainer: vi.fn(actual.execContainer) };
+});
 // mock-isolation: Runtime-reservation tests keep skill eligibility independent of host approval storage.
 vi.mock("../exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -206,6 +212,83 @@ describe("durable sandbox runtime generations", () => {
     );
     // A refused removal must not leave the row in `removing`, which blocks every later start.
     await expectRuntime("reserved-1", { runtimeState: "ready" });
+  });
+
+  it("restores a pending runtime to pending when its removal is refused", async () => {
+    await updateRegistry({
+      containerName: "reserved-pending",
+      backendId: "reserved-test",
+      sessionKey: "agent:test:pending",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      runtimeState: "pending",
+    });
+    install(
+      undefined,
+      vi.fn<SandboxBackendManager["removeRuntime"]>(async () => {
+        throw new SandboxRuntimeInUseError(
+          "Sandbox runtime reserved-pending still owns an active command",
+        );
+      }),
+    );
+    // The caller must see the refusal itself, not the reservation fence that the removal set.
+    await expect(removeSandboxContainer("reserved-pending")).rejects.toThrow(
+      SandboxRuntimeInUseError,
+    );
+    await expectRuntime("reserved-pending", { runtimeState: "pending" });
+  });
+
+  it("restores a legacy runtime with no state when its removal is refused", async () => {
+    await seedLegacyRuntime();
+    install(
+      undefined,
+      vi.fn<SandboxBackendManager["removeRuntime"]>(async () => {
+        throw new SandboxRuntimeInUseError(
+          "Sandbox runtime legacy-runtime still owns an active command",
+        );
+      }),
+    );
+    await expect(removeSandboxContainer("legacy-runtime")).rejects.toThrow(
+      SandboxRuntimeInUseError,
+    );
+    // The prior absence of a state must survive the restore, not come back as `removing`.
+    expect((await readRegistryEntry("legacy-runtime"))?.runtimeState).toBeUndefined();
+  });
+
+  it("restores a runtime's prior state when its holder cannot be identified", async () => {
+    install(
+      undefined,
+      vi.fn<SandboxBackendManager["removeRuntime"]>(async ({ entry }) =>
+        removeSandboxContainerRuntime(DOCKER_SANDBOX_ENGINE, entry.containerName),
+      ),
+    );
+    {
+      using _ = disposeContext(await resolve());
+      await expectRuntime("reserved-1", { runtimeState: "ready" });
+    }
+    vi.mocked(execContainer).mockResolvedValueOnce({
+      code: 125,
+      stdout: "",
+      stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+    });
+    await expect(removeSandboxContainer("reserved-1")).rejects.toThrow(/could not be identified/u);
+    await expectRuntime("reserved-1", { runtimeState: "ready" });
+  });
+
+  it("settles a Podman name that is already absent as removed", async () => {
+    const absent = "no container with name or id podman-absent found";
+    vi.mocked(execContainer)
+      .mockResolvedValueOnce({ code: 125, stdout: "", stderr: absent })
+      .mockResolvedValueOnce({ code: 125, stdout: "", stderr: absent });
+    await expect(
+      removeSandboxContainerRuntime(PODMAN_SANDBOX_ENGINE, "podman-absent"),
+    ).resolves.toBeUndefined();
+    expect(execContainer).toHaveBeenCalledWith(
+      PODMAN_SANDBOX_ENGINE,
+      ["rm", "-f", "podman-absent"],
+      expect.anything(),
+    );
   });
 
   it("waits only for the runtime slot whose pruning already started", async () => {
