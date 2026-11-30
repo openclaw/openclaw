@@ -87,6 +87,7 @@ struct SessionDashboardScreen: View {
                         Image(systemName: "display")
                             .font(OpenClawType.subheadSemiBold)
                     }
+                    .tint(.primary)
                     .accessibilityLabel("Open Desktop")
                     .accessibilityIdentifier("SessionDashboard.Desktop")
                 }
@@ -98,6 +99,7 @@ struct SessionDashboardScreen: View {
                     Text("Done")
                         .font(OpenClawType.subheadSemiBold)
                 }
+                .tint(.primary)
             }
         }
         .navigationDestination(isPresented: self.$showsDesktop) {
