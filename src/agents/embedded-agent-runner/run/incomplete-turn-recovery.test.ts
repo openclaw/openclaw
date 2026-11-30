@@ -143,6 +143,8 @@ describe("incomplete-turn recovery policy", () => {
   it.each([
     ["anthropic", "claude-opus-4.7", "messages"],
     ["google-vertex", "google/gemini-3.1-flash", undefined],
+    // A plugin-owned provider id on the Generate Content API returns the same shape.
+    ["gemini", "gemini-4-neon", "google-generative-ai"],
   ] as const)(
     "returns the visible-answer prompt for an empty %s turn",
     (provider, modelId, modelApi) => {
@@ -162,6 +164,18 @@ describe("incomplete-turn recovery policy", () => {
       ).toBe(EMPTY_RESPONSE_RETRY_INSTRUCTION);
     },
   );
+
+  it("keeps the Gemini guard scoped to Gemini models on a Generate Content API", () => {
+    const assistant = emptyAssistant({ provider: "gemini", model: "gemma-4-31b" });
+    expect(
+      retryInstructions({
+        provider: "gemini",
+        modelId: "gemma-4-31b",
+        modelApi: "google-generative-ai",
+        attempt: emptyAttempt(assistant),
+      })[1],
+    ).toBeNull();
+  });
 
   it("does not retry an empty turn after side effects", () => {
     const assistant = emptyAssistant({ stopReason: "stop", model: "gpt-5.4" });

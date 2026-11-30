@@ -50,6 +50,10 @@ export const MALFORMED_SSE_MESSAGE_RE =
 // Undici ends a stream body with this exact bare transport message. Keep it
 // anchored so unrelated failures that merely contain the word do not match.
 export const TERMINATED_TRANSPORT_MESSAGE_RE = /^terminated$/i;
+// The Google Generate Content stream reports a candidate finish reason such as
+// SAFETY, PROHIBITED_CONTENT, or MALFORMED_FUNCTION_CALL with this exact
+// diagnostic. The request was accepted; only that generation stopped.
+export const GOOGLE_GENERATION_STOPPED_RE = /^Google generation stopped \([A-Z_]+\)(?::|$)/;
 // These exact transport diagnostics identify rejection, not whether replay is safe.
 const PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES = new Set([
   "Provider completed tool call with malformed JSON arguments",

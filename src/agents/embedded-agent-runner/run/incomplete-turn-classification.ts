@@ -183,7 +183,26 @@ const GEMINI_INCOMPLETE_TURN_PROVIDER_IDS = new Set([
   "google-antigravity",
   "google-gemini-cli",
 ]);
+// Match the Generate Content APIs too: a custom provider id on them returns the
+// same Gemini output structure.
+const GEMINI_INCOMPLETE_TURN_MODEL_APIS = new Set(["google-generative-ai", "google-vertex"]);
 const GEMINI_INCOMPLETE_TURN_MODEL_ID_PATTERN = /^gemini(?:[.-]|$)/;
+
+function isGeminiIncompleteTurnModel(params: {
+  provider?: string;
+  modelId?: string;
+  modelApi?: string;
+}): boolean {
+  return (
+    (GEMINI_INCOMPLETE_TURN_PROVIDER_IDS.has(
+      normalizeLowercaseStringOrEmpty(params.provider ?? ""),
+    ) ||
+      GEMINI_INCOMPLETE_TURN_MODEL_APIS.has(
+        normalizeLowercaseStringOrEmpty(params.modelApi ?? ""),
+      )) &&
+    GEMINI_INCOMPLETE_TURN_MODEL_ID_PATTERN.test(stripProviderPrefix(params.modelId ?? ""))
+  );
+}
 // Ollama native `/api/chat` can finish with only thinking/internal blocks when constrained.
 // Match the API too: a custom provider id on it (llmman) behaves the same.
 const OLLAMA_INCOMPLETE_TURN_PROVIDER_ID_PATTERN = /^ollama(?:-|$)/;
@@ -221,10 +240,7 @@ export function shouldApplyNonVisibleTurnRetryGuard(params: {
   return (
     params.executionContract === "strict-agentic" ||
     isStrictAgenticSupportedProviderModel(params) ||
-    (GEMINI_INCOMPLETE_TURN_PROVIDER_IDS.has(
-      normalizeLowercaseStringOrEmpty(params.provider ?? ""),
-    ) &&
-      GEMINI_INCOMPLETE_TURN_MODEL_ID_PATTERN.test(stripProviderPrefix(params.modelId ?? ""))) ||
+    isGeminiIncompleteTurnModel(params) ||
     RETRY_GUARD_MODEL_APIS.has(normalizeLowercaseStringOrEmpty(params.modelApi ?? "")) ||
     isOpenAIResponsesApi(normalizeLowercaseStringOrEmpty(params.modelApi ?? "")) ||
     isOllamaIncompleteTurnProvider(params)

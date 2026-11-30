@@ -12,6 +12,7 @@ import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.ha
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { isCloudCodeAssistFormatError } from "../../failover/classify-core.js";
 import {
+  GOOGLE_GENERATION_STOPPED_RE,
   INCOMPLETE_ASSISTANT_STREAM_RE,
   TERMINATED_TRANSPORT_MESSAGE_RE,
 } from "../../failover/message-patterns.js";
@@ -91,14 +92,14 @@ function resolveSettledTurnFinalizationContext(params: {
         ? { message: params.assistant.errorMessage, code: params.assistant.errorCode }
         : undefined;
   // Providers can report their terminal failure either by throwing or through
-  // the completed assistant. Both forms must use the same transient policy.
+  // the completed assistant. Both forms must use the same admission policy.
   if (
     terminal.aborted ||
     terminal.timedOut ||
     terminal.timedOutDuringCompaction ||
     terminal.timedOutDuringToolExecution ||
     (terminal.promptErrorSource !== null && terminal.promptErrorSource !== "prompt") ||
-    !isTransientSettledTurnFailure(failure)
+    !(isTransientSettledTurnFailure(failure) || isProviderGenerationStop(failure))
   ) {
     return undefined;
   }
@@ -117,22 +118,32 @@ function resolveSettledTurnFinalizationContext(params: {
   };
 }
 
+function readFailureMessage(failure: unknown): string {
+  return typeof failure === "object" &&
+    failure !== null &&
+    "message" in failure &&
+    typeof failure.message === "string"
+    ? failure.message.trim()
+    : "";
+}
+
 function isTransientSettledTurnFailure(failure: unknown): boolean {
   if (isTransientNetworkError(failure)) {
     return true;
   }
-  const message =
-    typeof failure === "object" &&
-    failure !== null &&
-    "message" in failure &&
-    typeof failure.message === "string"
-      ? failure.message.trim()
-      : "";
+  const message = readFailureMessage(failure);
   // A projected bare `terminated` can lack a retryable code. Keep settled tools
   // eligible for the existing tool-free finalizer.
   return (
     INCOMPLETE_ASSISTANT_STREAM_RE.test(message) || TERMINATED_TRANSPORT_MESSAGE_RE.test(message)
   );
+}
+
+// A provider finish-reason stop ends only the final generation of an accepted
+// request, so the settled tool results stand. The finalizer runs without tools
+// and cannot repeat them; if it is stopped too, the original failure remains.
+function isProviderGenerationStop(failure: unknown): boolean {
+  return GOOGLE_GENERATION_STOPPED_RE.test(readFailureMessage(failure));
 }
 
 export function completeEmbeddedAttemptResult(
