@@ -352,9 +352,13 @@ export function buildClaudeAgentSdkCliBackend(
         isolatedCompletionSystemPrompt?: string;
       };
       const prepare = (isOAuthToken: (value: string) => boolean = () => false) => {
-        const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken, {
-          apiKeyAsAuthToken: options.apiKeyAsAuthToken,
-        });
+        const authInput = resolveClaudeCliAuthInput(
+          credentialContext.authCredential,
+          isOAuthToken,
+          {
+            apiKeyAsAuthToken: options.apiKeyAsAuthToken,
+          },
+        );
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
           options.apiKeyAsAuthToken || (!isolatedCompletion && context.executionMode === "agent")
@@ -395,6 +399,14 @@ export function buildClaudeAgentSdkCliBackend(
           ...(authInput?.secretInput ? { secretInput: authInput.secretInput } : {}),
           ...(authInput?.cleanup ? { cleanup: authInput.cleanup } : {}),
           ...cliExecution,
+          ...(options.apiKeyAsAuthToken
+            ? {
+                async *executeCompact(executionContext: CliBackendExecuteContext) {
+                  const { executeClaudeCliCompact } = await import("./cli-compact.runtime.js");
+                  yield* executeClaudeCliCompact(executionContext, authInput?.secretInput);
+                },
+              }
+            : {}),
         };
       };
       const supportProbe = options.ensureDynamicSystemPromptSectionsSupport?.();

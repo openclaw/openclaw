@@ -121,6 +121,11 @@ export type CliBackendPreparedExecution = {
   toolAvailabilityEnforced?: true;
   /** Optional plugin-owned execution transport for this prepared local run. */
   execute?: CliBackendExecute;
+  /** Optional one-shot native compactor; never receives a reusable live session.
+   * Yield native records, join child cleanup, and throw on nonzero exit. The host
+   * requires manualCompaction.validateOutput acknowledgement, not a result record.
+   */
+  executeCompact?: CliBackendExecute;
 };
 
 export type CliBackendThinkingLevel = ModelThinkingLevel | "adaptive";

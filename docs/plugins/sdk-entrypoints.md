@@ -223,10 +223,17 @@ Malformed frames, incompatible initialization, write failures, and unexpected pr
 
 Official providers sharing Claude Agent SDK execution use the private packaged
 `claude-agent-sdk-runtime` facade. The Anthropic plugin remains the implementation
-owner; separately installed providers do not depend on its private workspace
+owner; registration loads its descriptor-only `cli-backend-api` artifact rather than
+the full provider runtime. Separately installed providers do not depend on its private workspace
 package. This facade is not a third-party SDK compatibility contract. Selected
 bearer credentials reach auxiliary and isolated executions through the same native
 process owner, preserving their restricted arguments and ephemeral sessions.
+
+Prepared CLI backends may opt into `executeCompact` for native one-shot compaction.
+It receives the ordinary command arguments (including the compact prompt and system-prompt
+file), but no reusable live session. It must join its child cleanup and reject nonzero
+exits; the host still requires `manualCompaction.validateOutput` acknowledgement and
+retires warm history before dispatch. Backends without it retain generic process execution.
 
 ## Workspace access
 

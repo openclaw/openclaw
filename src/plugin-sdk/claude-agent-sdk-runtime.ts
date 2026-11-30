@@ -29,6 +29,6 @@ export function buildClaudeAgentSdkCliBackend(
 ): CliBackendPlugin {
   const owner = loadBundledPluginPublicSurfaceModuleSyncCore<{
     buildClaudeAgentSdkCliBackend: (options: ClaudeAgentSdkCliBackendOptions) => CliBackendPlugin;
-  }>({ dirName: "anthropic", artifactBasename: "api.js" });
+  }>({ dirName: "anthropic", artifactBasename: "cli-backend-api.js" });
   return owner.buildClaudeAgentSdkCliBackend(options);
 }

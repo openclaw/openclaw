@@ -657,6 +657,18 @@ export async function executeCliProcess(params: {
       failoverContext,
     );
   }
+  const parsed = parsedStructuredOutput ?? parseOutput();
+  // Native compact may acknowledge success without a model-turn result. Do not
+  // turn the parser's missing-result sentinel into a failure of that protocol.
+  const parsedError =
+    runParams.controlOperation === "compact" &&
+    hasJsonlOutput &&
+    !streamingParser?.hasTerminalResult()
+      ? undefined
+      : createOutputFailoverError(parsed);
+  if (parsedError) {
+    throw parsedError;
+  }
   if (runParams.controlOperation === "compact") {
     const manualCompaction = context.backendResolved.manualCompaction;
     if (!manualCompaction) {
@@ -674,11 +686,6 @@ export async function executeCliProcess(params: {
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };
-  }
-  const parsed = parsedStructuredOutput ?? parseOutput();
-  const parsedError = createOutputFailoverError(parsed);
-  if (parsedError) {
-    throw parsedError;
   }
   const rawText = parsed.text;
   cliBackendLog.info(

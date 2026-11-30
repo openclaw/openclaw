@@ -226,6 +226,7 @@ export async function ensureCliLiveSessionMemory(
 export function acceptsCliLiveSession(context: PreparedCliRunContext): boolean {
   return (
     context.executionTarget.kind === "plugin" &&
+    context.params.controlOperation !== "compact" &&
     context.preparedBackend.backend.liveSession !== undefined &&
     context.preparedBackend.backend.output === "jsonl" &&
     context.preparedBackend.backend.input === "stdin"

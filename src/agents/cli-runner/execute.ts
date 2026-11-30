@@ -101,7 +101,9 @@ export async function executePreparedCliRun(
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
   const nodePlacement = executionTarget.kind === "node" ? executionTarget.placement : null;
-  const usePluginOwnedExecution = executionTarget.kind === "plugin";
+  // One-shot control executors consume the same argv/system-prompt file as the process path.
+  const usePluginOwnedExecution =
+    executionTarget.kind === "plugin" && params.controlOperation !== "compact";
   const { sessionId: resolvedSessionId, isNew } = resolveSessionIdToSend({
     backend,
     cliSessionId: cliSessionIdToUse,
