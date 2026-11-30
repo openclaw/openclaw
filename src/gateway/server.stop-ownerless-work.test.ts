@@ -164,7 +164,7 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
   );
 });
 
-it.each([
+it.for([
   { who: "sender", route: "chat.abort" },
   // A member's goal in the owner's session: she starts it, so a typed /stop stops it.
   { who: "invited", route: "/stop" },
