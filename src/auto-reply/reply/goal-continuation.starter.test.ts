@@ -7,6 +7,7 @@ import {
 import { bindCreatedGoalContinuation } from "./goal-continuation-return.js";
 import { enqueueGoalContinuation } from "./goal-continuation.js";
 import {
+  BASE_SOURCE_KEY,
   bindBaseSource,
   entry,
   fixture,
@@ -37,7 +38,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const mailbox of sessionControllerMailboxes()) {
-    if (mailbox.key === "agent:main:goal") {
+    if (mailbox.key === "agent:main:goal" || mailbox.key === BASE_SOURCE_KEY) {
       const inputs = [...mailbox.entries];
       inputs.forEach(retireSessionControllerInput);
       await Promise.all(inputs.map((input) => input.settlement.promise));

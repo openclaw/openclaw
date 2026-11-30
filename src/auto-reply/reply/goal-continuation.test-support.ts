@@ -104,26 +104,34 @@ export function fixture() {
 }
 export const person = (profileId: string) =>
   createTestOperatorAuthority({ profileId, scopes: ["operator.write"] });
-/** The base turn's own source, with the person its ingress recorded as its starter. */
+export const BASE_SOURCE_KEY = "agent:main:goal-base-turn";
+/** The base turn's own finished source, with the person its ingress recorded as its starter. */
 export function bindBaseSource(
   f: ReturnType<typeof fixture>,
   starter: ReturnType<typeof person>,
   startsGoal = false,
 ) {
-  f.params.base.controllerInput = reserveSessionControllerSource(f.params.queueKey, {
+  // The producer reads only the finished base turn's adapter. Keeping that source in its own
+  // mailbox leaves the Goal session with no queued turn, as after a real turn ends.
+  f.params.base.controllerInput = reserveSessionControllerSource(BASE_SOURCE_KEY, {
     policy: f.params.settings,
     target: captureSessionTarget({
-      storeScope: f.params.storePath,
-      sessionKey: f.params.sessionKey,
+      storeScope: "/fixture/base-turn/sessions.json",
+      sessionKey: BASE_SOURCE_KEY,
       agentId: "main",
-      incarnation: identity.sessionId,
+      incarnation: "base-turn-session",
     }),
     adapter: { initiatingPersonalOperator: starter, ...(startsGoal ? { startsGoal } : {}) },
   });
 }
-export const queuedStarter = () =>
-  vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].controllerInput?.sourceAdapter
-    ?.initiatingPersonalOperator;
+/** The starter recorded on the one Goal turn the producer queued. */
+export function queuedStarter() {
+  const calls = vi.mocked(enqueueFollowupRun).mock.calls;
+  if (calls.length !== 1) {
+    throw new Error(`expected one queued Goal turn, got ${calls.length}`);
+  }
+  return calls[0]![1].controllerInput?.sourceAdapter?.initiatingPersonalOperator;
+}
 export function retainedGoal(existingChild?: SubagentRunRecord) {
   const f = fixture();
   const child: SubagentRunRecord = existingChild ?? {
