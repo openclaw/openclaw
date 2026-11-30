@@ -51,6 +51,7 @@ import {
   createFollowupPayloadPreparer,
   resolveFollowupPayloadContext,
   resolveFollowupDeliveryPayloads,
+  resolveFollowupImplicitReply,
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -578,8 +579,7 @@ export async function deliverFollowupDecision(params: {
       : undefined;
   const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
   const finalSourceId = kind === "final" ? currentMessageId : undefined;
-  const { queuedOriginReply } = turn.queued;
-  let originReply = finalSourceId === queuedOriginReply?.replyToId ? queuedOriginReply : undefined;
+  let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,

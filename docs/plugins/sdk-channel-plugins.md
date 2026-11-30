@@ -545,6 +545,8 @@ when initialization must finish before the child runs.
       When cloning a host-supplied reply, use `copyReplyPayloadMetadata(source, clone)`
       from `openclaw/plugin-sdk/reply-payload` to preserve its non-serialized runtime
       metadata. Persisted transcript delivery facts cannot replace that metadata.
+      Use `hasExplicitReplyTarget(payload)` from the same subpath to distinguish
+      an explicit quote from implicit first-part threading.
       `hasReplyPayloadFinalDeliveryCapture(payload)` from the same subpath identifies
       replies whose confirmed delivery the shared dispatcher will record. Channel
       adapters must skip their own transcript mirror for those replies, including

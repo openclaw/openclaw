@@ -85,6 +85,7 @@ export {
   copyReplyPayloadMetadata,
   FAST_MODE_AUTO_PROGRESS_KIND,
   getReplyPayloadTtsSupplement,
+  hasExplicitReplyTarget,
   isFastModeAutoProgressPayload,
   isHostNoticePayload,
   isReplyPayloadNonTerminalToolErrorWarning,

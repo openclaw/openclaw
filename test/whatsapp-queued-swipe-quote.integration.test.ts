@@ -73,6 +73,7 @@ it("applies the source quote mode to queued WhatsApp answers, never to a separat
         payloads: ReplyPayload[],
         autoCompactionCount = 0,
         replyToMode?: "first" | "all",
+        implicitCurrentMessage?: "deny",
       ) => {
         const msg = createTestWebInboundMessage({
           event: { id },
@@ -101,6 +102,7 @@ it("applies the source quote mode to queued WhatsApp answers, never to a separat
             originatingChatType: "direct",
             originatingReplyToMode: replyToMode ?? "off",
             originatingReplyToId: "older-bot-message",
+            originatingReplyThreading: { implicitCurrentMessage },
           },
           {
             config: cfg,
@@ -166,6 +168,7 @@ it("applies the source quote mode to queued WhatsApp answers, never to a separat
       await queuedAnswer("compacted-question", [media], 1);
       await queuedAnswer("first-mode", [media], 0, "first");
       await queuedAnswer("all-mode", [media], 0, "all");
+      await queuedAnswer("soft-reset", [media], 0, "first", "deny");
       debuglog("whatsapp-quote")("writer targets: %j", sends);
       expect(sends, JSON.stringify(sends)).toEqual([
         ["First", "text-question"],
@@ -181,6 +184,9 @@ it("applies the source quote mode to queued WhatsApp answers, never to a separat
         ["Usage: 12 in / 3 out", null],
         ["answer.png", "all-mode"],
         ["second.png", "all-mode"],
+        ["Usage: 12 in / 3 out", null],
+        ["answer.png", null],
+        ["second.png", null],
         ["Usage: 12 in / 3 out", null],
       ]);
     } finally {

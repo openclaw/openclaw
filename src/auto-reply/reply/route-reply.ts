@@ -35,6 +35,7 @@ import {
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
+  hasExplicitReplyTarget,
   shouldSuppressReasoningPayload,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -307,9 +308,7 @@ async function routeReplyOperation(
       threadId,
       replyToId,
       currentMessageId: params.currentMessageId,
-      replyToIsExplicit: Boolean(
-        payloadMetadata?.replyToIdExplicit || normalized.replyToTag || normalized.replyToCurrent,
-      ),
+      replyToIsExplicit: hasExplicitReplyTarget(normalized),
       replyToCurrent: normalized.replyToCurrent,
       replyDelivery,
     }) ?? null;

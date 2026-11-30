@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import type { ChunkMode, ReplyPayload } from "openclaw/plugin-sdk/reply-chunking";
 import {
+  hasExplicitReplyTarget,
   isReasoningReplyPayload,
   resolveTextChunksWithFallback,
   sendMediaWithLeadingCaption,
@@ -206,8 +207,9 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
   );
   const mediaList = normalizedReply.mediaUrls ?? [];
 
+  const quoteFirstOnly = transport.replyToMode === "first" && !hasExplicitReplyTarget(replyResult);
   const getQuote = () => {
-    if (!replyResult.replyToId || (transport.replyToMode === "first" && sendResults.length > 0)) {
+    if (!replyResult.replyToId || (quoteFirstOnly && sendResults.length > 0)) {
       return undefined;
     }
     // Use replyToId (not msg.event.id) so batched payloads quote the correct
