@@ -131,6 +131,28 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
   const presented = () =>
     props.options.presented && visible() && (!props.options.narrow || props.options.active);
   const active = () => props.options.active && visible();
+  const narrow = createMemo(() => props.options.narrow);
+  const mergedChrome = createMemo(() => props.options.mergedChrome && active());
+  const splitAction = createMemo(() => props.options.onOpenSplitView);
+  const drawerOpen = createMemo(() => props.options.navDrawerOpen && active());
+  const gatewayStatus = createMemo(() => (active() ? (props.options.gatewayStatus ?? null) : null));
+  const viewport = {
+    get narrow() {
+      return narrow();
+    },
+    get mergedChrome() {
+      return mergedChrome();
+    },
+    get onOpenSplitView() {
+      return splitAction();
+    },
+    get navDrawerOpen() {
+      return drawerOpen();
+    },
+    get gatewayStatus() {
+      return gatewayStatus();
+    },
+  };
   const routeData = () =>
     props.options.data &&
     areUiSessionKeysEquivalent(props.sessionKey, props.options.data.sessionKey)
@@ -214,12 +236,8 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         )}
         dashboardExpanded={retainedRoute()?.dashboardExpanded === true}
         routeFace={retainedRoute()?.face}
-        narrow={props.options.narrow}
-        mergedChrome={props.options.mergedChrome && active()}
-        navDrawerOpen={props.options.navDrawerOpen && active()}
-        gatewayStatus={active() ? (props.options.gatewayStatus ?? null) : null}
+        viewport={viewport}
         onboarding={props.options.onboarding}
-        onOpenSplitView={props.options.onOpenSplitView}
         onSplitDown={props.options.onSplitDown}
         onSplitRight={props.options.onSplitRight}
         onClosePane={props.options.onClosePane}

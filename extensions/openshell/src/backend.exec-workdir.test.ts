@@ -269,6 +269,12 @@ it.each([
   ["filesystem root", "/", null],
   ["ordinary directory", "/sandbox/nested", "/sandbox/nested"],
   ["excluded directory", "/sandbox/.git/nested", null],
+  [
+    "stage-shaped user directory",
+    "/sandbox/nested/.openclaw-mirror-config",
+    "/sandbox/nested/.openclaw-mirror-config",
+  ],
+  ["owned mirror stage", "/sandbox/nested/.openclaw-mirror-Ab12Cd", null],
   ["nested repository metadata", "/sandbox/nested/.git", null],
   ["spaced nested directory", "/sandbox/nested/ .git ", "/sandbox/nested/ .git "],
   ["mid-path symlink", "/sandbox/link/nested", null],
@@ -291,6 +297,10 @@ it.each([
       await fs.mkdir(path.join(root, "nested"));
     }
     await fs.mkdir(path.join(workspaceDir, "nested", ".git"));
+    await fs.mkdir(path.join(workspaceDir, "nested", ".openclaw-mirror-config"));
+    await writeFiles(workspaceDir, {
+      "nested/.openclaw-mirror-Ab12Cd/.openclaw-mirror-owner/.git": "",
+    });
     await fs.mkdir(path.join(workspaceDir, "nested", " .git "));
     for (const excluded of [".git", "hooks", "git-hooks"]) {
       await fs.mkdir(path.join(workspaceDir, excluded, "nested"), { recursive: true });

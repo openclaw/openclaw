@@ -20,6 +20,8 @@ export type LoginProvider = {
   authProviders: string[];
   /** Each provider whose key form this card offers; combined groups can hold several. */
   apiKeyProviders: string[];
+  /** Provider-declared name of its key option (for example "Gemini API key"). */
+  apiKeyLabel?: string;
   /** Setup suggests this provider first. */
   featured?: true;
 };
@@ -85,6 +87,7 @@ export function buildLoginProviders({
         const group = ensureGroup(id, capability.provider, capability.quickApiKeyGroupLabel);
         if (!group.apiKeyProviders.includes(capability.provider)) {
           group.apiKeyProviders.push(capability.provider);
+          group.apiKeyLabel ??= capability.quickApiKeyLabel;
         }
       }
     }

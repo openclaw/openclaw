@@ -35,6 +35,7 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/isolated-completion-registry-measure.ts!",
@@ -377,6 +378,7 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/codex-npm-plugin-live/followthrough-turn.mjs!",
   "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs!",
   "scripts/e2e/lib/config-reload/assert-log.mjs!",
+  "scripts/e2e/lib/config-reload/exec-approvals-conflict.mjs!",
   "scripts/e2e/lib/config-reload/mutate-metadata.mjs!",
   "scripts/e2e/lib/container-image-upgrade/assert-launch.mjs!",
   "scripts/e2e/lib/container-image-upgrade/fixture.mjs!",

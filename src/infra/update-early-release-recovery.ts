@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { resolveStateDir } from "../config/paths.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
@@ -742,7 +743,9 @@ const record = async (outcome: RecoveryOutcome) => {
   try {
     await recordOutcome(outcome);
   } catch (error) {
-    log(`the outcome could not be recorded for \`openclaw update status\`: ${String(error)}`);
+    log(
+      `the outcome could not be recorded for \`openclaw update status\`: ${formatErrorMessage(error)}`,
+    );
   }
 };
 
