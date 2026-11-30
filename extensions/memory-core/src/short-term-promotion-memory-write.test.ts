@@ -160,15 +160,52 @@ it.runIf(process.platform !== "win32" && readOnlyParentRejectsWrites)(
   },
 );
 
-it.each([false, true])("preserves malformed UTF-8 (read-only parent: %s)", async (readOnly) => {
+it.each(
+  [
+    { kind: "isolated continuation", bytes: [0x80] },
+    { kind: "invalid leading byte", bytes: [0xff] },
+    { kind: "overlong encoding", bytes: [0xc0, 0xaf] },
+    { kind: "truncated two-byte sequence", bytes: [0xc2] },
+    { kind: "truncated three-byte sequence", bytes: [0xe2, 0x82] },
+    { kind: "truncated four-byte sequence", bytes: [0xf0, 0x9f, 0x92] },
+    { kind: "encoded surrogate", bytes: [0xed, 0xa0, 0x80] },
+    { kind: "code point above Unicode range", bytes: [0xf4, 0x90, 0x80, 0x80] },
+  ].flatMap((sample) =>
+    (["start", "middle", "end"] as const).flatMap((position) =>
+      (["append", "delete"] as const).map((operation) => ({ ...sample, position, operation })),
+    ),
+  ),
+)("preserves $kind at $position during $operation", async ({ bytes, position, operation }) => {
+  const valid = Buffer.from(original);
+  const offset = position === "start" ? 0 : position === "middle" ? Math.floor(valid.length / 2) : valid.length;
+  const malformed = Buffer.concat([
+    valid.subarray(0, offset),
+    Buffer.from(bytes),
+    valid.subarray(offset),
+  ]);
+  const memoryPath = await setupMemoryFile("placeholder");
+  await fs.writeFile(memoryPath, malformed);
+  const lossy = malformed.toString("utf-8");
+
+  const failure = await commit(
+    memoryPath,
+    operation === "delete" ? null : `${lossy}- promoted entry\n`,
+    { expectedHash: hashMemoryContent(lossy), expectedContent: lossy },
+  ).catch((error: unknown) => error);
+
+  await expect(fs.readFile(memoryPath)).resolves.toEqual(malformed);
+  expect(failure).toMatchObject({ message: expect.stringContaining("not valid UTF-8") });
+});
+
+it("preserves malformed UTF-8 when the parent is read-only", async () => {
   const malformed = Buffer.from([0x61, 0xff, 0x62]);
-  const memoryPath = await setupMemoryFile("placeholder", readOnly);
+  const memoryPath = await setupMemoryFile("placeholder", true);
   await fs.writeFile(memoryPath, malformed);
   const lossy = malformed.toString("utf-8");
 
   await expect(
     commit(memoryPath, `${lossy}- promoted entry\n`, {
-      expectedHash: hashMemoryContent(lossy),
+      expectedHash: hashMemoryContent(losssy),
       expectedContent: lossy,
     }),
   ).rejects.toThrow("not valid UTF-8");
@@ -176,20 +213,29 @@ it.each([false, true])("preserves malformed UTF-8 (read-only parent: %s)", async
   expect(await fs.readFile(memoryPath)).toEqual(malformed);
 });
 
-it("merges valid non-ASCII memory including a literal replacement character", async () => {
-  // An intentional U+FFFD is valid UTF-8 and must survive byte-for-byte.
-  const unicode = "# Long-Term Memory\n\n- note: 中文 🦀 \uFFFD tail\n";
-  const memoryPath = await setupMemoryFile(unicode);
+it.each(["append", "delete"] as const)(
+  "handles valid non-ASCII memory including a literal replacement character during %s",
+  async (operation) => {
+    // A literal U+FFFD is valid UTF-8; only malformed bytes should block mutation.
+    const unicode = "# Long-Term Memory\n\n- note: 中文 🦀 \uFFFD tail\n";
+    const memoryPath = await setupMemoryFile(unicode);
+    const content = operation === "delete" ? null : `${unicode}- promoted entry\n`;
 
-  await commitMemoryContent({
-    filePath: memoryPath,
-    tempPrefix: `${path.basename(memoryPath)}.promotion`,
-    expectedHash: hashMemoryContent(unicode),
-    content: `${unicode}- promoted entry\n`,
-  });
+    await commitMemoryContent({
+      filePath: memoryPath,
+      tempPrefix: `${path.basename(memoryPath)}.promotion`,
+      expectedHash: hashMemoryContent(unicode),
+      expectedContent: unicode,
+      content,
+    });
 
-  expect(await fs.readFile(memoryPath)).toEqual(Buffer.from(`${unicode}- promoted entry\n`));
-});
+    if (content === null) {
+      await expect(fs.readFile(memoryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await fs.readFile(memoryPath)).toEqual(Buffer.from(content));
+    }
+  },
+);
 
 it("still creates a missing memory file (first promotion)", async () => {
   const memoryPath = await setupMemoryFile("placeholder");
