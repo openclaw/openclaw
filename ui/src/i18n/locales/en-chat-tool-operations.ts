@@ -3082,9 +3082,9 @@ const enChatToolOperations = {
         session_project: {
           list: { action: "List projects", running: "Listing projects", done: "Listed projects" },
           move: {
-            action: "Move chat to project",
-            running: "Moving chat to project",
-            done: "Moved chat to project",
+            action: "Continue in a project",
+            running: "Continuing in a project",
+            done: "Continued in a project",
           },
         },
         subagents: {

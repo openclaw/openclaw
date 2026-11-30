@@ -107,7 +107,9 @@ it.each([
   });
   options[1]!.click();
   flush();
-  expect(document.body.textContent).toContain("Changes to 2 files will be copied.");
+  expect(document.body.textContent).toContain(
+    "It brings a copy of your edits to 2 files in billing.",
+  );
   expect(document.body.textContent).not.toContain("eac9b90e94b1");
   expectDefined(
     document.body.querySelector<HTMLFormElement>("openclaw-modal-dialog form"),

@@ -19,7 +19,7 @@ workspace, the tool is removed from its tool list.
 
 In [Home](/concepts/main-session#home), the tool only lists projects. Asking Home
 to work on a project starts the work in a separate project session when one can
-be created; it does not move Home. This does not change the explicit **Move to
+be created; it does not move Home. This does not change the explicit **Continue in
 project…** operator action or undo a move that already happened.
 
 ## Actions
@@ -56,9 +56,10 @@ project…** operator action or undo a move that already happened.
 - Running background exec, unfinished children, an open terminal or another run
   of the conversation refuse the move. Nothing is stopped or moved.
 
-In the Control UI, open the conversation menu and choose **Move to project…**.
-Select an existing project from the dropdown, then choose **Move**. The menu
-offers this action only when you have a project to move into.
+In the Control UI, open the conversation menu and choose **Continue in project…**.
+Select an existing project from the dropdown, then choose **Continue in** with
+the project's name. The dialog lists what happens before you confirm. The menu
+offers this action only when you have a project to continue in.
 
 ## Who can move a conversation
 
