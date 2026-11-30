@@ -258,7 +258,9 @@ describe("runCapability provider options", () => {
               headers: { "X-Config-Request": "cfg" },
               auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },
             },
-            providerOptions: { deepgram: { detect_language: true, punctuate: true } },
+            providerOptions: {
+              deepgram: { detectLanguage: false, smart_format: false, punctuate: true },
+            },
           },
           models: [
             {
@@ -274,9 +276,9 @@ describe("runCapability provider options", () => {
               providerOptions: {
                 deepgram: {
                   ["__proto__"]: "ignored",
-                  detectLanguage: false,
+                  detect_language: true,
                   punctuate: false,
-                  smart_format: true,
+                  smartFormat: true,
                 },
               },
             },
@@ -311,7 +313,7 @@ describe("runCapability provider options", () => {
     }).toStrictEqual({
       baseUrl: "https://entry.example",
       headers: { ...providerHeaders, ...configHeaders, ...entryHeaders },
-      query: { detect_language: false, punctuate: false, smart_format: true },
+      query: { detect_language: true, punctuate: false, smart_format: true },
       request: {
         headers: { "X-Config-Request": "cfg", "X-Entry-Request": "entry" },
         auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },

@@ -42,7 +42,6 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
     () => props.placement ?? {},
   );
   const machine = createChatMachinePresentation(placement);
-  const machineMenu = () => props.placement && machine()?.showPlacementMenu;
   // Only a placed environment establishes another executor. execNode/deviceFolder
   // alone cannot distinguish the Gateway host from a separate computer.
   const host = () =>
@@ -83,7 +82,7 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
     return result && hasEnvironmentTextChanges(result) ? result : undefined;
   };
   const hasContent = createMemo(() =>
-    Boolean(machineMenu() || host() || branchName() || work() || facts().worktree || changes()),
+    Boolean(props.placement || host() || branchName() || work() || facts().worktree || changes()),
   );
   // Capture cache availability before the first asynchronous arrival.
   const [initiallyEmpty] = createSignal<boolean>((previous) => previous ?? !hasContent());
@@ -155,7 +154,7 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
                   {...props}
                   placement={placement}
                   expanded={expanded()}
-                  machineMenu={machineMenu()}
+                  machineMenu={Boolean(props.placement)}
                   host={host()}
                   branchName={branchName()}
                   worktree={facts().worktree}

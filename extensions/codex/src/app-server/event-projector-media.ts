@@ -423,6 +423,7 @@ export class CodexGeneratedMediaProjection {
   }
 
   projectDelivery(params: {
+    silentReply: boolean;
     finalSourceReplyDelivered?: true;
     toolMediaUrls?: string[];
     messagingToolSentMediaUrls: string[];
@@ -467,8 +468,9 @@ export class CodexGeneratedMediaProjection {
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
     const generatedUrls: string[] = [];
     for (const [mediaUrl, generated] of pendingMedia) {
-      // A screenshot can accompany an ordinary reply, not one the message tool already sent.
-      if (!generated && params.finalSourceReplyDelivered) {
+      // A screenshot can accompany an ordinary reply, not one the message tool already sent
+      // or a silent reply: the model only looked at it.
+      if (!generated && (params.finalSourceReplyDelivered || params.silentReply)) {
         continue;
       }
       mediaUrls.add(mediaUrl);

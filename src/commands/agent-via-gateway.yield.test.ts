@@ -76,8 +76,15 @@ function chatFinal(runId: string, sessionKey: string, text: string, extra = {}) 
   };
 }
 
-/** The agent connection streams `events`, answers the yielded turn, then streams `later`. */
-function mockYieldedGatewayTurn(events: unknown[], later: unknown[] = []) {
+/**
+ * The agent connection streams `events`, answers the yielded turn, then streams `later`
+ * once `armed` holds. The CLI must still be waiting at that point.
+ */
+function mockYieldedGatewayTurn(
+  events: unknown[],
+  later: unknown[] = [],
+  armed = () => expect(runtime.log).toHaveBeenCalledWith("Checking with a helper."),
+) {
   callGateway.mockImplementationOnce(async (value: unknown) => {
     const request = value as {
       onAccepted?: (payload: unknown) => void;
@@ -88,14 +95,19 @@ function mockYieldedGatewayTurn(events: unknown[], later: unknown[] = []) {
     for (const event of events) {
       request.onEvent?.(event);
     }
-    const waiting = request.onResponse?.(vi.fn(), new AbortController().signal, yieldedTurn);
+    let settled = false;
+    const waiting = Promise.resolve(
+      request.onResponse?.(vi.fn(), new AbortController().signal, yieldedTurn),
+    ).finally(() => {
+      settled = true;
+    });
     if (later.length) {
-      // The wait is armed once the turn's own reply has printed.
-      await vi.waitFor(() => expect(runtime.log).toHaveBeenCalledWith("Checking with a helper."));
+      await vi.waitFor(armed);
       // One zero-length timer turn: a zero deadline (the --timeout 0 bug) would fire first.
       await new Promise((resolve) => {
         setTimeout(resolve, 0);
       });
+      expect(settled).toBe(false);
     }
     for (const event of later) {
       request.onEvent?.(event);
@@ -104,6 +116,31 @@ function mockYieldedGatewayTurn(events: unknown[], later: unknown[] = []) {
     return yieldedTurn;
   });
 }
+
+it("prints only its accepted run's Gateway warnings on stderr without changing the JSON reply", async () => {
+  const main = "agent:main:main";
+  const notice = (runId: string, message: string) => ({
+    event: "agent",
+    payload: {
+      runId,
+      sessionKey: main,
+      stream: "notice",
+      data: { phase: "warning", message },
+    },
+  });
+  const reply = { runId: "turn-1", status: "ok", result: { payloads: [{ text: "Finished." }] } };
+  callGateway.mockImplementationOnce(async (request) => {
+    request.onEvent(notice("turn-1", "Before acceptance."));
+    request.onAccepted({ status: "accepted", runId: "turn-1", sessionKey: main });
+    request.onEvent(notice("other-run", "Another turn's warning."));
+    request.onEvent(notice("turn-1", "Check the sandbox.\u001b[2J"));
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith("Check the sandbox.");
+    return reply;
+  });
+  await agentCliCommand({ message: "hi", sessionKey: main, json: true }, jsonRuntime);
+  expect(runtime.error).toHaveBeenCalledTimes(1);
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(reply, 2);
+});
 
 it("prints a yielded turn's acknowledgment, then the reply its subagents settle", async () => {
   const main = "agent:main:main";
@@ -129,14 +166,23 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
   expect(process.exitCode).toBe(0);
 });
 
-it("waits without a deadline when --timeout 0 disables the turn's timeout", async () => {
+it.each([
+  { label: "--timeout 0 disables the turn's timeout", timeout: "0" },
+  // The fixture's host timeoutSeconds (600) must not bound the wait either.
+  { label: "--timeout is omitted", timeout: undefined },
+])("waits without a deadline when $label", async ({ timeout }) => {
   const main = "agent:main:main";
   mockYieldedGatewayTurn(
     [lifecycle("child-1", "agent:main:subagent:c1", "end")],
     [lifecycle("settle-1", main, "start"), chatFinal("settle-1", main, "Done: 323.")],
   );
-
-  await agentCliCommand({ message: "hi", sessionKey: main, timeout: "0" }, runtime);
+  const deadline = vi.spyOn(AbortSignal, "timeout");
+  try {
+    await agentCliCommand({ message: "hi", sessionKey: main, timeout }, runtime);
+    expect(deadline).not.toHaveBeenCalled();
+  } finally {
+    deadline.mockRestore();
+  }
 
   expect(runtime.log).toHaveBeenLastCalledWith("Done: 323.");
   expect(runtime.error).not.toHaveBeenCalled();
@@ -166,11 +212,67 @@ it("says where a yielded turn's result goes when the connection drops during the
   expect(process.exitCode).toBe(1);
 });
 
-it("keeps --json output and timing unchanged for a yielded turn", async () => {
-  mockYieldedGatewayTurn([]);
+it.each([
+  {
+    label: "the turn's response once the follow-up replies",
+    followUp: chatFinal("settle-1", "agent:main:main", "Done: 323."),
+    json: yieldedTurn,
+    stderr: undefined,
+    exitCode: 0,
+  },
+  {
+    label: "the failure envelope when the follow-up fails",
+    followUp: {
+      event: "chat",
+      payload: {
+        runId: "settle-1",
+        sessionKey: "agent:main:main",
+        state: "error",
+        errorMessage: "provider down",
+      },
+    },
+    json: {
+      ok: false,
+      runId: "turn-1",
+      origin: "gateway",
+      error: { type: "cli_error", message: "The follow-up reply failed: provider down" },
+    },
+    stderr: "The follow-up reply failed: provider down",
+    exitCode: 1,
+  },
+  {
+    label: "the failure envelope when the follow-up is aborted",
+    followUp: {
+      event: "chat",
+      payload: { runId: "settle-1", sessionKey: "agent:main:main", state: "aborted" },
+    },
+    json: {
+      ok: false,
+      runId: "turn-1",
+      origin: "gateway",
+      error: {
+        type: "cli_error",
+        message: "The follow-up reply failed: the follow-up was aborted",
+      },
+    },
+    stderr: "The follow-up reply failed: the follow-up was aborted",
+    exitCode: 1,
+  },
+])("--json waits for a yielded turn's follow-up, then writes $label", async (expected) => {
+  const main = "agent:main:main";
+  mockYieldedGatewayTurn(
+    [lifecycle("child-1", "agent:main:subagent:c1", "end")],
+    [lifecycle("settle-1", main, "start"), expected.followUp],
+    // Nothing is written before the follow-up settles.
+    () => expect(jsonRuntime.writeJson).not.toHaveBeenCalled(),
+  );
 
-  await agentCliCommand({ message: "hi", sessionKey: "agent:main:main", json: true }, jsonRuntime);
+  await agentCliCommand({ message: "hi", sessionKey: main, json: true }, jsonRuntime);
 
-  expect(jsonRuntime.writeJson).toHaveBeenCalledWith(yieldedTurn, 2);
-  expect(jsonRuntime.error).not.toHaveBeenCalled();
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(expected.json, 2);
+  expect(jsonRuntime.log).not.toHaveBeenCalled();
+  expect(vi.mocked(jsonRuntime.error).mock.calls).toEqual(
+    expected.stderr ? [[expected.stderr]] : [],
+  );
+  expect(process.exitCode).toBe(expected.exitCode);
 });

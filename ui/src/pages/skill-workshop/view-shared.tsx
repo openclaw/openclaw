@@ -31,7 +31,7 @@ export type WorkshopView = () => {
   error: string | null;
   viewer: WorkshopViewer | null;
   /** The URL names a skill or draft page (`?skill=` / `?draft=`). */
-  pageOpen: boolean;
+  pageTarget: { skill?: string; draft?: string };
   onOpenPage: () => void;
   onClosePage: () => void;
   /** The start page's view: drafts waiting for a decision, what changed, or every skill. */

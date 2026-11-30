@@ -42,6 +42,7 @@ import {
   attachActiveEmbeddedRun,
 } from "../runs.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
+import { prepareAttemptCompletionCheck } from "./attempt-completion-check.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
@@ -100,15 +101,7 @@ function prepareStream(
   };
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
-  const settlingChildren =
-    attempt.inputProvenance?.kind === "inter_session" &&
-    attempt.inputProvenance.sourceTool === "subagent_settle";
-  const completionCheck =
-    canRevise &&
-    (settlingChildren ||
-      (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
-      ? attempt.completionCheck
-      : undefined;
+  const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
   const onBeforeTerminalDelivery: Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["onBeforeTerminalDelivery"] =
@@ -275,14 +268,8 @@ function prepareStream(
               }
             }
             const currentState = input.getRunState();
-            const userToolWork =
-              (attempt.currentInboundEventKind === "user_request" ||
-                attempt.inputProvenance?.kind === "external_user") &&
-              event.messages.some((message) => message.role === "toolResult");
             if (
               !completionCheck ||
-              (!completionCheck.unfinishedPlan && !settlingChildren && !userToolWork) ||
-              completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
               event.hasPendingContinuation ||
@@ -300,18 +287,18 @@ function prepareStream(
               acceptFinalPresentation();
               return;
             }
-            // This is a same-prompt follow-up, not a replay or draft rewind.
-            // Retain every completed effect and consume the check across retries.
-            completionCheck.checked = true;
-            await activeSession.sendCustomMessage(
-              {
-                customType: "openclaw.plan-completion-check",
-                display: false,
-                content:
-                  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
-              },
-              { deliverAs: "followUp" },
-            );
+            const action = completionCheck.next(lastAssistantMessage);
+            if (!action) {
+              acceptFinalPresentation();
+              return;
+            }
+            if ("failure" in action) {
+              keepAdmissionClosed = true;
+              beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
+              beforeAgentFinalizeRevisionReason = action.failure;
+              return { suppressTerminalDelivery: true };
+            }
+            await activeSession.sendCustomMessage(action.message, { deliverAs: "followUp" });
             return { continueCurrentTurn: true };
           } finally {
             if (!keepAdmissionClosed) {
@@ -349,7 +336,7 @@ function prepareStream(
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     messageToolFinalByDefault: attempt.messageToolFinalByDefault,
     onToolResult: attempt.onToolResult,
-    onAgentToolResult: attempt.onAgentToolResult,
+    onAgentToolResult: completionCheck?.onAgentToolResult ?? attempt.onAgentToolResult,
     observeToolTerminal: attempt.observeToolTerminal,
     onReasoningStream: attempt.onReasoningStream,
     streamReasoningInNonStreamModes: attempt.streamReasoningInNonStreamModes,
@@ -396,7 +383,8 @@ function prepareStream(
     onBlockReply: input.onBlockReply,
     onBlockReplyFlush: input.onBlockReplyFlush,
     onBeforeTerminalDelivery,
-    deferTerminalDelivery: shouldRunBeforeAgentFinalize === true,
+    deferTerminalDelivery:
+      shouldRunBeforeAgentFinalize === true || completionCheck?.deferTerminalDelivery === true,
     terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
     isTerminalAborted: () => input.getRunState().aborted,
     resolveTerminalStopReason: () =>

@@ -55,7 +55,7 @@ vi.mock("../cli/command-secret-targets.js", () => ({
   getMemoryEmbeddingCommandSecretTargetIds: () => new Set(["models.providers.*.apiKey"]),
 }));
 
-function embeddingProvider(overrides: Partial<EmbeddingProvider> = {}): EmbeddingProvider {
+function embeddingProvider(overrides: Partial<EmbeddingProvider>): EmbeddingProvider {
   return {
     id: "remote-a",
     model: "embed-default",

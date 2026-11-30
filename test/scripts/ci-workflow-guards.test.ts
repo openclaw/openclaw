@@ -1117,15 +1117,17 @@ AFTER_CD
     expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
     expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
     expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));
-    expect(admission.run?.replace(/\\\s*/gu, "").trim().split(/\s+/u)).toEqual([
-      "pnpm",
-      "test",
+    expectIncludes(admission.run, [
       "test/scripts/ci-node-test-plan-hosted-tail.test.ts",
       "test/scripts/ci-node-test-plan.selection-capacity.test.ts",
       "test/scripts/ci-node-test-plan.commands.test.ts",
-      "test/scripts/ci-changed-node-test-plan.test.ts",
+      "test/scripts/ci-changed-node-test-plan.integration.test.ts",
       "--maxWorkers=1",
+      '--testNamePattern "$selection"',
+      "--reporter=json",
+      '--outputFile="$report"',
     ]);
+    expect(admission.run).not.toContain("test/scripts/ci-changed-node-test-plan.test.ts");
     expect(admission["continue-on-error"]).not.toBe(true);
     for (const [changed, outcome, shouldValidate, shouldPublish] of [
       ["true", "success", true, true],
@@ -1159,6 +1161,61 @@ AFTER_CD
       ).toBe(shouldReport);
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects incomplete timing admission even when the test command succeeds",
+    () => {
+      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
+        .steps as WorkflowStep[];
+      const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
+      const root = tempDirs.make("openclaw-timing-admission-");
+      const pnpm = path.join(root, "pnpm");
+      writeFileSync(
+        pnpm,
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+const output = process.argv.find((arg) => arg.startsWith("--outputFile="));
+if (output && process.env.REPORT !== "absent") {
+  fs.writeFileSync(output.slice("--outputFile=".length), process.env.REPORT);
+}
+process.exit(Number(process.env.TEST_EXIT ?? 0));
+`,
+        { mode: 0o755 },
+      );
+      const passed = {
+        success: true,
+        numPassedTests: 8,
+        numFailedTests: 0,
+        numFailedTestSuites: 0,
+      };
+      for (const [report, exit, accepted] of [
+        [JSON.stringify(passed), "0", true],
+        [JSON.stringify({ ...passed, numPassedTests: 7 }), "0", false],
+        [JSON.stringify({ ...passed, numFailedTests: 1 }), "0", false],
+        [JSON.stringify({ ...passed, numFailedTestSuites: 1 }), "0", false],
+        [JSON.stringify({ ...passed, success: false }), "0", false],
+        ["invalid json", "0", false],
+        ["absent", "0", false],
+        [JSON.stringify(passed), "42", false],
+      ] as const) {
+        const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", admission.run!], {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH}`,
+            RUNNER_TEMP: root,
+            REPORT: report,
+            TEST_EXIT: exit,
+          },
+          encoding: "utf8",
+        });
+        expect(result.status === 0, `${report}; test exit ${exit}`).toBe(accepted);
+        if (exit === "42") {
+          expect(result.status).toBe(42);
+        }
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "disarms a stale generated PR before locale matrix work",
@@ -5168,6 +5225,12 @@ test_count="$(grep -c '^test ' "$SWIFT_CALLS")"
       writeFileSync(path.join(binDir, "sysctl"), "#!/usr/bin/env bash\nprintf '4\\n'\n", {
         mode: 0o755,
       });
+      // Linux CI has no caffeinate; keep the launcher's display-wake wrapper off the host.
+      writeFileSync(
+        path.join(binDir, "caffeinate"),
+        '#!/usr/bin/env bash\n[[ "$1" == "-du" ]] || exit 64\nshift\nexec "$@"\n',
+        { mode: 0o755 },
+      );
       // This fixture executes the real launcher: never fall through to host Security.
       writeFileSync(
         path.join(binDir, "security"),

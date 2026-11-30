@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One managed update across the published-driver/candidate boundary, with synthetic state only.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -14,11 +14,14 @@ import {
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
+import { createPackageDistContentInventoryEntry } from "../../../lib/package-dist-inventory-contract.mts";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 import {
-  packFailingDoctorUpdateFixture,
   packFirstHopUpdateFixture,
+  packTransformedFixture,
+  resolveFixturePaths,
   stampFixtureVersion,
+  updateFixtureContentInventory,
 } from "../update-first-hop-package-fixtures.mjs";
 import { assertNoIncognitoArtifacts } from "./incognito-artifacts.mjs";
 import { provePublishedDriverScopedRestore } from "./published-driver-scoped-restore.mjs";
@@ -44,7 +47,7 @@ const linkedRoot = process.env.OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT === "1";
 // OpenClaw owns, so an updater with release directories converts it on its first update.
 const ownedPrefix = process.env.OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX === "1";
 // After the published updater's update: the candidate updates itself once more ("switch"),
-// or fails post-switch Doctor and rolls back ("rollback").
+// or fails its Gateway trial and rolls back ("rollback").
 const followUp = process.env.OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP ?? "";
 // "rebind" checks the candidate replaces the release that a published updater bound the service
 // to, its restart rebinds the service to the package path, and the next update switches.
@@ -234,6 +237,41 @@ function output(name) {
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+function packFailingGatewayTrialFixture(candidateTarball, outputTarball) {
+  return {
+    method: "candidate-failing-gateway-trial-fixture",
+    ...packTransformedFixture(candidateTarball, outputTarball, (packageDir, sourceVersion) => {
+      const version = parseReleaseVersion(sourceVersion);
+      assert(version, "The trial fixture requires a calendar-version candidate");
+      stampFixtureVersion(
+        packageDir,
+        `${version.year}.${version.month}.${version.patch + 1}-first-hop.1`,
+      );
+      const relative = "dist/index.js";
+      const entry = path.join(packageDir, relative);
+      const source = fs.readFileSync(entry, "utf8");
+      const start = source.startsWith("#!") ? source.indexOf("\n") + 1 : 0;
+      const crash = `if (process.env.OPENCLAW_LAUNCHER_IPC === "1" && process.argv.includes("gateway")) { console.error("fixture: release trial Gateway exits before listening"); process.exit(1); }\n`;
+      fs.writeFileSync(entry, source.slice(0, start) + crash + source.slice(start));
+      const bytes = fs.readFileSync(entry);
+      updateFixtureContentInventory(resolveFixturePaths(packageDir), (entries) =>
+        entries.map((item) =>
+          item.path === relative
+            ? createPackageDistContentInventoryEntry(
+                relative,
+                {
+                  bytes: bytes.byteLength,
+                  digest: createHash("sha256").update(bytes).digest("hex"),
+                },
+                fs.statSync(entry).mode,
+              )
+            : item,
+        ),
+      );
+    }),
+  };
 }
 
 async function relabelCandidate(from, to) {
@@ -630,11 +668,21 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(result.after?.version, build.version);
     assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
-    // it installed against the release budget those updaters still need. The budget refuses a
-    // link, so the linked mode measures the link's target.
-    const installedTree = await measureInstalledPackageTree(
-      linkedRoot ? fs.realpathSync(packageRoot) : packageRoot,
+    // it installed against the release budget those updaters still need. Public update status
+    // resolves product-owned release slots; do not import product internals into this harness.
+    const selectedPackageRelease = output("recorded-run").packageReleases?.find(
+      (release) => release.selected,
     );
+    const servingPackageRoot =
+      selectedPackageRelease?.path ?? (linkedRoot ? fs.realpathSync(packageRoot) : packageRoot);
+    if (selectedPackageRelease) {
+      assert.equal(
+        fs.realpathSync(packageRoot),
+        servingPackageRoot,
+        "Update status selected a different serving package root",
+      );
+    }
+    const installedTree = await measureInstalledPackageTree(servingPackageRoot);
     writeJson("installed-tree", {
       entries: installedTree.entries,
       bytes: installedTree.bytes,
@@ -740,10 +788,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       };
       const before = describeLinkedRoot();
       writeJson("release-layout-before-follow-up", before);
-      if (ownedPrefix && !linkedRoot) {
-        // A published updater does not know release directories: its swap leaves a directory.
-        assert.equal(before.packageRoot.type, "directory", "Published updater changed the layout");
-      }
       if (followUp === "rebind" || followUp === "in-place") {
         // The state under test: the published updater bound the service to a release path.
         const unitBefore = fs.readFileSync(
@@ -762,6 +806,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         );
       const firstBefore = firstBytes();
       const firstReleaseRoot = fs.realpathSync(packageRoot);
+      const configBeforeFollowUp = readJson(env.OPENCLAW_CONFIG_PATH);
       const temporaryLinks = () =>
         fs
           .readdirSync(path.dirname(packageRoot))
@@ -769,7 +814,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       const second = path.join(runtime, "openclaw-follow-up.tgz");
       const fixture =
         followUp === "rollback"
-          ? packFailingDoctorUpdateFixture(candidatePackage, second, state, 1)
+          ? packFailingGatewayTrialFixture(candidatePackage, second)
           : packFirstHopUpdateFixture(candidatePackage, second, 1);
       writeJson("follow-up-candidate", fixture);
       const npmLauncher = "../lib/node_modules/openclaw/openclaw.mjs";
@@ -946,7 +991,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           !JSON.stringify(status.lastRun ?? {}).includes("packageRelease"),
           "Public run history exposed the release record",
         );
-        const firstRelease = releaseOf(build.version);
+        // An unstamped main candidate can share the published driver's version.
+        // Keep the exact release selected after the first update, not the first version match.
+        const firstRelease = selectedPackageRelease?.id ?? releaseOf(build.version);
         assert(firstRelease, "The first candidate is not retained as a release");
         // The service must name the package path; a release path would pin it. In "rebind" a
         // published updater wrote a release path, and the candidate's restart rebinds it.
@@ -974,50 +1021,100 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           "The previous release changed",
         );
         if (followUp === "rollback") {
-          // The switch happened, the new release's Doctor failed, and the link was pointed back.
-          const steps = output("follow-up-update").steps ?? [];
-          const stepExit = (name) => steps.find((entry) => entry.name === name)?.exitCode;
-          assert.equal(stepExit("package-swap"), 0, "The release switch did not run");
-          assert.equal(stepExit("openclaw doctor"), 1, "The post-switch Doctor did not fail");
-          assert.equal(stepExit("package-rollback"), 0, "The link was not pointed back");
-          assert(releaseOf(fixture.targetVersion), "The rolled-back candidate is not retained");
+          const trial = status.releaseStatus?.trial;
+          assert(trial, "Rollback omitted its release trial");
+          assert.equal(trial.phase, "rolled-back", "The launcher did not roll back the trial");
+          assert.equal(trial.outcome?.status, "rolled-back");
+          assert.match(trial.outcome?.reason ?? "", /new build failed to start/u);
+          assert.match(
+            trial.outcome?.stderrTail ?? "",
+            /fixture: release trial Gateway exits before listening/u,
+            "The injected candidate failure was not reached",
+          );
+          assert.match(
+            fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG, "utf8"),
+            /new build failed to start; switched back to /u,
+            "The launcher did not report its switch-back",
+          );
           assert.notEqual(switched.exitCode, 0, "The faulted update reported success");
-          assert.equal(selectedRelease(), firstRelease, "Rollback did not restore the link");
+          assert.equal(fs.realpathSync(trial.previous), firstReleaseRoot);
+          assert.equal(fs.realpathSync(status.update.root), firstReleaseRoot);
+          assert.equal(status.releaseStatus.selectedRelease?.path, firstReleaseRoot);
+          const receipt = status.lastRun;
+          assert(receipt, "Rollback omitted its durable receipt");
+          assert.equal(receipt.runId, output("follow-up-update").runId);
+          assert.notEqual(receipt.runId, recorded.runId, "Status still reports the initial update");
+          assert.equal(receipt.phase, "finished", "Rollback receipt is not terminal");
+          assert(
+            ["failed", "rolled-back"].includes(receipt.status),
+            "Rollback receipt reports success",
+          );
+          assert.match(receipt.reason ?? "", /new build failed to start/u);
+          assert.equal(receipt.verification?.rollbackOutcome?.status, "succeeded");
+          assert.equal(status.activeRun ?? null, null, "Rollback left an active update");
+          assert(
+            !["pending", "trial", "restoring"].includes(status.releaseStatus?.trial?.phase),
+            "Rollback left an unsettled release trial",
+          );
+          assert.deepEqual(
+            readJson(env.OPENCLAW_CONFIG_PATH),
+            configBeforeFollowUp,
+            "Rollback left configuration half-migrated",
+          );
+          writeJson("rollback-receipt", receipt);
           await ready("follow-up-ready", port);
           await probe("follow-up-running-version", build.version);
-          followUps.push({ mode: followUp, selected: firstRelease, exitCode: switched.exitCode });
+          followUps.push({
+            mode: followUp,
+            selected: firstRelease,
+            exitCode: switched.exitCode,
+            runId: receipt.runId,
+            phase: receipt.phase,
+            status: receipt.status,
+            reason: receipt.reason,
+            readyz: 200,
+            runningVersion: build.version,
+            configRestored: true,
+          });
         } else {
           assert.equal(switched.exitCode, 0, "The candidate's own update failed");
-          assert.equal(output("follow-up-update").status, "ok");
-          if (before.packageRoot.type === "directory") {
-            // The update adopted the directory. The image has a system perl, so the
-            // exchange runs here and the two-rename fallback does not.
-            assert.match(
-              (output("follow-up-update").steps ?? []).find(({ name }) => name === "package-swap")
-                ?.stdoutTail ?? "",
-              /became that release by an atomic exchange \(/u,
-              "Adoption did not use the atomic exchange",
-            );
-          }
-          const secondRelease = releaseOf(fixture.targetVersion);
-          assert.equal(selectedRelease(), secondRelease, "The link does not name the new release");
+          assert.equal(output("follow-up-update").status, "succeeded");
+          const trial = status.releaseStatus?.trial;
+          assert.equal(trial?.phase, "committed", "The candidate trial did not commit");
+          assert.equal(fs.realpathSync(trial.previous), firstReleaseRoot);
+          const secondRelease = (status.packageReleases ?? []).find((release) => release.selected);
+          assert(secondRelease, "Public status omitted the selected candidate release");
+          assert.equal(secondRelease.version, fixture.targetVersion);
+          assert.equal(fs.realpathSync(status.update.root), secondRelease.path);
+          assert.equal(status.releaseStatus.selectedRelease?.path, secondRelease.path);
+          // A first conversion can move the serving slot to the state-owned release prefix.
+          // Public inventories are scoped to that slot, not to every older installation prefix.
+          const retained =
+            path.resolve(status.update.root) === path.resolve(output("recorded-run").update.root)
+              ? (output("recorded-run").packageReleases ?? []).map(({ id }) => id)
+              : [];
           assert.deepEqual(
             (status.packageReleases ?? [])
               .map(({ id, selected }) => ({ id, selected }))
               .toSorted((left, right) => left.id.localeCompare(right.id)),
-            [firstRelease, secondRelease]
-              .map((id) => ({ id, selected: id === secondRelease }))
+            [...new Set([...retained, secondRelease.id])]
+              .map((id) => ({ id, selected: id === secondRelease.id }))
               .toSorted((left, right) => left.id.localeCompare(right.id)),
           );
           await ready("follow-up-ready", port);
           await probe("follow-up-running-version", fixture.targetVersion);
-          followUps.push({ mode: followUp, selected: secondRelease, previous: firstRelease });
+          followUps.push({ mode: followUp, selected: secondRelease.id, previous: firstRelease });
         }
         for (const session of sessions.filter(({ kind }) => kind === "durable")) {
           const history = await gateway(`${session.kind}-after-follow-up`, "chat.history", {
             ...session.params,
             limit: 20,
           });
+          assert.equal(
+            history.sessionId,
+            session.sessionId,
+            "Rollback changed the durable session",
+          );
           assert(JSON.stringify(history.messages).includes(session.marker), "Durable content lost");
         }
       }
