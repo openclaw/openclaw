@@ -44,7 +44,7 @@ it.each([false, true])(
       let summariesBeforeAnswer = 0;
       let largestPrompt = 0;
       let publishedBeforeSummary = 0;
-      let rateLimitedAfterSummary = false;
+      let rateLimitedRequestIndex = -1;
       const requests: Array<{ body: string; input: unknown[] }> = [];
       const contextWindow = midTurn ? 1_000_000 : 32_768;
       const reportPath = path.join(state.workspaceDir, "report.txt");
@@ -101,8 +101,8 @@ it.each([false, true])(
             response.end(JSON.stringify({ error: { message: "upstream request timed out" } }));
             return;
           }
-          if (midTurn && summaryRequests > 0 && !rateLimitedAfterSummary) {
-            rateLimitedAfterSummary = true;
+          if (midTurn && summaryRequests > 0 && rateLimitedRequestIndex === -1) {
+            rateLimitedRequestIndex = requests.length - 1;
             response.writeHead(429, { "content-type": "application/json", "retry-after-ms": "10" });
             response.end(
               JSON.stringify({
@@ -263,15 +263,15 @@ it.each([false, true])(
 
         const turnOneResult = await turn("First question after the long history.", "turn-1");
         if (midTurn) {
-          // Stable uses a cold summary. Assert the retry boundary independently.
           const summaryIndex = requests.findIndex((request) =>
             isCompactionSummaryRequest(request.body),
           );
           expect(summaryIndex).toBeGreaterThan(0);
-          // The retry after compaction resends the keyed turn once, with no hidden prompt.
-          // The first one is rate limited; the second retry after the same compaction
-          // sends the identical request.
-          const [limited, retry] = [requests[summaryIndex + 1]!, requests[summaryIndex + 2]!];
+          expect(rateLimitedRequestIndex).toBeGreaterThan(summaryIndex);
+          // A split turn can send separate cold summaries for history and the turn prefix.
+          // Compare the actual 429 request with its immediate retry, not offsets from a summary.
+          const limited = requests[rateLimitedRequestIndex]!;
+          const retry = requests[rateLimitedRequestIndex + 1]!;
           expect(JSON.stringify(retry.input)).toBe(JSON.stringify(limited.input));
           const userTurns = (retry.input as Array<Record<string, unknown>>).filter((item) =>
             JSON.stringify(item.content ?? "").includes(
