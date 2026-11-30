@@ -15,6 +15,7 @@ import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime
 import {
   getReplyPayloadTtsSupplement,
   isReplyPayloadNonTerminalToolErrorWarning,
+  isReplyPayloadStatusNotice,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import type {
@@ -378,13 +379,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     await replyPipeline.typingCallbacks?.onReplyStart();
     await reactions.controller.setThinking();
   };
-  const beforeDiscordPayloadDelivery = createDiscordBeforePayloadDelivery({
-    abortSignal,
-    getDeliverTarget: () => deliverTarget,
-    sessionKey: ctxPayload.SessionKey,
-    draftPreview,
-    isFallbackOnlyToolWarningFinal,
-  });
 
   const deliverDiscordPayload = async (
     incomingPayload: ReplyPayload,
@@ -437,7 +431,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       };
     }
     const isFinal = info.kind === "final";
-    const isCompactionNotice = payload.isCompactionNotice;
+    const isStatusNotice = isReplyPayloadStatusNotice(payload);
     if (payload.isReasoning) {
       const raw = (payload.text ?? "").trim();
       const body = raw.startsWith("Reasoning:\n") ? raw.slice("Reasoning:\n".length).trim() : raw;
@@ -499,7 +493,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       logSkippedDelivery("internal-only payload");
       return { visibleReplySent: false };
     }
-    if (!isCompactionNotice && (await draftPreview.adoptProgressDraft(deliverablePayload, info))) {
+    if (!isStatusNotice && (await draftPreview.adoptProgressDraft(deliverablePayload, info))) {
       sourceReplyReference.markSent();
       return { visibleReplySent: true };
     }
@@ -514,7 +508,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       draftPreview.isProgressMode &&
       info.kind === "block" &&
       !deliverablePayload.isCommentary &&
-      !isCompactionNotice &&
+      !isStatusNotice &&
       !resolveSendableOutboundReplyParts(deliverablePayload).hasMedia &&
       !deliverablePayload.isError
     ) {
@@ -551,13 +545,13 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           ...deliveryOptions,
           replies: [finalPayload],
           target: deliverTarget,
-          replyToId: isCompactionNotice ? replyReference.peek() : replyReference.use(),
+          replyToId: isStatusNotice ? replyReference.peek() : replyReference.use(),
           allowedMentions,
           kind: info.kind,
         });
         return deliveryResult;
       },
-      onNormalDelivered: isCompactionNotice ? undefined : () => sourceReplyReference.markSent(),
+      onNormalDelivered: isStatusNotice ? undefined : () => sourceReplyReference.markSent(),
     });
     return deliveryResult;
   };
@@ -621,7 +615,13 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       dispatcherOptions: {
         ...replyPipeline,
         humanDelay: resolveHumanDelayConfig(cfg, route.agentId),
-        beforeDeliver: beforeDiscordPayloadDelivery,
+        beforeDeliver: createDiscordBeforePayloadDelivery({
+          abortSignal,
+          getDeliverTarget: () => deliverTarget,
+          sessionKey: ctxPayload.SessionKey,
+          draftPreview,
+          isFallbackOnlyToolWarningFinal,
+        }),
         onReplyStart: onDiscordReplyStart,
         onFreshSettledDelivery: deliverPendingToolWarningFinalIfNeeded,
       },

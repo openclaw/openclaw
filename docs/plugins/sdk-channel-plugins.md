@@ -487,6 +487,8 @@ when initialization must finish before the child runs.
       `projectOutboundPayloadPlanForDelivery(plan)` for their delivery projection.
 
       A `final` delivery can carry a supplemental notice before the answer.
+      When the channel owns its native reply target, use `isReplyPayloadStatusNotice(payload)`
+      from `openclaw/plugin-sdk/reply-payload` to keep status notices from consuming the answer’s first-reply slot.
       Use `isReplyPayloadTerminalContent(payload)` from
       `openclaw/plugin-sdk/reply-payload` when deciding whether to complete a task.
       It excludes reasoning, commentary, and supplemental status or TTS payloads,

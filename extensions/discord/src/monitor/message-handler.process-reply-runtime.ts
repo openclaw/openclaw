@@ -8,6 +8,7 @@ import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-run
 import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import {
+  isReplyPayloadStatusNotice,
   resolveSendableOutboundReplyParts,
   stripImplicitReplyToId,
 } from "openclaw/plugin-sdk/reply-payload";
@@ -65,7 +66,7 @@ export function createDiscordBeforePayloadDelivery(params: {
       );
       return null;
     }
-    if (payload.isReasoning || payload.isCommentary || payload.isCompactionNotice) {
+    if (payload.isReasoning || payload.isCommentary || isReplyPayloadStatusNotice(payload)) {
       return payload;
     }
     if (

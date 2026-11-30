@@ -96,6 +96,7 @@ export {
   isFastModeAutoProgressPayload,
   isHostNoticePayload,
   isReplyPayloadNonTerminalToolErrorWarning,
+  isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
   isReplyPayloadTtsSupplement,
   markReplyPayloadAsTtsSupplement,

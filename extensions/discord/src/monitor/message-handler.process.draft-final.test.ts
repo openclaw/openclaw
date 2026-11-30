@@ -8,6 +8,7 @@ import {
 } from "../active-turn-thread-route.js";
 import {
   BASE_CHANNEL_ROUTE,
+  createDirectMessageContextOverrides,
   createDiscordDraftStream,
   createNoQueuedDispatchResult,
   deliverDiscordReply,
@@ -134,6 +135,26 @@ describe("processDiscordMessage draft streaming final delivery", () => {
         replyToId: "1001",
       }),
     ]);
+  });
+
+  it("keeps the answer quoted after a fallback notice in a batched DM", async () => {
+    const notice = { text: "Model Fallback: secondary", isFallbackNotice: true };
+    const answer = { text: "The answer" };
+    mockDispatch(async (params) => {
+      await sendFinal(params, notice);
+      await sendFinal(params, answer);
+    });
+    await runDraft({
+      ...createDirectMessageContextOverrides(),
+      replyToMode: "batched",
+      sourceMessageIds: ["1000", "1001"],
+    });
+
+    expect(deliverDiscordReply.mock.calls.map(([delivery]) => delivery)).toEqual(
+      [notice, answer].map((payload) =>
+        expect.objectContaining({ replies: [payload], replyToId: "1001" }),
+      ),
+    );
   });
 
   it("does not attach a progress receipt when final delivery starts before the delay", async () => {
