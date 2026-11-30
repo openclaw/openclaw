@@ -985,7 +985,10 @@ esac
     ["prefix", "release"],
     ["prefix", "resident"],
     ["prefix-other", "resident"],
+    ["prefix", "resident-custom"],
+    ["prefix", "resident-pinned-elsewhere"],
     ["prefix", "resident-foreign-release"],
+    ["prefix", "resident-to-resident"],
     ["prefix-other", "npm"],
     ["prefix", "unknown"],
     ["prefix", "git"],
@@ -998,7 +1001,10 @@ esac
     const home = realpathSync(f.root);
     const repo = join(home, "repo");
     mkdirSync(repo);
-    const runtime = join(servicePrefix, "tools/node-v22.23.1");
+    const resident = layout.startsWith("resident");
+    const runtimePrefix =
+      layout === "resident-pinned-elsewhere" ? "prefix-other" : resident ? "prefix" : servicePrefix;
+    const runtime = join(runtimePrefix, "tools/node-v22.23.1");
     const gitCheckout = layout.startsWith("git");
     const runner =
       layout === "git-missing-node"
@@ -1012,13 +1018,29 @@ esac
           layout === "release" ? "releases/previous" : "",
           "lib/node_modules/openclaw",
         );
-    if (layout.startsWith("resident")) {
-      const slot = join(home, "prefix/git-install/openclaw");
-      const releasePrefix = layout === "resident" ? "prefix" : "prefix-other";
-      pkg = join(home, releasePrefix, "git-install/releases/selected/openclaw");
+    let serviceEntry = join(pkg, "dist/index.js");
+    if (resident) {
+      const stateDir = layout === "resident-custom" ? "separate-state" : "prefix";
+      const state = join(home, stateDir, "git-install");
+      const slot = join(state, "openclaw");
+      const target = "releases/selected/openclaw";
+      pkg =
+        layout === "resident-foreign-release"
+          ? join(home, "prefix-other/git-install", target)
+          : join(state, target);
       mkdirSync(dirname(slot), { recursive: true });
       mkdirSync(pkg, { recursive: true });
       symlinkSync(pkg, slot);
+      serviceEntry = join(state, "openclaw-launcher.mjs");
+      const previous =
+        layout === "resident-to-resident"
+          ? join(state, "releases/previous/openclaw")
+          : join(home, servicePrefix, "tools/node-v22.23.1/lib/node_modules/openclaw");
+      mkdirSync(previous, { recursive: true });
+      f.write(
+        join(stateDir, "git-install/releases/.trial"),
+        JSON.stringify({ v: 2, phase: "committed", target, previous }),
+      );
     }
     f.write(
       "status.json",
@@ -1029,7 +1051,9 @@ esac
             layout === "unknown"
               ? undefined
               : { packageRootReal: pkg, entrypointSourceCheckout: gitCheckout },
-          command: { programArguments: [runner, join(pkg, "dist/index.js"), "gateway"] },
+          command: {
+            programArguments: [runner, "--max-old-space-size=2048", serviceEntry, "gateway"],
+          },
         },
       }),
     );
@@ -1052,7 +1076,8 @@ esac
     if (
       servicePrefix !== "prefix" ||
       layout === "unknown" ||
-      layout === "resident-foreign-release"
+      layout === "resident-foreign-release" ||
+      layout === "resident-to-resident"
     ) {
       expect(calls).toEqual(["gateway status --json"]);
       return;
