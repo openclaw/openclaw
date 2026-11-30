@@ -427,8 +427,8 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     if (ctx.isRemote) {
       // A browser on this host, an SSH tunnel or a paste: the first valid answer wins.
       const answers = [pasted(), ...(listened ? [listened] : [])];
-      code = await Promise.any(answers).catch((error: AggregateError) => {
-        throw error.errors[0];
+      code = await Promise.any(answers).catch((error: unknown) => {
+        throw error instanceof AggregateError ? error.errors[0] : error;
       });
     } else if (listened) {
       code = await listened.catch(() => {

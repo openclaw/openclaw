@@ -11,6 +11,7 @@ import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-t
 import {
   resolveProviderModelCatalogId,
   resolveProviderModelPolicySurface,
+  resolveProviderModelRoutes,
 } from "../plugins/provider-model-routes.js";
 import {
   PREPARED_THINKING_POLICY,
@@ -154,10 +155,12 @@ export function projectModelCatalogEntryForRoute(params: {
     return { entry, runtimeEntry: entry };
   }
 
+  const provider = normalizeProviderId(params.entry.provider);
   const policy =
-    normalizeProviderId(params.entry.provider) === "openai"
-      ? openAIModelCatalogRoutePolicy
-      : createProviderModelCatalogRoutePolicy(params.entry.provider);
+    provider !== "openai" &&
+    resolveProviderModelRoutes({ provider, modelId: params.entry.id })?.kind === "routes"
+      ? createProviderModelCatalogRoutePolicy(provider)
+      : openAIModelCatalogRoutePolicy;
   const id =
     policy.resolveIdentity(params.entry)?.id ?? splitTrailingAuthProfile(params.entry.id).model;
   if (params.projection.kind === "unresolved") {

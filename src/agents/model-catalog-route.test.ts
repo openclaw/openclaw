@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
+import * as providerPolicy from "../plugins/provider-policy-surface.js";
 import * as activeThinkingPolicy from "../plugins/provider-thinking-active.js";
 import { PREPARED_THINKING_POLICY } from "../plugins/provider-thinking-catalog.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
@@ -153,6 +154,23 @@ it.each(["api-key", "subscription"] as const)(
     expect(runtimeEntry.compat).toEqual({ supportsTools: true });
   },
 );
+
+it("keeps captured private metadata when a provider route owner returns no routes", () => {
+  vi.spyOn(providerPolicy, "resolveDirectBundledProviderPolicySurface").mockReturnValue({
+    resolveModelRoutes: () => null,
+  });
+  const captured: ModelCatalogEntry = {
+    ...platformEntry,
+    provider: "route-fixture",
+    params: { captured: true },
+  };
+  const { runtimeEntry } = project({
+    entry: { ...captured, params: { captured: true, configured: true } },
+    catalog: [captured],
+    projection: { kind: "selected", route: platformRoute },
+  });
+  expect(runtimeEntry.params).toEqual({ captured: true });
+});
 
 it("selects logical overrides from a legacy fallback", () => {
   const legacy = model("openai/gpt-5.5", "Legacy row", {

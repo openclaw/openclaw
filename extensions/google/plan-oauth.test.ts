@@ -7,6 +7,8 @@ import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.
 const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleusercontent.com";
 
 type Sent = { body: URLSearchParams; dpop: string };
+const formBody = (init: RequestInit) =>
+  new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined);
 
 function stubTokenEndpoint(responses: Response[]) {
   const sent: Sent[] = [];
@@ -14,7 +16,7 @@ function stubTokenEndpoint(responses: Response[]) {
     "fetch",
     vi.fn(async (_url: string, init: RequestInit) => {
       const headers = new Headers(init.headers);
-      sent.push({ body: new URLSearchParams(String(init.body)), dpop: headers.get("dpop") ?? "" });
+      sent.push({ body: formBody(init), dpop: headers.get("dpop") ?? "" });
       return responses.shift() ?? Response.json({ error: "unexpected" }, { status: 500 });
     }),
   );
@@ -152,7 +154,7 @@ describe("Sign in with Google (AI Ultra)", () => {
       "fetch",
       vi.fn(async (_url: string, init: RequestInit) => {
         sent.push({
-          body: new URLSearchParams(String(init.body)),
+          body: formBody(init),
           dpop: new Headers(init.headers).get("dpop") ?? "",
         });
         return Response.json({
