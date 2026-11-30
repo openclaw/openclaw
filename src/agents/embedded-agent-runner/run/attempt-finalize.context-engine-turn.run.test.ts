@@ -68,7 +68,8 @@ import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-c
 registerAgentSessionLoopTestLifecycle();
 
 const agentEnd = vi.hoisted(() => ({ runAgentEndSideEffects: vi.fn(async () => undefined) }));
-vi.mock("../../harness/agent-end-side-effects.js", () => ({
+vi.mock("../../harness/agent-end-side-effects.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   runAgentEndSideEffects: agentEnd.runAgentEndSideEffects,
   runAgentEndSideEffectsAsync: agentEnd.runAgentEndSideEffects,
 }));

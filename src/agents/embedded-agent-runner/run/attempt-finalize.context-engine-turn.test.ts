@@ -21,16 +21,22 @@ vi.mock("../../../config/sessions/session-transcript-reconcile.js", async (impor
     waitForSessionTranscriptProjection: mocks.waitForSessionTranscriptProjection,
   };
 });
-vi.mock("../../harness/agent-end-side-effects.js", () => ({
+vi.mock("../../harness/agent-end-side-effects.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   runAgentEndSideEffects: mocks.runAgentEndSideEffects,
   runAgentEndSideEffectsAsync: mocks.runAgentEndSideEffects,
 }));
-vi.mock("./agent-end-context.js", () => ({
+vi.mock("./agent-end-context.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   buildEmbeddedAgentEndContext: () => ({}),
   buildEmbeddedForegroundPromptContext: () => ({}),
 }));
-vi.mock("../logger.js", () => ({ log: { debug: vi.fn(), error: vi.fn(), warn: mocks.warn } }));
-vi.mock("../runs.js", () => ({
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  log: { debug: vi.fn(), error: vi.fn(), warn: mocks.warn },
+}));
+vi.mock("../runs.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   markActiveEmbeddedRunAbandoned: vi.fn(),
 }));
 
