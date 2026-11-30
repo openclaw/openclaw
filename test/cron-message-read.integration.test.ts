@@ -6,6 +6,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { persistAuthProfileBatch } from "../src/agents/auth-profiles/upsert-with-lock.js";
+import * as cliOutput from "../src/agents/cli-output-stream.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../src/agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../src/agents/prepared-model-runtime.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../src/agents/tools/automations-tool-name.js";
@@ -165,10 +166,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const sessionId = message.session_id || argument("--session-id");
       send({ type: "system", subtype: "init", session_id: sessionId, tools: [] });
       const createJob = process.env.OPENCLAW_SCHEDULED_CREATE_JOB;
-      if (!createJob) {
-        const gap = await fetch(process.env.OPENCLAW_SCHEDULED_READ_CLOCK_URL, { method: "POST" });
-        if (!gap.ok) throw new Error("Could not advance the scheduled-read fixture clock.");
-      }
+      const ready = await fetch(process.env.OPENCLAW_SCHEDULED_FIXTURE_STEP_URL, { method: "POST" });
+      if (!ready.ok) throw new Error("Scheduled message fixture step failed: " + ready.status);
       const listed = await rpc("tools/list");
       const reply = await rpc("tools/call", {
         name: createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
@@ -213,6 +212,7 @@ describe("scheduled message actions", () => {
 
   async function runScenario(...[runtime, action, creator, disableBeforeResponse]: Scenario) {
     const nativeCreator = creator === "native";
+    const creatorInitialized = createDeferred();
     // Local creator turns use the default account identity, independent of provider defaults.
     const creatorAccountId = nativeCreator ? "work" : "default";
     const creatorSessionKey = nativeCreator
@@ -318,6 +318,24 @@ describe("scheduled message actions", () => {
     await runQaGatewayFixture(
       async () => {
         await mkdir(workspaceDir, { recursive: true });
+        if (nativeCreator) {
+          // The init frame uses stdout; discovery uses HTTP. Writing the frame is not an acknowledgment.
+          const createParser = cliOutput.createCliJsonlStreamingParser;
+          vi.spyOn(cliOutput, "createCliJsonlStreamingParser").mockImplementation((options) => {
+            const capture = options.onNativeTools;
+            return createParser(
+              capture
+                ? {
+                    ...options,
+                    onNativeTools(tools) {
+                      capture(tools);
+                      creatorInitialized.resolve();
+                    },
+                  }
+                : options,
+            );
+          });
+        }
         await writeFile(childPath, `#!${process.execPath}\n${PROTOCOL_CHILD}`, { mode: 0o700 });
         // Minimal mode suppresses initial channel startup; the skip flags would also
         // remove channel credentials from the published runtime config.
@@ -373,6 +391,11 @@ describe("scheduled message actions", () => {
         const provider = createServer((req, res) => {
           const work = (async () => {
             const url = new URL(req.url ?? "/", "http://fixture.invalid");
+            if (req.method === "POST" && url.pathname === "/native-creator-init") {
+              await waitFor(creatorInitialized.promise);
+              res.writeHead(200).end();
+              return;
+            }
             if (req.method === "POST" && url.pathname === "/scheduled-clock-gap") {
               expect(runtime).toBe("claude-cli");
               const realNow = Date.now.bind(Date);
@@ -454,7 +477,7 @@ describe("scheduled message actions", () => {
           await Promise.all(providerWork);
         });
         const providerOrigin = await listenLoopback(provider);
-        vi.stubEnv("OPENCLAW_SCHEDULED_READ_CLOCK_URL", `${providerOrigin}/scheduled-clock-gap`);
+        vi.stubEnv("OPENCLAW_SCHEDULED_FIXTURE_STEP_URL", `${providerOrigin}/scheduled-clock-gap`);
         const embedded = buildMockOpenAiResponsesProvider(`${providerOrigin}/v1`, embeddedModelId);
         const selectedModelRef = runtime === "openclaw" ? embedded.modelRef : modelRef;
         const inferenceProvider = runtime === "openclaw" ? embedded.providerId : "anthropic";
@@ -705,7 +728,10 @@ describe("scheduled message actions", () => {
             senderId: nativeRequesterId,
           });
           const producerReply = await withEnvAsync(
-            { OPENCLAW_SCHEDULED_CREATE_JOB: JSON.stringify(params) },
+            {
+              OPENCLAW_SCHEDULED_CREATE_JOB: JSON.stringify(params),
+              OPENCLAW_SCHEDULED_FIXTURE_STEP_URL: `${providerOrigin}/native-creator-init`,
+            },
             () => getReplyFromConfig(creatorContext, { runId: "native-cron-creator" }),
           );
           for (const payload of Array.isArray(producerReply) ? producerReply : [producerReply]) {
