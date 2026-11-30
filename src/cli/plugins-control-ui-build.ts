@@ -104,6 +104,9 @@ export async function buildPluginControlUi(params: {
   const outputDir = path.join(rootDir, output);
   const declaration = {
     ...(presentation.value?.panelIcon ? { panelIcon: presentation.value.panelIcon } : {}),
+    ...(presentation.value?.navigationIcon
+      ? { navigationIcon: presentation.value.navigationIcon }
+      : {}),
     ...(presentation.value?.activation ? { activation: presentation.value.activation } : {}),
     ...(presentation.value?.settingsViews
       ? { settingsViews: presentation.value.settingsViews }

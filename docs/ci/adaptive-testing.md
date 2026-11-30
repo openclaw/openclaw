@@ -42,6 +42,13 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
+Dependencies under `.artifacts/vitest-workers/` describe generated modules,
+not their complete source inputs. Any file that reaches one of these modules
+keeps its execution outcome but exports `null` dependencies. Historical graphs
+with these paths are also treated as unknown by selection and dependency-based
+model features. This keeps affected files in the shadow candidate set until a
+compiler-owned source projection is available.
+
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.
 
@@ -168,6 +175,12 @@ The producer must have completed and published before the current run began.
 Restore has a shared ten-second deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
+Within each eligible run, restore prefers larger archives, breaking ties by
+publication time and artifact ID. Compressed size is a coverage heuristic, not a
+guarantee of file count, complete results or compatible inputs. Invalid sizes and
+archives above the download limit are ineligible. Larger transfers can consume
+more of the same restore deadline; this preference does not change test execution.
+
 The bundle is shared through a same-run artifact. Test jobs download it without
 additional token permissions. Each bundle binds the current workflow run,
 attempt and actual checkout commit/tree; the reporter also freezes the bundle
@@ -223,10 +236,12 @@ The first readout compares usable-data coverage, native-Bun gaps, observed
 failures, fallback causes, and paired total job costs. Learned selection and
 automatic omission require a separate evaluation and rollout decision.
 
-A passed or failed file is complete only after a terminal run receipt and all
-its cases complete without skips or pending cases. Interrupted, filtered,
-unhandled-error, and missing-result runs remain unknown. Failure-tail replays
-are ignored; conflicting receipts are rejected.
+A passed or failed file is complete only after a valid terminal run receipt and
+all its cases complete without skips or pending cases. Skipped, filtered, or
+missing file results remain unknown without discarding complete sibling files
+from graph proposals or model inputs. Interrupted runs, missing terminal receipts,
+unhandled errors, or terminal inventory-count mismatches make every file unknown.
+Failure-tail replays are ignored; conflicting receipts are rejected.
 
 ## Current coverage
 

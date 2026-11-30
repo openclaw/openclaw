@@ -73,7 +73,8 @@ describe("stable client compatibility release wiring", () => {
           (step: { name?: string }) => step.name === "Checkout frozen stable client source",
         ).with,
       ).toMatchObject({
-        ref: "${{ steps.stable-client.outputs.sha }}",
+        ref: "refs/tags/${{ inputs.client_release_tag }}",
+        "fetch-tags": false,
         path: ".openclaw/tmp/stable-client",
         "persist-credentials": false,
       });

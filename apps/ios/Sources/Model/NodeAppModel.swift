@@ -749,6 +749,9 @@ final class NodeAppModel {
 
     let sessionGroups = SessionGroupModel()
     private(set) var sidebarProfileID: String?
+    @ObservationIgnored weak var confirmedSidebarDrawer: RootSidebarModel?
+    var cachedSidebarOwner: IOSSidebarOwner?
+    @ObservationIgnored var cachedSidebarCredentialBinding: String?
     private(set) var personalPinsOwner: IOSSidebarOwner?
     var personalSidebarPins = IOSSidebarPins() {
         didSet { self.personalPinsOwner = self.sidebarOwner }
@@ -958,7 +961,12 @@ final class NodeAppModel {
               let cache = self.makeChatOfflineStore(),
               GatewayStableIdentifier.matches(cache.gatewayID, gatewayID)
         else { return [] }
-        let sessions = await cache.loadSessions(agentID: agentID)
+        let confirmed = await self.loadConfirmedSidebar()
+        let sessions: [OpenClawChatSessionEntry] = if let confirmed {
+            confirmed.snapshot.sessions
+        } else {
+            await cache.loadSessions(agentID: agentID)
+        }
         guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
               self.chatDeliveryAgentId == agentID
         else { return [] }
@@ -1170,7 +1178,13 @@ final class NodeAppModel {
         didSet {
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
                 self.sidebarProfileID = nil
-                self.personalSidebarPins = IOSSidebarPins()
+                // The restored route can arrive after the disk read on cold launch.
+                if self.cachedSidebarOwner != nil,
+                   self.cachedSidebarCredentialBinding != self.sidebarCredentialBinding
+                {
+                    self.cachedSidebarOwner = nil
+                }
+                if self.cachedSidebarOwner == nil { self.personalSidebarPins = IOSSidebarPins() }
                 self.operatorAuthorityGeneration &+= 1
             }
         }
@@ -5125,6 +5139,7 @@ extension NodeAppModel {
         self.operatorAuthorityGeneration &+= 1
         if let current {
             self.sidebarProfileID = current.profileID
+            if self.cachedSidebarOwner?.profileID != current.profileID { self.cachedSidebarOwner = nil }
             if self.sidebarOwner == nil || self.personalPinsOwner != self.sidebarOwner {
                 self.personalSidebarPins = IOSSidebarPins()
             }

@@ -19,6 +19,8 @@ export type ControlUiRegistration<T> = {
   pluginName?: string;
   /** Host-admitted passive SVG data URL from the owning plugin manifest. */
   panelIcon?: string;
+  /** Host-admitted passive SVG data URL for this plugin's navigation entries. */
+  navigationIcon?: string;
   value: T;
   host: ControlUiHost;
   signal: AbortSignal;
