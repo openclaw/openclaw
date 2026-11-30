@@ -14,7 +14,7 @@ import {
   normalizePluginConfig,
   readActiveMemoryConfig,
 } from "./config.js";
-import { chinesePastOutcomeTopic, resolveRecallEscalationDecision } from "./escalation.js";
+import { resolveRecallEscalationDecision } from "./escalation.js";
 import { buildPromptPrefix, buildRecallOutcomePrefix } from "./prompt.js";
 import { buildQuery, buildSearchQuery, extractRecentTurns, getModelRef } from "./query.js";
 import { forgetActiveRecallRun, toSingleLineErrorMessage } from "./recall-state.js";
@@ -541,16 +541,16 @@ export default definePluginEntry({
               logRecallSkipped("destination-not-allowed");
               return publishPrependContext([laneOne.context]);
             }
-            const escalationDecision = resolveRecallEscalationDecision({
+            const escalation = resolveRecallEscalationDecision({
               mode: invocationConfig.mode,
               message: currentUserMessage,
               hasStrongLaneOneHit: laneOne.hasStrongHit,
             });
-            if (escalationDecision !== "recall") {
+            if (escalation.decision !== "recall") {
               // Ordinary turns intentionally skip recall in the default escalation mode.
-              api.logger.debug?.(`active-memory: recall skipped reason=${escalationDecision}`);
+              api.logger.debug?.(`active-memory: recall skipped reason=${escalation.decision}`);
               const outcomeContext =
-                escalationDecision === "no-recall-intent"
+                escalation.decision === "no-recall-intent"
                   ? buildRecallOutcomePrefix("skipped-no-recall-intent")
                   : undefined;
               return publishPrependContext([laneOne.context, outcomeContext]);
@@ -591,7 +591,7 @@ export default definePluginEntry({
               channelId: ctx.channelId,
               query,
               requestKey,
-              searchQuery: chinesePastOutcomeTopic(searchQuery) || searchQuery,
+              searchQuery: escalation.searchTopic ?? searchQuery,
               currentModelProviderId: ctx.modelProviderId,
               currentModelId: ctx.modelId,
               conversationRecall,

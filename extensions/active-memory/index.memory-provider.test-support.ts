@@ -70,13 +70,18 @@ export function registerActiveMemoryProviderTests(params: MemoryProviderTestPara
     expect(params.getActiveMemoryProvider).not.toHaveBeenCalled();
   });
 
-  it("searches for the named topic but keeps the Chinese question in the helper context", async () => {
-    const question = "剛剛白色水平飾帶最後是怎麼處理的？";
+  it.each([
+    ["剛剛白色水平飾帶最後是怎麼處理的？", "白色水平飾帶"],
+    ["那個屋頂後來怎麼樣了？", "屋頂"],
+  ])("searches for the named topic but keeps %j in the helper context", async (question, topic) => {
     params.registerPluginConfig({ mode: "escalate", queryMode: "message" });
     params.seedSession(ownerContext.sessionKey, ownerContext.sessionId);
-    await params.runPromptBuild({ prompt: question }, ownerContext);
+    await params.runPromptBuild(
+      { prompt: question, messages: [{ role: "user", content: "Unrelated previous topic" }] },
+      ownerContext,
+    );
     const { prompt } = params.lastRuntimeEmbeddedRunParams();
-    expect(prompt).toContain("Bounded memory search query:\n白色水平飾帶\n\n");
+    expect(prompt).toContain(`Bounded memory search query:\n${topic}\n\n`);
     expect(prompt).toContain(`Conversation context:\n${question}`);
   });
 

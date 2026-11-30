@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { hasRecallIntent, resolveRecallEscalationDecision } from "./escalation.js";
+import { resolveRecallEscalationDecision } from "./escalation.js";
 
 describe("active-memory escalation", () => {
   const decide = (
     mode: Parameters<typeof resolveRecallEscalationDecision>[0]["mode"],
     message: string,
     hasStrongLaneOneHit = false,
-  ) => resolveRecallEscalationDecision({ mode, message, hasStrongLaneOneHit });
+  ) => resolveRecallEscalationDecision({ mode, message, hasStrongLaneOneHit }).decision;
 
   it.each([
     "Do you remember what we decided to deploy tomorrow?",
@@ -31,7 +31,9 @@ describe("active-memory escalation", () => {
     "我们之前决定过的部署方案是什么？",
     "剛剛白色水平飾帶最後是怎麼處理的？",
     "那个屋顶后来怎么样了？修好了吗？",
+    "白色水平飾帶後來怎麼樣了？",
     "上次的配色最後決定用哪個？",
+    "上次我们决定用哪个数据库？",
     "当时的结果是什么？",
     "前面講的方案最後選了哪個？",
     "この設定を覚えてますか？",
@@ -118,8 +120,12 @@ describe("active-memory escalation", () => {
     "剛剛的問題現在要怎麼處理？",
     "上次的配色，這次決定用哪個？",
     "上次的配色這次決定用哪個？",
+    "剛剛的測試結果是什麼格式？",
+    "那個系統的錯誤通常是怎麼處理的？",
+    "上次選了哪個不用查",
     "請把「剛剛白色水平飾帶最後是怎麼處理的？」翻成英文。",
     "翻译下面这句话：刚刚白色水平饰带最后是怎么处理的？",
+    "請把「你還記得之前討論的方案嗎？」翻成英文。",
     "請解釋「後來怎麼樣」的意思",
     "請翻譯「後來怎麼樣？」這句話",
     "明天要排練「後來怎麼樣了」這段對白。",
@@ -168,7 +174,7 @@ describe("active-memory escalation", () => {
     "Schreib als letztes Wort ENDE",
     "Erinnerst du dich morgen daran, was mit dem Kunden besprochen werden soll?",
   ])("does not mistake ordinary or future-facing %j for recall intent", (message) => {
-    expect(hasRecallIntent(message)).toBe(false);
+    expect(decide("escalate", message)).toBe("no-recall-intent");
   });
 
   it("requires recall intent and a weak deterministic lane in escalate mode", () => {

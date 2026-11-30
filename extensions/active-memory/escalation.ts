@@ -19,21 +19,39 @@ const RECALL_INTENT_PATTERNS = [
 
 // Recognize the user's question, not an outcome phrase embedded in an instruction.
 // A matched question can have no named topic (e.g. 當時的結果是什麼？).
-export function chinesePastOutcomeTopic(message: string): string | undefined {
-  const text = message.trim();
-  const reference =
-    /^(?:[請请][問问][，, ]*)?(?:[剛刚](?:[剛刚]|才)|稍早|先前|[之以]前|上[次回]|[當当那][時时]|那次|前面|那[個个]|(?=[後后][來来]怎))(?:那[個个]|[講讲]的|的)?/u.exec(
-      text,
+function chinesePastOutcomeTopic(message: string): string | undefined {
+  const question = message
+    .trim()
+    .replace(/^[請请][問问][，, ]*/u, "")
+    .replace(/[?？](?:[\p{L}\p{N} ]{1,30}了[嗎吗][?？])?$/u, "");
+  const past =
+    /^(?:[剛刚](?:[剛刚]|才)|稍早|先前|[之以]前|上[次回]|[當当那][時时]|那次|前面)(?:那[個个]|[講讲]的|的)?/u.exec(
+      question,
     );
-  if (!reference) {
+  const clause = past ? question.slice(past[0].length) : question;
+  if (past) {
+    const chosen = /^(?:我[們们]?|你[們们]?)?[決决]定用哪[個个]([\p{L}\p{N}]{1,12})$/u.exec(clause);
+    if (chosen && /[?？]$/u.test(message.trim())) {
+      return chosen[1];
+    }
+  }
+  const later =
+    /^(?:那[個个])?([\p{L}\p{N} ]{0,30}?)[後后][來来]怎[麼么]?[樣样]了?[呢嗎吗]?$/u.exec(clause);
+  const outcome =
+    later ??
+    (past &&
+      /^([\p{L}\p{N} ]{0,30}?)(?:(?:最[後后])?是?怎[麼么](?:[處处]理|解[決决]|[決决]定)的|(?:最[後后])?(?:[決决]定用|[選选]了)哪[個个]?|[結结]果是什[麼么])[呢嗎吗]?$/u.exec(
+        clause,
+      ));
+  const topic = outcome?.[1]?.trim();
+  if (
+    topic === undefined ||
+    /[這这][次回]|[現现]在|今天|通常|平[時时]/u.test(topic) ||
+    /^(?:[請请把將将幫帮]|翻[譯译]|解[釋释])/u.test(topic)
+  ) {
     return undefined;
   }
-  const outcome =
-    /^([\p{L}\p{N} ]{0,30}?)(?:(?:最[後后])?是?怎[麼么](?:[處处]理|解[決决]|[決决]定)的|(?:最[後后])?(?:[決决]定用|[選选]了)哪(?:[個个][\p{L}\p{N}]{0,10})?|[結结]果是什[麼么]|[後后][來来]怎[麼么]?[樣样]了?)[呢嗎吗]?(?:[?？](?:[\p{L}\p{N} ]{1,30}了[嗎吗][?？])?)?$/u.exec(
-      text.slice(reference[0].length),
-    );
-  const topic = outcome?.[1]?.trim();
-  return topic !== undefined && !/[這这][次回]|[現现]在/u.test(topic) ? topic : undefined;
+  return topic;
 }
 
 // Future reminders stay quiet unless a completed past discussion or decision
@@ -109,34 +127,42 @@ const LOCALIZED_RECALL_INTENT_PATTERNS = [
   },
 ];
 
-export function hasRecallIntent(message: string): boolean {
-  const normalized = message.replace(/\s+/g, " ").trim();
-  return (
-    normalized.length > 0 &&
-    (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(normalized)) ||
-      LOCALIZED_RECALL_INTENT_PATTERNS.some(
-        ({ intent, outcomeTopic, future, retrospective }) =>
-          (intent.test(normalized) || outcomeTopic?.(normalized) !== undefined) &&
-          (!future.test(normalized) || retrospective.test(normalized)),
-      ))
-  );
-}
-
-type RecallEscalationDecision = "recall" | "mode-off" | "strong-lane-one-hit" | "no-recall-intent";
+type RecallDecision =
+  | { decision: "recall"; searchTopic?: string }
+  | { decision: "mode-off" | "strong-lane-one-hit" | "no-recall-intent" };
 
 export function resolveRecallEscalationDecision(params: {
   mode: ActiveMemoryMode;
   message: string;
   hasStrongLaneOneHit: boolean;
-}): RecallEscalationDecision {
+}): RecallDecision {
   if (params.mode === "off") {
-    return "mode-off";
+    return { decision: "mode-off" };
   }
-  if (params.mode === "always") {
-    return "recall";
+  if (params.mode === "escalate" && params.hasStrongLaneOneHit) {
+    return { decision: "strong-lane-one-hit" };
   }
-  if (params.hasStrongLaneOneHit) {
-    return "strong-lane-one-hit";
+  const normalized = params.message.replace(/\s+/g, " ").trim();
+  if (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(normalized))) {
+    return { decision: "recall" };
   }
-  return hasRecallIntent(params.message) ? "recall" : "no-recall-intent";
+  for (const { intent, outcomeTopic, future, retrospective } of LOCALIZED_RECALL_INTENT_PATTERNS) {
+    if (
+      outcomeTopic &&
+      /^(?:[請请](?:你|您)?|[幫帮]我)?(?:翻[譯译]|解[釋释]|改[寫写]|朗[讀读])/u.test(normalized)
+    ) {
+      continue;
+    }
+    const topic = outcomeTopic?.(normalized);
+    const utterance = outcomeTopic
+      ? normalized.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, " ")
+      : normalized;
+    if (
+      (topic !== undefined || intent.test(utterance)) &&
+      (!future.test(utterance) || retrospective.test(utterance))
+    ) {
+      return { decision: "recall", searchTopic: topic || undefined };
+    }
+  }
+  return params.mode === "always" ? { decision: "recall" } : { decision: "no-recall-intent" };
 }
