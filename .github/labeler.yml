@@ -85,6 +85,12 @@
           - "extensions/onnx/**"
           - "docs/plugins/onnx.md"
           - "docs/plugins/reference/onnx.md"
+"plugin: windows-ai":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/windows-ai/**"
+          - "docs/plugins/windows-ai.md"
+          - "docs/plugins/reference/windows-ai.md"
 "plugin: levanto":
   - changed-files:
       - any-glob-to-any-file:

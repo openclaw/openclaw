@@ -1,0 +1,48 @@
+{
+  "id": "windows-ai",
+  "name": "Windows AI",
+  "description": "Experimental on-device Windows AI (Aion Instruct preview) utility model through an operator-built helper.",
+  "categories": ["models"],
+  "activation": { "onStartup": false },
+  "autoEnableWhenConfiguredProviders": ["windows-ai"],
+  "providers": ["windows-ai"],
+  "syntheticAuthRefs": ["windows-ai"],
+  "nonSecretAuthMarkers": ["windows-ai-local"],
+  "modelPricing": { "providers": { "windows-ai": { "external": false } } },
+  "setup": { "providers": [{ "id": "windows-ai", "authMethods": ["local"] }] },
+  "providerAuthChoices": [
+    {
+      "provider": "windows-ai",
+      "method": "local",
+      "choiceId": "windows-ai",
+      "platforms": ["win32"],
+      "assistantVisibility": "manual-only",
+      "modelTarget": "utility",
+      "choiceLabel": "Windows AI (experimental, on-device)",
+      "choiceHint": "Preview on-device utility model through a helper you build; choose a separate model for your agent",
+      "groupId": "windows-ai",
+      "groupLabel": "Windows AI",
+      "groupHint": "Experimental, on-device, no API key"
+    }
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "helperPath": { "type": "string", "minLength": 1 },
+      "allowExecutionProviderAcquisition": { "type": "boolean", "default": false }
+    }
+  },
+  "uiHints": {
+    "helperPath": {
+      "label": "Windows AI helper",
+      "help": "Absolute path to an OpenClaw.WindowsAi.Helper.exe you built from openclaw-windows-node. OpenClaw does not download or bundle it.",
+      "advanced": true
+    },
+    "allowExecutionProviderAcquisition": {
+      "label": "Allow execution provider acquisition",
+      "help": "Required for generation. The first model load may download and install an NPU execution provider through Windows; this cannot be checked or prevented beforehand.",
+      "advanced": true
+    }
+  }
+}
