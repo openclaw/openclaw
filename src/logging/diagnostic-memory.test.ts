@@ -445,6 +445,9 @@ describe("diagnostic memory", () => {
 
   it("keeps reclaimable cgroup file cache out of process pressure and retirement", () => {
     mockProcessPlatform("linux");
+    // The reader under test is Node's; a Bun test runner would select the native reading.
+    const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
+    delete (process.versions as { bun?: string }).bun;
     vi.spyOn(os, "totalmem").mockReturnValue(4000);
     vi.spyOn(process, "constrainedMemory").mockReturnValue(1000);
     // libuv's raw reading: the limit minus a charge that is mostly page cache.
@@ -491,6 +494,9 @@ describe("diagnostic memory", () => {
       expect(retire.mock.calls.map(([critical]) => critical)).toEqual([true]);
     } finally {
       pressure.unsubscribe(retire);
+      if (bun) {
+        Object.defineProperty(process.versions, "bun", bun);
+      }
     }
   });
 
