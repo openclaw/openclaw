@@ -167,6 +167,50 @@ it.each([
   expect(isOllamaCompatProvider({ provider: "custom", baseUrl })).toBe(expected);
 });
 
+it("preserves the Ollama model namespace on a custom provider", async () => {
+  const body = await successfulRequest({
+    ...STREAM_MODEL,
+    provider: "ollama-fast",
+    id: "ollama/team-vision:latest",
+  });
+  expect(body.model).toBe("ollama/team-vision:latest");
+});
+
+it.each([
+  [404, "model 'ollama/qwen2.5:0.5b' not found", true],
+  [404, "route not found", false],
+  [404, "model 'other' not found", false],
+  [503, "model 'ollama/qwen2.5:0.5b' not found", false],
+] as const)(
+  "only retries the Ollama shortcut for a missing exact model (%i, %s)",
+  async (status, error, retry) => {
+    const release = vi.fn();
+    fetchWithSsrFGuardMock.mockResolvedValueOnce({
+      response: Response.json({ error }, { status }),
+      release,
+    });
+    mockResponse([makeOllamaResponse({ content: "hello", done_reason: "stop" })]);
+    const model = { ...STREAM_MODEL, provider: "ollama-fast", id: "ollama/qwen2.5:0.5b" };
+    const result = await (
+      await createOllamaStreamFn(model.baseUrl)(model, realContext, { apiKey: "ollama" })
+    ).result();
+    const bodies = fetchWithSsrFGuardMock.mock.calls.map(([request]) =>
+      JSON.parse(requestBodyText(request.init.body)),
+    );
+    expect(bodies.map((body) => body.model)).toEqual(
+      retry ? [model.id, "qwen2.5:0.5b"] : [model.id],
+    );
+    expect(result.stopReason).toBe(retry ? "stop" : "error");
+    expect(release).toHaveBeenCalledTimes(1);
+    if (retry) {
+      expect(bodies[1]).toEqual({ ...bodies[0], model: "qwen2.5:0.5b" });
+    } else if (error.includes("ollama/")) {
+      expect(result.errorMessage).toContain("***/qwen2.5:0.5b");
+      expect(result.errorMessage).not.toContain(model.id);
+    }
+  },
+);
+
 describe("buildAssistantMessage", () => {
   it.each(["From thinking field", ""])("prefers thinking=%s over reasoning", (thinking) => {
     const response = makeOllamaResponse({

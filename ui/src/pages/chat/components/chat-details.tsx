@@ -18,7 +18,9 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
 import type { MobileDetailsBindings } from "../chat-details-mobile-host-content.tsx";
+import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
+import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import {
   DesktopDetailsContent,
@@ -141,21 +143,26 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     setSections((count) => count + 1);
     return () => setSections((count) => count - 1);
   };
-  const knownContent = () => {
+  const knownContent = createMemo(() => {
+    if (!desktop()) {
+      return false;
+    }
     const chat = props.chat;
     const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
     return Boolean(
+      hasDesktopDetailsMachine(chat) ||
       chat?.progressCard ||
       chat?.progressCardError === "access-denied" ||
       (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
       chat?.githubPublication?.result?.status === "published" ||
       (observers()?.hasKnownContent() ??
-        (hasDesktopDetailsMachine(chat) ||
+        // Two distinct identities establish a People section even before the viewer is known.
+        (projectSessionPeople(resolveDetailsSession(chat)).length > 1 ||
           (environment
             ? environment.worktree || environment.branch
             : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch))),
     );
-  };
+  });
   const available = () =>
     !desktop() || knownContent() || observers()?.hasContent() || sections() > 0;
   // Discovery stays active when it alone found the current rows.
@@ -319,7 +326,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   };
   const toggle = (event: MouseEvent) => {
     panel.toggleAttribute("data-instant", event.detail === 0);
-    // Automatic docking can reserve space before there is a visible panel to close.
+    // Automatic docking can reserve space before the panel is visible.
     if (opened() && sessionOpened()) {
       close(false, true);
       return;

@@ -17,6 +17,16 @@ In built-in chat runs and supported local or cloud-worker Codex sessions, OpenCl
 pursuing an active goal after a normal turn finishes, even when the model ends with a final reply instead of calling
 another tool. A goal is not a reminder, cron job, or standing order.
 
+A scheduled automation in the same conversation can work on an active goal, but completing that
+automation does not start a separate Goal turn. Recurring jobs keep their schedule, and one-shot
+jobs can explicitly [rearm themselves](/automation/cron-jobs/payloads). To continue in chat instead,
+send a message or resume the Goal.
+
+Background command completions from an automation also do not start a separate Goal turn when
+handled without a Gateway restart. After a restart, stored completions still wake the conversation,
+but because their records do not distinguish scheduled runs from chat, they can start a separate
+Goal turn.
+
 Local Codex sessions also support explicit Resume of an existing goal. Resume
 retains the goal identity, objective, and conversation history. If current work is
 still active, wait for it to settle before retrying Resume.
@@ -79,6 +89,7 @@ Token budget: 12k/50k
 Settled automatic turns: 3
 
 Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
+If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.
 ```
 
 | Command                                             | Effect                                                                   |
@@ -89,7 +100,7 @@ Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
 | `/goal <objective>`                                 | Also creates a new goal (any text that is not a recognized action word). |
 | `/goal edit <objective>`                            | Reword the current objective; status and token accounting stay put.      |
 | `/goal pause [note]`                                | Pause an active goal.                                                    |
-| `/goal resume [note]`                               | Resume a paused, blocked, limited, or completed goal.                    |
+| `/goal resume [note]`                               | Resume a paused, blocked, limited, completed, or stalled active goal.    |
 | `/goal complete [note]`                             | Mark the goal achieved.                                                  |
 | `/goal done [note]`                                 | Alias for `complete`.                                                    |
 | `/goal block [note]`                                | Mark the goal blocked.                                                   |
@@ -136,7 +147,9 @@ clear that goal explicitly; completion allows the next goal to start.
 
 ## Statuses
 
-- `active`: the session is pursuing the goal.
+- `active`: the session is pursuing the goal. If progress stops, check queued inputs
+  and worker results. Once the session is idle, send `/goal resume` once to
+  continue the same goal.
 - `paused`: the operator paused or stopped the goal, or its run ended with an error or
   timeout. `/goal resume` makes it active again. A failed run preserves the
   objective and records the error as a status note; sending an ordinary message

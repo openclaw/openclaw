@@ -281,6 +281,21 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
+  it("links a legacy top-level session key without changing the run's other decisions", () => {
+    const stored = job({ sessionKey: PARENT_KEY });
+    const context = ready(stored, facts({ parentRow: undefined, requesterCheck: undefined }));
+    expect(context.principal).toEqual({ kind: "unbound-parent", parentSessionKey: PARENT_KEY });
+    expect(context.placement).toBe("detached");
+    expect(context.authority).toMatchObject({ owner: true, basis: "legacy" });
+    expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
+    // Inside a session the key is that run's own lane, not a creating conversation.
+    const inSession = job({ sessionKey: PARENT_KEY, sessionTarget: `session:${PARENT_KEY}` });
+    expect(ready(inSession, facts({ parentRow: undefined })).principal).toEqual({
+      kind: "operator",
+      basis: "unlinked-legacy",
+    });
+  });
+
   it("gives hook turns an ingress principal with self-scoped automations", () => {
     const hook = job({
       payload: { kind: "agentTurn", message: "hook", externalContentSource: "webhook" },

@@ -131,7 +131,7 @@ gh run rerun <run-id> --repo owner/repo --failed
 
 ### Wait for CI
 
-Run the waiter below as a single background `exec` (`background: true`, `timeoutSeconds` above the expected CI time). When its running result says the exit wakes this conversation, end the turn: the wake carries the exit code and the output tail. Otherwise, collect it with `process poll`. Do not start a second waiter for the same checks. Polling loops and one-shot automations cost a model turn per check ([#199122](https://github.com/openclaw/openclaw/pull/199122)).
+Run the waiter below as a single background `exec` (`background: true`, `timeoutSeconds` above the expected CI time). If only waiting remains, follow the running result: end the turn for an exit wake, or collect it as directed. Do not start a second waiter for the same checks. Polling loops and one-shot automations cost a model turn per check ([#199122](https://github.com/openclaw/openclaw/pull/199122)).
 
 Pin the commit you pushed. A waiter that reads the PR head live can see the old head as settled right after a push and exit at once; `gh pr checks --watch` has this race ([#199663](https://github.com/openclaw/openclaw/pull/199663)).
 

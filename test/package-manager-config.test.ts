@@ -70,7 +70,7 @@ it("keeps optional native Discord opus builds disabled by default", () => {
 });
 
 it("pins forked transitive dependencies with parent-scoped npm-lock overrides", () => {
-  const tarVersion = packageJson.dependencies.tar;
+  const tarVersion = packageJson.devDependencies.tar;
   const dependencies = { minipass: "3.3.6", tar: tarVersion };
   const overrides = readNpmLockOverrides({ dependencies }, process.cwd());
 

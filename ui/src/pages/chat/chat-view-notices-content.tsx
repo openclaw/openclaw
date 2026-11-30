@@ -22,6 +22,7 @@ import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
+import { openModelProviderSettings } from "../model-providers/navigation.ts";
 import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
@@ -399,7 +400,9 @@ function ChatReplyErrorNotice(props: {
             type="button"
             class="btn btn--sm chat-error__refresh"
             disabled={!signIn() && !props.connected}
-            onClick={() => (signIn() ? app?.navigate("model-providers") : props.onRefresh?.())}
+            onClick={() =>
+              signIn() ? openModelProviderSettings(app, props.error.provider) : props.onRefresh?.()
+            }
           >
             {t(
               signIn()

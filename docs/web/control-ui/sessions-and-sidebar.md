@@ -63,6 +63,7 @@ fills while that list is open. **New session** (**+**) sits in the Sessions list
 beside **Filter & sort**, and opens New session for the selected agent; in team mode,
 choose an agent from its menu first. Command-palette search sits below the three view buttons.
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
+Choose a message excerpt in **Search chats** or in the command palette to open its original message, even when it’s older than the current chat window. Choosing a chat by title still opens its preferred view.
 If message search is unavailable, the palette still shows matching session titles and details.
 Middle-click a search result, or use Cmd+click on Mac or Ctrl+click on Windows and Linux, to open its destination in a new browser tab without closing the palette.
 Use the list's collapse button to hide it, or press ⌘B on
@@ -139,6 +140,11 @@ two right-hand controls for **Session actions** and **Panels**. Other mobile pag
 also offer **New session** (**+**) in the page topbar while the drawer is closed.
 In team mode, **New session** first opens an agent picker. Native apps keep their
 native creation controls.
+
+**My sessions** and named owner filters apply to **Pinned** too. Pins that don't
+match are hidden, not removed. The section disappears when none match, and
+clearing the owner filter restores their saved order within the selected agent.
+Rail shortcuts remain available regardless of the owner filter.
 
 The agent picker sets the sidebar's agent scope. **My sessions**, a named owner,
 **Involving me**, and **All owners** stay within the selected agent; changing the

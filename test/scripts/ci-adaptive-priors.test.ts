@@ -55,6 +55,8 @@ function fixture(
     comparison?: Record<string, unknown>;
     checkoutRevision?: string;
     treeResponse?: Record<string, unknown>;
+    subtreeResponses?: Record<string, Record<string, unknown>>;
+    truncatedRecursiveRoot?: boolean;
   } = {},
 ) {
   const run = {
@@ -151,9 +153,16 @@ function fixture(
         ],
         ...options.comparison,
       };
-    } else if (endpoint === `git/trees/${tree}`) {
-      expect(url.searchParams.get("recursive")).toBe("1");
-      body = options.treeResponse;
+    } else if (endpoint.startsWith("git/trees/")) {
+      const sha = endpoint.slice("git/trees/".length);
+      body = sha === tree ? options.treeResponse : options.subtreeResponses?.[sha];
+      if (
+        sha === tree &&
+        url.searchParams.get("recursive") === "1" &&
+        options.truncatedRecursiveRoot
+      ) {
+        body = { ...options.treeResponse, truncated: true };
+      }
     } else if (/^actions\/artifacts\/\d+\/zip$/u.test(endpoint)) {
       return new Response(new Uint8Array(archive));
     } else {
@@ -180,6 +189,8 @@ describe("adaptive CI prior restore", () => {
       `100644 blob ${blob}\tnew-name`,
       `100644 blob ${blob}\treplace`,
     ];
+    const unchangedTree = git(["mktree"], `100644 blob ${blob}\tuntouched\n`);
+    entries.push(`040000 tree ${unchangedTree}\tunchanged`);
     const headTree = git(["mktree", "--missing"], entries.join("\n") + "\n");
     const head = git(
       [
@@ -202,6 +213,7 @@ describe("adaptive CI prior restore", () => {
     });
     const f = fixture({
       checkoutRevision: head,
+      truncatedRecursiveRoot: true,
       comparison: { files: Array.from({ length: 300 }, () => ({ filename: "partial" })) },
       treeResponse: {
         sha: tree,
@@ -214,8 +226,11 @@ describe("adaptive CI prior restore", () => {
           leaf("module", "160000", "commit"),
           leaf("old-name"),
           leaf("replace", "040000", "tree"),
-          leaf("replace/child"),
+          { path: "unchanged", mode: "040000", type: "tree", sha: unchangedTree },
         ],
+      },
+      subtreeResponses: {
+        [blob]: { sha: blob, truncated: false, tree: [leaf("child")] },
       },
     });
     // Same symlink bytes are unchanged; the gitlink changes its object ID.
@@ -224,6 +239,7 @@ describe("adaptive CI prior restore", () => {
       repositoryRoot: root,
       fetchImpl: f.fetchImpl,
     });
+    expect(f.requests).not.toContain(`/repos/${repository}/git/trees/${unchangedTree}`);
     if (count === 600) {
       expect(bundle.candidates).toEqual([]);
     } else {

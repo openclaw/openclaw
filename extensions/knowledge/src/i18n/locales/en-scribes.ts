@@ -31,6 +31,17 @@ export default {
     sessionDeleted: "Its session was deleted. Repair starts a new one.",
     lastRunAt: "Last run {time}",
     doneSummary: "Done · {summary}",
+    noSaves: "No saves found for this run",
+    savesUnknown: "Couldn’t check what was saved",
+    saved: {
+      claims: { one: "1 claim saved", other: "{count} claims saved" },
+      records: { one: "1 record saved", other: "{count} records saved" },
+    },
+    atLeastSaved: {
+      claims: { one: "At least 1 claim saved", other: "At least {count} claims saved" },
+      records: { one: "At least 1 record saved", other: "At least {count} records saved" },
+    },
+    reported: "Scribe reported: {summary}",
     activeCount: "{count} active",
     archivedCount: "{count} archived",
     sessionsOn: "{counts} sessions on {agent}",

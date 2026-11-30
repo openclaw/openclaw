@@ -250,7 +250,7 @@ suite.define(() => {
     });
     await waitForChatScrollIdle(page);
     const storedAnchor = await readTopTranscriptAnchor(thread);
-    expect(storedAnchor?.key).not.toBeNull();
+    expect(storedAnchor?.key).toBeTruthy();
 
     const sessionLink = (sessionKey: string) =>
       page.locator(
@@ -322,15 +322,16 @@ suite.define(() => {
       {
         subscriptionInitialHistory: false,
         historyMessages: [timedText("assistant", "Split toolbar proof.")],
-        sessions: chatSessionListResponse().sessions.map((session) =>
-          Object.assign(session, {
+        sessions: [
+          sessionRow("agent:main:session-a", "Session A", 2, {
             worktree: {
-              id: "split-toolbar",
-              branch: "feature/split-toolbar",
-              repoRoot: "/workspace/openclaw",
+              id: "split-header",
+              branch: "feature/header",
+              repoRoot: "/workspace/example",
             },
           }),
-        ),
+          sessionRow("agent:main:session-b", "Session B", 1),
+        ],
         sessionKey: "agent:main:session-a",
       },
       { viewport: { height: 900, width: 1440 } },

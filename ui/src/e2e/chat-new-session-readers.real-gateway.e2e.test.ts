@@ -85,6 +85,7 @@ suite.define(() => {
           },
           async ({ page }) => {
             const pending = new Map<string, RequestFrame>();
+            let requestsBeforeFirstSend: Set<string> | undefined;
             const responses: { method: string; response: ResponseFrame }[] = [];
             // Holds history answers while set, like a slow Gateway, so Details mounts before
             // the chat learns whether its session exists.
@@ -94,6 +95,9 @@ suite.define(() => {
               socket.onMessage((message) => {
                 const frame: GatewayFrame = JSON.parse(String(message));
                 if (frame.type === "req") {
+                  if (frame.method === "chat.send") {
+                    requestsBeforeFirstSend ??= new Set(pending.keys());
+                  }
                   pending.set(frame.id, frame);
                 }
                 server.send(message);
@@ -141,7 +145,6 @@ suite.define(() => {
             expect([...pending.values()].map((req) => req.method)).not.toContain(
               "sessions.processes.list",
             );
-            const firstTurn = responses.length;
             await send.click();
             await pane
               .locator(".chat-bubble")
@@ -159,9 +162,14 @@ suite.define(() => {
                 )
                 .map((rpc) => ({ method: rpc.method, error: rpc.response.error }));
             expect(failures()).toEqual([]);
-            // Count only reads answered after the first send, not earlier page loads.
+            // A late reply to a page-load request cannot prove a reader started after chat.send.
             const succeeded = (method: string) =>
-              responses.slice(firstTurn).some((rpc) => rpc.method === method && rpc.response.ok);
+              responses.some(
+                (rpc) =>
+                  rpc.method === method &&
+                  rpc.response.ok &&
+                  requestsBeforeFirstSend?.has(rpc.response.id) === false,
+              );
             await expect
               .poll(
                 () =>
