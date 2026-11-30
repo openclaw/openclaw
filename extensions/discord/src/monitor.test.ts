@@ -88,7 +88,7 @@ describe("DiscordMessageListener", () => {
     expect(settled).toEqual(["first", "second"]);
   });
 
-  it("logs handler failures", async () => {
+  it("logs handler failures and lets them reach the gateway checkpoint", async () => {
     const logger = { warn: vi.fn(), error: vi.fn() } as unknown as ReturnType<
       typeof import("openclaw/plugin-sdk/logging-core").createSubsystemLogger
     >;
@@ -97,7 +97,7 @@ describe("DiscordMessageListener", () => {
     });
     const listener = new DiscordMessageListener(handler, logger);
 
-    await listener.handle(messageEvent, messageClient);
+    await expect(listener.handle(messageEvent, messageClient)).rejects.toThrow("boom");
     expect(logger.error).toHaveBeenCalledWith(danger("discord handler failed: Error: boom"));
   });
 });
