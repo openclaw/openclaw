@@ -479,18 +479,18 @@ export function readSessionActorMemoryProjection(
         anchor,
         Math.max(1024, Math.floor(limit)),
         (index, remainingBytes) => {
-          const row = rows[index]!;
+          const candidate = rows[index]!;
           // Projection tests the raw row, not its larger response envelope.
-          if (row.serializedBytes > standInAboveBytes) {
+          if (candidate.serializedBytes > standInAboveBytes) {
             return MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES;
           }
-          return options.maxBytes === undefined || row.serializedBytes > remainingBytes
-            ? row.serializedBytes
+          return options.maxBytes === undefined || candidate.serializedBytes > remainingBytes
+            ? candidate.serializedBytes
             : jsonUtf8Bytes({
-                event: row.event,
-                eventSeq: row.rawSeq,
+                event: candidate.event,
+                eventSeq: candidate.rawSeq,
                 seq: index + 1,
-                displayPosition: position(row),
+                displayPosition: position(candidate),
               }) + 1;
         },
       );

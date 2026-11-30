@@ -194,8 +194,8 @@ export function readSnapshotEventRows(
   const sessionId = projection.resolved.sessionId;
   const query = getActiveTranscriptKysely(projection.database)
     .selectFrom("transcript_events as event")
-    .$if(identitiesOnly, (query) =>
-      query
+    .$if(identitiesOnly, (identities) =>
+      identities
         .leftJoin("transcript_event_identities as identity", (join) =>
           join
             .onRef("identity.session_id", "=", "event.session_id")
