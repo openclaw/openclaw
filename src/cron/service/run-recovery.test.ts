@@ -16,6 +16,7 @@ import { createCronScheduledRunId } from "../store/run-request-id.js";
 import type { CronJob } from "../types.js";
 import { start, stop } from "./ops-lifecycle.js";
 import { update, updateWithPrecondition } from "./ops-mutations.js";
+import { run } from "./ops-run.js";
 import { recoverCronRuns } from "./run-recovery.js";
 import { makeCronRecoveryState } from "./run-recovery.test-support.js";
 import { createCronServiceState } from "./state.js";
@@ -180,6 +181,35 @@ describe("worker-owned startup recovery", () => {
       enabled: true,
       state: { lastDeliveryStatus: "unknown", nextRunAtMs: retryAtMs },
     });
+  });
+
+  it("keeps a paused retry non-runnable after an interrupted Run now", async () => {
+    const retryAtMs = now + 30_000;
+    const entry = job("paused-retry", {
+      schedule: { kind: "at", at: new Date(now - 1_000).toISOString() },
+      deleteAfterRun: false,
+      payload: { kind: "agentTurn", message: "check" },
+      state: { lastRunAtMs: now - 1_000, lastRunStatus: "error", nextRunAtMs: retryAtMs },
+    });
+    const store = await recoveryStore([entry]);
+    const paused = await update(makeCronRecoveryState(logger, store.storePath, now), entry.id, {
+      enabled: false,
+    });
+    const manual = await activateManual(store, paused);
+    await store.recover();
+    const [recovered] = (await loadCronStore(store.storePath)).jobs;
+    expect(store.receiptStatus(manual.receiptId)).toMatchObject({ status: "interrupted" });
+    expect(recovered).toMatchObject({
+      enabled: false,
+      state: { lastDeliveryStatus: "unknown", forcePreservedNextRunAtMs: retryAtMs },
+    });
+    expect(recovered?.state.nextRunAtMs).toBeUndefined();
+
+    const late = makeCronRecoveryState(logger, store.storePath, retryAtMs + 1);
+    await expect(run(late, entry.id, "force")).resolves.toMatchObject({ ran: true });
+    expect((await update(late, entry.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+    await expect(run(late, entry.id, "due")).resolves.toMatchObject({ ran: false });
+    expect(late.deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
   });
 
   it("can re-enable a transferred one-shot after startup recovery", async () => {
