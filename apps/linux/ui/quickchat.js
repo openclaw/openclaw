@@ -790,9 +790,9 @@ function applyChatEvent(payload) {
     return;
   }
   if (activeReply.terminalState) {
-    // Only a self-contained final can repair a stream with a gap.
-    if (activeReply.terminalState !== "disconnected" || payload.state !== "final" ||
-        assembleChatDelta(null, payload) === null) {
+    // A final needs the full text after a gap; an abort confirms the stop even without text.
+    const completeFinal = payload.state === "final" && assembleChatDelta(null, payload) !== null;
+    if (activeReply.terminalState !== "disconnected" || (!completeFinal && payload.state !== "aborted")) {
       return;
     }
     elements.reply.classList.remove("has-error");
