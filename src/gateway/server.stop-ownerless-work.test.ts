@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
 type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
@@ -270,42 +272,209 @@ it("keeps members from stopping a goal someone else started", async ({ signal })
   });
 });
 
-it("leaves a goal turn without a starter after another member's turn", async ({ signal }) => {
+/** A turn queued behind the held goal turn runs next; the goal's next turn then holds. */
+async function turnInBetween(
+  stream: ReturnType<typeof holdReplies>,
+  client: Client,
+  sessionKey: string,
+  id: string,
+  message: string,
+) {
+  const turns = stream.turns(id);
+  await client.request("chat.send", {
+    agentId: "main",
+    sessionKey,
+    message,
+    idempotencyKey: `${id}-between-${turns}`,
+    queueMode: "followup",
+  });
+  stream.release(id);
+  // History carries the goal's objective, so every later turn holds under the goal's id.
+  await until(() => stream.turns(id) === turns + 1 && stream.held(id), "turn in between");
+  stream.release(id);
+  await until(() => stream.turns(id) === turns + 2 && stream.held(id), "goal's next turn");
+}
+
+it("keeps the goal's starter able to stop it after other turns in between", async ({ signal }) => {
   await withInvitedGuestGateway(signal, async (fixture) => {
     const stream = holdReplies(fixture);
     const dave = await fixture.connectMember("dave", "dave-device");
-    const sessionKey = await createSession(fixture, "sender", "Shared goal");
-    await addMembers(fixture, sessionKey, [fixture.carol.id, fixture.dave.id]);
-    await startGoal(fixture.invited, sessionKey, "hold-edge");
-    await until(() => stream.held("hold-edge"), "goal's first turn streaming");
-    // dave's message queues behind carol's first turn, so his turn, not hers, ends before the
-    // next goal turn. Accepted edge: that turn has no starter, and carol cannot stop it.
-    await dave.request("chat.send", {
-      agentId: "main",
-      sessionKey,
-      message: "One more note",
-      idempotencyKey: "dave-note",
-      queueMode: "followup",
-    });
-    stream.release("hold-edge");
-    // History carries carol's objective, so dave's turn and the goal turn hold under her id.
-    await until(() => stream.turns("hold-edge") === 2 && stream.held("hold-edge"), "dave's turn");
-    stream.release("hold-edge");
-    await until(() => stream.turns("hold-edge") === 3 && stream.held("hold-edge"), "goal turn");
+    const goalBy = async (label: string, id: string) => {
+      const sessionKey = await createSession(fixture, "sender", label);
+      await addMembers(fixture, sessionKey, [fixture.carol.id, fixture.dave.id]);
+      await startGoal(fixture.invited, sessionKey, id);
+      await until(() => stream.held(id), "goal's first turn streaming");
+      return sessionKey;
+    };
 
-    // Neither the starter nor dave, whose turn came last, can stop it.
-    for (const member of [fixture.invited, dave]) {
-      await expect(member.request("chat.abort", { sessionKey })).rejects.toThrow("unauthorized");
+    const own = await goalBy("Her follow-up", "hold-own-goal");
+    await turnInBetween(stream, fixture.invited, own, "hold-own-goal", "One more thing");
+    await fixture.invited.request("chat.abort", { sessionKey: own });
+    await until(() => stream.closed("hold-own-goal"), "starter stopped it after her message");
+
+    // dave's message, steer and /goal set never make him the starter: /goal set cannot
+    // replace an unfinished goal.
+    const other = await goalBy("His message", "hold-other-goal");
+    await turnInBetween(stream, dave, other, "hold-other-goal", "One more note");
+    for (const [message, queueMode] of [
+      ["Steer note", "steer"],
+      ["/goal set A different objective", undefined],
+    ] as const) {
+      await dave.request("chat.send", {
+        agentId: "main",
+        sessionKey: other,
+        message,
+        idempotencyKey: `dave-${message}`,
+        ...(queueMode ? { queueMode } : {}),
+      });
     }
-    expect(stream.held("hold-edge")).toBe(true);
-    await fixture.sender.request("chat.abort", { sessionKey });
-    await until(() => stream.closed("hold-edge"), "administrator stopped the goal turn");
+    await expect(dave.request("chat.abort", { sessionKey: other })).rejects.toThrow("unauthorized");
+    expect(stream.held("hold-other-goal")).toBe(true);
+    await fixture.invited.request("chat.abort", { sessionKey: other });
+    await until(() => stream.closed("hold-other-goal"), "starter stopped it after his turns");
   });
 });
 
-it("continues a goal after a Gateway restart only on a new message, with no starter", async ({
+it("keeps the goal's starter able to stop it after a scheduled turn in between", async ({
   signal,
 }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const stream = holdReplies(fixture);
+      const sessionKey = await createSession(fixture, "sender", "Goal and schedule");
+      await addMembers(fixture, sessionKey, [fixture.carol.id]);
+      const id = "hold-sched-goal";
+      await holdGoalContinuation(stream, fixture.invited, sessionKey, id);
+      // alice's scheduled turn queues behind the goal turn and runs next; the scheduler owns
+      // its own next occurrence, so the goal waits for the next message.
+      await holdScheduledTurn(fixture, sessionKey, "scheduled-note");
+      stream.release(id);
+      await until(() => stream.turns(id) === 3 && stream.held(id), "scheduled turn");
+      stream.release(id);
+      await until(() => !stream.held(id), "scheduled turn ended");
+      await turnInBetween(stream, fixture.invited, sessionKey, id, "Carry on");
+      await fixture.invited.request("chat.abort", { sessionKey });
+      await until(() => stream.closed(id), "starter stopped it after the scheduled turn");
+    },
+    { cronEnabled: true },
+  );
+});
+
+it("keeps the goal's starter able to stop it after a child's result wakes the goal", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const objective = "Review the module with a child";
+      const childTask = "Return the child review.";
+      const childResult = "CHILD_REVIEW_DONE";
+      let child: ServerResponse | undefined;
+      let goalTurn: ServerResponse | undefined;
+      let goalTurnClosed = false;
+      const text = (response: ServerResponse, value: string) =>
+        writeOpenAiResponsesText(response, {
+          text: value,
+          messageId: `m-${randomUUID()}`,
+          responseId: `r-${randomUUID()}`,
+        });
+      fixture.providerReplies.reply = (body, response) => {
+        if (body.includes("Generate a concise session title")) {
+          text(response, "Child review");
+        } else if (body.includes("Advance the active goal")) {
+          // The goal turn after the child's result: hold it until someone stops it.
+          goalTurn = response;
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(
+            `data: ${JSON.stringify({ type: "response.output_item.added", output_index: 0, item: { ...messageItem("goal"), content: [] } })}\n\n`,
+          );
+          response.on("close", () => (goalTurnClosed = true));
+        } else if (body.includes(childTask) && !body.includes(objective)) {
+          child = response;
+        } else if (!body.includes(objective)) {
+          text(response, "Done.");
+        } else if (!body.includes("function_call_output")) {
+          writeToolCall(response, "sessions_spawn", {
+            task: childTask,
+            context: "isolated",
+            runtime: "subagent",
+            completionTarget: "parent",
+            cleanup: "keep",
+          });
+        } else if (!body.includes(childResult)) {
+          writeToolCall(response, "sessions_yield", {});
+        } else {
+          text(response, "Working on it.");
+        }
+      };
+      const sessionKey = await createSession(fixture, "sender", "Goal with a child");
+      await addMembers(fixture, sessionKey, [fixture.carol.id]);
+      await fixture.invited.request("chat.send", {
+        agentId: "main",
+        sessionKey,
+        message: objective,
+        idempotencyKey: "child-goal-start",
+        intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+      });
+      await until(() => child !== undefined, "child running");
+      text(child!, childResult);
+      await until(() => goalTurn !== undefined, "goal turn after the child's result");
+      await fixture.invited.request("chat.abort", { sessionKey });
+      await until(() => goalTurnClosed, "starter stopped it after the child's result");
+    },
+    {
+      invitedTools: ["sessions_spawn", "sessions_yield"],
+      tools: {
+        allow: ["sessions_spawn", "sessions_yield"],
+        toolSearch: false,
+        codeMode: { enabled: false },
+      },
+    },
+  );
+});
+
+it("lets a member who starts a goal with /goal stop it, but not the next goal someone else starts", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(signal, async (fixture) => {
+    const stream = holdReplies(fixture);
+    const sessionKey = await createSession(fixture, "sender", "Goal by command");
+    await addMembers(fixture, sessionKey, [fixture.carol.id]);
+    const id = "hold-cmd-goal";
+    await fixture.invited.request("chat.send", {
+      agentId: "main",
+      sessionKey,
+      message: `/goal start Reply to ${id}`,
+      idempotencyKey: "carol-goal-command",
+    });
+    await until(() => stream.held(id), "goal's first turn streaming");
+    stream.release(id);
+    await until(() => stream.turns(id) === 2 && stream.held(id), "continuation");
+    await fixture.invited.request("chat.abort", { sessionKey });
+    await until(() => stream.closed(id), "starter stopped her /goal goal");
+
+    // alice clears it and starts her own goal in the same session: carol is not its starter.
+    await fixture.sender.request("chat.send", {
+      agentId: "main",
+      sessionKey,
+      message: "/goal clear",
+      idempotencyKey: "alice-goal-clear",
+    });
+    await startGoal(fixture.sender, sessionKey, "hold-alice-next");
+    // History carries carol's earlier objective first, so alice's turns hold under its id.
+    await until(() => stream.turns(id) === 3 && stream.held(id), "alice's goal's first turn");
+    stream.release(id);
+    await until(() => stream.turns(id) === 4 && stream.held(id), "alice's goal turn");
+    await expect(fixture.invited.request("chat.abort", { sessionKey })).rejects.toThrow(
+      "unauthorized",
+    );
+    await fixture.sender.request("chat.abort", { sessionKey });
+    await until(() => !stream.held(id), "alice stopped her goal");
+  });
+});
+
+it("refuses a member's Stop on a goal turn after a Gateway restart", async ({ signal }) => {
   await withInvitedGuestGateway(signal, async (fixture) => {
     const stream = holdReplies(fixture);
     const sessionKey = await createSession(fixture, "sender", "Goal across restart");
