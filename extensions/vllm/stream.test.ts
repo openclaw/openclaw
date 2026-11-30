@@ -130,26 +130,24 @@ it.each(["off", "max"] as const)("maps DeepSeek %s and strips hosted fields", (r
   );
 });
 
-it.each(["compat", "model"] as const)(
-  "sends integer DeepSeek efforts mapped by %s as JSON numbers",
-  (source) => {
-    const mapping = { low: "25", medium: "50", high: "75" };
-    expectPayload(
-      {
-        reasoning: "medium",
-        model: {
-          id: "deepseek-v4.1-flash",
-          ...(source === "model" ? { thinkingLevelMap: mapping } : {}),
-          compat: {
-            supportedReasoningEfforts: ["25", "50", "75"],
-            ...(source === "compat" ? { reasoningEffortMap: mapping } : {}),
-          },
-        },
-      },
-      { thinking: true, enable_thinking: true, reasoning_effort: 50 },
-    );
-  },
-);
+it.each([
+  ["1", 1],
+  ["50", 50],
+  ["100", 100],
+  ["0", "0"],
+  ["101", "101"],
+  ["050", "050"],
+  ["5.5", "5.5"],
+  ["high", "high"],
+])("sends DeepSeek mapped effort %j as %j", (mapped, expected) => {
+  expectPayload(
+    {
+      reasoning: "medium",
+      model: { id: "deepseek-v4.1-flash", thinkingLevelMap: { medium: mapped } },
+    },
+    { thinking: true, enable_thinking: true, reasoning_effort: expected },
+  );
+});
 
 it.each<[PayloadCase, Record<string, unknown>]>([
   [{ format: "chat-template" }, qwenThinking],
