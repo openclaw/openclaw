@@ -67,7 +67,7 @@ it("keeps the Talk media path selected even when no media model is available", a
 it("uses the Talk streaming provider before the Voice Call provider", async () => {
   const config = { ...voiceCall, talk: { transcription: { provider: "saved-only" } } };
   await expect(buildTalkTranscriptionConfig(config)).resolves.toMatchObject({
-    source: "streaming",
+    source: "talk",
     provider: "saved-only",
   });
   await expect(buildTalkTranscriptionConfig(voiceCall)).resolves.toMatchObject({

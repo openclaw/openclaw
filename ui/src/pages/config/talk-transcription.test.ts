@@ -373,6 +373,31 @@ it.each([
   },
 );
 
+it("does not send a Talk-named provider to Voice Call settings", async () => {
+  const { page } = createTalkMutationHarness({
+    catalogRequest: (_index, catalog) => ({
+      ...catalog,
+      transcription: {
+        source: "talk",
+        ready: true,
+        activeProvider: "deepgram",
+        providers: [],
+        mediaProviders: [],
+      },
+    }),
+  });
+  const talkRow = () =>
+    [...page.querySelectorAll<HTMLElement>(".settings-row")].find((row) =>
+      row.textContent?.startsWith(t("talkPage.transcription.talkTitle")),
+    );
+  await waitForSolid(() =>
+    expect(talkRow()?.textContent).toContain(
+      t("talkPage.transcription.talkUses", { provider: "deepgram" }),
+    ),
+  );
+  expect(talkRow()?.querySelectorAll("button")).toHaveLength(0);
+});
+
 it("sends the Talk row to AI Agents settings when the voice model chose its provider", async () => {
   const navigate = vi.fn();
   const { page } = createTalkMutationHarness({

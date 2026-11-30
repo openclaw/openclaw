@@ -1489,7 +1489,7 @@ describe("talk.session unified handlers", () => {
   );
 
   it("does not start Voice Call streaming when the selected Talk media path is unavailable", async () => {
-    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([
       { id: "xai", label: "xAI Realtime Transcription", isConfigured: () => true },
     ] as never);
 
