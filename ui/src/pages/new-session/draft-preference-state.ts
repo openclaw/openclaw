@@ -470,7 +470,7 @@ export function rememberChatAccessProgram(
   context: ApplicationContext,
   agentId: string,
   program: NonNullable<NewSessionPreference["cyberAccessProgram"]>,
-): Promise<void> {
+) {
   const preferences = (owner.accessPreferences ??= DraftPreferenceState.forChat(context));
   preferences.synchronize();
   return preferences.persistPreference(agentId, undefined, { cyberAccessProgram: program });
