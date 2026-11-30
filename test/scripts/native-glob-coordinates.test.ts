@@ -197,6 +197,7 @@ it.for(["watcher scan", "test glob", "configuration", "after-server hook"])(
       testRunnerFixtureEnv(),
       undefined,
       {
+        cwd: directory,
         signal,
         executable: process.execPath,
         requireProcessTreeExit: process.platform !== "win32",
