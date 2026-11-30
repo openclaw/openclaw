@@ -29,7 +29,16 @@
 }
 
 .sidebar--rail .sidebar-shell__content {
+  --sidebar-reconnect-row-height: 28px;
+  --sidebar-reconnect-pad-y: 4px;
   position: relative;
+}
+
+/* Keep the viewport steady, but let the last controls scroll above the reconnect strip. */
+.sidebar--rail .sidebar-shell__content:has(> .sidebar-shell__connection) > .sidebar-shell__body {
+  padding-block-end: calc(
+    var(--sidebar-reconnect-row-height) + 2 * var(--sidebar-reconnect-pad-y) + 1px
+  );
 }
 
 /* Reconnecting feedback floats over the list without reserving healthy-state space. */
@@ -37,7 +46,7 @@
   position: absolute;
   inset-inline: calc(-1 * var(--sidebar-pad-x));
   bottom: 0;
-  padding: 4px var(--sidebar-pad-x);
+  padding: var(--sidebar-reconnect-pad-y) var(--sidebar-pad-x);
   border-block-start: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   background: var(--sidebar-bg);
 }
@@ -47,7 +56,7 @@
 }
 
 .sidebar--rail .sidebar-shell__connection .gateway-status--row {
-  height: 28px;
+  height: var(--sidebar-reconnect-row-height);
 }
 
 /* An open sidebar sits on the rail as a panel: the rail's surface runs behind it and shows
