@@ -7,7 +7,15 @@ import type {
 
 const ACP_GATEWAY_DISCONNECT_GRACE_MS = 5_000;
 
+export function isGatewayCloseError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.startsWith("gateway closed (");
+}
+
 export class AcpTranslatorDisconnects {
+  // An editor prompt can settle before its run-scoped Stop reaches the Gateway.
+  private readonly undeliveredAborts = new Map<string, string>();
+  private stopped = false;
   private disconnectTimer: NodeJS.Timeout | null = null;
   private activeDisconnectContext: AcpDisconnectContext | null = null;
   private disconnectGeneration = 0;
@@ -37,11 +45,35 @@ export class AcpTranslatorDisconnects {
   }
 
   shutdown(): void {
+    this.stopped = true;
+    this.undeliveredAborts.clear();
     this.activeDisconnectContext = null;
     this.clearDisconnectTimer();
   }
 
+  async abortGatewayRun(sessionKey: string, runId: string, abortTimeoutMs?: number) {
+    const abortParams = { sessionKey, runId };
+    try {
+      await (abortTimeoutMs === undefined
+        ? this.gateway.request("chat.abort", abortParams)
+        : this.gateway.request("chat.abort", abortParams, { timeoutMs: abortTimeoutMs }));
+    } catch (err) {
+      if (
+        !this.stopped &&
+        (isGatewayCloseError(err) ||
+          (err instanceof Error && err.message === "gateway not connected"))
+      ) {
+        this.undeliveredAborts.set(runId, sessionKey);
+      }
+      this.log(`cancel error: ${String(err)}`);
+    }
+  }
+
   handleGatewayReconnect(): void {
+    for (const [runId, sessionKey] of this.undeliveredAborts) {
+      this.undeliveredAborts.delete(runId);
+      void this.abortGatewayRun(sessionKey, runId);
+    }
     this.log("gateway reconnected");
     const disconnectContext = this.activeDisconnectContext;
     this.activeDisconnectContext = null;

@@ -99,7 +99,7 @@ openclaw agent exec "Inspect this repository" \
 
 `--code-mode direct` disables Code Mode, `auto` uses model capability metadata, and `code` forces the generic Code Mode surface for tool-capable runs. `--local-model-lean` removes high-latency and channel-dependent tools and enables the bounded Tool Search defaults for the isolated run. The flag keeps ordinary system instructions, skills, and workspace context.
 
-The timeout defaults to 600 seconds per model attempt for `agent exec`, with a fresh budget for each configured fallback; this does not change the existing embedded `agent --local` default. A successful run exits `0`, any model or result error exits `1`, and a timeout exits `2`. Failure includes `meta.error`, aborted runs, exhausted model fallbacks, an error stop reason, and any error payload.
+The timeout defaults to `agents.defaults.timeoutSeconds` (48 hours unless configured) per model attempt, the same deadline as `agent --local`, Gateway turns, and cron, with a fresh budget for each configured fallback. A successful run exits `0`, any model or result error exits `1`, and a timeout exits `2`. Failure includes `meta.error`, aborted runs, exhausted model fallbacks, an error stop reason, and any error payload.
 
 A tool-free recovery summary after a non-visible output-limit stop still exits `1`: the summary and warning remain visible, but `meta.error.kind` is `incomplete_turn` and the recorded stop reason remains `length`. Summary recovery after a normally completed turn remains successful.
 
@@ -113,7 +113,7 @@ Uncertain runtime cleanup preserves temporary state for inspection and keeps any
 acquired state lock until this process exits. Inspect the reported cleanup failure
 before retrying a run against retained state.
 
-Plain output writes only the final assistant text to stdout. Diagnostics use stderr. `--json` reserves stdout for this stable envelope:
+Plain output writes only the final assistant text to stdout. Diagnostics use stderr. `agent exec --json` reserves stdout for this stable envelope:
 
 ```json
 {
@@ -143,7 +143,9 @@ Run-stat fields are additive and may be absent:
 - `bridgeCalls`: inner tool-search/code-mode bridge call counts (`search`/`describe`/`call`). These are not provider requests and can overlap the nested activity in `toolSummary`; do not add the counters together.
 - `toolSummary`: observed tool-terminal count, tool names, failures, and any reported tool time. The embedded runtime includes both outer and nested tool terminals, not only model-visible calls; this is not a physical-work or provider-request total.
 
-The agent run-stat fields appear on `meta.agentMeta` in the `openclaw agent --json` response; the tool summary remains at `meta.toolSummary`.
+The agent run-stat fields appear on `agentMeta` in the `openclaw agent --json` response: `result.meta.agentMeta` for Gateway runs and top-level `meta.agentMeta` for `--local` runs. The tool summary is beside it, at `toolSummary` in the same `meta` object. That response is not the `agent exec` envelope.
+
+`agentMeta.sessionFile` in that response is a legacy opaque identifier, not a file path, and is not part of any stable envelope. Transcripts are stored in the agent database, not in per-session files. To export a session's history as a redacted trajectory bundle, run [`openclaw sessions export-trajectory --session-key <key> --json`](/cli/sessions#export-a-trajectory-bundle).
 
 ### Code Mode model matrix
 
@@ -377,7 +379,7 @@ These are observations, not statistical speed guarantees.
 - `--fallback <provider/model>`: ordered fallback model; repeatable and requires `--model`
 - `--auth-env-only`: use only environment provider keys; skips stored credentials, external CLI credentials, and config entirely
 - `--no-auth-env-only`: allow stored and external CLI credentials (default)
-- `--timeout <seconds>`: deadline in seconds (default `600`; `0` disables it)
+- `--timeout <seconds>`: deadline in seconds (default `agents.defaults.timeoutSeconds`, 48 hours unless configured; `0` disables it)
 - `--json`: emit the stable JSON envelope
 
 ## Options
@@ -397,7 +399,7 @@ These are observations, not statistical speed guarantees.
 - `--reply-account <id>`: delivery account override
 - `--local`: run the embedded agent directly (after plugin registry preload)
 - `--deliver`: send the reply back to the selected channel/target
-- `--timeout <seconds>`: override the execution budget for each model attempt (default 600, or `agents.defaults.timeoutSeconds`); each configured fallback gets a fresh budget, and `0` disables the attempt deadline. The Gateway client waits for the run's terminal result across fallback attempts, with cancellation and connection failures still applying. The 600-second default belongs to this CLI command, not ordinary Gateway turns, whose default is 48 hours per attempt.
+- `--timeout <seconds>`: override the execution budget for each model attempt (default `agents.defaults.timeoutSeconds`, 48 hours unless configured); each configured fallback gets a fresh budget, and `0` disables the attempt deadline. Without `--timeout`, the run gets the same default as every other turn: the Gateway's config on the Gateway route, the local config with `--local`; a turn into a registered subagent session keeps that subagent's own timeout. The CLI waits for the run's terminal result across fallback attempts, with cancellation and connection failures still applying. If the CLI is killed with `SIGKILL` or its connection drops, the accepted run continues and its result is added to the session.
 - `--json`: output JSON
 
 Model switches preserve the session's requested thinking level. If the selected

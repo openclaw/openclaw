@@ -191,6 +191,8 @@ export function classifySqliteMutation(sql: string, mode: "batch" | "statement")
     temporaryTableSchemaChange,
     dataChange,
     temporaryWriteTables: dataChange ? temporaryWriteTables(sql) : undefined,
+    // Conflict replacement deletes rows without firing their DELETE triggers.
+    mayReplaceRows: dataChange && hasUnquotedSqlKeyword(sql, /\bREPLACE\b/giu),
     control: readTransactionControl(sql, mode),
   };
 }

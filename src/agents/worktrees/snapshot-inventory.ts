@@ -22,7 +22,14 @@ import {
   type GitTreePath,
 } from "./git-path-inventory.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
-import { commandError, requireGit, requireGitBuffer, requireGitPath, runGit } from "./git.js";
+import {
+  commandError,
+  requireGit,
+  requireGitBuffer,
+  requireGitPath,
+  runGit,
+  runGitBuffered,
+} from "./git.js";
 import { snapshotProvisionedFiles } from "./provisioned-snapshot.js";
 import {
   captureExactState,
@@ -44,6 +51,39 @@ const assertCurrent = () =>
   requestGitWorkerEffect<"worktree.assert-current">({ type: "worktree.assert-current", input: {} });
 
 const isOwnedScratch = (entry: Buffer) => /^\.openclaw\/tmp(?:\/|$)/u.test(entry.toString("utf8"));
+
+async function readFullInventory(checkoutPath: string, args: string[]) {
+  let result = await runGitBuffered(checkoutPath, args);
+  if (
+    result.termination === "output-limit" &&
+    result.outputLimitStream === "stdout" &&
+    !result.error
+  ) {
+    // Only oversized listings pay for a sizing pass. Drain to EOF with a one-byte
+    // capture, then let Git's ordinary byte transport reject any growth on reread.
+    const size = await runGit(checkoutPath, args, { maxOutputBytes: { stdout: 1 } });
+    if (size.termination !== "exit" || size.code !== 0) {
+      throw commandError(`git ${args[0]}`, { ...size, stdout: "" });
+    }
+    result = await runGitBuffered(checkoutPath, args, {
+      maxOutputBytes: { stdout: 1 + (size.stdoutTruncatedBytes ?? 0) },
+    });
+  }
+  if (result.termination !== "exit" || result.code !== 0 || result.error) {
+    throw commandError(`git ${args[0]}`, { ...result, stdout: Buffer.alloc(0) });
+  }
+  return result.stdout;
+}
+
+async function readSnapshotIndex(checkoutPath: string) {
+  return parseGitIndexPaths(
+    await readFullInventory(checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
+  );
+}
+
+async function readSnapshotTree(checkoutPath: string, tree: string) {
+  return parseGitTreePaths(await readFullInventory(checkoutPath, ["ls-tree", "-r", "-z", tree]));
+}
 
 async function listCollapsedOtherPaths(checkoutPath: string, ignored: boolean): Promise<Buffer[]> {
   // --directory collapses whole untracked/ignored trees to one entry each, so the
@@ -230,9 +270,7 @@ async function inspectOtherPaths(
 
 async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotInventory> {
   const head = await requireGit(input.checkoutPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
-  const index = parseGitIndexPaths(
-    await requireGitBuffer(input.checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
-  );
+  const index = await readSnapshotIndex(input.checkoutPath);
   const provisioned = new Set(
     input.provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))),
   );
@@ -313,9 +351,7 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     }
     return { head, paths, changed: new Set() };
   }
-  const headPaths = parseGitTreePaths(
-    await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", head]),
-  );
+  const headPaths = await readSnapshotTree(input.checkoutPath, head);
   const sparseConfig = await runGit(input.checkoutPath, [
     "config",
     "--bool",
@@ -601,9 +637,7 @@ export async function snapshotWorktree(
       : await requireGit(input.checkoutPath, [...snapshotIndexArgs, "write-tree"], { env });
     const treePaths = unchanged
       ? (inventory.headPaths ?? [])
-      : parseGitTreePaths(
-          await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", tree]),
-        );
+      : await readSnapshotTree(input.checkoutPath, tree);
     assertNoProvisionedTreePaths(treePaths, input.provisionedPaths);
     // Cached trees can bypass write-tree's object checks even in a dirty snapshot.
     // Verify before publication; buffer replies because the complete batch is already supplied.
@@ -684,9 +718,7 @@ export async function verifyExactStateSnapshot(
 }
 
 export async function inspectNestedRepository(checkoutPath: string): Promise<boolean> {
-  const index = parseGitIndexPaths(
-    await requireGitBuffer(checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
-  );
+  const index = await readSnapshotIndex(checkoutPath);
   if (index.some((entry) => entry.mode === "160000")) {
     return true;
   }
