@@ -195,10 +195,13 @@ describe("createReasoningTagTextPartitioner", () => {
       thinking: "private",
     });
   });
-  it("streams a split multiline reasoning block when its close arrives", () => {
-    expect(partitioner.pushVisible("<think>\n")).toEqual([]);
-    expect(partitioner.pushVisible("secret\n</think>answer")).toEqual([
-      { kind: "thinking", text: "\nsecret\n" },
+  it.each([
+    ["\n", "secret\n"],
+    ["\n```ts\nconst hidden = true;\n``", "`\n"],
+  ])("streams multiline reasoning and its answer before the final flush", (head, tail) => {
+    expect(partitioner.pushVisible(`<think>${head}`)).toEqual([]);
+    expect(partitioner.pushVisible(`${tail}</think>answer`)).toEqual([
+      { kind: "thinking", text: head + tail },
       { kind: "text", text: "answer" },
     ]);
     expect(partitioner.flush()).toEqual([]);
@@ -210,6 +213,16 @@ describe("createReasoningTagTextPartitioner", () => {
       text: "| `x |  | y` |\n| - | - | - |\ntail",
       thinking: "private",
     });
+  });
+  it("keeps a literal reasoning close private when the next delta confirms a table", () => {
+    expect(partitioner.pushVisible("<think>\n```ts\nconst hidden = true;\n``")).toEqual([]);
+    // Until the delimiter row arrives, the first two backticks can pair across cells.
+    const header = partitioner.pushVisible(
+      "`\n| ` | `</think><final>PRIVATE_IN_TABLE</final>` |\n",
+    );
+    expect(collect(header).text).toBe("");
+    const rest = partitioner.pushVisible("| - | - |\n\n</think><final>Answer</final>");
+    expect(collect([...rest, ...partitioner.flush()]).text).toBe("<final>Answer</final>");
   });
   it("does not compact an unclosed top-level fence at a blank line", () => {
     const input = ["~~~xml\n<think>literal1</think>\n\n", "<think>literal2</think>\n~~~\n", "tail"];

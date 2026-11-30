@@ -100,8 +100,8 @@ import {
   createWritableTransportEventStream,
   failTransportStream,
   finalizeTransportStream,
+  prepareProviderResponseStream,
   transportAbortError,
-  withProviderResponseHook,
 } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
 
@@ -381,22 +381,20 @@ function createResponsesTransportExecutor(config: {
               suppressOpenAIResponsesCompaction(output, model, responsesOptions, checkpoint),
             canRetryStream: () => output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-            wrapStream: ({ stream: rawResponseStream, response, attempt }) => {
+            async wrapStream({ stream: rawResponseStream, response, attempt }) {
               requestedTier = attempt.request.service_tier;
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
               continuationBaseline = attempt.request.previous_response_id
                 ? (params as ResponsesContinuationRequest)
                 : (attempt.request as ResponsesContinuationRequest);
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
-              return withProviderResponseHook({
-                stream: observeResponsesStream(
-                  v2Compaction
-                    ? v2Compaction.observe(trackedResponseStream)
-                    : trackedResponseStream,
-                  model,
-                  requestStartedAt,
-                  attempt.request,
-                ),
+              const observedResponseStream = observeResponsesStream(
+                v2Compaction ? v2Compaction.observe(trackedResponseStream) : trackedResponseStream,
+                model,
+                requestStartedAt,
+                attempt.request,
+              );
+              await prepareProviderResponseStream({
                 signal: firstEvent.signal,
                 abort: firstEvent.abort,
                 hook: createOpenAIProviderAcceptanceHook(options, response, model),
@@ -410,6 +408,7 @@ function createResponsesTransportExecutor(config: {
                   startStream();
                 },
               });
+              return observedResponseStream;
             },
           });
           return responseStream;

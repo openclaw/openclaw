@@ -995,6 +995,9 @@
       ],
       "openclaw/plugin-sdk/meeting-plugin-entry": [
         "../../packages/plugin-sdk/dist/src/plugin-sdk/meeting-plugin-entry.d.ts"
+      ],
+      "openclaw/plugin-sdk/agent-control-runtime": [
+        "../../packages/plugin-sdk/dist/src/plugin-sdk/agent-control-runtime.d.ts"
       ]
     }
   }

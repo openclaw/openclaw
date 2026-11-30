@@ -60,7 +60,10 @@ access. The Gateway continues to authorize every request.
 **Settings → Devices** displays the current device inventory while refreshing
 configuration separately. Binding controls keep their own loading and error
 state until configuration is available; a slow configuration read does not
-hold the inventory page open.
+hold the inventory page open. If a pairing request has no name, **Pending approval**
+shows your saved device alias only when the device ID and public key match the
+paired device. Otherwise it shows the device ID. You can copy the full ID from
+the request in either case.
 
 Device and command-approval panels build their contents when first opened, then
 keep them mounted when closed so drafts survive reopening. Summary rows continue
@@ -137,8 +140,8 @@ along its bottom edge or with **Tab** from its main input, without losing text.
 Search finds commands and sessions; Compose prepares a new background session.
 While you are in Search, text of 60 characters or more, a second line, or a file
 moves the palette to Compose; emptying that draft returns it to Search. Choosing
-Search again keeps it for the current draft. Reopening the palette returns to the
-mode you last chose, not to an automatic switch. That choice is remembered in this
+Search again keeps it for the current draft. An empty palette reopens in the
+mode you last chose, not an automatic one. That choice is remembered in this
 browser, including after a reload, when browser storage is available.
 **Cmd/Ctrl+Enter** starts a new background session from either mode using the
 current text and attachments; plain **Enter** still selects a search result.
@@ -151,25 +154,24 @@ new background session without changing your current conversation or composer.
 Each newly added attachment switches the palette to **Compose**, including after
 you return to Search with an attachment still in the draft.
 Add optional instructions, then send or press **Cmd/Ctrl+Enter**. The settings
-button at the left of the composer opens **New session settings** for the agent,
-folder, worktree, and **Remember settings**; the model picker sits beside Send.
+button contains the agent and **Remember settings**. The adjacent project field shows
+the current workspace; open it to choose a project or toggle **New worktree**.
+A branch icon marks a new worktree. The model picker sits beside Send.
 Dropping a file does not start the session by itself.
 Files remain visible while preparing. If a file is rejected, an error toast
 explains the failure and only that file is removed. You can manually start a
 session with the remaining text and files; a rejected file cancels a pending
 automatic start. File admission and size limits match the chat composer.
 
-Closing the palette keeps its attachment draft in memory for the same Gateway
-and account. When files moved the palette to Compose, removing them and clearing
-the instructions returns it to Search.
+Closing the palette keeps unsent Compose text and attachments in memory for the
+same Gateway and account. When files moved the palette to Compose, removing them
+and clearing the instructions returns it to Search.
 Reloading or leaving the app does not preserve this in-memory draft.
 
 ## Choose a session workspace
 
 Open **Workspace** on New session to choose a saved project, a recent folder, or
-a repository URL. Long lists show the search field immediately; search remains
-available from the magnifying-glass button on shorter lists and stays visible
-while you scroll.
+a repository URL. The search/paste field opens immediately, even on short lists.
 
 For a new worktree, type part of a branch name in **From** to filter the loaded
 repository branches. The menu lists the default and current branches first,
@@ -180,9 +182,14 @@ or commit, or leave it blank for the Gateway default.
 Saved repositories show a repository icon and their `org/repo` identity when the
 Gateway provides it. Search matches both that identity and the project display
 name, so repositories from different organizations are easier to distinguish.
-The **Local projects** section filters the Gateway’s saved project catalog immediately;
-it does not scan the filesystem. GitHub search results appear separately, without
-repeating repositories already shown as local matches. If no local project matches,
+**Local projects** filters saved projects as you type. With GitHub search access,
+type at least two characters and pause to see matching repositories. Use the arrow
+keys and **Enter** to select a result, or paste a Git URL and press **Enter** to
+select that repository directly.
+When saved entries share a name and repository identity, the picker distinguishes
+them by checkout path if the Gateway supplies it, or by project ID otherwise.
+GitHub search results appear separately, without repeating repositories already
+shown as local matches. If no local project matches,
 the picker says so explicitly. Selecting a repository also shows its identity in
 the workspace control.
 Session-only connections receive the same read-safe repository identity for
@@ -292,9 +299,11 @@ After the connection and saved conversation are ready, chat fetches updates whil
 
 The saved sidebar also retains the session rows for its initial viewport, along with unread marks, activity and attention glyphs, pull-request badges, and the Inbox count. Reload starts at the top of the sidebar. Live facts replace this display projection together with the rows; pins outside the roster retain their saved presentation until their own details arrive. The Inbox button reserves its place while connecting.
 
+In the Inbox, select an approval's session title to open the chat that requested it. Opening the chat leaves the approval pending.
+
 The Online sidebar loads people's open and running session counts when you open it. Switching to Sessions or Pages stops those count refreshes; opening Online again loads current counts. Restoring a Sessions sidebar does not wait for Online counts.
 
-Message reactions appear in a compact tab on the message bubble. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
+Message reactions appear in a compact tab on the message bubble. The tab shows a number only when at least two people react. Each person counts once, even if they use several emoji, and agent reactions don't add to that number. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
 
 The desktop **Subagents** tab places nested subagents beneath the subagent that started them. Each row keeps its own activity and controls. Floating **Details** and the mobile list remain compact, direct-child views.
 
@@ -304,7 +313,9 @@ Saved desktop Details also restores session attribution, participant counts, and
 
 The saved Details snapshot also retains the running-process preview while reconnecting, so Processes does not appear later and push Automations down. Saved process rows cannot stop processes. Live process reads refresh the preview, remove finished processes, and hide it if access is denied.
 
-A short transcript loads at most one older page automatically when you open or reload a chat. It stops once the visible area is filled, without filling the backscroll buffer. Scroll up or choose **Show earlier** to continue loading older messages, even if the transcript still fits on screen. A reader action checks up to three consecutive pages when entries are empty, overlapping, or hidden by display preferences; longer hidden intervals remain available through another action. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
+A chat without saved history opens with up to 24 messages. Scroll up or choose **Show earlier** to read older messages, even if the transcript fits on screen. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
+
+If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action checks up to three consecutive pages when entries are empty, overlapping, or hidden by display preferences; longer hidden intervals remain available through another action. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
 
 Earlier history is offered only when the Gateway provides a cursor or a loaded transcript entry can anchor the request. Tool activity summaries do not prevent loading older messages. If neither boundary exists, the control stays hidden and automatic loading stops without an error.
 
@@ -491,6 +502,9 @@ viewers without steer access, tools that cannot be interrupted safely, and
 runtimes without tool interruption, the newest waiting message shows a muted
 **Steering…** label instead; hovering it explains what the steer is waiting for.
 A refused **Send now** returns the row to **Steering…** without a separate error.
+A steer sent while the model is still answering, with no tool running, also shows
+**Steering…**; it reaches the model on its next turn. This includes steers into
+an automation turn that runs in the chat.
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 
@@ -667,6 +681,10 @@ recorded time, such as artifacts, follow in default order. The grid shows image
 previews once they load and large file icons for other files; untitled images
 show their picture without a caption. The choice is remembered in this browser
 for every session's Files panel. The project tree keeps its folder structure.
+
+Use **Show in chat** beside an attachment to jump to the message that shared it.
+If a transcript search is filtering the conversation, the jump clears the filter
+so you can read the original message.
 
 The **Review** file menu offers **Edit file** when the file reader confirms editing
 is available. Readable files keep **Open file** and their supported Markdown and
