@@ -201,7 +201,11 @@ it("refuses a trial published before the preparation lock is acquired", async ()
 it("retires all foreign unfinished runs while preserving the serving trial's handoff", async () => {
   vi.stubEnv("HOME", root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  const { checkout } = await repository();
+  const { checkout: repositoryRoot } = await repository();
+  const prefix = resolvePrefix();
+  const checkout = path.join(prefix, "releases", "serving", "openclaw");
+  await fs.mkdir(path.dirname(checkout), { recursive: true });
+  await exec("git", ["-C", repositoryRoot, "worktree", "add", "--detach", checkout, "HEAD"]);
   const target = vi
     .spyOn(targets, "resolveTarget")
     .mockRejectedValue(new Error("admission observed"));
@@ -212,7 +216,6 @@ it("retires all foreign unfinished runs while preserving the serving trial's han
       foreign.push(await createUpdateRunAsync({ trigger: "cli" }));
     }
     const handedOver = await createUpdateRunAsync({ trigger: "cli" });
-    const prefix = resolvePrefix();
     const trial = await createTrialPending(
       {
         runId: handedOver.runId,
