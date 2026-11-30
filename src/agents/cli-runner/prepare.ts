@@ -538,6 +538,7 @@ async function prepareCliRunContextWithinReadFence(
     normalizeOptionalString(params.modelProvider) ??
     normalizeOptionalString(params.provider) ??
     params.provider;
+  const boundModel = { provider: modelProvider, model: modelId };
   const normalizedCatalogModel = normalizeCliModel(modelId, backendResolved.config);
   const normalizedModel =
     backendResolved.resolveModelId?.({
@@ -548,13 +549,12 @@ async function prepareCliRunContextWithinReadFence(
     fingerprint: questionFingerprint,
     bindQuestionAnswerAuthority,
     bindQuestionAnswerAuthorityForSession,
-  } = await callerToolAuthority.bindQuestions({ provider: modelProvider, model: modelId }, () =>
-    readRunOperatorAuthority(params),
-  );
+  } = await callerToolAuthority.bindQuestions(boundModel, () => readRunOperatorAuthority(params));
   if (callerToolAuthority.hasReplyOperation) {
     params = { ...params, toolAuthorityFingerprint: questionFingerprint };
   }
-  const modelDisplay = `${params.provider}/${modelId}`;
+  const selectedModel = params.requesterModel ?? boundModel;
+  const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   // A CLI-native alias (Claude Code's `fable`) sizes context from the model the
   // CLI's own menu resolves it to; OpenClaw keeps no alias table of its own.
   const requestedContextModelId = params.nativeModelId ?? modelId;

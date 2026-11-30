@@ -25,6 +25,7 @@ import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
   getReplyPayloadMetadata,
+  isHostNoticePayload,
   isReplyPayloadTerminalContent,
   markReplyPayloadForSourceSuppressionDelivery,
   selectAutomationReplyPayloads,
@@ -575,6 +576,11 @@ export async function deliverFollowupDecision(params: {
           sessionKey: turn.session.key,
         })
       : undefined;
+  const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
+  let firstReplyToId =
+    kind === "final" && currentMessageId === turn.queued.queuedOriginFirstReplyToId
+      ? currentMessageId
+      : undefined;
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
@@ -617,7 +623,8 @@ export async function deliverFollowupDecision(params: {
       await dispatchPayload(payload);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
-      const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
+      const firstAnswer =
+        firstReplyToId && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload);
       const result = await routeReply({
         payload:
           kind === "final" && currentMessageId !== undefined
@@ -635,6 +642,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
         currentMessageId,
+        implicitFirstReplyToId: firstAnswer ? firstReplyToId : undefined,
         cfg: turn.config,
         mirror:
           metadata?.assistantMessageIndex !== undefined ||
@@ -644,6 +652,9 @@ export async function deliverFollowupDecision(params: {
         replyKind: kind,
         runId,
       });
+      if (firstAnswer && (result.delivered || result.queueCustody === "held" || result.ambiguous)) {
+        firstReplyToId = undefined;
+      }
       if (!result.delivered && (result.queueCustody === "held" || result.ambiguous)) {
         pending = true;
         logVerbose(
