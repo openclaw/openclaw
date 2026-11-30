@@ -63,7 +63,7 @@ fills while that list is open. **New session** (**+**) sits in the Sessions list
 beside **Filter & sort**, and opens New session for the selected agent; in team mode,
 choose an agent from its menu first. Command-palette search sits below the three view buttons.
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
-Choose a message excerpt in **Search chats** or in the command palette to open its original message, even when it’s older than the current chat window. If **Keep commentary** is off, selecting a match temporarily reveals the progress updates that contain the matching passage. For example, a filename like `beta.toml` opens at the filename, while words matched across two updates can reveal both. Your preference does not change. Choosing a chat by title still opens its preferred view.
+Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
 If message search is unavailable, the palette still shows matching session titles and details.
 Middle-click a search result, or use Cmd+click on Mac or Ctrl+click on Windows and Linux, to open its destination in a new browser tab without closing the palette.
 Use the list's collapse button to hide it, or press ⌘B on

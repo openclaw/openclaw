@@ -345,7 +345,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
         content: [
           { type: "text", text: "context ".repeat(80) },
           { type: "text", text: "The TOML párser accepted the beta settings." },
-          { type: "text", text: "I found the marker beside beta.toml." },
+          { type: "text", text: "I found the marker beside beta.toml in 西東京市." },
           { type: "text", text: "Unrelated commentary." },
         ],
       },
@@ -354,6 +354,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       ["beta.toml", [2]],
       ["beta.tom", [2]],
       ["parser marker", [1, 2]],
+      ["parser 東京", [1, 2]],
       // The document matches this dotted phrase, but neither line does by itself.
       ["settings.I", undefined],
     ] as const) {

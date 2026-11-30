@@ -174,6 +174,7 @@ suite.define(() => {
     ["shared", "amber survey marker"],
     ["shared", "beta.toml"],
     ["shared", "parser marker"],
+    ["shared", "parser 東京"],
   ] as const)("opens %s entries for %s", async (layout, query) => {
     const key = `agent:main:bridge-inspection-${layout}-${query.replace(/[^a-z]/g, "-")}`;
     const label = `East pier inspection (${layout}: ${query})`;
@@ -182,7 +183,7 @@ suite.define(() => {
       agentId: "main",
       label,
     });
-    const selected = "I found the amber survey marker beside beta.toml.";
+    const selected = "I found the amber survey marker beside beta.toml in 西東京市.";
     const other = "The TOML parser accepted the beta settings.";
     const unrelated = "I checked the access road.";
     const final = "The east pier is ready for inspection.";
@@ -210,6 +211,15 @@ suite.define(() => {
         })),
       ],
     });
+    if (query === "parser 東京") {
+      // The paired browser opts in at connect; this ordinary RPC client did not.
+      const { results } = await client.request<{
+        results: { sessionKey: string; matchLines?: number[] }[];
+      }>("sessions.search", { query, scope: { agentId: "main" } });
+      const legacyHit = results.find((hit) => hit.sessionKey === key);
+      expect(legacyHit).toBeDefined();
+      expect(legacyHit).not.toHaveProperty("matchLines");
+    }
     await suite.withPage(
       { viewport, colorScheme: "light", permissions: ["local-network-access"] },
       async ({ page }) => {
@@ -236,7 +246,7 @@ suite.define(() => {
           .filter({ hasText: label })
           .filter({ hasText: selected })
           .click();
-        const split = query === "parser marker";
+        const split = query === "parser marker" || query === "parser 東京";
         const highlight = pane.locator(".chat-bubble--reply-target");
         await highlight.getByText(split ? other : selected, { exact: true }).waitFor();
         expect((await highlight.allTextContents()).map((text) => text.trim())).toEqual(

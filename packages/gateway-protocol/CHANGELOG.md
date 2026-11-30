@@ -8,6 +8,8 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
+- Clients advertising `session-search-match-lines` may receive optional `matchLines` on scoped `sessions.search` hits: zero-based locations in the indexed message text. Clients that do not opt in retain the previous response shape. The message remains a valid navigation target without line locations.
+
 - `agents.create` accepts an optional `locale` for its saved introduction and onboarding conversation. Additive; protocol stays v4.
 
 - Add optional `source` to the `talk.catalog` `transcription` group: `streaming`, `streaming-auto`, `voice-model`, or `media-understanding`, naming the path Talk transcription uses, and optional `mediaProviders` with the `tools.media` audio providers' readiness when Talk uses another path. Additive; protocol stays v4.

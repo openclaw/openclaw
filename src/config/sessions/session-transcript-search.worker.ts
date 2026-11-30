@@ -212,12 +212,10 @@ function* readSessionTranscriptSearch(
         ));
     const ranking = fullText.rank(textIndex, literalQuery);
     const expression = expressionBuilder<DB, "session_transcript_fts">();
-    const substringPositions = substringTerms.map((term) =>
-      engineStringPosition(
-        database.db,
-        expression.fn<string>("lower", ["text"]),
-        expression.val(term.toLowerCase()),
-      ),
+    const foldedText = expression.fn<string>("lower", ["text"]);
+    const needles = substringTerms.map((term) => term.toLowerCase());
+    const substringPositions = needles.map((needle) =>
+      engineStringPosition(database.db, foldedText, expression.val(needle)),
     );
     const match = expression.and([
       ...(useFts ? [fullText.match(textIndex, literalQuery)] : []),
@@ -307,7 +305,7 @@ function* readSessionTranscriptSearch(
         markers,
       );
     const pgLocatedSnippet =
-      params.includeMatchLines && !substringTerms.length
+      params.includeMatchLines && useFts
         ? fullText.postgresLocatedSnippet?.(
             textIndex,
             nativeSnippet(),
@@ -315,14 +313,14 @@ function* readSessionTranscriptSearch(
             SESSION_SEARCH_SNIPPET_TOKENS,
           )
         : undefined;
-    const snippet = substringTerms.length
-      ? expression.ref("text").as("snippet")
-      : (pgLocatedSnippet ?? nativeSnippet()).as("snippet");
+    const readFtsExcerpt = useFts && (!substringTerms.length || params.includeMatchLines);
+    const snippet = (readFtsExcerpt ? (pgLocatedSnippet ?? nativeSnippet()) : sql.lit("")).as(
+      "snippet",
+    );
     // UTF-8 bytes bound the source's UTF-16 units. SQLite can add two omission
     // markers. Only interactive navigation needs match spans in short messages.
     const snippetFocus =
-      substringPositions[0]?.as("snippet_focus") ??
-      (postgres
+      !readFtsExcerpt || postgres
         ? expression.lit(null).as("snippet_focus")
         : params.includeMatchLines
           ? nativeSnippet(SESSION_SEARCH_MATCH_MARKERS).as("snippet_focus")
@@ -336,12 +334,12 @@ function* readSessionTranscriptSearch(
               .then(nativeSnippet(SESSION_SEARCH_MATCH_MARKERS))
               .else(null)
               .end()
-              .as("snippet_focus"));
+              .as("snippet_focus");
     // Locate the native excerpt in the selected FTS row without returning the full message.
     // An empty omission marker keeps a literal source ellipsis distinct from a crop mark.
     const text = expression.ref("text");
     let snippetLine = sql.lit<number | null>(null);
-    if (params.includeMatchLines && !postgres && !substringTerms.length) {
+    if (params.includeMatchLines && !postgres && useFts) {
       const excerpt = nativeSnippet({ start: "", end: "", omission: "" });
       const position = engineStringPosition(database.db, text, excerpt);
       // OFFSET fences keep SQLite from computing the excerpt/prefix twice. A repeated identical
@@ -352,7 +350,16 @@ function* readSessionTranscriptSearch(
         (SELECT substr(${text}, 1, pos - 1) AS pre FROM
           (SELECT ${position} AS pos LIMIT 1 OFFSET 0) WHERE pos > 0 LIMIT 1 OFFSET 0))`;
     }
-    const snippets = [snippet, snippetFocus, snippetLine.as("snippet_line")] as const;
+    const snippets = [
+      snippet,
+      snippetFocus,
+      snippetLine.as("snippet_line"),
+      (substringPositions[0] ?? sql.lit(null)).as("substring_focus"),
+      substringTerms.length ? text.as("substring_text") : sql.lit(null).as("substring_text"),
+      substringTerms.length && params.includeMatchLines
+        ? foldedText.as("folded_text")
+        : sql.lit(null).as("folded_text"),
+    ] as const;
     const stream =
       filtered && !postgres && useFts && substringTerms.length === 0
         ? db
@@ -382,18 +389,10 @@ function* readSessionTranscriptSearch(
       // This JSON is constructed by the admitted PostgreSQL expression, not stored user JSON.
       const located: { snippet: string; firstLine: number | null; lines: number[] } | undefined =
         pgLocatedSnippet ? JSON.parse(row.snippet) : undefined;
-      const preview = boundSessionTranscriptSearchSnippet(
+      let preview = boundSessionTranscriptSearchSnippet(
         located?.snippet ?? row.snippet,
-        typeof focus === "string"
-          ? { markedSnippet: focus }
-          : typeof focus === "number"
-            ? { scalarPosition: focus, term: substringTerms[0]! }
-            : undefined,
-        params.includeMatchLines
-          ? typeof focus === "number"
-            ? 0
-            : (row.snippet_line ?? undefined)
-          : undefined,
+        typeof focus === "string" ? { markedSnippet: focus } : undefined,
+        params.includeMatchLines ? (row.snippet_line ?? undefined) : undefined,
       );
       if (located && located.firstLine !== null && located.lines.length) {
         // The SQL limit counts Unicode characters; the displayed preview is bounded in UTF-16.
@@ -405,6 +404,33 @@ function* readSessionTranscriptSearch(
           const first = located.firstLine;
           preview.matchLines = lines.map((line) => first + line);
         }
+      }
+      if (typeof row.substring_text === "string" && typeof row.substring_focus === "number") {
+        // The first literal still centers the visible preview. It must not replace the
+        // locations that satisfied the native phrase or any of the other substrings.
+        const literal = boundSessionTranscriptSearchSnippet(row.substring_text, {
+          scalarPosition: row.substring_focus,
+          term: substringTerms[0]!,
+        });
+        const lines = new Set(preview.matchLines);
+        if (typeof row.folded_text === "string") {
+          const folded = row.folded_text;
+          for (let start = 0, line = 0; start < folded.length; line++) {
+            const end = folded.indexOf("\n", start);
+            const body = folded.slice(start, end < 0 ? undefined : end);
+            if (needles.some((needle) => body.includes(needle))) lines.add(line);
+            if (end < 0 || lines.size >= SESSION_SEARCH_SNIPPET_TOKENS) break;
+            start = end + 1;
+          }
+        }
+        preview = lines.size
+          ? {
+              ...literal,
+              matchLines: [...lines]
+                .toSorted((a, b) => a - b)
+                .slice(0, SESSION_SEARCH_SNIPPET_TOKENS),
+            }
+          : literal;
       }
       return {
         sessionKey: row.session_key,

@@ -1,3 +1,7 @@
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import type {
   SessionsSearchParams,
   SessionsSearchResult,
@@ -112,7 +116,10 @@ export async function searchProjectedSessionTranscripts(params: {
             sessionKeys: [...rows.keys()],
             query: params.query,
             match: "prefix",
-            includeMatchLines: true,
+            includeMatchLines: hasGatewayClientCap(
+              params.client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
+            ),
             limit,
           },
           { agentId: target.agentId, path: target.storePath },

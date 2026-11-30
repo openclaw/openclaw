@@ -142,13 +142,17 @@ describe("searchSessionTranscripts", () => {
         role: "assistant",
         content: [
           { type: "text", text: "🚉 TOML parser accepted the beta settings." },
-          { type: "text", text: "Found the marker beside beta.toml." },
+          { type: "text", text: "Found the marker beside beta.toml in 西東京市." },
+          { type: "text", text: "An unrelated visit to 大阪府庁." },
         ],
       },
     });
     for (const [query, expected] of [
       ["beta.toml", [1]],
       ["parser mark", [0, 1]],
+      ["parser 東京", [0, 1]],
+      ["東京 阪府", [1, 2]],
+      ["parser 東京 阪府", [0, 1, 2]],
     ] as const) {
       const { hits } = searchSessionTranscripts({
         ...scope,
