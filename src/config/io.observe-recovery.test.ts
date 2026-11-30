@@ -506,7 +506,15 @@ ${snapshot.raw}`;
     ),
   )("$route recovery preserves source bytes after $failure failure", async ({ route, failure }) => {
     const { deps, configPath, auditPath, warn } = makeDeps(home);
-    const good = await makeSnapshot(configPath, recoverableCoreConfig);
+    const good = await makeSnapshot(
+      configPath,
+      route === "last-good"
+        ? {
+            gateway: { mode: "local", auth: { mode: "token", token: "secret-token" } },
+            channels: { discord: { enabled: true, dmPolicy: "pairing" } },
+          }
+        : recoverableCoreConfig,
+    );
     const backupRaw = `// Authored recovery settings\n${good.raw}`;
     await fsp.writeFile(`${configPath}.bak`, backupRaw);
     if (route === "last-good") {
@@ -566,9 +574,7 @@ ${snapshot.raw}`;
       fs: failingFs,
     });
     const snapshot =
-      route === "prefix"
-        ? await io.readConfigFileSnapshot()
-        : invalidSnapshot(good, originalRaw);
+      route === "prefix" ? await io.readConfigFileSnapshot() : invalidSnapshot(good, originalRaw);
     const recover = () =>
       route === "prefix"
         ? io.recoverConfigFromJsonRootSuffix(snapshot)
@@ -589,7 +595,7 @@ ${snapshot.raw}`;
               },
               route,
             );
-    const healthBefore = readConfigHealthStateFromStore(deps);
+    const healthBefore = readConfigHealthStateFromStore(deps).entries ?? {};
     const result = await recover();
 
     await expectRaw(configPath, originalRaw);
@@ -597,7 +603,7 @@ ${snapshot.raw}`;
     expect(failures).toBe(1);
     expect(await listClobberFiles(configPath)).toEqual([]);
     expect(await readObserveEvents(auditPath)).toEqual([]);
-    expect(readConfigHealthStateFromStore(deps)).toEqual(healthBefore);
+    expect(readConfigHealthStateFromStore(deps).entries ?? {}).toEqual(healthBefore);
     expectWarnContaining(warn, "recovery deferred");
     if (route === "last-good") {
       await expectRaw(resolveLastKnownGoodConfigPath(configPath), backupRaw);
