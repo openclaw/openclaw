@@ -511,6 +511,8 @@ OpenClaw to stop its reply.
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
 partial text. If the same Gateway delivers the complete reply after reconnecting,
 it replaces the partial text without resending your message or changing your next draft.
+If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
+instead of the connection warning.
 
 ## CLI and SSH alternative
 

@@ -102,7 +102,9 @@ function renderGroupHeaderRow(group: SessionTableGroup, props: SessionsProps, in
 export type SessionEntry = { key: string; row?: GatewaySessionRow; group?: SessionTableGroup };
 
 // The page and its selection stay complete; only table row lifetimes are windowed.
-export function SessionWindow(props: SessionsProps & { entries: SessionEntry[] }) {
+export function SessionWindow(
+  props: SessionsProps & { entries: SessionEntry[]; categoryOptions: string[] },
+) {
   let start: HTMLTableSectionElement;
   let scroller: HTMLElement | null = null;
   let current: SessionEntry[] = [];

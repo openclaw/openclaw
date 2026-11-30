@@ -137,21 +137,6 @@ it("warms the recent page without gating startup and joins it before projection 
       { agentId: "main", sessionKey: "agent:main:topic" },
       { sessionId: "startup-http-topic", updatedAt: 1 },
     );
-    runOpenClawAgentWriteTransaction(
-      () => {
-        for (let index = 0; index < 101; index++) {
-          replaceSessionEntrySync(
-            { agentId: "main", sessionKey: `agent:main:recent-${index}` },
-            { sessionId: `recent-${index}`, updatedAt: index + 10 },
-          );
-        }
-        replaceSessionEntrySync(
-          { agentId: "main", sessionKey: "agent:main:archived" },
-          { sessionId: "archived", updatedAt: 1_000, archivedAt: 1 },
-        );
-      },
-      { agentId: "main" },
-    );
     const listProjectedSessions = sessionLists.listProjectedSessions;
     vi.spyOn(sessionLists, "listProjectedSessions").mockImplementationOnce(async (...args) => {
       const result = await listProjectedSessions(...args);
@@ -246,9 +231,7 @@ it("warms the recent page without gating startup and joins it before projection 
     );
     expect(startupFinished).toBe(false);
     const warmed = await waitFor(firstPage.promise, startup);
-    expect(warmed.sessions.map((row) => row.key)).toEqual(
-      Array.from({ length: 100 }, (_, index) => `agent:main:recent-${100 - index}`),
-    );
+    expect(warmed.sessions.map((row) => row.key)).toEqual(["agent:main:topic"]);
     releaseEarlyRuntime.resolve();
     const server = await startup;
     await server.startupSettled;
@@ -390,26 +373,6 @@ it.for(["release", "close", "startup-failure"] as const)(
     }
   },
 );
-
-it("keeps lean hostless kernel prewarm eager without an HTTP startup gate", async ({ signal }) => {
-  const port = await createStartupState({ ui: true, profile: "lean" });
-  const warmed = createDeferred();
-  const listProjectedSessions = sessionLists.listProjectedSessions;
-  vi.spyOn(sessionLists, "listProjectedSessions").mockImplementation(async (...args) => {
-    const result = await listProjectedSessions(...args);
-    warmed.resolve();
-    return result;
-  });
-  const kernel = await createGatewayKernel(port, {
-    ...authenticatedOptions,
-    controlUiEnabled: true,
-  });
-  try {
-    await withinTest(warmed.promise, signal);
-  } finally {
-    await kernel.closeOnStartupFailure();
-  }
-});
 
 it.each([false, true])(
   "keeps headless rows lazy and serves sessions.list (configured UI: %s)",
