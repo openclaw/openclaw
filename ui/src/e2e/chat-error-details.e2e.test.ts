@@ -5,9 +5,15 @@ import type { Page, Locator } from "playwright";
 import { assert, expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
 import { exactButton } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { catalogModel, configAuth } from "./model-catalog-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI chat error details" });
 const sessionKey = "agent:main:main";
@@ -88,6 +94,72 @@ suite.define(() => {
       expect(await detail.textContent()).toBe(diagnostic);
     });
   });
+
+  it.each(["openai", undefined, "unconfigured"])(
+    "opens Models for a refresh failure with structured provider %s without choosing an account",
+    async (provider) => {
+      await suite.withPage(diagnosticContext, async ({ page }) => {
+        const key = "agent:writer:dashboard:weekly-review";
+        const providers = ["openai", "anthropic"];
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [{ key, sessionId: "weekly-review", label: "Weekly review", updatedAt: 1 }],
+          featureMethods: [...defaultControlUiFeatureMethods, "models.probe"],
+          models: providers.map((id) => catalogModel(id, "current", "Current model")),
+          methodResponses: {
+            "agents.list": agentRoster({ main: "Main", writer: "Writer" }, "main", "per-sender"),
+            "models.authStatus": { ts: 1, providers: providers.map((id) => configAuth(id)) },
+            "models.probe": { provider: "openai", status: "ok", results: [] },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const { runId } = await sendPrompt(page, gateway, "Review the weekly notes.");
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey: key,
+          runId,
+          seq: 1,
+          state: "error",
+          // Even a provider name in prose is not a recovery destination.
+          errorMessage: "OpenAI sign-in could not be refreshed.",
+          errorDetail: { providerRuntimeFailureKind: "auth_refresh", provider },
+        });
+        await page.getByRole("button", { name: "Open Models", exact: true }).click();
+        await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
+        expect(new URL(page.url()).searchParams.get("provider")).toBe(provider ?? null);
+        const rows = page.locator(".provider-row[data-provider-id]");
+        const filter = page.locator(".model-providers__search input");
+        if (provider === "openai") {
+          const row = rows.filter({ has: page.locator("#provider-detail-openai") });
+          const probe = row.getByRole("button", { name: "Test access: OpenAI", exact: true });
+          await probe.waitFor();
+          expect(await gateway.getRequests("models.probe")).toHaveLength(0);
+          await probe.click();
+          expect((await gateway.waitForRequest("models.probe")).params).toEqual({
+            provider,
+            agentId: "main",
+          });
+          await row.locator(".provider-row__summary").click();
+          await expect.poll(() => probe.count()).toBe(0);
+        }
+        if (provider) {
+          await expect.poll(() => filter.inputValue()).toBe(provider);
+          expect(await rows.count()).toBe(provider === "openai" ? 1 : 0);
+          await filter.fill("");
+        }
+        await expect.poll(() => rows.count()).toBe(2);
+        expect(await page.locator('.provider-row__summary[aria-expanded="true"]').count()).toBe(0);
+        for (const method of [
+          "models.authLogin",
+          "models.authSetApiKey",
+          "models.authLogout",
+          "config.patch",
+        ]) {
+          expect(await gateway.getRequests(method)).toHaveLength(0);
+        }
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      });
+    },
+  );
 
   it("keeps startup failure guidance visible without inventing recovery activity", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
@@ -212,6 +284,8 @@ suite.define(() => {
       await archived.waitFor();
       const activityRow = page.locator(".chat-tool-row, .chat-activity-group__summary").first();
       await activityRow.waitFor();
+      // A cold opening with visible rows, tool activity included, pages only on reader intent.
+      await page.getByRole("button", { name: "Show earlier", exact: true }).click();
       await gateway.waitForRequest("chat.history");
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const directory = createControlUiE2eArtifactDir("archived-child");

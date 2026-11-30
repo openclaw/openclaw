@@ -110,7 +110,7 @@ type MediaFinal = {
   abortAfterCommit?: boolean;
   retargetBeforeNormalization?: boolean;
 };
-const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal = {}) =>
+const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal) =>
   runMediaTurn(state, assistantText(), {
     payloads: [{ text: "Completed", mediaUrls: [imagePath] }],
     ...final,

@@ -151,9 +151,9 @@ export type SessionDiffBaseline = {
 
 export type CliSessionBinding = {
   sessionId: string;
-  /** Last successful assistant boundary accepted by the backend's resume contract. */
+  /** Last transcript checkpoint accepted by the backend's resume contract. */
   resumeCheckpointId?: string;
-  /** Resume with the backend's fork argument once, then clear before process start. */
+  /** Fork this source on resume until a distinct successor is saved. */
   forkNextResume?: true;
   /** Trust an explicitly attached CLI session even when auth, prompt, or MCP fingerprints drift. */
   forceReuse?: boolean;
@@ -701,6 +701,8 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  /** A failed naming attempt released the transcript fallback; retries must not hide it. */
+  titleFallbackReady?: true;
   /**
    * Written only by cron run preparation on a child-placement `:run:` row, so a
    * session the run spawns can resolve its memory audience through that parent.

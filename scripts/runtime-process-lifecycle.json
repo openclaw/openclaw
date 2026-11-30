@@ -1,4 +1,12 @@
 {
+  "controlUiFile": {
+    "assetReads": {
+      "owner": "src/gateway/server-control-ui-root.ts",
+      "start": "lazy",
+      "retire": "Retire workers after ten idle minutes or earlier under memory pressure. Stopping an asset root aborts and joins its reads. Gateway close or restart joins the shared pool.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
   "cronReadOnly": {
     "retainedReads": {
       "owner": "src/cron/store/read-only.ts",
@@ -99,6 +107,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "publicSessionCard": {
+    "cardRenders": {
+      "owner": "src/gateway/control-ui-public-session-card.ts",
+      "start": "lazy",
+      "retire": "Retire after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. HTTP request-handler disposal requests pool close.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
   "sessionTranscript": {
     "pooledRequests": {
       "owner": "src/config/sessions/session-transcript-worker-resources.ts",
@@ -130,6 +146,20 @@
       "owner": "src/infra/shared-worker-host.ts",
       "start": "lazy",
       "retire": "Start with the first eligible endpoint and join the host when the last endpoint stops. A failed or overdue endpoint stop retires the host.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "skillsDiscovery": {
+    "gatewayStartup": {
+      "owner": "src/gateway/server-startup-early.ts",
+      "start": "eager",
+      "retire": "Use the shared discovery pool after Gateway readiness. Retire after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Gateway shutdown joins the pool.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    },
+    "onDemand": {
+      "owner": "src/skills/runtime/refresh.ts",
+      "start": "lazy",
+      "retire": "Retire after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Config reload replaces sources while preserving the healthy pool. Runtime shutdown joins the pool.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },

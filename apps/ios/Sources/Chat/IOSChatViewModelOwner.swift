@@ -72,11 +72,11 @@ final class IOSChatViewModelOwner {
             return
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
-        let draft = isDefaultAgentHydration ? self.viewModel?.input : nil
+        let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
         let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
             self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
-        if draft == nil { self.presentationID = UUID() }
+        if previousComposer == nil { self.presentationID = UUID() }
         self.viewModel?.detachTransport()
         self.ownerID = ownerID
         self.transportAgentID = agentID
@@ -96,7 +96,7 @@ final class IOSChatViewModelOwner {
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
             transcriptCache: offlineStore,
-            outbox: offlineStore,
+            outbox: appModel.isScreenshotFixtureModeEnabled ? ScreenshotFixtureMode.queueMenuOutbox : offlineStore,
             onSessionChanged: { [weak appModel] sessionKey in
                 appModel?.focusChatSession(sessionKey)
             },
@@ -114,9 +114,9 @@ final class IOSChatViewModelOwner {
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        viewModel.statusStrip.toasts = appModel.toasts
         self.viewModel = viewModel
-        if let draft { viewModel.input = draft }
-        self.hydratedComposerModel = draft != nil ? viewModel.composerModelResolver() : nil
+        self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
         viewModel.load()
     }
 
@@ -165,7 +165,7 @@ final class IOSChatViewModelOwner {
     /// A pinned presentation keeps its agent and route, but its name follows that agent's identity
     /// as it resolves, so the header, composer and Live Activity never keep a stale name.
     private func refreshPresentationName(appModel: NodeAppModel) {
-        let agent = appModel.gatewayAgents.first { $0.id == self.presentationAgentID }
+        let agent = appModel.displayAgents.first { $0.id == self.presentationAgentID }
         self.presentationAgentName = appModel.chatAgentDisplayName(for: self.presentationAgentID)
         self.presentationAgentBadge = AgentIdentityPresentation.badge(
             avatarText: agent?.identity?["emoji"]?.value as? String,

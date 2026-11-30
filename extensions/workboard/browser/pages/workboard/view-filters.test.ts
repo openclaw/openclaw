@@ -51,7 +51,7 @@ describe("WorkboardView", () => {
       resetWorkboardConnectionState(host);
       renderView({ client, connected: false });
       expect(container.querySelector(".workboard-card")).toBe(retained);
-      client.request.mockResolvedValue({ cards: [] });
+      client.request.mockResolvedValue({ cards: [], boards: [{ id: "default", total: 0 }] });
       await loadWorkboard({ host, client, force: true });
       state.query = "release";
       renderView({ client });

@@ -91,6 +91,7 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
     const retained = createDeferred<ControlUiChannelSettingsContext>();
     const channels = {};
     const application = {
+      router: { getState: () => ({ location: new URL(origin) }) },
       gateway: {
         snapshot,
         connection: { token: "fixture-saved-token", password: "" },

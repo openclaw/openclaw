@@ -840,7 +840,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--json",
         "--no-restart",
         "--timeout",
-        process.platform === "win32" ? "600" : "1200",
+        "1200",
       ],
       expectedPackageSpec: undefined,
       expectedNpmTag: undefined,

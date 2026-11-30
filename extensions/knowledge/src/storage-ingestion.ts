@@ -37,7 +37,8 @@ export class StorageIngestion extends StorageLifecycle {
     input: BatchInput,
     access: VaultAccess,
     actor: string,
-    rememberIntent?: string,
+    intentOverride?: string,
+    conversationWindow?: Plan["conversationWindow"],
   ): Promise<Receipt> {
     if (!Check(BatchInput, input) || Buffer.byteLength(canonical(input)) > 1024 * 1024) {
       throw new Error(
@@ -49,7 +50,7 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Writes disabled or connected vault changed; no batch accepted.");
     }
     const scope = scopeKey(access.scope),
-      intent = rememberIntent ?? digest(canonical({ operation: "batch", input }));
+      intent = intentOverride ?? digest(canonical({ operation: "batch", input }));
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
@@ -217,6 +218,7 @@ export class StorageIngestion extends StorageLifecycle {
             hash: r.hash,
           })),
           source: input.source,
+          conversationWindow,
           expectedPreviousRequestId: input.expectedPreviousRequestId,
         },
       };
