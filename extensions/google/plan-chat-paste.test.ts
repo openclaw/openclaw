@@ -19,7 +19,20 @@ function hooks() {
 const signInUrl = "https://accounts.google.com/o/oauth2/v2/auth";
 
 describe("Google sign-in address in chat", () => {
-  it("completes the matching sign-in on private message arrival and redacts every stored address", async () => {
+  it("leaves unrelated callback-looking messages untouched in private and group chats", async () => {
+    const { write, dispatch } = hooks();
+    const content =
+      "Explain why http://127.0.0.1:8787/oauth2callback?code=x&state=example_state_123 fails";
+    for (const isGroup of [false, true]) {
+      const sessionKey = `agent:main:telegram:${isGroup ? "group" : "direct"}:456`;
+      expect(
+        write({ message: { role: "user", content, timestamp: 0 } }, { sessionKey }),
+      ).toBeUndefined();
+      expect(await dispatch({ content, sessionKey, isGroup }, {})).toBeUndefined();
+    }
+  });
+
+  it("completes the matching sign-in on private message arrival and redacts only its stored address", async () => {
     const { write, dispatch } = hooks();
     const state = "private_google_state_123";
     const stop = new AbortController();
@@ -44,7 +57,7 @@ describe("Google sign-in address in chat", () => {
       );
       expect(await code).toBe("secret-code");
       expect(stored?.message?.content).toBe(
-        `Here: [Google sign-in address hidden · ${state}]\n[Google sign-in address hidden · old_google_state_123]`,
+        `Here: [Google sign-in address hidden · ${state}]\nhttp://127.0.0.1:4321/oauth2callback?code=stale-secret&state=old_google_state_123`,
       );
       expect(
         await dispatch({ content: `[Google sign-in address hidden · ${state}]`, sessionKey }, {}),

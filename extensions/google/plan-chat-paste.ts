@@ -28,13 +28,18 @@ function callbackState(callback: string) {
 }
 function placeholder(callback: string) {
   const state = callbackState(callback);
-  return state ? `[Google sign-in address hidden · ${state}]` : "[Google sign-in address hidden]";
+  return state && (registry().waiters.has(state) || registry().delivered.has(state))
+    ? `[Google sign-in address hidden · ${state}]`
+    : callback;
 }
 function findCallback(text: string) {
   const callbacks = [...text.matchAll(CALLBACK_RE)].map(([callback]) => callback);
   return (
     callbacks.find((callback) => registry().waiters.has(callbackState(callback) ?? "")) ??
-    callbacks[0]
+    callbacks.find((callback) => {
+      const state = callbackState(callback);
+      return state && (registry().delivered.has(state) || registry().captured.has(state));
+    })
   );
 }
 function takeCapture(state: string) {
@@ -108,6 +113,9 @@ export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
       return;
     }
     const state = callbackState(callback);
+    if (!state || (!registry().waiters.has(state) && !registry().delivered.has(state))) {
+      return;
+    }
     const waiter = state ? registry().waiters.get(state) : undefined;
     const sessionKey = event.sessionKey ?? ctx.sessionKey;
     const privateSession =
@@ -131,7 +139,7 @@ export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
         captured.set(state, { callback, at: Date.now() });
       }
     }
-    // Redact every address, including stale attempts, without discarding surrounding text or attachments.
+    // Only this module's sign-in addresses are secrets; unrelated examples remain ordinary chat.
     const content =
       typeof message.content === "string"
         ? message.content.replace(CALLBACK_RE, placeholder)
@@ -148,7 +156,12 @@ export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
     const raw = callback ?? text.match(/https:\/\/accounts\.google\.com\/\S+/)?.[0];
     const hidden = text.match(HIDDEN_RE);
     const state = hidden?.[1] ?? (raw ? callbackState(raw) : undefined);
-    if (!hidden && (!raw || (!callback && !registry().waiters.has(state ?? "")))) {
+    if (
+      !state ||
+      (!registry().waiters.has(state) &&
+        !registry().delivered.has(state) &&
+        !registry().captured.has(state))
+    ) {
       return;
     }
     const sessionKey = event.sessionKey ?? ctx.sessionKey;
@@ -163,7 +176,8 @@ export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
       return { handled: true, text: "Got it. Finishing Google sign-in…" };
     }
     const waiter = state ? registry().waiters.get(state) : undefined;
-    if (!state || !waiter) {
+    if (!waiter) {
+      takeCapture(state);
       return {
         handled: true,
         text: "No Google sign-in is waiting for this address. Start Google sign-in again.",
