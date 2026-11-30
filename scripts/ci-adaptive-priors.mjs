@@ -266,12 +266,19 @@ export async function restoreCiAdaptivePriors(options = {}) {
             artifact.name,
           ) &&
           artifact.expired === false &&
+          Number.isSafeInteger(artifact.size_in_bytes) &&
+          artifact.size_in_bytes > 0 &&
+          artifact.size_in_bytes <= MAX_ARCHIVE_BYTES &&
           time(artifact.created_at) &&
           Date.parse(artifact.created_at) < cutoff,
       );
+      // Small, slow shards can upload last. Favor broader evidence within the
+      // same run without spending more download attempts to inspect every shard.
       matches.sort(
         (left, right) =>
-          Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id,
+          right.size_in_bytes - left.size_in_bytes ||
+          Date.parse(right.created_at) - Date.parse(left.created_at) ||
+          right.id - left.id,
       );
       for (const artifact of matches) {
         if (downloads === 2) {
