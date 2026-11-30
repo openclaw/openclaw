@@ -335,7 +335,7 @@ export const contract = defineFeatureContract({
     save_page: {
       kind: "action",
       description:
-        "Create a page without id/expectedRevision/expectedHash. To edit, supply all three from knowledge_record. Generate a lowercase UUID per call, except during host pre-compaction flush. Retry identical requestId/payload and inspect knowledge_mutation after uncertainty. Each call writes one page. Supplied aliases, tags, dependencies and fields replace their collections (empty clears). Omitted collections persist. Use knowledge_annotate for alias-only edits. expectedOntologyFingerprint guards the observed schema. Append uploaded evidence via attachments without a count cap, or supply inline source text. Published pages are immediately available. Accepted conflicts retain recovery data and block publication. Pre-acceptance rejections save nothing." +
+        "Create a page without id/expectedRevision/expectedHash. To edit, supply all three from knowledge_record. Generate a lowercase UUID per call, except during host pre-compaction flush. Retry identical requestId/payload and inspect knowledge_mutation after uncertainty. Each call writes one page. Supplied aliases, tags, dependencies and fields replace their collections (empty clears). Omitted collections persist. Use knowledge_annotate for alias-only edits. expectedOntologyFingerprint guards the observed schema. Upload original files and append their evidence to attachments (no count cap). Reserve source for short, exact inline user text. Published pages are immediately available. Accepted conflicts retain recovery data and block publication. Pre-acceptance rejections save nothing." +
         BUDGET_NOTE,
       input: SavePage,
       output: receipt,
