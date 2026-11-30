@@ -31,6 +31,8 @@ import {
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
+import { relayGooglePlanCode } from "./plan-node-relay.js";
 
 // OpenClaw's Google `Desktop app` client, allowlisted by Google for OpenClaw only; forks must
 // register their own. An installed app's secret cannot stay secret (RFC 8252 section 8.5) and
@@ -291,6 +293,7 @@ async function exchangeCode(
     profileName: existing ? existing.profileId.slice("google:".length) : sub,
     credentialExtra: {
       accountId: sub,
+      subscriptionType: "google-ai-ultra",
       dpop,
       ...(token.refreshExpiresAt ? { refreshExpiresAt: token.refreshExpiresAt } : {}),
     },
@@ -340,11 +343,13 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const nonce = generateOAuthState();
   const authorizeUrl = (redirectUri: string) =>
     buildAuthorizeUrl({ challenge, state, nonce, redirectUri });
+  const chatLogin =
+    ctx.isRemote && ctx.oauth.authorize !== undefined && ctx.prompter.openUrl === undefined;
 
   // Control UI on a loopback address: Google returns to the Gateway's own callback. Google
   // accepts only loopback redirects for this client, so other origins decline before core
   // registers the attempt, and sign-in continues with the local listener below.
-  if (ctx.oauth.authorize) {
+  if (ctx.oauth.authorize && !chatLogin) {
     const declined = new Error("Gateway callback is not a loopback address");
     let redirectUri = "";
     try {
@@ -383,10 +388,14 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const port = new URL(redirectUri).port;
   await ctx.prompter.note(
     [
-      SIGN_IN_NOTE,
+      chatLogin
+        ? 'Keep "Use your Google Account to access generative AI capabilities" checked. After you allow access, the browser shows a page that can\'t load. That is expected.'
+        : SIGN_IN_NOTE,
       ...(ctx.isRemote
         ? [
-            PASTE_NOTE,
+            chatLogin
+              ? "Send that page's full address (it starts with http://127.0.0.1:8787) here."
+              : PASTE_NOTE,
             `Or finish without pasting: on the computer with the browser, run ssh -L ${port}:127.0.0.1:${port} <this host> before you open the link.`,
           ]
         : []),
@@ -396,6 +405,18 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const progress = ctx.prompter.progress("Starting Google sign-in…");
   const pasteAbort = new AbortController();
   const url = authorizeUrl(redirectUri);
+  const signal = ctx.signal ? AbortSignal.any([ctx.signal, pasteAbort.signal]) : pasteAbort.signal;
+  const chatPaste = chatLogin
+    ? waitForGooglePlanChatPaste({
+        state,
+        signInUrl: url,
+        allowMainSessionWrite: ctx.config.session?.groupScope !== "main",
+        signal,
+        timeoutMs: SIGN_IN_TIMEOUT_MS,
+      })
+    : undefined;
+  // Attach immediately: opening the browser can fail before the race starts.
+  void chatPaste?.catch(() => {});
   const handlers = ctx.oauth.createVpsAwareHandlers({
     isRemote: ctx.isRemote,
     prompter: ctx.prompter,
@@ -409,27 +430,52 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       : pasteAbort.signal,
   });
   const pasted = async () =>
+    chatPaste ??
     parseOAuthAuthorizationInput(await handlers.onPrompt({ message: PASTE_PROMPT }), {
       state,
       signInUrl: url,
     }).code;
   try {
-    await withOAuthLoginAbort(handlers.onAuth({ url }), ctx.signal);
-    // Google's refusal (for example consent cancelled) ends with core's matching failure.
-    const listened = server
-      ?.waitForCallback()
-      .then((callback) =>
-        callback.type === "authorization_code"
-          ? callback.code
-          : parseOAuthAuthorizationInput(`error=${encodeURIComponent(callback.error)}`, {}).code,
-      );
+    const relay =
+      ctx.isRemote && ctx.nodes
+        ? relayGooglePlanCode({
+            nodes: ctx.nodes,
+            state,
+            port: Number(port),
+            timeoutMs: SIGN_IN_TIMEOUT_MS,
+            signal,
+            progress: (message) => progress.update(message),
+          }).then((code) => {
+            if (!code) {
+              throw new Error("No paired computer completed Google sign-in");
+            }
+            return code;
+          })
+        : undefined;
+    void relay?.catch(() => {});
+    if (chatLogin) {
+      await withOAuthLoginAbort(ctx.openUrl(url), signal);
+    } else {
+      await withOAuthLoginAbort(handlers.onAuth({ url }), signal);
+    }
+    const listened = server?.waitForCallback().then((callback) => {
+      if (callback.type === "oauth_error") {
+        return parseOAuthAuthorizationInput(`?error=${encodeURIComponent(callback.error)}`, {
+          state,
+        }).code;
+      }
+      return callback.code;
+    });
     let code: string;
     if (ctx.isRemote) {
       // A browser on this host, an SSH tunnel or a paste: the first valid answer wins.
-      const answers = [pasted(), ...(listened ? [listened] : [])];
-      code = await Promise.any(answers).catch((error: unknown) => {
-        throw error instanceof AggregateError ? error.errors[0] : error;
-      });
+      const answers = [pasted(), ...(listened ? [listened] : []), ...(relay ? [relay] : [])];
+      code = await withOAuthLoginAbort(
+        Promise.any(answers).catch((error: unknown) => {
+          throw error instanceof AggregateError ? error.errors[0] : error;
+        }),
+        signal,
+      );
     } else if (listened) {
       code = await listened.catch(() => {
         ctx.signal?.throwIfAborted();
