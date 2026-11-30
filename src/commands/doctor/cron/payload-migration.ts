@@ -10,6 +10,7 @@ import {
 } from "../../../cron/agent-turn-command-prompt.js";
 import { buildCronCommandShellArgv } from "../../../cron/command-shell.js";
 import { toCanonicalOpenAIModelRef } from "../shared/codex-route-model-ref.js";
+import { migrateGeminiModelRef } from "../shared/gemini-pilot-migration.js";
 import {
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
   migrateLegacyToolNameList,
@@ -201,6 +202,24 @@ export function migrateLegacyCronPayload(
   } = {},
 ): boolean {
   let mutated = false;
+  for (const key of ["model", "fallbacks"]) {
+    const value = payload[key];
+    if (typeof value === "string") {
+      const replacement = migrateGeminiModelRef(value);
+      if (replacement) {
+        payload[key] = replacement;
+        mutated = true;
+      }
+    } else if (Array.isArray(value)) {
+      payload[key] = value.map((ref) => {
+        const replacement = typeof ref === "string" ? migrateGeminiModelRef(ref) : null;
+        if (replacement) {
+          mutated = true;
+        }
+        return replacement ?? ref;
+      });
+    }
+  }
 
   if (migrateLegacyToolNameList(payload.toolsAllow, TASK_SUGGESTION_TOOL_NAME_MIGRATION)) {
     mutated = true;

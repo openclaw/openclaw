@@ -52,6 +52,7 @@ import {
   type LegacyCodexModelIdentity,
 } from "./codex-route-model-ref.js";
 import type { CodexSessionRouteRepairSummary } from "./codex-route-types.js";
+import { rewriteGeminiSessionRoutes } from "./gemini-pilot-migration.js";
 import { migrateLegacyClaudeSessionField } from "./legacy-cli-session-binding.js";
 import {
   migrateLegacyRuntimeModelRef,
@@ -268,6 +269,7 @@ function repairCodexSessionStoreRoutes(params: {
   providerRenames?: readonly ProviderRename[];
   warnings?: string[];
   onConstrainedSelection?: () => void;
+  onGeminiRoute?: () => void;
 }): string[] {
   const now = Date.now();
   const sessionKeys: string[] = [];
@@ -309,6 +311,10 @@ function repairCodexSessionStoreRoutes(params: {
     const runtimeWasExplicit =
       entry.agentRuntimeOverride !== undefined &&
       normalizeOptionalAgentRuntimeId(entry.agentRuntimeOverride) !== "auto";
+    const changedGeminiRoute = !params.providerRenameOnly && rewriteGeminiSessionRoutes(entry);
+    if (changedGeminiRoute) {
+      params.onGeminiRoute?.();
+    }
     const changedProviderRoute = params.providerRenames?.length
       ? rewriteRenamedSessionRoutes({
           entry,
@@ -380,6 +386,7 @@ function repairCodexSessionStoreRoutes(params: {
       : false;
     if (
       !changedProviderRoute &&
+      !changedGeminiRoute &&
       !changedModelRoute &&
       !changedFallbackNotice &&
       !changedRuntimePins &&
@@ -435,7 +442,9 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
       const provider =
         isLegacyCodexProviderId(legacyProvider) || legacyProfileId === "openai:codex-cli"
           ? "openai"
-          : resolveLegacyRuntimeModelProviderAlias(legacyProvider)?.provider;
+          : legacyProvider === "gemini"
+            ? "google"
+            : resolveLegacyRuntimeModelProviderAlias(legacyProvider)?.provider;
       if (!provider) {
         return false;
       }
@@ -495,6 +504,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
   const shouldRepair = params.shouldRepair || authProfileOnly;
   const warnings: string[] = [];
   let requiresFullDoctor = false;
+  let geminiRoutesRepaired = false;
   await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env });
   await prepareProviderModelPolicySurfaces();
   const pending = readDeferredPluginMigrations({ env });
@@ -593,6 +603,9 @@ export async function maybeRepairCodexSessionRoutes(params: {
         retirement,
         providerRenames,
         warnings,
+        onGeminiRoute: () => {
+          geminiRoutesRepaired = true;
+        },
         onConstrainedSelection: () => {
           requiresFullDoctor = true;
         },
@@ -706,7 +719,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
         ? [
             authProfileOnly
               ? `Updated auth-profile references in ${repairedScope}.`
-              : `Repaired legacy bindings or retired model routes in ${repairedScope} while preserving auth-profile pins.`,
+              : `Repaired legacy bindings or retired model routes in ${repairedScope} while preserving auth-profile pins.${geminiRoutesRepaired ? " Migrated Gemini pilot model refs to google." : ""}`,
           ]
         : [],
   };

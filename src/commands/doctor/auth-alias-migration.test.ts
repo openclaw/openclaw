@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -38,7 +39,9 @@ import {
   maybeRepairLegacyAuthProfileStores,
   maybeRepairOpenAICodexAuthConfig,
 } from "../doctor-auth-flat-profiles.js";
+import { migrateLegacyCronPayload } from "./cron/payload-migration.js";
 import { runDoctorRepairSequence } from "./repair-sequencing.js";
+import { repairCodexSessionStoreRoutes } from "./shared/codex-route-session-repair.test-support.js";
 
 function withFixture(run: Parameters<typeof withOpenClawTestState>[1]) {
   return withOpenClawTestState({ label: "auth-alias", layout: "home" }, run);
@@ -80,6 +83,146 @@ function exampleCredential<T extends Record<string, unknown>>(type: string, fiel
 }
 
 describe("Doctor stored auth alias migration", () => {
+  it("rewrites pilot cron and session model/account pins idempotently", () => {
+    const payload = {
+      kind: "agentTurn",
+      model: "gemini/gemini-4-neon@gemini:pilot",
+      fallbacks: ["gemini/gemini-4-carbon"],
+    };
+    expect(migrateLegacyCronPayload(payload)).toBe(true);
+    expect(payload.model).toBe("google/gemini-4-neon@google:pilot");
+    expect(payload.fallbacks).toEqual(["google/gemini-4-carbon"]);
+    expect(migrateLegacyCronPayload(payload)).toBe(false);
+    const entry = {
+      sessionId: "synthetic-session",
+      updatedAt: 1,
+      modelProvider: "gemini",
+      model: "gemini-4-neon",
+      providerOverride: "gemini",
+      modelOverride: "gemini/gemini-4-carbon@gemini:pilot",
+      authProfileOverride: "gemini:pilot",
+      modelOverrideFallbackOriginProvider: "gemini",
+      modelOverrideFallbackOriginModel: "gemini-4-neon",
+      modelFallback: {
+        prevProvider: "gemini",
+        prevModel: "gemini-4-carbon",
+        prevProviderOverride: "gemini",
+        prevModelOverride: "gemini/gemini-4-neon@gemini:pilot",
+        prevModelOverrideFallbackOriginProvider: "gemini",
+        prevModelOverrideFallbackOriginModel: "gemini-4-carbon",
+      },
+    };
+    const params = {
+      store: { "agent:main:main": entry },
+      authProfileIdMap: new Map([["gemini:pilot", "google:pilot"]]),
+    };
+    expect(repairCodexSessionStoreRoutes(params)).toEqual(["agent:main:main"]);
+    expect(entry).toMatchObject({
+      modelProvider: "google",
+      model: "gemini-4-neon",
+      providerOverride: "google",
+      modelOverride: "gemini-4-carbon@google:pilot",
+      authProfileOverride: "google:pilot",
+      modelOverrideFallbackOriginProvider: "google",
+      modelOverrideFallbackOriginModel: "gemini-4-neon",
+      modelFallback: {
+        prevProvider: "google",
+        prevModel: "gemini-4-carbon",
+        prevProviderOverride: "google",
+        prevModelOverride: "gemini-4-neon@google:pilot",
+        prevModelOverrideFallbackOriginProvider: "google",
+        prevModelOverrideFallbackOriginModel: "gemini-4-carbon",
+      },
+    });
+    expect(repairCodexSessionStoreRoutes(params)).toEqual([]);
+  });
+  it("moves Gemini pilot grants, rotation state, model pins and plugin registration once", async () => {
+    await withFixture(async (fixture) => {
+      const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({
+        format: "jwk",
+      });
+      const packed = `synthetic~refresh~${Buffer.from(JSON.stringify({ key: jwk, nonce: "synthetic-nonce" })).toString("base64url")}`;
+      const credential = (refresh: string) => ({
+        type: "oauth",
+        provider: "gemini",
+        access: "synthetic-access",
+        refresh,
+        expires: 1_900_000_000_000,
+        email: "pilot@example.test",
+      });
+      writeStore(fixture.env, {
+        version: 1,
+        profiles: {
+          "gemini:pilot": credential(packed),
+          "gemini:unbound": credential("unbound-refresh"),
+          "gemini:malformed": credential("refresh~invalid"),
+          "gemini:collision": credential("old-refresh"),
+          "google:collision": { ...credential("existing-refresh"), provider: "google" },
+        },
+        order: { gemini: ["gemini:pilot"] },
+        usageStats: { "gemini:pilot": { useCount: 2 } },
+      });
+      const pluginDir = fixture.statePath("pilot-plugin");
+      fs.mkdirSync(pluginDir, { recursive: true });
+      writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), { id: "gemini" });
+      const cfg: OpenClawConfig = {
+        auth: {
+          profiles: { "gemini:pilot": { provider: "gemini", mode: "oauth" } },
+          order: { gemini: ["gemini:pilot"], google: ["google:collision"] },
+        },
+        agents: {
+          defaults: {
+            model: {
+              primary: "gemini/gemini-4-neon@gemini:pilot",
+              fallbacks: ["gemini/gemini-4-carbon"],
+            },
+            models: { "gemini/gemini-4-neon": {} },
+          },
+        },
+        plugins: {
+          entries: { gemini: { enabled: true } },
+          allow: ["gemini", "google"],
+          deny: ["gemini"],
+          load: { paths: [pluginDir] },
+        },
+      };
+      const repaired = await repairAliases(cfg, fixture.env);
+      const result = maybeRepairOpenAICodexAuthConfig(cfg, { profileIdMap: repaired.profileIdMap });
+      const store = readPersistedSharedAuthProfileStoreRaw(fixture.env);
+      expect(store).toMatchObject({
+        profiles: {
+          "google:pilot": {
+            provider: "google",
+            refresh: "synthetic~refresh",
+            dpop: {
+              jwk: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, d: jwk.d },
+              nonce: "synthetic-nonce",
+            },
+          },
+          "google:unbound": { refresh: "unbound-refresh" },
+          "google:malformed": { refresh: "refresh~invalid" },
+          "google:collision": { refresh: "existing-refresh" },
+        },
+        order: { google: ["google:pilot"] },
+        usageStats: { "google:pilot": { useCount: 2 } },
+      });
+      expect(repaired.warnings.join(" ")).toContain("malformed packed refresh unchanged");
+      expect(repaired.warnings.join(" ")).toContain("colliding Gemini pilot profile");
+      expect(result.config.agents?.defaults?.model).toEqual({
+        primary: "google/gemini-4-neon@google:pilot",
+        fallbacks: ["google/gemini-4-carbon"],
+      });
+      expect(result.config.plugins).toMatchObject({
+        entries: {},
+        allow: ["google"],
+        deny: [],
+        load: { paths: [] },
+      });
+      expect(fs.existsSync(pluginDir)).toBe(true);
+      expect(maybeRepairOpenAICodexAuthConfig(result.config).changes).toEqual([]);
+      expect((await repairAliases(result.config, fixture.env)).changes).toEqual([]);
+    });
+  });
   it.each(["import", "repair sequence"])(
     "imports canonical JSON and config-selected OAuth sidecars through %s, archiving original bytes",
     async (entrypoint) => {

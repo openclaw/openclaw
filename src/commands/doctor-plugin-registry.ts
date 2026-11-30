@@ -58,6 +58,7 @@ import {
   maybeRepairPluginOpenClawHostLinks,
 } from "./doctor-plugin-host-links.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
+import { repairStaleLocalPluginInstallRecords } from "./doctor/shared/gemini-pilot-plugin-records.js";
 import {
   migrateOfficialPluginInstallProvenance,
   preflightPluginRegistryDoctorMigration,
@@ -428,27 +429,10 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
 async function maybeRepairStaleLocalBundledPluginInstallRecords(
   params: PluginRegistryDoctorRepairParams,
 ): Promise<string[]> {
-  const stale = await listStaleLocalBundledPluginInstallRecordShadows(params);
-  if (stale.length === 0) {
-    return [];
-  }
-
-  const shouldRepair = params.prompter.shouldRepair;
-  note(
-    [
-      shouldRepair
-        ? "Removed stale local bundled plugin install record(s) shadowing bundled plugins:"
-        : "Local bundled plugin install records shadow bundled plugins:",
-      ...stale.map((record) => `- ${record.pluginId}: ${shortenHomePath(record.stalePath)}`),
-      ...(!shouldRepair
-        ? [
-            `Repair with ${formatCliCommand("openclaw doctor --fix")} to remove stale local install records and rebuild the plugin registry.`,
-          ]
-        : []),
-    ].join("\n"),
-    "Plugin registry",
+  return repairStaleLocalPluginInstallRecords(
+    params,
+    await listStaleLocalBundledPluginInstallRecordShadows(params),
   );
-  return shouldRepair ? stale.map((record) => record.pluginId) : [];
 }
 
 async function loadRepairedPluginInstallRecords(
@@ -633,6 +617,9 @@ export async function checkPluginRegistryRepairPending(
       const preflight = readPluginRegistryDoctorMigration(params);
       if (preflight?.action !== "skip-existing") {
         return preflight ? "work" : "undecidable";
+      }
+      if (Object.hasOwn(await loadInstalledPluginIndexInstallRecords(params), "gemini")) {
+        return "work";
       }
       const current = loadInstalledPluginIndex({
         ...params,
