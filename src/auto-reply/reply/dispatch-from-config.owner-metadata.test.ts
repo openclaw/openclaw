@@ -315,3 +315,55 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  { label: "matching bound conversation", boundKey: "global", expectedSuppressed: false },
+  { label: "unbound turn", boundKey: undefined, expectedSuppressed: true },
+  {
+    label: "unrelated bound ACP session",
+    boundKey: "agent:work:acp:other",
+    expectedSuppressed: true,
+  },
+])(
+  "gates ACP child user delivery suppression on matching conversation binding: $label",
+  async ({ boundKey, expectedSuppressed }) => {
+    const cfg = await createOwnerState("dispatch-bound-acp-suppression");
+    const scope = {
+      agentId: "work",
+      sessionKey: "global",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "work" }),
+    };
+    const entry = {
+      sessionId: "bound-child",
+      lifecycleRevision: "rev-1",
+      updatedAt: 1,
+      spawnedBy: "agent:work:parent",
+    } satisfies SessionEntry;
+    replaceSessionEntrySync(scope, entry);
+    sessionMeta.writeAcpSessionMetaForMigration({
+      sessionKey: buildAcpDatabaseSessionKey("global", "work"),
+      lifecycleRevision: entry.lifecycleRevision,
+      meta: {
+        backend: "acpx",
+        agent: "synthetic",
+        runtimeSessionName: "canonical-bound-child",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+    });
+    using resources = new DisposableStack();
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+    try {
+      const gathered = await gather(cfg, dispatcher, resources);
+      const prepared = await prepareDispatchDelivery({
+        ...gathered.state,
+        boundAcpDispatchSessionKey: boundKey,
+      });
+      expect(prepared.suppressAcpChildUserDelivery).toBe(expectedSuppressed);
+    } finally {
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+  },
+);
