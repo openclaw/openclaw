@@ -120,6 +120,20 @@ describe("resolveFollowupDeliveryDecision", () => {
     ]);
   });
 
+  it("quotes the source of a coalesced WhatsApp follow-up, but not a standalone one", async () => {
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
+    turn.queued.originatingReplyToMode = "batched";
+    turn.queued.messageId = "second-message";
+    for (const policy of ["allow", "deny"] as const) {
+      turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
+      const decision = await decide(turn, createSettledExecution("Queued answer"));
+      expect(decision.kind === "deliver" && decision.payloads.map((p) => p.replyToId)).toEqual([
+        policy === "allow" ? "second-message" : undefined,
+      ]);
+    }
+  });
+
   it.each([
     {
       state: undefined,
