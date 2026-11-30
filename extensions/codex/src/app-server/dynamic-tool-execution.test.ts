@@ -159,6 +159,31 @@ describe("dynamic tool execution helpers", () => {
     expect(resolveTimeout("message", { ...messageArgs, timeoutMs: 30_000 })).toBe(600_000);
   });
 
+  it("lets a browser call return its own result after its timeoutMs wait", async () => {
+    vi.useFakeTimers();
+    const call = toolCall("browser", {
+      action: "open",
+      targetUrl: "https://example.com/",
+      timeoutMs: 12_000,
+    });
+    // The browser's own request budget is its navigation wait plus transport slack.
+    const response = executeTool({
+      call,
+      timeoutMs: resolveDynamicToolCallTimeoutMs({ call, config: undefined }),
+      toolBridge: {
+        consumeToolExecutionSnapshot: () => undefined,
+        handleToolCall: () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve(textResponse("tab kept")), 17_000);
+          }),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(toCodexDynamicToolProtocolResponse(await response)).toEqual(textResponse("tab kept"));
+    expect(resolveTimeout("browser", { action: "snapshot", timeoutMs: 601_000 })).toBe(600_000);
+    expect(resolveTimeout("browser", { action: "snapshot" })).toBe(90_000);
+  });
+
   it("uses media image config and caps excessive dynamic tool timeouts", () => {
     const excessive = { prompt: "cat", timeoutMs: 601_000 };
     expect(
