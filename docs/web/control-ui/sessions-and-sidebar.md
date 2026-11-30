@@ -719,7 +719,7 @@ create a child session or fork a conversation, the header links to its parent.
 
 ### Session menu
 
-Root sessions and ordinary Home-linked dashboard sessions can be pinned. Spawned and nested-child sessions reject pin requests, including when they appear as top-level threads. Subagent runs also reject pin requests and remain outside sidebar navigation.
+Root sessions and ordinary Home-linked dashboard sessions can be pinned. Restore an archived chat before pinning it with the sidebar button, session menu, or a drop into **Pinned**. Spawned and nested-child sessions reject pin requests, including when they appear as top-level threads. Subagent runs also reject pin requests and remain outside sidebar navigation.
 
 An ordinary conversation's **Actions** menu also offers **Move to group**.
 Existing ordinary chats that still link to Home remain top-level sessions.
