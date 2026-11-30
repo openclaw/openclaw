@@ -347,9 +347,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "talk.realtime.consultRouting":
     "Gateway relay fallback for final user transcripts when the realtime provider skips openclaw_agent_consult. provider-direct preserves provider replies; force-agent-consult routes through OpenClaw.",
   "talk.consultThinkingLevel":
-    "Use this to override the thinking level for the regular agent run behind Talk realtime consults.",
+    "Use this to override the thinking level for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.consultFastMode":
-    "Use this to set true or false fast mode for the regular agent run behind Talk realtime consults.",
+    "Use this to set true or false fast mode for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.speechLocale":
     'BCP 47 locale id for Talk speech recognition on device nodes and the iOS system-voice fallback, for example "ru-RU". Leave unset to use each device default.',
   "talk.interruptOnSpeech":
