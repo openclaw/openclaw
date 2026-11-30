@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { Agent } from "node:http";
 import path from "node:path";
 import process from "node:process";
+import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { resolveStateDir } from "../config/paths.js";
+import { normalizeHostname } from "../infra/net/hostname.js";
 import { loadProxyline } from "../infra/net/proxyline-runtime.js";
 
 // Debug proxy CA files live under OpenClaw state. Capture data lives in the
@@ -22,11 +24,53 @@ const OPENCLAW_DEBUG_PROXY_URL = "OPENCLAW_DEBUG_PROXY_URL";
 const OPENCLAW_DEBUG_PROXY_CERT_DIR = "OPENCLAW_DEBUG_PROXY_CERT_DIR";
 const OPENCLAW_DEBUG_PROXY_SESSION_ID = "OPENCLAW_DEBUG_PROXY_SESSION_ID";
 const OPENCLAW_DEBUG_PROXY_REQUIRE = "OPENCLAW_DEBUG_PROXY_REQUIRE";
+const OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY = "OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY";
+const OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY = "OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY";
 export const DEBUG_PROXY_CHILD_CAPTURE_USERNAME = "openclaw-capture";
 
 export function readDebugProxyChildEndpoint(env: NodeJS.ProcessEnv = process.env): URL | undefined {
   const endpoint = URL.parse(env[OPENCLAW_DEBUG_PROXY_URL]?.trim() ?? "");
   return endpoint?.username === DEBUG_PROXY_CHILD_CAPTURE_USERNAME ? endpoint : undefined;
+}
+
+/** Recover the provider routing env hidden by the wrapper's loopback listener. */
+export function readDebugProxyChildUpstreamEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv | undefined {
+  const endpoint = readDebugProxyChildEndpoint(env);
+  if (!endpoint?.password || endpoint.protocol !== "http:") {
+    return undefined;
+  }
+  const host = normalizeHostname(endpoint.hostname);
+  if (host !== "localhost" && !isLoopbackIpAddress(host)) {
+    return undefined;
+  }
+  const isListener = (value: string | undefined) => {
+    const url = URL.parse(value ?? "");
+    return (
+      url?.protocol === endpoint.protocol &&
+      url.port === endpoint.port &&
+      normalizeHostname(url.hostname) === host
+    );
+  };
+  const restore = (value: string | undefined, original: string | undefined) => {
+    if (!isListener(value)) {
+      return value;
+    }
+    // A fixed listener port can also appear in the inherited environment.
+    return isListener(original) ? undefined : original;
+  };
+  const originalHttp = env[OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY];
+  const originalHttps = env[OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY];
+  return {
+    HTTP_PROXY: restore(env.HTTP_PROXY, originalHttp),
+    HTTPS_PROXY: restore(env.HTTPS_PROXY, originalHttps),
+    // On Windows, lowercase lookups may also see the uppercase wrapper URL.
+    http_proxy: restore(env.http_proxy, originalHttp),
+    https_proxy: restore(env.https_proxy, originalHttps),
+    NO_PROXY: env.NO_PROXY,
+    no_proxy: env.no_proxy,
+  };
 }
 
 export type DebugProxySettings = {
@@ -98,6 +142,8 @@ export function applyDebugProxyEnv(
     [OPENCLAW_DEBUG_PROXY_URL]: params.proxyUrl,
     [OPENCLAW_DEBUG_PROXY_CERT_DIR]: params.certDir ?? resolveDebugProxyCertDir(env),
     [OPENCLAW_DEBUG_PROXY_SESSION_ID]: params.sessionId,
+    [OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY]: env.HTTP_PROXY ?? "",
+    [OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY]: env.HTTPS_PROXY ?? "",
     HTTP_PROXY: params.proxyUrl,
     HTTPS_PROXY: params.proxyUrl,
     ALL_PROXY: params.proxyUrl,
