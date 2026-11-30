@@ -388,7 +388,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
           )
         : undefined;
       plan.abort();
-      for (const runId of [...result.runIds]) {
+      for (const runId of result.runIds) {
         const execCancellation = custody?.get(runId);
         if (!execCancellation) {
           continue;

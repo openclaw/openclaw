@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
@@ -88,10 +89,14 @@ it.for(["chat.abort", "controller cancellation", "sessions.reset"] as const)(
             sessionId: entry.sessionId,
             storePath,
           });
-          const boundary = transcript.findIndex((event) => event.type === "reset");
+          const boundary = transcript.findIndex(
+            (event) => asOptionalRecord(event)?.type === "reset",
+          );
           expect(boundary).toBeGreaterThan(-1);
           const partialRows = transcript.filter(
-            (event) => event.type === "message" && JSON.stringify(event).includes(partial),
+            (event) =>
+              asOptionalRecord(event)?.type === "message" &&
+              JSON.stringify(event).includes(partial),
           );
           expect(partialRows).toHaveLength(1);
           expect(transcript.indexOf(partialRows[0]!)).toBeLessThan(boundary);
