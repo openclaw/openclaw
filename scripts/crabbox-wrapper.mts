@@ -2506,6 +2506,7 @@ function skipUntilNewline(command: string | string[], index: number) {
 
 function changedGateBaseForCommand(commandArgs: string[]) {
   const requestedBases = [...new Set(changedGateBases(commandArgs))];
+  const hasCheckGate = requestedBases.length > 0;
   if (requestedBases.length > 1) {
     throw new Error(
       `remote changed-gate sync requires one base; received: ${requestedBases.join(", ")}`,
@@ -2530,12 +2531,13 @@ function changedGateBaseForCommand(commandArgs: string[]) {
     return {
       remoteAlias,
       resolvedBase: base.stdout,
+      hasCheckGate,
     };
   }
   if (requestedBase !== "origin/main") {
     throw new Error(`could not resolve explicit changed-gate base: ${requestedBase}`);
   }
-  return { remoteAlias: "", resolvedBase: "origin/main" };
+  return { remoteAlias: "", resolvedBase: "origin/main", hasCheckGate };
 }
 
 function remoteAliasForChangedGateBase(base: string) {
@@ -4095,6 +4097,11 @@ try {
         syncRoot,
         reuseMirror: canonicalProvider === "blacksmith-testbox",
         seedFromBase: canonicalProvider === "ascii-box",
+        syncMainFromSource:
+          canonicalProvider === "blacksmith-testbox" &&
+          !checkGate.hasCheckGate &&
+          !hasOption(normalizedArgs, "--sync-only") &&
+          (invocation.start >= 0 || Boolean(invocation.script)),
         syncPlan: spawnInvocation(
           binary,
           ["sync-plan", "--json", "--limit", "2147483647"],

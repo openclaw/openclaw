@@ -6,6 +6,7 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../lib/session-owner.ts";
 import { customSnoozeStorageKey, readCustomSnooze } from "../lib/sessions/custom-snooze.ts";
+import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
 import {
   createSessionMenuSettings,
   type SessionCommunicationMenuAction,
@@ -165,7 +166,7 @@ export class SessionMenuActions {
       case "copy-session-id":
         return batch || !session.sessionId;
       case "toggle-pin":
-        return batch || session.pinnable === false || session.isChild === true || session.archived;
+        return batch || !canToggleSessionPin(session);
       case "snooze":
       case "wake":
         return (

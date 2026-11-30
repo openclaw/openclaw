@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { CronQuarantinedJob, QuarantinedCronConfigJob } from "../../../cron/store.js";
 import type { CronStoreFile } from "../../../cron/types.js";
 import { prepareProviderModelPolicySurfaces } from "../../../plugins/provider-model-routes.js";
+import { canRetireGeminiPlugin } from "../auth-config-profile-refs.js";
 import type { LegacyCodexModelIdentity } from "../shared/codex-route-model-ref.js";
 import {
   createRetiredModelRefRepairResolver,
@@ -121,6 +122,8 @@ export async function planLegacyCronStoreRepair(params: LegacyCronStoreRepairPar
       ? params.normalized
       : normalizeStoredCronJobs(state.rawJobs, {
           migrateCodexModelRefs: params.migrateCodexModelRefs,
+          authProfileIdMap: params.authProfileIdMap,
+          migrateUnpinnedGemini: canRetireGeminiPlugin(params.cfg),
           shouldMigrateCodexRuntimePolicyTarget: (target) =>
             !blockedRuntimePolicyTargets.has(cronCodexRuntimePolicyTargetKey(target)),
         });

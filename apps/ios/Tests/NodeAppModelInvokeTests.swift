@@ -1780,6 +1780,19 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.chatSessionKey == "incident-42")
     }
 
+    @Test @MainActor func `opening a chat from its list row keeps the row for the header`() {
+        let appModel = NodeAppModel()
+        var row = OpenClawChatSessionEntry(key: "agent:main:release-notes")
+        row.label = "Release notes"
+
+        appModel.openChat(sessionKey: row.key, preview: row)
+        #expect(appModel.chatSessionPreview(for: "agent:main:release-notes")?.label == "Release notes")
+        #expect(appModel.chatSessionPreview(for: "agent:main:pricing") == nil)
+
+        appModel.openChat(sessionKey: "agent:main:pricing")
+        #expect(appModel.chatSessionPreview(for: "agent:main:release-notes") == nil)
+    }
+
     @Test @MainActor func `opening nil chat session clears explicit chat focus`() {
         let appModel = NodeAppModel()
         appModel.gatewayDefaultAgentId = "main"
@@ -2335,6 +2348,12 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             responseJSON,
             approvalID: "approval-race",
             attemptedDecision: .deny))
+        let canonicalReadback = try encodedFixtureJSON(JSONDecoder().decode(
+            ApprovalGetResult.self, from: Data(responseJSON.utf8)))
+        appModel._test_setUnifiedExecApprovalGetResponse(canonicalReadback)
+        await appModel._test_handleExecApprovalResolvedForCurrentGateway(
+            approvalId: "approval-race",
+            recoveryPushGatewayDeviceID: nil)
         #expect(appModel.pendingExecApprovalPrompt?.id == "approval-race")
         #expect(appModel._test_pendingExecApprovalState().resolved ==
             "This approval was already set to Always Allow.")
@@ -2365,6 +2384,10 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             ownWinnerResponse,
             approvalID: "approval-race",
             attemptedDecision: .allowAlways))
+        ownWinnerModel._test_setUnifiedExecApprovalGetResponse(canonicalReadback)
+        await ownWinnerModel._test_handleExecApprovalResolvedForCurrentGateway(
+            approvalId: "approval-race",
+            recoveryPushGatewayDeviceID: nil)
         #expect(ownWinnerModel.pendingExecApprovalPrompt?.id == "approval-race")
         #expect(ownWinnerModel._test_pendingExecApprovalState().resolved ==
             "Approval set to Always Allow.")

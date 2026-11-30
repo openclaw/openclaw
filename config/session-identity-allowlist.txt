@@ -289,7 +289,7 @@ src/agents/cli-runner/execute-plugin.ts	3
 src/agents/cli-runner/execute.ts	3
 src/agents/cli-runner/history-boundary.ts	6
 src/agents/cli-runner/prepare.ts	3
-src/agents/cli-runner/session-history.ts	10
+src/agents/cli-runner/session-history.ts	8
 src/agents/cli-runner/types.ts	1
 src/agents/cli-session-store.ts	17
 src/agents/cli-session.ts	1
@@ -854,14 +854,12 @@ src/gateway/server-methods/chat-abort-handler.ts	11
 src/gateway/server-methods/chat-abort-session-plan.ts	10
 src/gateway/server-methods/chat-aborted-partial.ts	5
 src/gateway/server-methods/chat-history-handler.ts	2
-src/gateway/server-methods/chat-history-recovery.ts	2
 src/gateway/server-methods/chat-history-session-read.ts	6
 src/gateway/server-methods/chat-inject.ts	4
 src/gateway/server-methods/chat-message-get-handler.ts	4
 src/gateway/server-methods/chat-metadata-runtime.ts	1
 src/gateway/server-methods/chat-pending-inputs-dismiss-handler.ts	5
-src/gateway/server-methods/chat-pending-inputs.ts	4
-src/gateway/server-methods/chat-prediction-handler.ts	6
+src/gateway/server-methods/chat-prediction-handler.ts	4
 src/gateway/server-methods/chat-reply-media.ts	1
 src/gateway/server-methods/chat-send-admission-errors.ts	1
 src/gateway/server-methods/chat-send-admission.ts	6
@@ -885,7 +883,6 @@ src/gateway/server-methods/chat-send-source-finalization.ts	4
 src/gateway/server-methods/chat-send-tool-event-recipients.ts	2
 src/gateway/server-methods/chat-send-turn-adoption.ts	8
 src/gateway/server-methods/chat-send-work-admission.ts	13
-src/gateway/server-methods/chat-steer-now-handler.ts	4
 src/gateway/server-methods/chat-transcript-inject.ts	8
 src/gateway/server-methods/chat-transcript-media-enrichment.ts	3
 src/gateway/server-methods/chat-transcript-persistence.ts	7
@@ -912,7 +909,6 @@ src/gateway/server-methods/plugin-approval.ts	2
 src/gateway/server-methods/projects-session-store.ts	2
 src/gateway/server-methods/request-authorization.ts	6
 src/gateway/server-methods/requester-model-catalog.ts	2
-src/gateway/server-methods/session-active-runs.ts	4
 src/gateway/server-methods/session-activity-summary.ts	4
 src/gateway/server-methods/session-catalog-entry-snapshot.ts	2
 src/gateway/server-methods/session-change-event.ts	2
@@ -1073,7 +1069,7 @@ src/gateway/talk/relay/state.ts	1
 src/gateway/talk/run-ownership.ts	9
 src/gateway/talk/session-start.ts	3
 src/gateway/talk/transcription-relay.ts	1
-src/gateway/talk/voice-selection.ts	11
+src/gateway/talk/voice-selection.ts	9
 src/gateway/terminal/agent-session-drain.ts	2
 src/gateway/tool-resolution-authority.ts	1
 src/gateway/tool-resolution-completion.ts	1

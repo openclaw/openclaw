@@ -504,13 +504,19 @@ To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
 nothing to stop. It does not start a new reply. If the acknowledgment is lost
 while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
-targets only that reply, not a newer turn.
+targets only that reply, not a newer turn. This also applies if the reply already
+shows **Interrupted** when you first type `/stop` after reconnecting.
 If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
 partial text. If the same Gateway delivers the complete reply after reconnecting,
 it replaces the partial text without resending your message or changing your next draft.
+If the Gateway confirms that the turn finished silently, Quick Chat clears the
+warning without adding a reply.
+If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
+instead of the connection warning. If the Gateway reports that the reply failed,
+Quick Chat shows the error in place of that warning and keeps your next draft.
 
 ## CLI and SSH alternative
 

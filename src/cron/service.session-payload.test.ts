@@ -246,6 +246,47 @@ describe("unstarted scheduled admission", () => {
     expect(cron.getJob(job.id)).toMatchObject({ enabled: true, state: { nextRunAtMs: dueAt } });
   });
 
+  it("runs the scheduled one-shot on time after a busy manual skip", async () => {
+    const dueAt = Date.parse("2026-10-20T16:59:50Z");
+    let idle = false;
+    const { cron, run, tick } = await service({ isExecutionIdle: () => idle }, dueAt - 5_000);
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+        idleOnly: true,
+        payload: { kind: "systemEvent", text: "Reminder" },
+      }),
+    );
+    await cron.start();
+    await cron.run(job.id, "force");
+    expect(run).not.toHaveBeenCalled();
+    idle = true;
+    expect((await cron.status()).nextWakeAtMs).toBe(dueAt);
+    await tick(dueAt);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("runs a waiting one-shot before its window closes when idle-only is turned off", async () => {
+    const dueAt = Date.parse("2026-10-20T16:59:50Z");
+    const { cron, run, tick } = await service({ isExecutionIdle: () => false }, dueAt - 1_000);
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        activeHours: { start: "16:59", end: "17:00", timezone: "UTC" },
+        idleOnly: true,
+        payload: { kind: "systemEvent", text: "Reminder" },
+      }),
+    );
+    await cron.start();
+    await tick(dueAt);
+    expect(run).not.toHaveBeenCalled();
+
+    await cron.update(job.id, { idleOnly: false });
+    await tick(dueAt + MIN_REFIRE_GAP_MS);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("runs a deferred one-shot in its edited active window", async () => {
     const dueAt = Date.parse("2026-10-20T09:55:00Z");
     const { cron, run, tick } = await service({}, dueAt - 60_000);
