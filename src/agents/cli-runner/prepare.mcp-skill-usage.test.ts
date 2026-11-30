@@ -1,4 +1,5 @@
 import { unlinkSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, onTestFinished } from "vitest";
 import {
@@ -22,67 +23,78 @@ import {
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunContext } from "./prepare.js";
 
-it.each(["present", "missing"])("CLI MCP skill accounting: %s file", async (file) => {
-  const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
-  onTestFinished(() => fixture.cleanup());
-  const { dir, sessionTarget } = fixture.session;
-  const { skillFilePath, snapshot } = createWeatherSkillFixture(dir, true);
-  const config = {
-    agents: { defaults: { workspace: dir, skipBootstrap: true } },
-    plugins: { enabled: false },
-  };
-  setRuntimeConfigSnapshot(config);
-  onTestFinished(clearRuntimeConfigSnapshot);
-  cliBackendsTesting.setDepsForTest({
-    resolvePluginSetupCliBackend: () => undefined,
-    resolveRuntimeCliBackends: () => [createClaudeMcpCliBackend()],
-  });
-  onTestFinished(() => cliBackendsTesting.resetDepsForTest());
-  onTestFinished(closeMcpLoopbackServer);
-  const stop = registerSkillUsageTracking();
-  onTestFinished(stop);
-  const context = await fixture.prepare({
-    config,
-    agentId: "main",
-    provider: "claude-cli",
-    cliToolAvailability: { native: [], openClaw: ["read"] },
-    skillsSnapshot: snapshot,
-    sessionKey: sessionTarget.sessionKey,
-  });
-  onTestFinished(async () => {
-    await context.preparedBackend.cleanup?.();
-  });
-  const capture = expectDefined(context.preparedBackend.mcpClientGrantCapture, "MCP capture");
-  const captureKey = "read-skill";
-  const tracking = createCliToolTracking(context);
-  tracking.beginGatewayCapture(captureKey, () => {});
-  onTestFinished(() => tracking.finalizeCapture(() => {}));
-  if (file === "missing") {
-    unlinkSync(skillFilePath);
-  }
-  const response = await mcp.request(
-    mcp.runtime(),
-    mcp.toolCall("read", { path: skillFilePath, optional: true }),
-    { token: capture.transportToken, captureKey },
-  );
-  expect(await mcp.json(response)).toMatchObject({
-    result: {
-      isError: false,
-      content: [
-        expect.objectContaining({
-          text: expect.stringContaining(
-            file === "missing" ? "Optional file not found" : "Read forecast data before replying.",
-          ),
-        }),
-      ],
-    },
-  });
-  await waitForDiagnosticEventsDrained();
-  await stop();
-  const { DatabaseSync } = requireNodeSqlite();
-  using db = new DatabaseSync(resolveOpenClawStateSqlitePath(), { readOnly: true });
-  const rows = db
-    .prepare("SELECT skill_name, use_count FROM skill_usage WHERE skill_file = ?")
-    .all(skillFilePath);
-  expect(rows).toEqual(file === "missing" ? [] : [{ skill_name: "weather", use_count: 1 }]);
-});
+it.each(["plain", "missing", "file URL", "@ reference"])(
+  "CLI MCP skill accounting: %s",
+  async (file) => {
+    const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
+    onTestFinished(() => fixture.cleanup());
+    const { dir, sessionTarget } = fixture.session;
+    const { skillFilePath, snapshot } = createWeatherSkillFixture(dir, true);
+    const config = {
+      agents: { defaults: { workspace: dir, skipBootstrap: true } },
+      plugins: { enabled: false },
+    };
+    setRuntimeConfigSnapshot(config);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    cliBackendsTesting.setDepsForTest({
+      resolvePluginSetupCliBackend: () => undefined,
+      resolveRuntimeCliBackends: () => [createClaudeMcpCliBackend()],
+    });
+    onTestFinished(() => cliBackendsTesting.resetDepsForTest());
+    onTestFinished(closeMcpLoopbackServer);
+    const stop = registerSkillUsageTracking();
+    onTestFinished(stop);
+    const context = await fixture.prepare({
+      config,
+      agentId: "main",
+      provider: "claude-cli",
+      cliToolAvailability: { native: [], openClaw: ["read"] },
+      skillsSnapshot: snapshot,
+      sessionKey: sessionTarget.sessionKey,
+    });
+    onTestFinished(async () => {
+      await context.preparedBackend.cleanup?.();
+    });
+    const capture = expectDefined(context.preparedBackend.mcpClientGrantCapture, "MCP capture");
+    const captureKey = "read-skill";
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(captureKey, () => {});
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    if (file === "missing") {
+      unlinkSync(skillFilePath);
+    }
+    const path =
+      file === "file URL"
+        ? pathToFileURL(skillFilePath).href
+        : file === "@ reference"
+          ? `@${skillFilePath}`
+          : skillFilePath;
+    const response = await mcp.request(
+      mcp.runtime(),
+      mcp.toolCall("read", { path, optional: true }),
+      { token: capture.transportToken, captureKey },
+    );
+    expect(await mcp.json(response)).toMatchObject({
+      result: {
+        isError: false,
+        content: [
+          expect.objectContaining({
+            text: expect.stringContaining(
+              file === "missing"
+                ? "Optional file not found"
+                : "Read forecast data before replying.",
+            ),
+          }),
+        ],
+      },
+    });
+    await waitForDiagnosticEventsDrained();
+    await stop();
+    const { DatabaseSync } = requireNodeSqlite();
+    using db = new DatabaseSync(resolveOpenClawStateSqlitePath(), { readOnly: true });
+    const rows = db
+      .prepare("SELECT skill_name, use_count FROM skill_usage WHERE skill_file = ?")
+      .all(skillFilePath);
+    expect(rows).toEqual(file === "missing" ? [] : [{ skill_name: "weather", use_count: 1 }]);
+  },
+);

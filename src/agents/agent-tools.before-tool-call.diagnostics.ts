@@ -1,4 +1,3 @@
-import os from "node:os";
 import path from "node:path";
 import {
   diagnosticErrorCategory,
@@ -47,6 +46,7 @@ import { normalizeFileToolPathParam } from "./agent-tools.params.js";
 import { getBeforeToolCallSourceTool } from "./before-tool-call-metadata.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
+import { expandFileToolPath, resolveLocalPathToCwd } from "./sessions/tools/path-utils.js";
 import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
 import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
@@ -315,17 +315,16 @@ function resolveRelativeToolPath(candidate: string, ctx?: HookContext): string |
   if (trimmed.startsWith("node://") || isWorkspaceSkillReadPath(trimmed)) {
     return trimmed;
   }
-  if (trimmed === "~") {
-    return os.homedir();
-  }
-  if (trimmed.startsWith("~/")) {
-    return path.resolve(os.homedir(), trimmed.slice(2));
-  }
-  if (path.isAbsolute(trimmed)) {
-    return path.resolve(trimmed);
-  }
-  const base = ctx?.workspaceDir ?? ctx?.cwd;
-  return base ? path.resolve(base, trimmed) : undefined;
+  const base = ctx?.cwd ?? ctx?.workspaceDir;
+  const expanded =
+    base && !ctx?.sandbox && !ctx?.skillUsagePaths
+      ? resolveLocalPathToCwd(trimmed, base)
+      : expandFileToolPath(trimmed);
+  return path.isAbsolute(expanded)
+    ? path.resolve(expanded)
+    : base
+      ? path.resolve(base, expanded)
+      : undefined;
 }
 
 function readToolPathCandidate(params: unknown, ctx?: HookContext): string | undefined {
