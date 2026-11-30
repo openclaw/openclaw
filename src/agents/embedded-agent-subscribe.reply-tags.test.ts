@@ -12,7 +12,6 @@ import {
   emitAssistantTextEnd,
   expectFencedChunks,
   extractTextPayloads,
-  createTextEndBlockReplyHarness,
   emitMessageStartAndEndForAssistantText,
   extractAgentEventPayloads,
   expectSingleAgentEventText,
