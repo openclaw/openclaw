@@ -162,6 +162,9 @@ export async function runEmbeddedAttemptSettledPhase(
         }),
       );
     }
+    if (attempt.completionCheck?.conversationScribe?.failure) {
+      setFailure(new Error(attempt.completionCheck.conversationScribe.failure), "prompt");
+    }
     try {
       if (input.getRepairedRejectedProviderReplay() && !rewoundBeforeAgentFinalizeRevision) {
         activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
