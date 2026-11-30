@@ -926,6 +926,19 @@ describe("worker turn launcher failure recovery", () => {
       let nodeDisconnected = false;
       const worker = createLauncher({
         reconcileActivePlacement,
+        redispatchPlacement: async () => {
+          if (!nodeDisconnected) {
+            await fx.seedActivePlacement();
+            const active = fx.placements.get(fx.SESSION_ID);
+            if (active?.state !== "active") {
+              throw new Error("expected active redispatched placement");
+            }
+            return active;
+          }
+          const unavailable = new WorkerRunnerUnavailableError();
+          unavailable.providerDispatchStarted = false;
+          throw unavailable;
+        },
         environments: environmentForTunnel({
           get: vi.fn(() => nodeEnvironment),
           startTunnel: async ({ environmentId, ownerEpoch }) => {
