@@ -20,8 +20,8 @@ vi.mock("../config/io.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => config,
   loadConfig: () => config,
 }));
-// mock-isolation: this suite exercises event rendering after operator admission.
 // The request transport is mocked below; the runtime admission guard is unchanged.
+// mock-isolation: this suite exercises event rendering after operator admission.
 vi.mock("../gateway/operator-cli-message-input.js", () => ({
   assertGatewayCliMessageContext: vi.fn(),
 }));
