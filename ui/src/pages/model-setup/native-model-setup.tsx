@@ -19,7 +19,6 @@ import { SettingsSectionHeader } from "../../components/solid/settings-ui.tsx";
 import { chatModelUnavailableMessage } from "../../lib/chat/model-select-state.ts";
 import {
   loadModelCatalog,
-  modelCatalogRefreshError,
   readModelCatalog,
   subscribeModelCatalogCache,
   subscribeModelCatalogChanges,
@@ -285,7 +284,7 @@ export function NativeModelSetupView(props: { owner: NativeModelSetup }) {
         <Loading on={props.owner.request()}>
           <NativeCatalogError
             owner={props.owner}
-            message={modelCatalogRefreshError(latest(() => props.owner.result()))}
+            message={nativeCatalogRefreshError(latest(() => props.owner.result()))}
           />
         </Loading>
       </Errored>
@@ -300,11 +299,22 @@ function NativeCatalogStatus(props: { owner: NativeModelSetup }) {
       !props.owner.result().pendingProviders?.length &&
       props.owner.request() &&
       props.owner.models().length === 0 &&
-      !modelCatalogRefreshError(props.owner.result()) ? (
+      !props.owner.result().refreshFailed ? (
         <p role="status">{t("modelSetup.nativeModels.empty")}</p>
       ) : undefined}
     </>
   );
+}
+
+function nativeCatalogRefreshError(result: ModelCatalogResult): string | null {
+  // Unlike passive pickers, setup offers an explicit retry even with cached rows.
+  return result.refreshFailed
+    ? t(
+        result.models.length
+          ? "chat.modelControls.modelsRefreshFailed"
+          : "chat.modelControls.modelsUnavailable",
+      )
+    : null;
 }
 
 function NativeCatalogError(props: { owner: NativeModelSetup; message: string | null }) {
