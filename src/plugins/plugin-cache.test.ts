@@ -746,6 +746,7 @@ it("retains compact file facts across every metadata acquisition path", () => {
   withPluginCache(cache, () => {
     pluginCacheStatSync(file("stat.json"));
     pluginCacheLstatSync(file("alias.json"));
+    pluginCacheLstatSync(file("folder"));
     checkEntry(root, "checked.json");
     readFile(root, "bounded.json");
     readPluginCacheJsonFile(file("regular.json"));
@@ -763,28 +764,29 @@ it("retains compact file facts across every metadata acquisition path", () => {
         .map((entry) => [entry.name, entry.isFile(), entry.isDirectory(), entry.isSymbolicLink()]),
     );
     expect(entries.filter((entry) => entry instanceof fs.Dirent)).toHaveLength(0);
-    for (const record of cache.roots.values()) {
-      for (const [name, facts] of record.paths) {
-        for (const kind of ["stat", "lstat"] as const) {
-          const captured = facts[kind];
-          if (!captured) {
-            continue;
-          }
-          const actual =
-            kind === "stat"
-              ? fs.statSync(path.join(record.rootDir, name))
-              : fs.lstatSync(path.join(record.rootDir, name));
-          for (const key of ["mode", "uid", "nlink", "dev", "ino", "size", "mtimeMs"] as const) {
-            expect(captured[key]).toBe(actual[key]);
-          }
-          expect([captured.isFile(), captured.isDirectory(), captured.isSymbolicLink()]).toEqual([
-            actual.isFile(),
-            actual.isDirectory(),
-            actual.isSymbolicLink(),
-          ]);
-          expect(captured).not.toBeInstanceOf(fs.Stats);
-        }
+    // Realpath resolution also caches ancestors shared with other tests. Only the
+    // files and directories owned by this fixture are stable for a fresh stat.
+    const paths = getPluginCacheRoot(root).paths;
+    for (const [name, kind] of [
+      ["stat.json", "stat"],
+      ["alias.json", "lstat"],
+      ["folder", "lstat"],
+      ["checked.json", "stat"],
+      ["bounded.json", "stat"],
+      ["regular.json", "stat"],
+    ] as const) {
+      const captured = paths.get(name)?.[kind];
+      assert(captured, `missing cached ${kind} for ${name}`);
+      const actual = kind === "stat" ? fs.statSync(file(name)) : fs.lstatSync(file(name));
+      for (const key of ["mode", "uid", "nlink", "dev", "ino", "size", "mtimeMs"] as const) {
+        expect(captured[key], `${name}:${kind}.${key}`).toBe(actual[key]);
       }
+      expect([captured.isFile(), captured.isDirectory(), captured.isSymbolicLink()]).toEqual([
+        actual.isFile(),
+        actual.isDirectory(),
+        actual.isSymbolicLink(),
+      ]);
+      expect(captured).not.toBeInstanceOf(fs.Stats);
     }
     fs.appendFileSync(file("stat.json"), "more");
     expect(pluginCacheStatSync(file("stat.json"))?.size).toBe(2);
