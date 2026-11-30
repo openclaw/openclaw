@@ -1,6 +1,6 @@
 // Host-only entrypoint: this file and app source are never mounted into the
 // package-under-test container. Keep the capture module dependency-light.
-import { writeSync } from "node:fs";
+import { lstatSync, writeSync } from "node:fs";
 import { publishDiagnostics } from "./e2e/lib/upgrade-survivor/diagnostics.mjs";
 
 let publicationStage = "arguments";
@@ -43,5 +43,13 @@ try {
   process.stderr.write(
     `Upgrade survivor diagnostics missing: safe host publication failed (${publicationStage}${sourceLine ? `; diagnostics.mjs:${sourceLine}` : ""}).\n`,
   );
+  try {
+    const stat = lstatSync(`${process.argv[3]}/summary.json`);
+    process.stderr.write(
+      `Summary input metadata: bytes=${stat.size}; links=${stat.nlink}; mode=${(stat.mode & 0o777).toString(8)}; owner=${stat.uid}; reader=${process.getuid?.() ?? "unavailable"}; regular=${stat.isFile()}; symlink=${stat.isSymbolicLink()}.\n`,
+    );
+  } catch {
+    process.stderr.write("Summary input metadata: unavailable.\n");
+  }
   process.exitCode = 1;
 }

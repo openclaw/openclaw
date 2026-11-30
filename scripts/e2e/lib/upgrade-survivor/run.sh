@@ -1803,7 +1803,11 @@ update_candidate() {
     CURRENT_PHASE="recovery-update-command"
   fi
   update_outcome="failed"
-  if [ "$SCENARIO" = "recovery-cleanup" ]; then
+  if [ "$SCENARIO" = "base" ] && [ "$after_repair" = "1" ] && [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then
+    openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${update_env[@]}" \
+      node scripts/e2e/lib/upgrade-survivor/assertions.mjs request-chat-update "$update_json" \
+      >"$ARTIFACT_ROOT/recovery-chat-request.log" 2>"$update_err" || update_status=$?
+  elif [ "$SCENARIO" = "recovery-cleanup" ]; then
     # Keep sampler output outside the old updater's JSON and join its process group.
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs \
       "$ARTIFACT_ROOT/recovery-resources.tsv" update -- bash -c \
@@ -2176,6 +2180,9 @@ NODE
       restart_runtime_evidence="$ARTIFACT_ROOT/restart-runtime-fixture.json"
     fi
   done <<<"$plugin_rows"
+  if [ "$SCENARIO" = "base" ]; then
+    registry_args+=("openclaw" "$restart_fixture_version" "$fixture_package")
+  fi
   # Installed official plugins, not just the runtime, follow the synthetic host
   # cohort. Keep the sealed candidate bytes and deliberately absent packages intact.
   OPENCLAW_NPM_REGISTRY_UPSTREAM="$NPM_CONFIG_REGISTRY" \
@@ -2235,6 +2242,9 @@ repair_update_restart_auth() {
     # New targets exercise absent containment and its warning. Frozen cuts
     # without that contract retain their original native-contained recovery.
     phase prepare-restart-manager install_update_restart_systemctl_shim "$membership_mode" || return "$?"
+    if [ "$SCENARIO" = "base" ]; then
+      openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw config set update.channel beta || return "$?"
+    fi
     # Start is preparation only. The following updater must replace this exact
     # supervisor itself; its existing replacement and auth assertions remain required.
     phase prepare-recovery-service run_update_restart_probe_gateway start 18789 "$COMMAND_TIMEOUT"
@@ -2251,6 +2261,11 @@ repair_update_restart_auth() {
       # A resident Gateway finishes the core run before its watcher records plugin
       # maintenance; the plugin assertions below read that terminal result.
       phase await-recovery-plugin-maintenance await_recovery_plugin_maintenance || return "$?"
+    fi
+    if [ "$SCENARIO" = "base" ]; then
+      phase assert-update-notice node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
+        assert-update-notice "$ARTIFACT_ROOT/recovery-update.json.request" \
+        "$ARTIFACT_ROOT/recovery-update-settled.json" "$ARTIFACT_ROOT/recovery-update-notice.json" || return "$?"
     fi
     if [ "$SCENARIO" = "late-plugin-failure" ]; then
       [ "${last_update_restart_route:-}" = resident ] || {

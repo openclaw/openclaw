@@ -445,6 +445,9 @@ it("reports only a fixed publisher source coordinate for a rejected private summ
   expect(result.stderr).toMatch(
     /safe host publication failed \(snapshot-publication; diagnostics\.mjs:\d+\)/u,
   );
+  expect(result.stderr).toMatch(
+    /Summary input metadata: bytes=\d+; links=1; mode=\d+; owner=\d+; reader=(?:\d+|unavailable); regular=true; symlink=false\./u,
+  );
   expect(result.stderr).not.toContain(secret);
   expect(result.stderr).not.toContain(privateBody);
   expect(result.stderr).not.toContain(f.root);

@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
@@ -2136,6 +2137,118 @@ function assertMobilePairingEvidence(files) {
   }
 }
 
+function callNoticeGateway(method, params) {
+  const response = spawnSync(
+    "openclaw",
+    [
+      "gateway",
+      "call",
+      method,
+      "--url",
+      "ws://127.0.0.1:18789",
+      "--token",
+      requireEnv("GATEWAY_AUTH_TOKEN_REF"),
+      "--timeout",
+      "10000",
+      "--json",
+      "--params",
+      JSON.stringify(params),
+    ],
+    { timeout: 15_000, maxBuffer: 2 * 1024 * 1024, encoding: "utf8" },
+  );
+  assert(response.status === 0 && !response.error, `${method} notice probe failed`);
+  return JSON.parse(response.stdout);
+}
+
+async function requestChatUpdate([file]) {
+  const request = callNoticeGateway("update.run", { sessionKey: "agent:main:main" });
+  assert(request.ok && typeof request.runId === "string", "conversation update was not admitted");
+  writeJson(`${file}.request`, request);
+  const database = path.join(requireEnv("OPENCLAW_STATE_DIR"), "state/openclaw.sqlite");
+  const deadline = Date.now() + 12 * 60_000;
+  let terminal;
+  while (Date.now() < deadline) {
+    terminal = readDatabase(database, (db) =>
+      db
+        .prepare("SELECT run_id, phase, status FROM update_runs WHERE run_id = ?")
+        .get(request.runId),
+    );
+    if (terminal && terminal.status !== "running") {
+      break;
+    }
+    await delay(250);
+  }
+  assert(
+    terminal?.status === "succeeded" && terminal.phase === "finished",
+    "conversation update did not finish",
+  );
+  const status = spawnSync("openclaw", ["update", "status", "--json"], {
+    timeout: 120_000,
+    maxBuffer: 2 * 1024 * 1024,
+    encoding: "utf8",
+  });
+  assert(status.status === 0 && !status.error, "conversation update status was unavailable");
+  const run = JSON.parse(status.stdout.slice(status.stdout.indexOf("{"))).lastRun;
+  assert(
+    run?.runId === request.runId && run.status === "succeeded" && run.phase === "finished",
+    "conversation update status changed its run",
+  );
+  writeJson(file, run);
+}
+
+function assertUpdateNotice([requestFile, settledFile, outputFile]) {
+  const request = readUpdateJson(requestFile);
+  const run = readUpdateJson(settledFile);
+  assertStrict.equal(run.runId, request.runId);
+  assertStrict.equal(run.verification?.noticeDelivered, true);
+  const pending =
+    "✅ OpenClaw core updated; plugins are still refreshing. Check `openclaw update status` for the final plugin result.";
+  const finished =
+    "✅ OpenClaw updated.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
+  const history = callNoticeGateway("chat.history", { sessionKey: "agent:main:main", limit: 100 });
+  assertStrict.equal(history.sessionId, LEGACY_SESSION_MAIN_ID);
+  const notices = (history.messages ?? []).flatMap((message) => {
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : message.content
+            ?.filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("\n");
+    const at =
+      typeof message.timestamp === "number" ? message.timestamp : Date.parse(message.timestamp);
+    return message.role === "assistant" &&
+      (text === pending || text === finished) &&
+      Number.isFinite(at) &&
+      at >= run.finishedAtMs
+      ? [{ text, at }]
+      : [];
+  });
+  assertStrict.equal(notices.length, 1, "conversation update has no unique delivered completion");
+  const notice = notices[0];
+  const plugin = run.steps.findLast((step) => step.step === "plugins");
+  assert(plugin && plugin.status === "completed", "notice probe plugin work did not finish");
+  const pluginsAtNotice =
+    plugin.endedAtMs <= notice.at
+      ? "completed"
+      : plugin.startedAtMs <= notice.at
+        ? "in_progress"
+        : "not-started";
+  assertStrict.equal(notice.text, pluginsAtNotice === "completed" ? finished : pending);
+  const proof = {
+    runId: run.runId,
+    text: notice.text,
+    noticeAtMs: notice.at,
+    pluginsAtNotice,
+    pluginStartedAtMs: plugin.startedAtMs,
+    pluginEndedAtMs: plugin.endedAtMs,
+  };
+  writeJson(outputFile, proof);
+  // Only these exact two public strings and bounded numeric observations reach the log.
+  assertStrict.match(run.runId, /^[a-f0-9-]{36}$/u);
+  console.log(`Observed update notice: ${JSON.stringify(proof)}`);
+}
+
 function assertLatePluginFailure([initialFile, settledFile, statusFile, requestsFile, outputFile]) {
   const initial = readUpdateJson(initialFile);
   const settled = readUpdateJson(settledFile);
@@ -2255,6 +2368,8 @@ const commands = {
   "assert-recoverable-update-json": assertRecoverableUpdateJson,
   "assert-successful-update-json": assertSuccessfulUpdateJson,
   "assert-late-plugin-failure": assertLatePluginFailure,
+  "request-chat-update": requestChatUpdate,
+  "assert-update-notice": assertUpdateNotice,
   "assert-repair-json": assertRepairJson,
   "assert-mobile-pairing-evidence": assertMobilePairingEvidence,
 };
