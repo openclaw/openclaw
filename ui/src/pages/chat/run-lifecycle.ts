@@ -64,6 +64,8 @@ export type ChatRunError = {
     | "chatgpt_business_usage_limit"
     | "chatgpt_consumer_usage_limit";
   summary: string;
+  /** Structured provider from this run's auth refresh failure, never an account. */
+  provider?: string;
   /** Display ownership only; the session reducer retains each run's diagnostic. */
   runId?: string;
 };
@@ -216,6 +218,7 @@ export function setChatRunError(
   summary: string,
   runId?: string,
   kind?: ChatRunError["kind"],
+  provider?: string,
 ) {
   chatRunPresentation(state).batch(() => {
     setChatRunOwner(state, runId);
@@ -224,6 +227,7 @@ export function setChatRunError(
     }
     state.chatRunError = {
       ...(kind ? { kind } : {}),
+      ...(provider ? { provider } : {}),
       summary: redactToolDetail(summary.trim()),
       ...(runId ? { runId } : {}),
     };
