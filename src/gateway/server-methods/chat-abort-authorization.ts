@@ -260,11 +260,12 @@ export function canRequesterAbortChatRun(
   if (!ownerDeviceId && !ownerConnId) {
     // Work no connection owns (scheduled, channel and hook turns) belongs to its session:
     // only that session's creator or an administrator stops it, never another member.
-    // Session ids are unique per incarnation; the plan already scoped the selection.
+    // Session ids are unique per incarnation; the plan already scoped the selection, so input
+    // still preparing (no incarnation bound yet) belongs to the session it was selected from.
     return Boolean(
       !options.requireOwnerMatch &&
       requester.managedSessionId &&
-      entry.sessionId === requester.managedSessionId,
+      (!entry.sessionId || entry.sessionId === requester.managedSessionId),
     );
   }
   return Boolean(

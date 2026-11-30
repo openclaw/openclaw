@@ -40,6 +40,9 @@ it("lets only an administrator, the session's creator or the starter stop work n
   expect(canRequesterAbortChatRun(ownerless, member(true), { requireOwnerMatch: true })).toBe(
     false,
   );
+  // Input still preparing has no incarnation yet: its session's creator may stop it, a member not.
+  expect(canRequesterAbortChatRun({ ...ownerless, sessionId: "" }, member(true))).toBe(true);
+  expect(canRequesterAbortChatRun({ ...ownerless, sessionId: "" }, member(false))).toBe(false);
 
   const starter = createTestOperatorAuthority({
     canonicalIdentity: null,
