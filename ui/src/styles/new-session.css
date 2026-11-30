@@ -1237,6 +1237,15 @@ span.new-session-page__select {
 }
 
 @media (max-width: 560px) {
+  /* The recording row has only the waveform and action discs. Keep matching
+     corner insets when the editor is not using the iPad keyboard accessory. */
+  :root:not([data-shell-keyboard])
+    .new-session-page__composer
+    > .agent-chat__input--dictating:not(:has(.new-session-page__message:focus))
+    .agent-chat__composer-footer {
+    padding: 4px 8px 8px;
+  }
+
   .new-session-page .agent-chat__welcome-clawd {
     margin-bottom: 0;
   }
