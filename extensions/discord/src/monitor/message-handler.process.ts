@@ -151,10 +151,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
   // Delivery is dispatch-scoped: the model may continue after the message tool
   // returns, but that continuation cannot undo the visible thread reply.
   let threadReplyDelivered = false;
-  const replyReference = {
-    peek: () => (adoptedThreadId ? undefined : sourceReplyReference.peek()),
-    use: () => (adoptedThreadId ? undefined : sourceReplyReference.use()),
-  };
+  const currentReplyReference = () => (adoptedThreadId ? undefined : sourceReplyReference);
   const {
     replyPipeline,
     onModelSelected,
@@ -169,7 +166,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
   } = createDiscordMessageReplyRuntime({
     ctx,
     processContext,
-    replyReference,
+    replyReference: { peek: () => currentReplyReference()?.peek() },
     sourceRepliesAreToolOnly,
     shouldDisableCoreTypingKeepalive,
     isRoomEvent,
@@ -455,7 +452,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         ...deliveryOptions,
         replies,
         target: deliverTarget,
-        replyToId: replyReference.use(),
+        replyToId: currentReplyReference()?.use(),
         kind: "block",
       });
       if (result.visibleReplySent) {
@@ -541,11 +538,12 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           freshPreviewFinal && discordTextHasBroadcastMention(finalPayload.text ?? "")
             ? TARGETED_ONLY_ALLOWED_MENTIONS
             : undefined;
+        const reference = currentReplyReference();
         deliveryResult = await deliverDiscordReply({
           ...deliveryOptions,
           replies: [finalPayload],
           target: deliverTarget,
-          replyToId: isStatusNotice ? replyReference.peek() : replyReference.use(),
+          replyToId: isStatusNotice ? reference?.statusTarget : reference?.use(),
           allowedMentions,
           kind: info.kind,
         });

@@ -137,25 +137,35 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     ]);
   });
 
-  it("keeps the answer quoted after a fallback notice in a batched DM", async () => {
-    const notice = { text: "Model Fallback: secondary", isFallbackNotice: true };
-    const answer = { text: "The answer" };
-    mockDispatch(async (params) => {
-      await sendFinal(params, notice);
-      await sendFinal(params, answer);
-    });
-    await runDraft({
-      ...createDirectMessageContextOverrides(),
-      replyToMode: "batched",
-      sourceMessageIds: ["1000", "1001"],
-    });
+  it.each([false, true])(
+    "quotes both the fallback notice and the answer in a batched DM (streamed: %s)",
+    async (streamed) => {
+      const notice = { text: "Model Fallback: secondary", isFallbackNotice: true };
+      const answer = { text: "The answer" };
+      mockDispatch(async (params) => {
+        if (streamed) {
+          await params?.dispatcher.sendBlockReply(answer);
+          await params?.dispatcher.waitForIdle();
+        }
+        await sendFinal(params, notice);
+        if (!streamed) {
+          await sendFinal(params, answer);
+        }
+      });
+      await runDraft({
+        ...createDirectMessageContextOverrides(),
+        discordConfig: { streaming: { mode: "off", block: { enabled: streamed } } },
+        replyToMode: "batched",
+        sourceMessageIds: ["1000", "1001"],
+      });
 
-    expect(deliverDiscordReply.mock.calls.map(([delivery]) => delivery)).toEqual(
-      [notice, answer].map((payload) =>
-        expect.objectContaining({ replies: [payload], replyToId: "1001" }),
-      ),
-    );
-  });
+      expect(deliverDiscordReply.mock.calls.map(([delivery]) => delivery)).toEqual(
+        (streamed ? [answer, notice] : [notice, answer]).map((payload) =>
+          expect.objectContaining({ replies: [payload], replyToId: "1001" }),
+        ),
+      );
+    },
+  );
 
   it("does not attach a progress receipt when final delivery starts before the delay", async () => {
     vi.useFakeTimers();
