@@ -1962,7 +1962,7 @@ describe("anthropic transport stream", () => {
         argumentChars: block.partialJson.length,
         repairAttempted: true,
       });
-      expect(result.errorMessage + result.errorBody).not.toContain("SECRET.md");
+      expect(`${result.errorMessage}${result.errorBody}`).not.toContain("SECRET.md");
       expect(toolCallEnds).toEqual([]);
       expect(eventTypes).not.toContain("toolcall_end");
       expect(eventTypes).not.toContain("done");
