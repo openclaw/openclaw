@@ -130,12 +130,9 @@ flow:
                 params: [text]
                 expr: text.includes(config.boundMarker)
             - expr: liveTurnTimeoutMs(env, 180000)
-        - call: env.gateway.call
-          saveAs: sessionsBeforeUnbind
-          args:
-            - sessions.list
-            - agentId: qa
-            - timeoutMs: 30000
+        - set: ordinaryThreadKey
+          value:
+            expr: "`${childSession.spawnedBy}:thread:${childSession.lastThreadId}`"
         - sendInbound:
             conversation: { id: { ref: config.conversationId }, kind: channel }
             senderId: "@driver:matrix.test"
@@ -172,7 +169,10 @@ flow:
             - lambda:
                 async: true
                 params: []
-                expr: "env.gateway.call('sessions.list', { agentId: 'qa' }, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => session.hasActiveRun === false && !sessionsBeforeUnbind.sessions.some((previous) => previous.key === session.key)))"
+                expr: |-
+                  env.gateway.call('sessions.list', { agentId: 'qa' }, { timeoutMs: 30000 })
+                    .then((result) => result.sessions.find((session) =>
+                      session.key === ordinaryThreadKey && session.hasActiveRun === false))
             - expr: liveTurnTimeoutMs(env, 180000)
         - call: waitForAgentHistoryReply
           args:

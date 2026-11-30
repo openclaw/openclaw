@@ -196,6 +196,22 @@ it("finishes native Responses tool progress with unlinked sender context in its 
   expectResponseText(completed, "PROGRESS_OK");
 });
 
+it("keeps a completed progress reply when a previous turn asked for another marker", async () => {
+  const server = await startMockServer();
+  const response = await respond(
+    server,
+    userInputs(
+      "Reply with only this exact marker: OLD_MARKER",
+      ERROR_PROMPT,
+      functionCall("read", { path: "denied.txt" }, "read-1"),
+      makeToolOutputWithCallId("read-1", "File not found: denied.txt"),
+      { role: "assistant", content: "PROGRESS_OK" },
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  );
+  expectResponseText(response, "NO_REPLY");
+});
+
 it.each([
   ["function", "function_call", "function_call_output"],
   ["custom", "custom_tool_call", "custom_tool_call_output"],

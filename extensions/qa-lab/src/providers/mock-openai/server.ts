@@ -410,6 +410,14 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents(resolveCompactionRecoverySummary(allInputText));
   }
+  const allUserTexts = extractUserTurnTexts(input);
+  if (
+    prompt ===
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status." &&
+    QA_TOOL_PROGRESS_PROMPT_RE.test(extractLatestScenarioFamilyPrompt(allUserTexts.slice(0, -1)))
+  ) {
+    return buildAssistantEvents("NO_REPLY");
+  }
   if (
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
     /compaction-retry-summary\.txt/i.test(toolOutput)
@@ -541,7 +549,6 @@ async function buildResponsesPayload(
     : [];
   const promptExactReplyDirective = extractExactReplyDirective(prompt);
   const promptExactMarkerDirective = extractExactMarkerDirective(prompt);
-  const allUserTexts = extractUserTurnTexts(input);
   const allUserText = allUserTexts.join("\n");
   const scenarioFamilyPrompt = extractLatestScenarioFamilyPrompt(allUserTexts) || prompt;
   const scenarioFamilyReplyDirective =
