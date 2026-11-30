@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, type Mock } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { firstRespondCall, messageActionClientForTests } from "./send.test-helpers.js";
 import type { MessageMethodDriver, MessageMethodPlugins } from "./send.test-support.js";
@@ -83,18 +84,13 @@ export function registerMessageActionProvenanceTests({
     const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
     operation.attachBackend({ kind: "embedded", runId, cancel() {} });
     onTestFinished(() => operation.complete());
-    const progress = expectDefined(operation.sourceReplyProgress, "progress history");
+    const progress = expectDefined(readSourceReplyProgress(operation), "progress history");
     const channel = "discord";
     const params = { channelId: "222", messageId: "333" };
     const mutation = { ...params, accountId: "work" };
-    progress.push({
-      text: "visible",
-      normalized: "visible",
-      channel,
-      accountId: mutation.accountId,
-      channelId: mutation.channelId,
-      messageIds: [params.messageId],
-    });
+    const text = "visible",
+      messageIds = [params.messageId];
+    progress.push({ ...mutation, channel, text, normalized: text, messageIds });
     registerMessageActionPlugin({ id: channel });
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
       Object.assign(jsonResult({ ok: true }), {

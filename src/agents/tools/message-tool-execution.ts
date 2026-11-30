@@ -251,14 +251,13 @@ function* createMessageToolSteps(
         authorization: trustedTurnContext,
         currentPromptReaction,
         sourceReplyOperation,
+        sourceReplyProgress,
         config: rawConfig,
         scheduledRead,
         assertDashboardReadCurrent,
         hasChannelTurnContext,
         gatewayTurnCapability,
       } = turnAuthority.beginInvocation(action);
-      // An accepted steer while the transport is in flight starts a different input's history.
-      const sourceReplyProgress = sourceReplyOperation?.sourceReplyProgress;
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
       const requestedAccountId = readToolStringParam(params, "accountId");

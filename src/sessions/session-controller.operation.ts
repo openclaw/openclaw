@@ -31,7 +31,7 @@ import {
   type ReplyBackendCancelReason,
   type ReplyOperation,
   sessionControllerOperationState,
-  type SessionControllerOperation,
+  type LiveSessionControllerOperation,
 } from "./session-controller.contracts.js";
 import { createReplyOperationExecutionCustody } from "./session-controller.execution-custody.js";
 import {
@@ -337,8 +337,11 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     return true;
   };
 
-  const operation: SessionControllerOperation = {
+  const operation: LiveSessionControllerOperation = {
     [sessionControllerOperationState]: {
+      get sourceReplyProgress() {
+        return sourceReply.progress;
+      },
       get phase() {
         return state.phase;
       },
@@ -378,9 +381,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     },
     get sourceReplyDelivered() {
       return sourceReply.delivered;
-    },
-    get sourceReplyProgress() {
-      return sourceReply.progress;
     },
     get toolAuthorityFingerprint() {
       return toolAuthority.toolAuthorityFingerprint;

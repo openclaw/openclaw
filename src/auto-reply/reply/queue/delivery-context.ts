@@ -92,7 +92,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
   ]);
 }
 
-export function resolveFollowupReplyDeliveryKey(run: FollowupRun): string {
+export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): string {
   return JSON.stringify([
     channelRouteDedupeKey({
       channel: run.originatingChannel,
@@ -437,7 +437,7 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
   };
 }
 
-export function getFollowupOriginRouting(source: FollowupRun) {
+export function getFollowupOriginRouting(source: InternalFollowupRun) {
   return {
     originatingChannel: source.originatingChannel,
     originatingTo: source.originatingTo,

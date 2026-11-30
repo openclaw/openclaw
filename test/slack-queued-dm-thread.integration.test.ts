@@ -18,6 +18,7 @@ import {
   createSettledExecution,
   createTurn,
 } from "../src/auto-reply/reply/followup-delivery.test-helpers.js";
+import type { RunPreparedReplyParams } from "../src/auto-reply/reply/get-reply-run.types.js";
 import {
   enqueueFollowupRun,
   resolveQueueSettings,
@@ -44,6 +45,7 @@ import {
 } from "../src/plugins/runtime.js";
 import { createPluginRuntime } from "../src/plugins/runtime/index.js";
 import type { PluginRuntime } from "../src/plugins/runtime/types.js";
+import { readSourceReplyProgress } from "../src/sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../src/sessions/session-controller.js";
 import { createDeferredCore } from "../src/shared/deferred.js";
 import { loadBundledPluginFacade } from "../src/test-utils/bundled-plugin-public-surface.js";
@@ -203,6 +205,7 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
       const prepare = createSlackDmReplyFixture(cfg, runtime, chatType === "group" ? "mpim" : "im");
       const idle = await prepare({ channel, user, ts: idleTs, text: "First question" });
       const { ctx } = await prepare({ channel, user, ts: queuedTs, text: "Next question" });
+      const runContext: RunPreparedReplyParams["ctx"] = ctx;
       const key = ctx.SessionKey;
       assert(key && key === idle.ctx.SessionKey);
       const route = resolveEffectiveReplyRoute({ ctx });
@@ -214,7 +217,7 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
           currentInboundEventKind: ctx.InboundEventKind,
           originatingChannel: route.channel,
           originatingTo: route.to,
-          originatingDeliveryTo: ctx.ReplyDeliveryTo,
+          originatingDeliveryTo: runContext.ReplyDeliveryTo,
           originatingAccountId: route.accountId,
           originatingChatType: route.chatType,
           originatingReplyToId: ctx.ReplyToId,
@@ -304,9 +307,9 @@ it("uses the edited thread broadcast, not the original post, as automatic final 
         sourceReplyDeliveryMode: "automatic",
         conversationReadOrigin: "direct-operator",
       });
+      const route = { channel: "slack", target };
       const args = {
-        channel: "slack",
-        target,
+        ...route,
         action: "send",
         threadId: thread,
         replyBroadcast: true,
@@ -316,18 +319,9 @@ it("uses the edited thread broadcast, not the original post, as automatic final 
       const receipt = await tool.execute("progress", args);
       const pending = extractMessagingToolSend("message", args);
       assert(pending);
-      const sentTarget = extractMessagingToolSendResult(pending, receipt);
-      await tool.execute("edit", {
-        channel: "slack",
-        target,
-        action: "edit",
-        messageId,
-        message: edited,
-      });
-      for (const [text, expected] of [
-        ["*Still checking.*", [{ text: "*Still checking.*" }]],
-        [edited, []],
-      ] as const) {
+      const sentTarget = { ...extractMessagingToolSendResult(pending, receipt) };
+      await tool.execute("edit", { ...route, action: "edit", messageId, message: edited });
+      for (const text of ["*Still checking.*", edited]) {
         expect(
           filterMessagingToolReplyPayload({
             payload: { text },
@@ -337,9 +331,9 @@ it("uses the edited thread broadcast, not the original post, as automatic final 
             accountId: "default",
             messagingToolSentTargets: [sentTarget],
           }),
-        ).toEqual(expected);
+        ).toEqual(text === edited ? [] : [{ text }]);
       }
-      expect(operation.sourceReplyProgress?.map((post) => post.text)).toEqual([edited]);
+      expect(readSourceReplyProgress(operation)?.map((post) => post.text)).toEqual([edited]);
     } finally {
       revokeMessageActionTurnCapability(token);
       operation.complete();

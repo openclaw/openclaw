@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { MessageReceiptPart } from "../channels/message/types.js";
 import {
-  progressPostKey,
+  getProgressPost,
   visibleMessageText,
   type ProgressPost,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
@@ -73,7 +73,7 @@ export function visibleMessagingToolEvidence(targets: MessagingToolSend[], texts
   let visible: MessagingToolSend[] | undefined;
   let remainingTexts: string[] | undefined;
   for (const [i, target] of targets.entries()) {
-    const post = target[progressPostKey];
+    const post = getProgressPost(target);
     if (post && (!post.text || (target.text !== undefined && target.text !== post.text))) {
       visible ??= targets.slice(0, i);
       if (target.text) {

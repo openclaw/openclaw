@@ -16,14 +16,19 @@ export function visibleMessageText(text: string) {
   return { text, normalized: normalizeTextForComparison(text) };
 }
 
-export type MessagingToolText = {
-  text?: string;
+export type MessagingToolEvidence = {
   [deliveredMessageTextKey]?: string;
   [progressPostKey]?: ProgressPost;
 };
 
+export type MessagingToolText = MessagingToolEvidence & { text?: string };
+
 export function currentMessagingToolText(target: MessagingToolText): string | undefined {
   return target[progressPostKey]?.text ?? target[deliveredMessageTextKey] ?? target.text;
+}
+
+export function getProgressPost(owner?: object & MessagingToolEvidence) {
+  return owner?.[progressPostKey];
 }
 
 /** Never publish a destination-only rewrite, or claim its requested text was sent. */

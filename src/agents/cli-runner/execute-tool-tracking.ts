@@ -15,7 +15,7 @@ import type {
   CliToolResultDelta,
   CliToolUseStartDelta,
 } from "../cli-output-contracts.js";
-import { progressPostKey } from "../embedded-agent-helpers/messaging-dedupe.js";
+import { getProgressPost } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import {
   isDeliveredMessageToolOnlySourceReplyResult,
@@ -292,14 +292,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       terminalSourceReplyDelivered = deliveredCurrentSourceReply && sourceReplyFinal === true;
     }
     if (isMessagingSend) {
-      if (content.text && !confirmedTarget?.[progressPostKey]) {
+      if (content.text && !getProgressPost(confirmedTarget)) {
         appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
       }
       appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
       didDeliverSourceReplyViaMessageTool ||=
-        deliveredCurrentSourceReply && !confirmedTarget?.[progressPostKey];
+        deliveredCurrentSourceReply && !getProgressPost(confirmedTarget);
       yieldTurnEnd.markDelivered(deliveredCurrentSourceReply);
       const payload = isMessagingSend
         ? sourceReplyPayload

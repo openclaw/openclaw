@@ -16,6 +16,7 @@ import {
 import {
   visibleMessageText,
   progressPostKey,
+  getProgressPost,
   projectMessagingToolText,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
@@ -379,12 +380,11 @@ export async function prepareToolExecutionEnd(
     ctx.state.messagingToolSentTexts.push(sentText.text);
     ctx.trimMessagingToolSent();
   }
+  const post = getProgressPost(messageDelivery);
   if (didDeliverMessagingResult && confirmedMessageTarget) {
     ctx.state.messagingToolSentTargets.push({
       ...confirmedMessageTarget,
-      ...(messageDelivery?.[progressPostKey]
-        ? { [progressPostKey]: messageDelivery[progressPostKey] }
-        : {}),
+      ...(post ? { [progressPostKey]: post } : {}),
       ...sentText,
       ...(committedMediaUrls.length > 0 ? { mediaUrls: committedMediaUrls.slice() } : {}),
       ...(hasRichContent ? { hasRichContent: true as const } : {}),
@@ -392,7 +392,6 @@ export async function prepareToolExecutionEnd(
     });
     ctx.trimMessagingToolSent();
   }
-  const post = messageDelivery?.[progressPostKey];
   const sourceReplyText = deliveredMessageToolSourceReply
     ? (deliveredText ?? readMessageToolSourceReplyText(startArgs))
     : deliveredToCurrentRoute && isMessagingSend && !messageDelivery?.partialDelivery

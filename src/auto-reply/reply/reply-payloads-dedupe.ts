@@ -4,7 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import {
   currentMessagingToolText,
-  progressPostKey,
+  getProgressPost,
   normalizeTextForComparison,
 } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
@@ -253,9 +253,7 @@ export function resolveMessagingToolPayloadDedupe(
     routeSentTexts,
     routeSentMediaUrls,
     useGlobalSentTextEvidenceFallback:
-      allTargetsMatchRoute &&
-      routeSentTexts.length === 0 &&
-      !matchingTargets.some((target) => target[progressPostKey]),
+      allTargetsMatchRoute && routeSentTexts.length === 0 && !matchingTargets.some(getProgressPost),
     useGlobalSentMediaUrlEvidenceFallback: allTargetsMatchRoute && routeSentMediaUrls.length === 0,
   };
 }

@@ -13,7 +13,7 @@ import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
   currentMessagingToolText,
   visibleMessageText,
-  progressPostKey,
+  getProgressPost,
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import {
@@ -160,7 +160,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       const sourceTexts =
         decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
           ? matchingTargets.map(
-              (target) => target[progressPostKey] ?? currentMessagingToolText(target) ?? "",
+              (target) => getProgressPost(target) ?? currentMessagingToolText(target) ?? "",
             )
           : decision.shouldDedupePayloads
             ? delivery.messagingToolSentTexts

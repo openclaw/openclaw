@@ -19,6 +19,7 @@ import {
 } from "../interactive/payload.js";
 import {
   deliveredMessageTextKey,
+  getProgressPost,
   progressPostKey,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
@@ -350,9 +351,9 @@ export function extractMessagingToolSendResult(
       ? normalizeOptionalString(readToolResultDetails(result)?.accountId)
       : undefined;
   const text = readDeliveredMessageText(result);
-  const post = readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery)?.[
-    progressPostKey
-  ];
+  const post = getProgressPost(
+    readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery),
+  );
   const confirmed = {
     ...pending,
     ...(post ? { [progressPostKey]: post } : {}),

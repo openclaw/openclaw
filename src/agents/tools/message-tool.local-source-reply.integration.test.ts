@@ -374,6 +374,7 @@ it("uses only progress still visible on this input and route for the automatic f
   const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
   operation.attachBackend({ kind: "embedded", runId, cancel() {} });
   onTestFinished(() => operation.complete());
+  const observedOperation = { ...operation };
   const channel = "discord",
     channelId = "12345",
     target = "channel:12345";
@@ -423,7 +424,7 @@ it("uses only progress still visible on this input and route for the automatic f
           sourceReplyDeliveryState: pending ? "pending" : "missing",
           runParams: {
             confirmSourceProgress: confirm || undefined,
-            replyOperation: operation,
+            replyOperation: observedOperation,
             sourceReplyDeliveryMode: mode,
           },
         });

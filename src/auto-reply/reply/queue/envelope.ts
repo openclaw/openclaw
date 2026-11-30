@@ -15,7 +15,7 @@ import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { getFollowupOriginRouting, hasPreparedCurrentTurnImages } from "./delivery-context.js";
 import type { FollowupRun, InternalFollowupRun } from "./types.js";
 type OriginRoutingMetadata = Pick<
-  FollowupRun,
+  InternalFollowupRun,
   | "originatingChannel"
   | "originatingTo"
   | "originatingDeliveryTo"

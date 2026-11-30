@@ -3,7 +3,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
 import {
   currentMessagingToolText,
-  progressPostKey,
+  getProgressPost,
   projectMessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
@@ -55,7 +55,7 @@ export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): stri
       send.threadId,
       send.threadImplicit,
       send.threadSuppressed,
-      send[progressPostKey]?.messageIds,
+      getProgressPost(send)?.messageIds,
       currentMessagingToolText(send),
       send.mediaUrls,
     ]),
@@ -108,14 +108,14 @@ export function projectVisibleCliMessagingEvidence(
   );
   const texts = new Set(recordedTexts);
   for (const target of targets) {
-    if (target[progressPostKey] && target.text) {
+    if (getProgressPost(target) && target.text) {
       appendUniqueCliMessagingEvidence(texts, [target.text]);
     }
   }
   return {
     didDeliverSourceReplyViaMessageTool:
       deliveredViaTool ||
-      targets.some((target) => target[progressPostKey]?.text && target.sourceReplyFinal === false),
+      targets.some((target) => getProgressPost(target)?.text && target.sourceReplyFinal === false),
     messagingToolSentTexts: [...texts],
     messagingToolSentTargets: targets,
   };

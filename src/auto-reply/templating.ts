@@ -423,8 +423,6 @@ export type MsgContext = Partial<CanonicalInboundText> & {
    * The chat/channel/user ID where the reply should be sent.
    */
   OriginatingTo?: string;
-  /** Concrete transport address for this inbound reply, when the saved route names a peer. */
-  ReplyDeliveryTo?: string;
   /**
    * True when the current turn intentionally requested external delivery to
    * OriginatingChannel/OriginatingTo, rather than inheriting stale session route metadata.

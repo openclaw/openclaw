@@ -74,8 +74,6 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   assertModelInput?: (model: Pick<Model, "input">) => void;
   /** Keep source-owned custody separate from streamed-block completion in one observation. */
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
-  /** Only the automatic source owner without an explicit delivery observer may confirm progress. */
-  confirmSourceProgress?: true;
   /** Reset deferred terminal facts when the host admits a new attempt, before preparation. */
   onAttemptStart?: () => void;
   /** Retire superseded terminal facts only after the host accepts isolated recovery. */
@@ -120,6 +118,11 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     signal?: AbortSignal,
     wait?: { rateLimitStopMessage?: string },
   ) => ((completed?: boolean) => void) | undefined;
+};
+
+export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
+  /** Only the automatic source owner without an explicit delivery observer may confirm progress. */
+  confirmSourceProgress?: true;
 };
 
 export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &

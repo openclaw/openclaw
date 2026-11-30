@@ -3,6 +3,7 @@ import type { AgentToolResult } from "../../../packages/agent-core/src/types.js"
 import {
   deliveredMessageTextKey,
   projectMessagingToolText,
+  type MessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
 import type {
@@ -161,7 +162,7 @@ export function recordAgentHarnessMessagingDelivery(
   params: AgentHarnessMessagingDeliveryParams,
 ): MessagingToolSend | MessagingToolSourceReplyPayload | undefined;
 export function recordAgentHarnessMessagingDelivery(
-  params: AgentHarnessMessagingDeliveryParams,
+  params: AgentHarnessMessagingDeliveryParams & { target?: MessagingToolText },
 ): MessagingToolSend | MessagingToolSourceReplyPayload | undefined {
   const { facts, sourceReplyPayload, target, text, mediaUrls = [], sourceReplyFinal } = params;
   facts.didSendViaMessagingTool = true;

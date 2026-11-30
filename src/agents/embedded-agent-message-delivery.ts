@@ -9,12 +9,17 @@ import {
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
-import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+import {
+  readSourceReplyProgress,
+  type ReplyOperation,
+} from "../sessions/session-controller.contracts.js";
 import {
   deliveredMessageTextKey,
+  getProgressPost,
   visibleMessageText,
   progressPostKey,
   type ProgressPost,
+  type MessagingToolEvidence,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   applyProgressPostMutation,
@@ -34,11 +39,6 @@ export function readDeliveredMessageText(result: unknown): string | undefined {
     typeof fact[deliveredMessageTextKey] === "string"
     ? fact[deliveredMessageTextKey]
     : undefined;
-}
-
-// Only a live host receipt carries this symbol; serialized provider data cannot supply it.
-function hasProgressPost(fact: object): fact is { [progressPostKey]: ProgressPost } {
-  return progressPostKey in fact;
 }
 
 const sentPostKey = Symbol.for("openclaw.messageAction.sentPost");
@@ -86,8 +86,6 @@ function confirmedSendPost(
 }
 
 export type EmbeddedMessageDeliveryFact = {
-  [deliveredMessageTextKey]?: string;
-  [progressPostKey]?: ProgressPost;
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -106,10 +104,10 @@ export function recordSourceReplySettlement({
   progress: posts,
 }: {
   result: MessageActionResult;
-  delivery: EmbeddedMessageDeliveryFact | undefined;
+  delivery: (EmbeddedMessageDeliveryFact & MessagingToolEvidence) | undefined;
   currentSourceReply: boolean;
   final: boolean | undefined;
-  operation: Pick<ReplyOperation, "markSourceReplyDelivered" | "sourceReplyProgress"> | undefined;
+  operation: ReplyOperation | undefined;
   progress: ProgressPost[] | undefined;
 }) {
   if (result.dryRun) {
@@ -144,7 +142,7 @@ export function recordSourceReplySettlement({
   if (!posts || final !== false || !confirmed.text) {
     return;
   }
-  const text = operation?.sourceReplyProgress === posts ? confirmed.text : "";
+  const text = readSourceReplyProgress(operation) === posts ? confirmed.text : "";
   const post: ProgressPost = {
     ...confirmed,
     channel: result.channel,
@@ -589,9 +587,10 @@ export function readEmbeddedMessageDeliveryFact(
   ) {
     return undefined;
   }
+  const post = getProgressPost(fact);
   return {
     status: fact.status,
-    ...(hasProgressPost(fact) ? { [progressPostKey]: fact[progressPostKey] } : {}),
+    ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }
       : {}),

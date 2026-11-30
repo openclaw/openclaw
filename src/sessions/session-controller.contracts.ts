@@ -166,8 +166,6 @@ export type ReplyOperation = {
   readonly acceptedSteeredInboundAudio: boolean;
   /** Sticky fact: a final message-tool send already answered this turn's source. */
   readonly sourceReplyDelivered: boolean;
-  /** Confirmed text-only progress sends for this input; a steer starts a new history. */
-  readonly sourceReplyProgress?: ProgressPost[];
   /** Immutable tool authority accepted by the active backend for steered user turns. */
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
@@ -372,6 +370,14 @@ export type SessionControllerOperation = ReplyOperation & {
     bindAttemptToolAuthoritySnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
   };
 };
+
+export type LiveSessionControllerOperation = SessionControllerOperation & {
+  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+};
+
+export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
+  return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
+}
 
 export type ReplyRunWaiter = {
   finish: (ended: boolean) => void;

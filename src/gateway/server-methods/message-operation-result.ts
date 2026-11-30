@@ -10,6 +10,7 @@ import { OutboundHandoffRejectedError } from "../../infra/outbound/deliver-hando
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "../../infra/outbound/source-reply-mirror.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { formatForLog } from "../ws-log.js";
@@ -21,7 +22,7 @@ export function captureProgressPostMutation(runId: string | undefined, action: s
   if (!runId || (action !== "edit" && action !== "delete")) {
     return undefined;
   }
-  const posts = findSessionControllerOperationByRunId(runId)?.sourceReplyProgress;
+  const posts = readSourceReplyProgress(findSessionControllerOperationByRunId(runId));
   if (!posts) {
     return undefined;
   }
