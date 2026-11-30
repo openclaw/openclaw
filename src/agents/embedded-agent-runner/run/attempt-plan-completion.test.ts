@@ -228,6 +228,38 @@ it("does not report an unfinished plan after a plugin finalizes the turn", async
   expect(completionCheck.unfinishedPlan).toBe(false);
 });
 
+// `openclaw agent` has no follow-up queue (accepted loss): a one-shot turn that saves an
+// unfinished plan and ends tool-only stops there. No hidden recheck runs; the terminal owner's
+// one-shot missing-answer warning (terminal-resolution.settled-request.test.ts) reports it.
+it("ends a one-shot CLI turn that saved an unfinished plan without a hidden recheck", async () => {
+  const completionCheck = { unfinishedPlan: false };
+  const plan = [{ step: "Remaining repair", status: "pending" as const }];
+  vi.spyOn(gatewayTool, "callInProcessGatewayTool").mockResolvedValue(cardWith(plan));
+  const progress = createProgressCardTool({
+    agentSessionKey: "agent:main:main",
+    onPlanSaved: (unfinished) => {
+      completionCheck.unfinishedPlan = unfinished;
+    },
+  });
+  const { session } = await createTestSession({ customTools: [progress] });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck,
+      oneShotCliRun: true,
+      terminalReplyExpectation: "result-required",
+    },
+  });
+  const requests = mockTurns([toolCall("save", "progress_card", { plan })], "");
+
+  await session.prompt("Repair the remaining failure.");
+  await prepared.subscription.waitForPendingEvents();
+
+  expect(requests()).toBe(2);
+  expect(completionCheck.unfinishedPlan).toBe(true);
+  expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
+});
+
 // A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
 // and answered is finished: that answer is delivered once, with no hidden follow-up turn
 // whose text could replace it.
