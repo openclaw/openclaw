@@ -176,6 +176,8 @@ function VoiceWriteStatus(props: {
 
 function VoiceToggleRow(props: VoiceControlProps & { toggle: VoiceToggle }) {
   const voice = () => props.snapshot.voice;
+  const replyUnavailable = () =>
+    props.toggle === "talkReplyChimeEnabled" && !voice().talkReplyChimeAvailable;
   const edit = createVoiceEdit(
     props,
     () => `voice.${props.toggle}`,
@@ -186,8 +188,11 @@ function VoiceToggleRow(props: VoiceControlProps & { toggle: VoiceToggle }) {
       <SettingsToggleRow
         setting={`device.voice.${props.toggle}`}
         title={t(`configPage.deviceTalk.${props.toggle}`)}
-        checked={edit.value()}
-        disabled={props.toggle === "wakeEnabled" && !voice().supported && !voice().wakeEnabled}
+        checked={!replyUnavailable() && edit.value()}
+        disabled={
+          replyUnavailable() ||
+          (props.toggle === "wakeEnabled" && !voice().supported && !voice().wakeEnabled)
+        }
         description={
           props.toggle === "wakeEnabled" && !voice().supported
             ? t(
@@ -195,34 +200,14 @@ function VoiceToggleRow(props: VoiceControlProps & { toggle: VoiceToggle }) {
                   ? "configPage.deviceTalk.unsupported"
                   : "configPage.deviceTalk.unsupportedDevice",
               )
-            : props.toggle === "realtimeRelayEnabled"
-              ? t("configPage.deviceTalk.realtimeRelayHint")
-              : undefined
+            : replyUnavailable()
+              ? t("configPage.deviceTalk.talkReplyChimeLiveHint")
+              : props.toggle === "realtimeRelayEnabled"
+                ? t("configPage.deviceTalk.realtimeRelayHint")
+                : undefined
         }
-        onChange={(value) => edit.submit(value)}
-      />
-      <VoiceWriteStatus edit={edit} />
-    </>
-  );
-}
-
-function ChimeToggleRow(props: VoiceControlProps & { setting: ChimeToggle }) {
-  const disabled = () =>
-    props.setting === "talkReplyChimeEnabled" && !props.snapshot.voice.talkReplyChimeAvailable;
-  const edit = createVoiceEdit(
-    props,
-    () => `voice.${props.setting}`,
-    () => props.snapshot.voice[props.setting] ?? false,
-  );
-  return (
-    <>
-      <SettingsToggleRow
-        title={t(`configPage.deviceTalk.${props.setting}`)}
-        description={disabled() ? t("configPage.deviceTalk.talkReplyChimeLiveHint") : undefined}
-        checked={!disabled() && edit.value()}
-        disabled={disabled()}
         onChange={(value) => {
-          if (!disabled()) {
+          if (!replyUnavailable()) {
             edit.submit(value);
           }
         }}
@@ -305,12 +290,12 @@ export function NativeVoiceControls(props: {
               <SettingsSection title={t("configPage.deviceTalk.statusChimes")}>
                 <For each={chimeToggles} keyed={(key) => key}>
                   {(key) => (
-                    <ChimeToggleRow
+                    <VoiceToggleRow
                       scope={capturedScope}
                       snapshot={props.snapshot}
                       isCurrent={isCurrent}
                       presentationRetired={props.presentationRetired}
-                      setting={key()}
+                      toggle={key()}
                     />
                   )}
                 </For>

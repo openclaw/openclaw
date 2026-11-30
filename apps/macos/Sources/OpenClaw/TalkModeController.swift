@@ -132,8 +132,8 @@ final class TalkModeController {
         }
         self.owners.overlay.updatePhase(phase)
 
-        if let soundName = Self.phaseSoundName(from: previousPhase, to: phase) {
-            self.playPhaseSound(named: soundName)
+        if phase == .thinking, previousPhase != .thinking {
+            self.playPhaseSound(named: "Tink")
         }
         self.publishPhase()
     }
@@ -143,12 +143,6 @@ final class TalkModeController {
         let effectivePhase = self.isPaused ? "paused" : self.phase.rawValue
         let enabled = state.talkEnabled
         Task { [publishTalk] in await publishTalk(enabled, effectivePhase) }
-    }
-
-    /// Only the thinking phase has a built-in sound. Listening and reply readiness are marked by
-    /// the Talk status chimes, and speech announces itself.
-    static func phaseSoundName(from previous: TalkModePhase, to phase: TalkModePhase) -> String? {
-        phase == .thinking && previous != .thinking ? "Tink" : nil
     }
 
     private func playPhaseSound(named soundName: String) {
