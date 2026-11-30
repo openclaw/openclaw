@@ -1295,6 +1295,7 @@ src/infra/sqlite-database-admission-seal.ts
 src/infra/sqlite-database-admission-turn.ts
 src/infra/sqlite-database-admission-wait.ts
 src/infra/sqlite-database-admission.ts
+src/infra/sqlite-database-generation.ts
 src/infra/sqlite-error-diagnostics.ts
 src/infra/sqlite-existing-database.ts
 src/infra/sqlite-file-copy.ts
@@ -1348,6 +1349,7 @@ src/infra/sqlite-recovery-files.ts
 src/infra/sqlite-recovery-snapshot.ts
 src/infra/sqlite-rollback-recovery.ts
 src/infra/sqlite-runtime-version.ts
+src/infra/sqlite-row-watch.ts
 src/infra/sqlite-schema-admission.ts
 src/infra/sqlite-schema-catalog-types.ts
 src/infra/sqlite-schema-catalog.ts
@@ -2327,6 +2329,7 @@ src/state/openclaw-state-db-transaction.ts
 src/state/openclaw-state-postgres-admission.ts
 src/state/openclaw-state-postgres-snapshot-context.ts
 src/state/openclaw-state-postgres-snapshot.ts
+src/state/openclaw-state-row-watch.ts
 src/state/openclaw-state-schema-retired.ts
 src/state/openclaw-state-schema-runtime.ts
 src/state/openclaw-state-service-installation.ts
