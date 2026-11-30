@@ -126,7 +126,7 @@ export async function materializeManagedWorktree(
     if (params.removeExisting) {
       await git.require(
         params.destination,
-        ["rm", "-r", "--force", "--ignore-unmatch", "--", "."],
+        ["rm", "-r", "-q", "--force", "--ignore-unmatch", "--", "."],
         options,
       );
     }
