@@ -40,6 +40,14 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   supportsGatewayControl?: boolean;
 };
 
+export function resolveRealtimeVoiceProviderBrain(
+  capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+): "none" | "agent-consult" {
+  return capabilities?.supportsToolCalls === false && capabilities.handlesAgentConsult !== true
+    ? "none"
+    : "agent-consult";
+}
+
 export type InternalRealtimeVoiceBrowserSessionCreateRequest =
   RealtimeVoiceBrowserSessionCreateRequest & {
     agentId: string;
