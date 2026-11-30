@@ -303,6 +303,19 @@ it.each([12, 100])("does not rescan %s unchanged accounts on status publications
   await waitForSolid(() => expect(h.current()).toContain("Renamed"));
 });
 
+it("keeps the shared-default explanation while refreshing an empty inventory", async () => {
+  const h = await mount();
+  const pending = createDeferred<UsersListModelAccountsResult>();
+  h.request.mockReturnValueOnce(pending.promise);
+  h.refresh();
+  await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(true));
+  expect(h.text()).toContain(copy("empty"));
+  expect(h.query(".settings-loading-skeleton")).toBeNull();
+  pending.resolve(inventory());
+  await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(false));
+  expect(h.text()).toContain(copy("empty"));
+});
+
 it("refreshes account defaults and appends later pages without losing earlier choices", async () => {
   const updated = { ...work, selected: true };
   const first = { ...personal, selected: false };
