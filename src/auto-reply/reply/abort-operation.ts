@@ -670,6 +670,7 @@ export async function executeFastAbortRequest(
       ...(executionOutcome.localModelMayStillBeFinishing
         ? { localModelMayStillBeFinishing: true }
         : {}),
+      queuedCancelled: executionOutcome.queuedCancelled,
       stoppedSubagents: children.stopped,
       failedSubagents: children.failed,
     };

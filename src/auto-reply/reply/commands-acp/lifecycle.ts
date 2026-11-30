@@ -329,7 +329,13 @@ export async function handleAcpCancelAction(
               });
               const outcome = await stop.completed;
               if (outcome.alreadyFinalizing && !outcome.aborted) {
-                return commandReply(formatAbortReplyText(outcome.childrenStopped, "finalizing"));
+                return commandReply(
+                  formatAbortReplyText({
+                    aborted: false,
+                    rejectionReason: "finalizing",
+                    stoppedSubagents: outcome.childrenStopped,
+                  }),
+                );
               }
               if (!outcome.aborted && outcome.queuedCancelled === 0) {
                 await acpManager.cancelSession({

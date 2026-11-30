@@ -319,7 +319,7 @@ vi.mock("./route-reply.js", () => ({
 
 vi.mock("./abort.runtime.js", () => ({
   tryFastAbortFromMessage: mocks.tryFastAbortFromMessage,
-  formatAbortReplyText: (stoppedSubagents?: number) => {
+  formatAbortReplyText: ({ stoppedSubagents }: { stoppedSubagents?: number }) => {
     if (typeof stoppedSubagents !== "number" || stoppedSubagents <= 0) {
       return "⚙️ Agent was aborted.";
     }

@@ -260,6 +260,14 @@ it.each(["idle", "leased", "replaced"] as const)(
   },
 );
 
+it("replies that nothing was running when /stop finds an idle session", async () => {
+  const state = await setupStop();
+  expect(await handleStopCommand(state.params, true)).toMatchObject({
+    shouldContinue: false,
+    reply: { text: "⚙️ Nothing was running." },
+  });
+});
+
 describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) => {
   type CurrentCheck = NonNullable<HandleCommandsParams["opts"]>["isCommandTargetCurrent"];
   function stop(

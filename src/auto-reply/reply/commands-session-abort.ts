@@ -140,12 +140,14 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   return await completeAbortRetirements(async () => {
     const outcome = await stop.completed;
     return commandReply(
-      formatAbortReplyText(
-        outcome.childrenStopped,
-        outcome.alreadyFinalizing ? "finalizing" : undefined,
-        outcome.childFailures,
-        outcome.localModelMayStillBeFinishing,
-      ),
+      formatAbortReplyText({
+        aborted: outcome.aborted,
+        ...(outcome.alreadyFinalizing ? { rejectionReason: "finalizing" as const } : {}),
+        localModelMayStillBeFinishing: outcome.localModelMayStillBeFinishing,
+        queuedCancelled: outcome.queuedCancelled,
+        stoppedSubagents: outcome.childrenStopped,
+        failedSubagents: outcome.childFailures,
+      }),
     );
   }, retirements);
 }

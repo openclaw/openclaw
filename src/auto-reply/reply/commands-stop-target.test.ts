@@ -211,10 +211,11 @@ describe("handleStopCommand target fallback", () => {
     formatReply.mockReturnValueOnce(text);
     expectStoppedReply(await handleStopCommand(buildStopParams(), true), text);
     expect(formatReply).toHaveBeenCalledWith(
-      0,
-      failed ? undefined : "finalizing",
-      failed,
-      undefined,
+      expect.objectContaining(
+        failed
+          ? { stoppedSubagents: 0, failedSubagents: failed }
+          : { rejectionReason: "finalizing", stoppedSubagents: 0 },
+      ),
     );
     if (!failed) {
       expect(persistAbort).not.toHaveBeenCalled();

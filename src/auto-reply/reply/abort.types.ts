@@ -12,20 +12,23 @@ export type FastAbortRequestParams = {
   onAbortRequest?: () => void;
 };
 
-export type FastAbortResult = {
-  handled: boolean;
+/** What one Stop changed; the Stop reply names only these facts. */
+export type AbortReplyOutcome = {
+  /** Active work (a turn, reply or command) was cancelled. */
   aborted: boolean;
   rejectionReason?: "finalizing";
-  localModelMayStillBeFinishing?: true;
+  localModelMayStillBeFinishing?: boolean;
+  /** Queued input withdrawn before it started. */
+  queuedCancelled?: number;
   stoppedSubagents?: number;
   failedSubagents?: number;
 };
 
+export type FastAbortResult = AbortReplyOutcome & {
+  handled: boolean;
+  localModelMayStillBeFinishing?: true;
+};
+
 export type FastAbortResolver = (params: FastAbortRequestParams) => Promise<FastAbortResult>;
 
-export type FormatAbortReplyText = (
-  stoppedSubagents?: number,
-  rejectionReason?: "finalizing",
-  failedSubagents?: number,
-  localModelMayStillBeFinishing?: boolean,
-) => string;
+export type FormatAbortReplyText = (outcome: AbortReplyOutcome) => string;

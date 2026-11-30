@@ -243,12 +243,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     }
     return await finishFastCommand({
       payload: {
-        text: formatAbortReplyTextResolver(
-          fastAbort.stoppedSubagents,
-          fastAbort.rejectionReason,
-          fastAbort.failedSubagents,
-          fastAbort.localModelMayStillBeFinishing,
-        ),
+        text: formatAbortReplyTextResolver(fastAbort),
       },
       reason: "fast_abort",
       logKind: "fast_abort",
