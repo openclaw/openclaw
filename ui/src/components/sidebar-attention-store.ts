@@ -341,8 +341,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.cronJobs.splice(index, 1);
     } else {
       const { id, name, agentId, enabled, updatedAtMs } = job;
-      const { nextRunAtMs, lastRunAtMs, lastRunStatus, lastStatus, runningAtMs, autoDisabled } =
-        job.state;
+      const {
+        nextRunAtMs,
+        lastRunAtMs,
+        lastRunStatus,
+        lastStatus,
+        runningAtMs,
+        autoDisabled,
+        lastMeaningfulResult,
+      } = job.state;
       // Retain attention facts only; event jobs also contain full task payloads.
       const attention = {
         id,
@@ -350,7 +357,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         agentId,
         enabled,
         updatedAtMs,
-        state: { nextRunAtMs, lastRunAtMs, lastRunStatus, lastStatus, runningAtMs, autoDisabled },
+        state: {
+          nextRunAtMs,
+          lastRunAtMs,
+          lastRunStatus,
+          lastStatus,
+          runningAtMs,
+          autoDisabled,
+          lastMeaningfulResult,
+        },
       };
       this.cronJobs[index] = attention;
     }
@@ -448,6 +463,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                     lastRunStatus: job.lastRunStatus ?? undefined,
                     runningAtMs: job.runningAtMs,
                     autoDisabled: job.autoDisabled,
+                    lastMeaningfulResult: job.lastMeaningfulResult,
                   },
                 }));
               }

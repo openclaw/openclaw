@@ -52,6 +52,18 @@ function inbox(
 }
 
 describe("sidebar attention projection", () => {
+  it("keeps a meaningful blocker visible after a quiet successful check", () => {
+    const job = cronJob("blocked-job", {
+      lastRunStatus: "ok",
+      lastRunAtMs: 20,
+      lastMeaningfulResult: { outcome: "blocked", summary: "Waiting for input", atMs: 10 },
+    });
+    expect(cronItems([job], 20)).toMatchObject([
+      { label: "blocked-job", detail: "Waiting for input", arrivedAtMs: 10, severity: "warning" },
+    ]);
+    expect(cronItems([{ ...job, enabled: false }], 20)).toEqual([]);
+  });
+
   it("does not flag an actively running job as overdue", () => {
     const running = cronJob("running-id", { lastRunStatus: "ok", nextRunAtMs: 1, runningAtMs: 2 });
     const stalled = cronJob("stalled-id", { lastRunStatus: "ok", nextRunAtMs: 2 });

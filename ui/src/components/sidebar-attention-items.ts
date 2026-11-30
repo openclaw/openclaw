@@ -3,6 +3,7 @@ import type { CronJob, ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { isCronJobActiveFailure, isCronJobRunning } from "../lib/cron-status.ts";
+import { formatUiExternalText } from "../lib/format-error.ts";
 import { clampText, formatTimeAgo } from "../lib/format.ts";
 import {
   hasRoutineOAuthExpiry,
@@ -22,7 +23,13 @@ export type CronAttentionJob = Pick<
 > & {
   state: Pick<
     CronJob["state"],
-    "lastRunStatus" | "lastStatus" | "lastRunAtMs" | "nextRunAtMs" | "runningAtMs" | "autoDisabled"
+    | "lastRunStatus"
+    | "lastStatus"
+    | "lastRunAtMs"
+    | "nextRunAtMs"
+    | "runningAtMs"
+    | "autoDisabled"
+    | "lastMeaningfulResult"
   >;
 };
 
@@ -142,36 +149,53 @@ export function buildSidebarAttentionEntries(params: {
   }
   for (const kind of ["cronFailed", "cronOverdue"] as const) {
     const failed = kind === "cronFailed";
+    const blocker = (job: CronAttentionJob) => {
+      const result = job.state.lastMeaningfulResult;
+      return failed &&
+        job.enabled &&
+        !isCronJobActiveFailure(job) &&
+        (result?.outcome === "blocked" || result?.outcome === "needs_attention")
+        ? result
+        : undefined;
+    };
     const timestamp = (job: CronAttentionJob) =>
-      (failed ? job.state?.lastRunAtMs : job.state?.nextRunAtMs) ?? job.updatedAtMs;
+      (failed ? (blocker(job)?.atMs ?? job.state.lastRunAtMs) : job.state.nextRunAtMs) ??
+      job.updatedAtMs;
     const jobs = params.cronJobs
       .filter((job) =>
         failed
-          ? isCronJobActiveFailure(job)
+          ? isCronJobActiveFailure(job) || blocker(job) !== undefined
           : params.now > cronOverdueAt(job, params.cronSchedulerEnabled),
       )
       .toSorted((left, right) => timestamp(right) - timestamp(left));
     for (const job of jobs) {
       const time = formatTimeAgo(Math.max(0, params.now - timestamp(job)));
       const context = params.cronOwnerByJobId?.get(job.id);
+      const meaningfulBlocker = blocker(job);
       entries.push(
         attentionEntry(
           {
             kind,
-            severity: failed ? "error" : "warning",
+            severity: failed && !meaningfulBlocker ? "error" : "warning",
             icon: "clock",
             label: job.name?.trim() || job.id,
-            detail: t(failed ? "attention.automationFailed" : "attention.automationOverdue", {
-              time,
-            }),
+            detail: meaningfulBlocker
+              ? formatUiExternalText(meaningfulBlocker.summary)
+              : t(failed ? "attention.automationFailed" : "attention.automationOverdue", { time }),
             meta: {
               ...(context ? { context } : {}),
-              status: t(failed ? "attention.failed" : "attention.overdue"),
+              ...(!meaningfulBlocker
+                ? { status: t(failed ? "attention.failed" : "attention.overdue") }
+                : {}),
             },
             arrivedAtMs: timestamp(job),
             action: { kind: "navigate", routeId: "cron" },
             // A later overdue episode must resurface after its planned run changes.
-            signature: failed ? job.id : `${job.id}@${job.state?.nextRunAtMs}`,
+            signature: meaningfulBlocker
+              ? `${job.id}@${meaningfulBlocker.atMs}`
+              : failed
+                ? job.id
+                : `${job.id}@${job.state.nextRunAtMs}`,
           },
           "automations",
         ),
@@ -197,6 +221,7 @@ export function isCronAttentionJob(job: unknown): job is CronAttentionJob {
   }
   const state = job.state;
   const disabled = state.autoDisabled;
+  const result = state.lastMeaningfulResult;
   return (
     [job.updatedAtMs, state.nextRunAtMs, state.lastRunAtMs, state.runningAtMs].every(
       (value) =>
@@ -205,6 +230,15 @@ export function isCronAttentionJob(job: unknown): job is CronAttentionJob {
     [state.lastRunStatus, state.lastStatus].every(
       (value) => value === undefined || value === "ok" || value === "error" || value === "skipped",
     ) &&
+    (result === undefined ||
+      (isRecord(result) &&
+        (result.outcome === "progress" ||
+          result.outcome === "done" ||
+          result.outcome === "blocked" ||
+          result.outcome === "needs_attention") &&
+        typeof result.summary === "string" &&
+        typeof result.atMs === "number" &&
+        Number.isFinite(result.atMs))) &&
     (disabled === undefined ||
       (isRecord(disabled) &&
         (disabled.reason === "consecutive-failures" || disabled.reason === "schedule-errors") &&
