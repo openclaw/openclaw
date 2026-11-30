@@ -1,11 +1,11 @@
 import { assert, expect, it, vi } from "vitest";
-import { discordPlugin } from "../../../extensions/discord/channel-plugin-api.js";
-import { createDiscordLoopbackRest } from "../../../extensions/discord/test-api.js";
-import { setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createTestRegistry } from "../../test-utils/channel-plugins.js";
-import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
-import { installRouteReplyFixture } from "./route-reply.fixture.test-support.js";
-import { routeReply } from "./route-reply.js";
+import { discordPlugin } from "../extensions/discord/api.js";
+import { createDiscordLoopbackRest } from "../extensions/discord/test-api.js";
+import { resolveFollowupDeliveryPayloads } from "../src/auto-reply/reply/followup-delivery-payloads.js";
+import { installRouteReplyFixture } from "../src/auto-reply/reply/route-reply.fixture.test-support.js";
+import { routeReply } from "../src/auto-reply/reply/route-reply.js";
+import { setActivePluginRegistry } from "../src/plugins/runtime.js";
+import { createTestRegistry } from "../src/test-utils/channel-plugins.js";
 
 installRouteReplyFixture();
 

@@ -15,9 +15,9 @@ import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime
 import {
   getReplyPayloadTtsSupplement,
   isReplyPayloadNonTerminalToolErrorWarning,
-  isReplyPayloadStatusNotice,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { isReplyPayloadStatusNotice } from "openclaw/plugin-sdk/reply-reference";
 import type {
   GetReplyOptions,
   ReplyDispatchRuntimeInfo,
