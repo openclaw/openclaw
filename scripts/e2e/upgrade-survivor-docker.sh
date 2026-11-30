@@ -431,16 +431,21 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
     git_baseline_fetch_args=()
+    git_baseline_fetch_refs=("$git_baseline_label")
     if [ "$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)" = true ]; then
       # The container's alternates do not inherit shallow boundaries, and its
       # merge-base needs both histories. Fetch ancestry but hydrate only tip blobs below.
       git_baseline_fetch_args+=(--unshallow)
+      # Fetch remote boundary commits, not HEAD: the candidate may be unpublished.
+      while IFS= read -r git_shallow_sha; do
+        git_baseline_fetch_refs+=("$git_shallow_sha")
+      done <"$source_git/shallow"
     fi
     if [ "${#git_baseline_fetch_args[@]}" -ne 0 ] ||
       ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
       # Request exact refs; an absent commit must use its full object ID.
       git -C "$ROOT_DIR" fetch --no-tags --filter=blob:none --recurse-submodules=no \
-        "${git_baseline_fetch_args[@]}" origin "$git_baseline_label" "$CANDIDATE_SPEC"
+        "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
       baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify 'FETCH_HEAD^{commit}')"
     fi
     # The container shares this repository's objects read-only. A partial clone lacks

@@ -45,8 +45,8 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
         git(remote, "commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", version),
       );
     }
-    const [, baseline, candidate] = commits;
-    git(remote, "update-ref", "refs/heads/main", candidate);
+    const [, baseline, remoteCandidate] = commits;
+    git(remote, "update-ref", "refs/heads/main", remoteCandidate);
     git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
     git(remote, "update-ref", "refs/tags/v2026.11.5", baseline);
     git(
@@ -63,6 +63,19 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
         env: { ...env, GIT_NO_LAZY_FETCH: "1" },
       }).status,
     ).not.toBe(0);
+    const candidate = git(
+      checkout,
+      "commit-tree",
+      git(checkout, "rev-parse", "HEAD^{tree}"),
+      "-p",
+      remoteCandidate,
+      "-m",
+      "unpublished candidate",
+    );
+    git(checkout, "update-ref", "HEAD", candidate);
+    expect(spawnSync("git", ["-C", remote, "cat-file", "-e", candidate], { env }).status).not.toBe(
+      0,
+    );
 
     const source = readFileSync("scripts/e2e/upgrade-survivor-docker.sh", "utf8");
     const start = source.indexOf("    git_baseline_label=");
@@ -91,6 +104,7 @@ git_release_checkout "$baseline_sha"`,
         env: {
           ...env,
           ROOT_DIR: checkout,
+          source_git: path.join(checkout, ".git"),
           CANDIDATE_SPEC: candidate,
           git_upstream: path.join(root, "upstream.git"),
           git_checkout: path.join(root, "consumer"),
