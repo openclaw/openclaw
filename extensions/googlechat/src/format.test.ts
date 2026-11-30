@@ -85,6 +85,33 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("https://example.com/a_b_c")).toBe("https://example.com/a_b_c");
   });
 
+  it("renders self-labeled fallback links once without dropping named link destinations", () => {
+    const seed = 0x5231ffbd;
+    let state = seed;
+    for (const syntax of ["inline", "reference"]) {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      const id = state.toString(36);
+      const address = `release_${id}@chat.example`;
+      const urlPath = `https://chat.example/release_${id}`;
+      const guide = `https://chat.example/guide-${id}`;
+      const handbook = `https://docs.example/${id}`;
+      for (const { label, href, styled } of [
+        { label: urlPath, href: urlPath },
+        { label: address, href: `mailto:${address}` },
+        { label: guide, href: guide, styled: true },
+      ]) {
+        const link = syntax === "inline" ? `[${label}](${href})` : `[${label}][release]`;
+        const input = `See ${styled ? `**${link}**` : link}, then [**Handbook**](${handbook}).`;
+        const definitions = syntax === "reference" ? `\n\n[release]: ${href}` : "";
+        const visibleLabel = styled ? `*${label}*` : label;
+
+        expect
+          .soft(formatGoogleChatText(input + definitions), `seed=${seed} ${syntax} ${label}`)
+          .toBe(`See ${visibleLabel}, then *Handbook* (${handbook}).`);
+      }
+    }
+  });
+
   it("counts terminal link text when chunking a crossed label", () => {
     const chunks = formatGoogleChatTextChunks(
       "**a**[**b** c](https://example.com) trailing text",
