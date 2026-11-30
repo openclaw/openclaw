@@ -4,6 +4,12 @@ import { resolveChannelConfigActivationFacts } from "./channel-config-activation
 import { serializeConfigResolutionFacts } from "./resolution-facts.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
+export function isConversationPresentationConfigPath(path: string): boolean {
+  return ["browser", "logging", "ui.prefs"].some(
+    (prefix) => path === prefix || path.startsWith(prefix + ".") || path.startsWith(prefix + "["),
+  );
+}
+
 function projectionConfig({
   meta: _meta,
   wizard: _wizard,
@@ -12,6 +18,7 @@ function projectionConfig({
   update: _update,
   telemetry: _telemetry,
   plugins: _plugins,
+  browser: _browser,
   channels,
   ui,
   gateway,
@@ -67,8 +74,8 @@ export function runtimeSessionChangeScope(
     !previous ||
     previous === next ||
     !isDeepStrictEqual(
-      serializeConfigResolutionFacts(previous),
-      serializeConfigResolutionFacts(next),
+      serializeConfigResolutionFacts(previous, (path) => !isConversationPresentationConfigPath(path)),
+      serializeConfigResolutionFacts(next, (path) => !isConversationPresentationConfigPath(path)),
     )
   ) {
     return "config";

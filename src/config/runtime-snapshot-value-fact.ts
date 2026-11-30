@@ -6,6 +6,7 @@ import {
   serializeConfigResolutionFacts,
 } from "./resolution-facts.js";
 import { stableConfigStringify } from "./runtime-config-snapshot-match.js";
+import { isConversationPresentationConfigPath } from "./runtime-session-changes.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 export type RuntimeConfigValueFact = {
@@ -83,9 +84,12 @@ export function matchesRuntimeSourceConfigValueFact(
 
 export function hashModelConfig(config: OpenClawConfig, sourceConfig: OpenClawConfig): string {
   const project = (value: OpenClawConfig) => {
-    const { ui: _ui, meta, ...rest } = value;
+    const { ui: _ui, browser: _browser, logging: _logging, meta, ...rest } = value;
     const { lastTouchedVersion: _lastTouchedVersion, ...modelMeta } = meta ?? {};
-    return { config: { ...rest, meta: modelMeta }, facts: serializeConfigResolutionFacts(value) };
+    return {
+      config: { ...rest, meta: modelMeta },
+      facts: serializeConfigResolutionFacts(value, (path) => !isConversationPresentationConfigPath(path)),
+    };
   };
   return sha256Base64Url(
     stableConfigStringify({ runtime: project(config), source: project(sourceConfig) }),

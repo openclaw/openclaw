@@ -46,6 +46,23 @@ it.each<[string, Config, string, boolean]>([
   expect(published).toHaveBeenCalledExactlyOnceWith({ all: true, scope });
 });
 
+it("retains conversation projections for browser settings but not a model change", () => {
+  const initial: Config = {};
+  setSnapshot(initial);
+  const key = modelKey();
+  const changes = watchChanges();
+
+  const browser: Config = { browser: { headless: true } };
+  setSnapshot(browser);
+  expect(modelKey()).toBe(key);
+  expect(changes).toHaveBeenCalledExactlyOnceWith({ all: true, scope: "config-presentation" });
+
+  changes.mockClear();
+  setSnapshot({ ...browser, agents: { defaults: { model: { primary: "openai/second" } } } });
+  expect(modelKey()).not.toBe(key);
+  expect(changes).toHaveBeenCalledExactlyOnceWith({ all: true, scope: "config" });
+});
+
 it("reuses publication hashes and model keys across equal mutable fleet clones", () => {
   const entries = Object.fromEntries(
     Array.from({ length: 29 }, (_, index) => [`agent-${index}`, { name: `${index}` }]),
