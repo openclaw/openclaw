@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.1" href="/releases/2026.12.1">
-    OpenClaw v2026.12.1 redesigns the Control UI and Automations workspace, adds warm prompt-cache compaction and GPT-6.2 support, and rolls out side-by-side updates with automatic rollback.
+    OpenClaw v2026.12.1 graduates Code Mode, Tool Search, and Templates out of Labs with live steering, full-budget search results, live local template imports, and one-click template sharing.
   </Card>
 </CardGroup>
 
