@@ -225,8 +225,9 @@ export async function hydrateChatHistory(
       }
     }
     if (
-      historySessionId(response) !== state.currentSessionId ||
-      (!isHistoryCursor(response) && response.windowReset)
+      !(isHistoryCursor(response) && response.kind === "reset") &&
+      (historySessionId(response) !== state.currentSessionId ||
+        (!isHistoryCursor(response) && response.windowReset))
     ) {
       state.resetChatInputHistoryNavigation?.();
     }
