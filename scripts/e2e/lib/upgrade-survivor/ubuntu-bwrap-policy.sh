@@ -22,16 +22,16 @@ ubuntu_bwrap_policy() (
   fi
   # Per-profile metadata can be readable even when the aggregate list is not.
   # Include children and policy namespaces; a changed body can keep its name and mode.
-  shopt -s globstar nullglob
-  local entry dir field value
+  shopt -s nullglob
+  local dir field value
   local LC_ALL=C
-  for entry in "$apparmor/policy"/**/profiles/*/name; do
-    dir=${entry%/name}
-    for field in "$entry" "$dir/mode" "$dir"/sha[0-9]* "$dir"/raw_sha[0-9]*; do
+  while IFS= read -r -d '' dir; do
+    [[ -e $dir/name ]] || continue
+    for field in "$dir/name" "$dir/mode" "$dir"/sha[0-9]* "$dir"/raw_sha[0-9]*; do
       if ! { IFS= read -r value < "$field"; } 2>/dev/null; then value=unavailable; fi
       printf '%s %s\n' "${field#"$apparmor/policy/"}" "$value"
     done
-  done
+  done < <(find -H "$apparmor/policy" -regex '.*/profiles/[^/]+' -print0 2>/dev/null | LC_ALL=C sort -z)
 )
 
 verify_unattended_bwrap_policy() (
