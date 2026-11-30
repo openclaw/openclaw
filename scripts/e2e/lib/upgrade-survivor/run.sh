@@ -621,11 +621,11 @@ run_plugin_fixture_phase() {
 }
 
 package_root() {
-  if [ "$resident_install" = 1 ]; then
+  if [ "${resident_install:-0}" = 1 ]; then
     realpath "$OPENCLAW_STATE_DIR/git-install/openclaw"
     return "$?"
   fi
-  if [ "$BASELINE_MANAGER" = pnpm ]; then
+  if [ "${BASELINE_MANAGER:-npm}" = pnpm ]; then
     corepack pnpm list --global --json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].dependencies.openclaw.path'
   else
     printf '%s\n' "$BASELINE_PACKAGE_ROOT"
@@ -985,7 +985,7 @@ assert_legacy_runtime_deps_symlink_repaired() {
 }
 
 read_installed_version() {
-  if [ "$resident_install" = 1 ]; then
+  if [ "${resident_install:-0}" = 1 ]; then
     node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs" --version |
       sed -nE 's/^OpenClaw ([^ ]+).*/\1/p'
     return "$?"
@@ -1019,19 +1019,19 @@ reset_run_state() {
 
 install_baseline() {
   normalize_baseline
-  echo "Installing baseline package with $BASELINE_MANAGER: $baseline_spec"
+  echo "Installing baseline package with ${BASELINE_MANAGER:-npm}: $baseline_spec"
   local install_args=(npm install -g --prefix "$npm_config_prefix" "$baseline_spec" --no-fund --no-audit)
-  if [ "$BASELINE_MANAGER" = pnpm ]; then
+  if [ "${BASELINE_MANAGER:-npm}" = pnpm ]; then
     export PNPM_HOME="$RUNTIME_ROOT/pnpm-home"
     export PATH="$PNPM_HOME/bin:$PATH"
     install_args=(corepack pnpm add --global "$baseline_spec")
   fi
   if ! openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" "${install_args[@]}" >"$BASELINE_INSTALL_LOG" 2>&1; then
-    echo "baseline $BASELINE_MANAGER install failed" >&2
+    echo "baseline ${BASELINE_MANAGER:-npm} install failed" >&2
     openclaw_e2e_print_log "$BASELINE_INSTALL_LOG" >&2
     return 1
   fi
-  if [ "$BASELINE_MANAGER" = pnpm ]; then
+  if [ "${BASELINE_MANAGER:-npm}" = pnpm ]; then
     openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
       corepack pnpm approve-builds --global "$baseline_spec" >>"$BASELINE_INSTALL_LOG" 2>&1 || return "$?"
   fi
@@ -2468,7 +2468,7 @@ start_gateway() {
   local ready_epoch
   start_epoch="$(node -e "process.stdout.write(String(Date.now()))")" || return "$?"
   local cli=(openclaw)
-  if [ "$resident_install" = 1 ]; then
+  if [ "${resident_install:-0}" = 1 ]; then
     cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw-launcher.mjs")
   fi
   env -u OPENCLAW_GATEWAY_TOKEN -u OPENCLAW_GATEWAY_PASSWORD OPENCLAW_GATEWAY_STARTUP_TRACE=1 \

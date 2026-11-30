@@ -73,6 +73,11 @@ git_release_checkout() {
   fi
   git -C "$git_upstream" update-ref refs/heads/candidate "$CANDIDATE_SPEC"
   git -C "$git_upstream" update-ref refs/heads/main "$start"
+  local baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_LABEL:-v$baseline_version}"
+  if [[ "$baseline_label" == v* ]]; then
+    # Published tags keep historical blobs reachable after main moves to the candidate.
+    git -C "$git_upstream" update-ref "refs/tags/$baseline_label" "$OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA"
+  fi
   git init "$git_checkout"
   printf '%s\n' /tmp/openclaw-source.git/objects >"$git_checkout/.git/objects/info/alternates"
   git -C "$git_checkout" config user.name 'Upgrade survivor'

@@ -15,7 +15,9 @@ import {
 // Preserve the selected source and schemas; only advance the synthetic build cohort.
 export function firstHopCandidateVersion(sourceVersion, baselineVersion) {
   const comparison = compareReleaseVersions(sourceVersion, baselineVersion);
-  if (comparison === null) throw new Error("First-hop fixtures require release versions");
+  if (comparison === null) {
+    throw new Error("First-hop fixtures require release versions");
+  }
   return comparison > 0 ? sourceVersion : futureFixtureVersion(baselineVersion, 0);
 }
 
@@ -24,11 +26,15 @@ export function prepareFirstHopPackage(source, baselineVersion, outputRoot, regi
     execFileSync("tar", ["-xOf", source, "package/package.json"], { encoding: "utf8" }),
   );
   const targetVersion = firstHopCandidateVersion(manifest.version, baselineVersion);
-  if (targetVersion === manifest.version) return { tarball: source, targetVersion };
+  if (targetVersion === manifest.version) {
+    return { tarball: source, targetVersion };
+  }
   fs.mkdirSync(outputRoot, { recursive: true });
   const tarball = path.join(outputRoot, "candidate.tgz");
   const receipt = packFirstHopUpdateFixture(source, tarball, 0, targetVersion);
-  if (!registry) return { ...receipt, tarball };
+  if (!registry) {
+    return { ...receipt, tarball };
+  }
   const original = validatePrepublishPluginRegistryArtifact(registry).manifest;
   const registryDir = path.join(outputRoot, "registry");
   fs.mkdirSync(registryDir);
@@ -66,7 +72,9 @@ export function prepareFirstHopGit(gitDir, candidate, baselineVersion, index) {
     execFileSync("git", ["--git-dir", gitDir, ...args], { encoding: "utf8" }).trim();
   const manifest = JSON.parse(git("show", `${candidate}:package.json`));
   const targetVersion = firstHopCandidateVersion(manifest.version, baselineVersion);
-  if (targetVersion === manifest.version) return { candidate, targetVersion };
+  if (targetVersion === manifest.version) {
+    return { candidate, targetVersion };
+  }
   const env = {
     ...process.env,
     GIT_INDEX_FILE: index,

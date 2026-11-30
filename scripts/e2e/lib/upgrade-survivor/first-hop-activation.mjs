@@ -14,15 +14,22 @@ const write = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, n
 function packageDigest(root) {
   const hash = createHash("sha256");
   const visit = (relative) => {
-    if (relative === ".openclaw-launcher") return;
+    if (relative === ".openclaw-launcher") {
+      return;
+    }
     const file = path.join(root, relative);
     const stat = fs.lstatSync(file);
     const kind = stat.isSymbolicLink() ? "link" : stat.isDirectory() ? "directory" : "file";
     hash.update(`${relative}\0${kind}\0${stat.mode & 0o777}\0`);
-    if (stat.isSymbolicLink()) hash.update(fs.readlinkSync(file));
-    else if (stat.isDirectory()) {
-      for (const name of fs.readdirSync(file).sort()) visit(path.join(relative, name));
-    } else hash.update(fs.readFileSync(file));
+    if (stat.isSymbolicLink()) {
+      hash.update(fs.readlinkSync(file));
+    } else if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(file).toSorted()) {
+        visit(path.join(relative, name));
+      }
+    } else {
+      hash.update(fs.readFileSync(file));
+    }
   };
   visit("");
   return hash.digest("hex");
@@ -36,8 +43,9 @@ export function snapshotServingPackage(root, stateDir) {
           !db
             .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'update_runs'")
             .get()
-        )
+        ) {
           return [];
+        }
         return db
           .prepare("SELECT run_id FROM update_runs")
           .all()
