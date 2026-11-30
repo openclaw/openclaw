@@ -708,7 +708,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     if (!key) {
       return false;
     }
-    this.prependAnchor.setSearchReturn(null);
+    this.prependAnchor.setSearchReturn({ entryId: id });
     this.initialRange.finish();
     this.cancelScroll();
     // History can be projected while scrolling or MCP teardown still holds the old rows.

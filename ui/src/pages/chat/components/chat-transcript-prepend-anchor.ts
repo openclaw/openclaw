@@ -11,7 +11,7 @@ export class TranscriptPrependAnchor {
   messageKeys: TranscriptMessageKeys = new Set();
   syncBeforeCapture: (() => void) | null = null;
   #committedMessageRows: ReadonlyMap<string, string> = new Map();
-  #searchReturn: ChatTranscriptPrependAnchor | "end" | null = null;
+  #searchReturn: ChatTranscriptPrependAnchor | { entryId: string } | "end" | null = null;
   #searchPlacement: "reader" | "end" | null = null;
   private firstMessageKey: string | undefined;
   private committedToolVisibility?: boolean;
@@ -87,7 +87,16 @@ export class TranscriptPrependAnchor {
               this.messageElements.values(),
             );
     }
-    const position = this.#searchReturn;
+    let position = this.#searchReturn;
+    if (position && position !== "end" && "entryId" in position) {
+      // Read the selected bubble in the outgoing projection, after the rail jump has landed.
+      position = this.#searchReturn = captureTranscriptPrependAnchor(
+        element,
+        this.#committedMessageRows,
+        this.messageElements.values(),
+        position.entryId,
+      );
+    }
     if (!projection) {
       this.#searchReturn = null;
     }
@@ -196,8 +205,8 @@ export class TranscriptPrependAnchor {
     return true;
   }
 
-  /** An accepted message jump supersedes the saved reader; Latest selects the end. */
-  setSearchReturn(target: "end" | null): void {
+  /** An explicit message jump or Latest replaces the pre-search reader. */
+  setSearchReturn(target: { entryId: string } | "end"): void {
     if (this.#source?.search) {
       this.#searchReturn = target;
     }
@@ -237,6 +246,7 @@ function captureTranscriptPrependAnchor(
   scrollElement: HTMLDivElement | null,
   next: TranscriptMessageKeys,
   messageElements: Iterable<HTMLElement>,
+  entryId?: string,
 ): ChatTranscriptPrependAnchor | null {
   if (!scrollElement) {
     return null;
@@ -248,6 +258,7 @@ function captureTranscriptPrependAnchor(
   const bubbles = [...messageElements]
     .filter(
       (bubble) =>
+        (!entryId || (bubble.dataset.entryId ?? bubble.dataset.messageId) === entryId) &&
         scrollElement.contains(bubble) &&
         !bubble.closest('.chat-virtual-row[data-prepared-row="true"]'),
     )

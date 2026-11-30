@@ -101,12 +101,12 @@ suite.define(() => {
       await browserExpect(selected).not.toBeInViewport();
       await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
       const search = pane.getByRole("textbox", { name: "Search loaded messages" });
-      await search.fill("Folio");
+      await search.fill("orchard");
       await waitForTranscriptScrollIdle(thread);
       await thread.locator('[data-position-marker-id="folio-24"]').click();
       await browserExpect(selected).toBeInViewport();
       await waitForTranscriptScrollIdle(thread);
-      await search.press("Escape");
+      await pane.getByRole("button", { name: "Close search" }).click();
       await search.waitFor({ state: "hidden" });
       await waitForTranscriptScrollIdle(thread);
       await browserExpect(selected).toBeInViewport();
