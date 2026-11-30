@@ -108,8 +108,7 @@ export function captureAdaptiveModelRanking(options: {
       const id = observationFileId(file);
       const entries = history.get(id) ?? [];
       entries.push(
-        invocation.complete === true &&
-          file.complete === true &&
+        file.complete === true &&
           Array.isArray(file.dependencies) &&
           file.dependencies.every(isObservationPath)
           ? file.dependencies

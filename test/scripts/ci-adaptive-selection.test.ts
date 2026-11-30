@@ -95,6 +95,7 @@ describe("adaptive shadow selection", () => {
       }
       if (reason === "partial") {
         invocation.complete = false;
+        second.complete = false;
       }
       if (reason === "dependencies") {
         second.dependencies = null;

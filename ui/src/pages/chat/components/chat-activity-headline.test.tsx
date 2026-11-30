@@ -186,6 +186,37 @@ it("shows a command once when its live activity group is expanded", async () => 
   expect(container.textContent?.split(command)).toHaveLength(2);
 });
 
+it("shows the recorded automation action without expanding the live activity group", async () => {
+  const args = { action: "list" };
+  const activity = projectAgentToolActivity({
+    toolCallId: "list",
+    name: "automations",
+    args,
+    phase: "result",
+    isError: false,
+  });
+  const groups = [group("current", [activity], "active-run", args)];
+  let expanded = false;
+  const options = {
+    ...liveOptions,
+    isToolMessageExpanded: () => expanded,
+    onToggleToolMessageExpanded: () => (expanded = !expanded),
+  };
+
+  await renderActivityFixture(groups, options);
+  advanceTimersByTime(200);
+  const summary = query("summary")!;
+  expect(summary.getAttribute("aria-expanded")).toBe("false");
+  expect(query("body")?.hidden).toBe(true);
+  const closedLabel = label();
+
+  summary.click();
+  await renderActivityFixture(groups, options);
+  expect(query("summary")?.getAttribute("aria-expanded")).toBe("true");
+  expect(query("body")?.textContent).toContain("Listed automations");
+  expect(closedLabel).toBe("Listed automations");
+});
+
 it("keeps the icon paired with the current action and restores the aggregate icon", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
   const search = toolActivity("web_search", { query: "API docs" });

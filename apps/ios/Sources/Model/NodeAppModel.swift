@@ -1,3 +1,4 @@
+import Combine
 import CoreLocation
 import Observation
 import OpenClawChatUI
@@ -71,6 +72,7 @@ struct GatewaySessionInfo: Equatable {
     var serverName: String?
     var remoteAddress: String?
     var hasAdminScope = false
+    var profileID: String?
 }
 
 enum GatewaySessionPhase: Equatable {
@@ -103,7 +105,8 @@ enum GatewaySessionPhase: Equatable {
             .connected(GatewaySessionInfo(
                 serverName: info.serverName,
                 remoteAddress: address,
-                hasAdminScope: info.hasAdminScope))
+                hasAdminScope: info.hasAdminScope,
+                profileID: info.profileID))
         case (_, .addressResolved), (.idle, .dropped), (.connecting, .attemptStarted):
             self
         case let (_, .failed(problem?)) where problem.pauseReconnect || problem.needsPairingApproval:
@@ -745,7 +748,11 @@ final class NodeAppModel {
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
 
     let sessionGroups = SessionGroupModel()
-    var personalSidebarPins = IOSSidebarPins()
+    private(set) var sidebarProfileID: String?
+    private(set) var personalPinsOwner: IOSSidebarOwner?
+    var personalSidebarPins = IOSSidebarPins() {
+        didSet { self.personalPinsOwner = self.sidebarOwner }
+    }
 
     var operatorSession: GatewayNodeSession {
         self.operatorGateway
@@ -833,7 +840,7 @@ final class NodeAppModel {
     }
 
     /// Gateway identity the transcript cache is scoped to: the active
-    /// connection's stableID, or the keychain-persisted active gateway on
+    /// connection's stableID, or the saved active gateway on
     /// cold open before the gateway session is up. Nil for fixture transports
     /// and unpaired installs so demo or foreign rows can never leak into a
     /// real gateway's transcript.
@@ -841,7 +848,7 @@ final class NodeAppModel {
         guard !self.isLocalGatewayFixtureEnabled else { return nil }
         let stableID = self.activeGatewayConnectConfig?.effectiveStableID
             ?? self.connectedGatewayID
-            ?? GatewaySettingsStore.activeGatewayEntry()?.stableID
+            ?? self.savedChatGatewayKey?.rawValue
         guard let stableID, !stableID.isEmpty else { return nil }
         return stableID
     }
@@ -880,6 +887,8 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0
+    private var savedChatGatewayKey: GatewayStableIdentifier.Key?
+    @ObservationIgnored private var gatewayRegistryObservation: AnyCancellable?
     private var quarantinedChatOfflineGatewayIDs: Set<GatewayStableIdentifier.Key> = []
     #if DEBUG
     @ObservationIgnored var testRemoveAllChatDatabaseFilesHandler: (() throws -> Void)?
@@ -1160,6 +1169,8 @@ final class NodeAppModel {
     var activeGatewayConnectConfig: GatewayConnectConfig? {
         didSet {
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
+                self.sidebarProfileID = nil
+                self.personalSidebarPins = IOSSidebarPins()
                 self.operatorAuthorityGeneration &+= 1
             }
         }
@@ -1203,7 +1214,9 @@ final class NodeAppModel {
         restoringSavedGatewayRoute: Bool = false,
         mediaAuthorizationProvider: @escaping @MainActor () -> MediaAuthorizationSnapshot = { .current() })
     {
-        if restoringSavedGatewayRoute, let stableID = GatewaySettingsStore.activeGatewayEntry()?.stableID {
+        let savedGatewayID = GatewaySettingsStore.activeGatewayEntry()?.stableID
+        self.savedChatGatewayKey = GatewayStableIdentifier.key(savedGatewayID)
+        if restoringSavedGatewayRoute, let stableID = savedGatewayID {
             // A cold launch opens this agent’s main chat. Only an in-app Gateway switch restores its focused chat.
             self.connectedGatewayID = stableID
             self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -1227,6 +1240,20 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        // Apply committed registry changes before another UI action can resolve chat ownership.
+        let center = NotificationCenter.default
+        let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange
+        let observer = center
+            .addObserver(forName: registryChanged, object: nil, queue: .main) { [weak self] notification in
+                let key = GatewayStableIdentifier.key(notification.object as? String)
+                MainActor.assumeIsolated {
+                    guard let self, self.savedChatGatewayKey != key else { return }
+                    self.savedChatGatewayKey = key
+                }
+            }
+        self.gatewayRegistryObservation = AnyCancellable {
+            center.removeObserver(observer)
+        }
         if !audioAdmissionInitiallyAllowed {
             // The production scene has not reported its initial phase yet. Keep
             // every microphone owner closed until SwiftUI explicitly admits it.
@@ -2591,18 +2618,8 @@ final class NodeAppModel {
                     defaultFacing: defaultFacing)
             }
 
-            struct Payload: Codable {
-                var format: String
-                var base64: String
-                var width: Int
-                var height: Int
-            }
             try Task.checkCancellation()
-            let payload = try Self.encodePayload(Payload(
-                format: res.format,
-                base64: res.base64,
-                width: res.width,
-                height: res.height))
+            let payload = try Self.encodePayload(res)
             try Task.checkCancellation()
             self.toasts.post(OpenClawToast(String(localized: "Photo taken"), systemImage: "camera"))
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
@@ -2620,18 +2637,8 @@ final class NodeAppModel {
                     defaultFacing: defaultFacing)
             }
 
-            struct Payload: Codable {
-                var format: String
-                var base64: String
-                var durationMs: Int
-                var hasAudio: Bool
-            }
             try Task.checkCancellation()
-            let payload = try Self.encodePayload(Payload(
-                format: res.format,
-                base64: res.base64,
-                durationMs: res.durationMs,
-                hasAudio: res.hasAudio))
+            let payload = try Self.encodePayload(res)
             try Task.checkCancellation()
             self.toasts.post(OpenClawToast(String(localized: "Video recorded"), systemImage: "video"))
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
@@ -3486,7 +3493,7 @@ extension NodeAppModel {
         Self.trimmedOrNil(self.selectedAgentId) ?? Self.trimmedOrNil(self.gatewayDefaultAgentId) ?? ""
     }
 
-    private func agentDisplayName(for agentId: String) -> String {
+    func agentDisplayName(for agentId: String) -> String {
         let resolvedId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolvedId.isEmpty { return "Main" }
         if let match = gatewayAgents.first(where: { $0.id == resolvedId }) {
@@ -4324,6 +4331,7 @@ extension NodeAppModel {
         else { return }
         guard let route = await self.operatorGateway.currentRoute() else { return }
         let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route)
+        let profileID = await self.operatorGateway.currentReactionAccess(ifCurrentRoute: route)?.userID
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
         guard await self.operatorGateway.currentRoute() == route,
@@ -4340,7 +4348,9 @@ extension NodeAppModel {
             }
         }
         self.apply(
-            .connected(GatewaySessionInfo(hasAdminScope: scopes?.contains("operator.admin") == true)),
+            .connected(GatewaySessionInfo(
+                hasAdminScope: scopes?.contains("operator.admin") == true,
+                profileID: profileID)),
             to: .operator,
             route: (routeGeneration, stableID))
         await self.refreshDesktopObserveAvailability(
@@ -5113,7 +5123,12 @@ extension NodeAppModel {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
-        self.personalSidebarPins = IOSSidebarPins()
+        if let current {
+            self.sidebarProfileID = current.profileID
+            if self.sidebarOwner == nil || self.personalPinsOwner != self.sidebarOwner {
+                self.personalSidebarPins = IOSSidebarPins()
+            }
+        }
         let connected = current != nil
         guard connected != (previous != nil) else { return }
         guard connected else {

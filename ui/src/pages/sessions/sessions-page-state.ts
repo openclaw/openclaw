@@ -2,7 +2,7 @@ import { createMemo, onSettled } from "solid-js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ApplicationContext, ApplicationNavigationOptions } from "../../app/context.ts";
 import { createSessionDetails } from "../../components/session-details.ts";
 import {
   captureSessionMutationScope,
@@ -656,6 +656,8 @@ export function createSessionsPage(
         state.selectedSessions = new Map();
       },
       onDeleteSelected: () => actions.deleteSelected(),
+      onNavigateToMessage: (options: ApplicationNavigationOptions) =>
+        application.navigate("chat", options),
       onNavigateToChat: (sessionKey: string) => {
         const face = resolveSessionPreferredFaceForKey(application, sessionKey);
         const target = sessionNavigationTarget({
@@ -722,7 +724,6 @@ export function createSessionsPage(
       pluginActionLifetime.abort();
       clearSearchTimer();
       inputDialog.abort();
-      menu.dispose();
       gatewayLifecycle.dispose();
     };
   });

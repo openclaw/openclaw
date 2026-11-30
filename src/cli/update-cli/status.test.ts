@@ -422,55 +422,20 @@ it.each([
   },
 );
 
-it.each([true, false])("shows the Gateway's recorded trust refusal (JSON: %s)", async (json) => {
-  const issue = {
-    channel: "feishu",
-    accountId: "default",
-    kind: "runtime",
-    message:
-      'Plugin "feishu" loaded from "/fixture/plugins-local/feishu/index.js"; installSource="path". Install the official npm package or ClawHub listing.',
-    fix: "resolve the reported channel error, then restart the channel",
-  };
-  callGateway.mockResolvedValue({ statusIssues: [issue] });
+it.each([true, false])(
+  "keeps update status independent of channel connectivity (JSON: %s)",
+  async (json) => {
+    await updateStatus({ json, timeout: "2" });
 
-  await updateStatus({ json, timeout: "2" });
-
-  expect(callGateway).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      method: "channels.status",
-      params: { probe: false, timeoutMs: 2_000 },
-      timeoutMs: 2_000,
-      sharedStateMode: "read-only",
-    }),
-  );
-  if (json) {
-    expect(jsonResult().channelIssues).toEqual([issue]);
-  } else {
-    expectOutput(`Channel feishu default: ${issue.message}`, issue.fix);
-  }
-});
-
-it("sends an integer channels.status timeoutMs when the overall budget bounds it", async () => {
-  const issue = {
-    channel: "feishu",
-    accountId: "default",
-    kind: "runtime",
-    message: "channel offline",
-    fix: "restart the channel",
-  };
-  callGateway.mockResolvedValue({ statusIssues: [issue] });
-
-  // A --timeout at or above the 30 s floor leaves less than the per-check budget,
-  // so remainingMs() bounds the RPC timeout. Its fractional value must not reach
-  // channels.status, whose timeoutMs is an integer in the protocol schema.
-  await updateStatus({ json: true, timeout: "40" });
-
-  const firstCall = callGateway.mock.calls[0]?.[0] as { params: { timeoutMs: number } };
-  const params = firstCall.params;
-  expect(Number.isInteger(params.timeoutMs)).toBe(true);
-  expect(jsonResult().inspectionErrors ?? []).toEqual([]);
-  expect(jsonResult().channelIssues).toEqual([issue]);
-});
+    expect(callGateway).not.toHaveBeenCalled();
+    if (json) {
+      expect(jsonResult().inspectionErrors ?? []).toEqual([]);
+      expect(jsonResult()).not.toHaveProperty("channelIssues");
+    } else {
+      expect(outputText()).not.toContain("channels unavailable");
+    }
+  },
+);
 
 it.each([true, false])(
   "preserves diagnostics when SQLite history is unsafe (JSON: %s)",

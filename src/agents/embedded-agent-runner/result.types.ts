@@ -43,6 +43,7 @@ export type EmbeddedAgentMeta = {
   cliSessionBinding?: CliSessionBinding;
   clearCliSessionBinding?: boolean;
   compactionCount?: number;
+  compactionSkipReason?: string;
   /**
    * Token count estimate after the most recent successful auto-compaction.
    * Used as the freshest context snapshot when the follow-up model call omits

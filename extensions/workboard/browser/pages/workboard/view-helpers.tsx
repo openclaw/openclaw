@@ -1,5 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { CronJob } from "@openclaw/gateway-protocol";
+import type { WorkboardSessionsBoardRead } from "@openclaw/workboard-contract";
 import type { JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -293,6 +294,26 @@ export function isWorkboardSessionChoice(session: GatewaySessionRow): boolean {
     .join(":")
     .toLowerCase();
   return !/(^|:)heartbeat(:|$)/.test(raw);
+}
+
+// The roster names sessions the operator can see; the open board names sessions it already shows.
+export function workboardScopeSessionChoices(
+  boardSessions: Readonly<WorkboardSessionsBoardRead["sessions"]> | undefined,
+  roster: readonly GatewaySessionRow[],
+) {
+  const choices = new Map<string, string>();
+  for (const session of boardSessions ?? []) {
+    choices.set(session.key, session.label || session.derivedTitle || session.key);
+  }
+  for (const session of roster) {
+    if (isWorkboardSessionChoice(session)) {
+      choices.set(
+        session.key,
+        session.displayName || session.label || choices.get(session.key) || session.key,
+      );
+    }
+  }
+  return [...choices].map(([key, label]) => ({ key, label }));
 }
 
 export function engineBlockedByRuntime(

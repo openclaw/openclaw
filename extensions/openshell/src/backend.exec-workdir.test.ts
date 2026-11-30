@@ -330,6 +330,7 @@ it.runIf(process.platform !== "win32")(
 it.each([
   ["/sandbox/primary", "/sandbox", ["agent-only", "host-only"]],
   ["/sandbox", "/sandbox", ["host-only", "agent-only"]],
+  ["/sandbox", "/sandbox/", ["host-only", "agent-only"]],
   ["/sandbox", "/sandbox/hooks", ["host-only", "agent-only"]],
 ] satisfies [string, string, string[]][])(
   "clears each overlapping root immediately before upload: %s -> %s",

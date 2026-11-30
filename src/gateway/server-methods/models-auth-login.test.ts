@@ -105,20 +105,14 @@ function postSaveNote() {
   });
 }
 
-function holdAdmission(beforeRun = false) {
-  const entered = gate(),
-    release = gate();
+function holdAdmission() {
+  const release = gate();
   hooks.admission.mockImplementationOnce(async (_stateDir: string, run: () => Promise<unknown>) => {
-    if (beforeRun) {
-      entered.resolve();
-      await release.promise;
-      return run();
-    }
     const runResult = await run();
     await release.promise;
     return runResult;
   });
-  return { entered, release };
+  return { release };
 }
 
 function harness(config: OpenClawConfig = {}) {

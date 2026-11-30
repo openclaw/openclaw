@@ -1,5 +1,3 @@
-import { mkdtempSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
@@ -877,7 +875,7 @@ test.each([true, false])(
           allowBackground: true,
           notifyOnExit: false,
           scopeKey: sessionKey,
-          cwd: mkdtempSync(path.join(os.tmpdir(), "archive-exec-")),
+          cwd: path.dirname(storePath),
         });
         const service = await exec.execute("service", {
           command: `echo PID=$$; exec ${sleeper}`,

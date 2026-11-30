@@ -34,6 +34,11 @@ import {
 } from "../infra/update-run-write.async.js";
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  parsePackageOpenClawSchemaVersions,
+} from "../state/openclaw-schema-versions.js";
 import { VERSION } from "../version.js";
 import { checkRelease } from "./check-release.js";
 import { stageReleaseService } from "./convert-service.js";
@@ -53,14 +58,13 @@ import {
   hasReleaseUpdateOwner,
   publishStaging,
   readTrial,
-  releaseUpdateLock,
   resolvePrefix,
   switchLink,
   type ReleaseKind,
 } from "./store.js";
 import { gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
 
-/** Covers fetch, dependencies and the release build; a run past it is "interrupted". */
+/** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 const CHECK_RELEASE_TIMEOUT_MS = 3 * 60_000;
 
@@ -154,10 +158,7 @@ export async function prepareUpdate(params: {
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let gitCheckout: string | undefined;
   try {
-    const lock = await acquireUpdateLock(
-      { runId: params.runId, pid: process.pid, deadlineMs: timeoutMs },
-      prefix,
-    );
+    const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
       return await fail("update-running", `Update ${lock.lock.runId} is already running.`);
     }
@@ -480,18 +481,27 @@ export async function prepareUpdate(params: {
         }
       }
       await markForwarding(params.runningRoot, launcher, prefix);
-      // Older releases do not have post-ready maintenance. A downgrade does not migrate
-      // state forward, so retain their pre-trial maintenance and warning recording.
+      // Older releases lack post-ready maintenance, but a lower semver can still have
+      // newer schemas. Never let that candidate migrate live state before the trial.
       if ((compareSemverStrings(VERSION, prepared.version) ?? 0) > 0) {
-        const { step } = await runPluginMaintenance({
-          root: releaseRoot,
-          node,
-          env,
-          channel: params.channel,
-          timeoutMs: Math.max(1, deadline - Date.now()),
-          acceptCapabilities: params.acceptCapabilities,
-        });
-        await recordUpdateRunStepAsync(params.runId, step, { env });
+        const schemas = parsePackageOpenClawSchemaVersions(
+          JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")),
+        );
+        if (
+          !schemas ||
+          (schemas.state <= OPENCLAW_STATE_SCHEMA_VERSION &&
+            schemas.agent <= OPENCLAW_AGENT_SCHEMA_VERSION)
+        ) {
+          const { step } = await runPluginMaintenance({
+            root: releaseRoot,
+            node,
+            env,
+            channel: params.channel,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+            acceptCapabilities: params.acceptCapabilities,
+          });
+          await recordUpdateRunStepAsync(params.runId, step, { env });
+        }
       }
       // Only an admitted global frontend is attached; arbitrary local artifacts stay independent.
       if (frontend) {
@@ -546,7 +556,7 @@ export async function prepareUpdate(params: {
         }
         await fs.rm(staging.path, { recursive: true, force: true }).catch(() => undefined);
       }
-      await releaseUpdateLock(prefix).catch(() => undefined);
+      await lock.release().catch(() => undefined);
     }
   } catch (error) {
     return await fail(
@@ -638,6 +648,8 @@ export async function runPluginMaintenance(params: {
     params.env,
     args,
     params.timeoutMs,
+    // The maintenance CLI must unwind package work and release its lease before the next boot.
+    5_000,
   );
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
@@ -703,6 +715,7 @@ async function runReleaseCommand(
   env: NodeJS.ProcessEnv,
   args: string[],
   timeoutMs: number,
+  killGraceMs?: number,
 ) {
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
@@ -710,7 +723,7 @@ async function runReleaseCommand(
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
-    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true },
+    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
   let parsed: unknown;
   try {

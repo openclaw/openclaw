@@ -642,7 +642,12 @@ describe("recoverEmbeddedRunOverflow", () => {
 
     // Returning { action: "none" } would hand the refusal back to the same-model rate-limit
     // retry that reported it, so the run must end here rather than merely skip compaction.
-    expect(result).toMatchObject({ action: "surface", kind: "context_overflow" });
+    expect(result).toMatchObject({
+      action: "surface",
+      kind: "context_overflow",
+      userText:
+        "This request needs 8,098 tokens. Your limit is 8,000. Try another model or provider.",
+    });
     expect(mocks.compact).not.toHaveBeenCalled();
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
     expect(mocks.warn).toHaveBeenCalledWith(

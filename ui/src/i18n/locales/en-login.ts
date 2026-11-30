@@ -8,7 +8,8 @@ const enLogin = {
       title: "How to connect",
       step1: "On the computer where OpenClaw is installed, start the Gateway:",
       step2: "Get a one-time sign-in link:",
-      step3: "Enter the Gateway URL and secret above, or open the link.",
+      step3:
+        "Enter the Gateway URL and secret above, or open the link. Example for the work profile: openclaw --profile work dashboard.",
       docsLink: "Read the docs →",
     },
   },
@@ -106,6 +107,8 @@ const enLogin = {
         summary: "Couldn’t connect to {host}. Enter its token or password to continue.",
         stepPaste:
           "On the computer running OpenClaw, run openclaw gateway auth-token --show. Paste its token into Gateway secret.",
+        stepProfile:
+          "Example for the work profile: openclaw --profile work gateway auth-token --show",
         stepPassword: "Type the configured Gateway password into Gateway secret.",
         stepGenerate:
           "If no token is configured, run openclaw doctor --generate-gateway-token on the gateway host.",
@@ -163,7 +166,9 @@ const enLogin = {
           "Couldn’t connect to {host} with the requested access. Approve the new request on the computer running OpenClaw.",
         stepDashboard:
           "For a one-time link, run openclaw dashboard on the computer running OpenClaw and open the link in this browser.",
-        stepLatest: "Run the approve command it prints for the newest pending request.",
+        stepProfile: "Example for the work profile: openclaw --profile work {approve}",
+        stepLatest:
+          "This previews the newest request. Run the printed approval command only if the device matches this browser.",
         stepReconnect: "Once approved, choose Connect.",
         waiting: "Waiting for approval… This page connects automatically once approved.",
         checkNow: "Check now",

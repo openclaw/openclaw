@@ -68,6 +68,7 @@ export type SessionIngestionSource = {
   agentId: string;
   absolutePath: string;
   foreign: boolean;
+  contentRevision?: string;
   sessionPath: string;
   stateKey: string;
   scope: string;
@@ -152,6 +153,7 @@ export function sessionIngestionSourceFromCorpus(
     agentId: entry.agentId,
     absolutePath: entry.sessionFile,
     foreign: false,
+    contentRevision: entry.contentRevision,
     sessionPath,
     stateKey: `${entry.agentId}:${sessionPath}`,
     scope,

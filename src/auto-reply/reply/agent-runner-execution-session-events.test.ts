@@ -139,8 +139,8 @@ describe("ordinary session event execution", () => {
       expect(failures).toEqual([]);
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
-      expect(prompt).toContain("[Queue overflow]");
-      expect(prompt).not.toContain(completion.prompt);
+      // The overflowed exec completion keeps its full output.
+      expect(prompt).toContain(completion.prompt);
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");
