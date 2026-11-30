@@ -43,7 +43,7 @@ export async function writeDoctorGatewayConfig(
 }
 
 export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  // Stray jobs can disrupt admitted maintenance; managed-service repair stays below the fence.
+  // Stray jobs can disrupt admitted maintenance; the Gateway launcher stays fenced.
   const { noteMacForeignLaunchdJobs } = await import("../commands/doctor-foreign-launchd-jobs.js");
   await noteMacForeignLaunchdJobs(ctx.options, ctx.runtime, ctx.env ?? process.env);
   if (!isDefaultInstallIdentity(ctx.env ?? process.env)) {
@@ -51,14 +51,11 @@ export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Pr
     return;
   }
   const { noteMacGatewayPlatformWarnings } = await import("../commands/doctor-platform-notes.js");
-  // Maintenance pins the launcher fingerprint; inspection here must remain read-only.
+  // Maintenance pins the Gateway launcher fingerprint; its platform check stays read-only.
   await noteMacGatewayPlatformWarnings(ctx.cfg, undefined, ctx.env ?? process.env);
-  if (ctx.gatewayMaintenanceActive) {
-    return;
-  }
   const { maybeRepairNodeServiceConfig } = await import("../commands/doctor-node-services.js");
   await maybeRepairNodeServiceConfig(ctx.runtime, ctx.prompter, ctx.env ?? process.env);
-  if (!(await shouldManageGatewayService(ctx.env ?? process.env))) {
+  if (ctx.gatewayMaintenanceActive || !(await shouldManageGatewayService(ctx.env ?? process.env))) {
     return;
   }
   const {
