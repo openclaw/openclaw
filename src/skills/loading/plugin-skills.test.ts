@@ -18,7 +18,7 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
-import { resolvePluginSkillRoots } from "./plugin-skills.js";
+import { resolvePluginSkillDetails, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 
 const hoisted = vi.hoisted(() => {
@@ -272,11 +272,16 @@ describe("resolvePluginSkillRoots", () => {
     expect(hoisted.resolvePluginMetadataSnapshot).not.toHaveBeenCalled();
   });
   it("limits Agent Plugins skills to valid immediate child directories", async () => {
-    const valid = await write(path.join(f.s, "valid"), "valid immediate skill\n");
-    await write(path.join(f.s, "group", "deep"), "nested skill must be ignored\n");
+    const valid = await write(
+      path.join(f.s, "valid"),
+      "---\nname: valid\ndescription: Direct\n---\n",
+    );
+    await write(path.join(f.s, "group", "deep"), "---\nname: deep\ndescription: Nested\n---\n");
     await fs.mkdir(path.join(f.s, "missing"));
+    const plugin = makePlugin(f.p, { format: "bundle", bundleFormat: "agent", skills: ["skills"] });
+    register(plugin);
+    expect(resolvePluginSkillDetails(plugin)).toEqual([{ name: "valid", description: "Direct" }]);
     await fs.writeFile(path.join(f.s, "SKILL.md"), "root skill must be ignored\n");
-    f.use({ format: "bundle", bundleFormat: "agent", skills: ["skills"] });
     expect(f.resolve()).toEqual([{ dir: valid, rejectHardlinks: true }]);
     expect(f.link("valid")).toBe(valid);
     expect(["deep", "skills"].map((name) => fsSync.existsSync(path.join(f.m, name)))).toEqual([

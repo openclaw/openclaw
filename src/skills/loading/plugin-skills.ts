@@ -153,32 +153,10 @@ export function resolvePluginSkillRootsFromContributions(params: {
   const resolved: PluginSkillRoot[] = [];
 
   for (const record of params.contributions) {
-    const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
-      origin: record.origin,
-      rootDir: record.rootDir,
-    });
-    for (const raw of record.roots) {
-      const trimmed = raw.trim();
-      if (!trimmed) {
-        continue;
-      }
-      const candidate = path.resolve(record.rootDir, trimmed);
-      if (!pluginCacheExistsSync(candidate)) {
-        log.warn(`plugin skill path not found (${record.id}): ${candidate}`);
-        continue;
-      }
-      if (!isPluginSkillPathInside(record.rootDir, candidate)) {
-        log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
-        continue;
-      }
-      const candidates =
-        record.bundleFormat === "agent" ? collectAgentSkillTargets(candidate) : [candidate];
-      for (const resolvedCandidate of candidates) {
-        if (seen.has(resolvedCandidate)) {
-          continue;
-        }
-        seen.add(resolvedCandidate);
-        resolved.push({ dir: resolvedCandidate, rejectHardlinks });
+    for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
+      if (!seen.has(root.dir)) {
+        seen.add(root.dir);
+        resolved.push(root);
       }
     }
   }
@@ -202,29 +180,46 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
   );
 }
 
-/** Resolve manifest skill roots to the names users and agents actually see. */
-function resolvePluginSkillRecords(
-  record: Pick<PluginManifestRecord, "id" | "origin" | "rootDir" | "skills">,
-) {
-  const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
-    origin: record.origin,
-    rootDir: record.rootDir,
-  });
-  const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
-  for (const raw of record.skills) {
-    const candidate = path.resolve(record.rootDir, raw.trim());
-    if (!raw.trim() || !pluginCacheExistsSync(candidate)) {
+function* resolveDeclaredPluginSkillRoots(
+  record: Omit<PluginSkillContribution, "roots">,
+  roots: readonly string[],
+): Generator<PluginSkillRoot> {
+  const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
+  for (const raw of roots) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const candidate = path.resolve(record.rootDir, trimmed);
+    if (!pluginCacheExistsSync(candidate)) {
+      log.warn(`plugin skill path not found (${record.id}): ${candidate}`);
       continue;
     }
     if (!isPluginSkillPathInside(record.rootDir, candidate)) {
       log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
       continue;
     }
+    const targets =
+      record.bundleFormat === "agent" ? collectAgentSkillTargets(candidate) : [candidate];
+    for (const dir of targets) {
+      yield { dir, rejectHardlinks };
+    }
+  }
+}
+
+type PluginSkillManifest = Pick<
+  PluginManifestRecord,
+  "id" | "origin" | "rootDir" | "skills" | "bundleFormat"
+>;
+
+/** Resolve manifest skill roots to the names users and agents actually see. */
+function resolvePluginSkillRecords(record: PluginSkillManifest) {
+  const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
+  for (const root of resolveDeclaredPluginSkillRoots(record, record.skills)) {
     for (const loaded of loadSkillRootRecords({
-      dir: candidate,
+      ...root,
       source: record.origin === "bundled" ? "bundled" : "plugin",
       mode: "audit",
-      rejectHardlinks,
     })) {
       records.set(loaded.skill.filePath, loaded);
     }
@@ -233,7 +228,7 @@ function resolvePluginSkillRecords(
 }
 
 export function resolvePluginSkillDetails(
-  record: Pick<PluginManifestRecord, "id" | "origin" | "rootDir" | "skills">,
+  record: PluginSkillManifest,
 ): Array<{ name: string; description?: string }> {
   return [
     ...new Map(
@@ -249,7 +244,7 @@ export function resolvePluginSkillDetails(
 }
 
 export async function readPluginSkill(
-  record: Pick<PluginManifestRecord, "id" | "origin" | "rootDir" | "skills" | "version">,
+  record: PluginSkillManifest & Pick<PluginManifestRecord, "version">,
   name: string,
   selection?: { path?: string; version?: string },
 ) {
