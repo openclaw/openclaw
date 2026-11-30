@@ -880,6 +880,8 @@ const enSettings = {
       },
       machines: "Cloud devices",
       repositories: "Repositories",
+      repositoryUnavailable:
+        "{repository} is no longer listed. Select another repository to view its details.",
       ready: "Ready",
       building: "Building",
       coldOnly: "Cold only",
