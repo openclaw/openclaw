@@ -17,7 +17,6 @@ import {
   invalidateCronMutation,
   invalidateCronRefresh,
   loadCronJobsPage,
-  loadCronStatus,
   removeCronJob,
   runCronJob,
   startCronClone,
@@ -70,6 +69,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     connection: gateway,
     context,
     active: () => active,
+    readingJob: () => detailTab() === "history",
     modelAgentId: resolveModelAgentId,
     publish: publishCronState,
   });
@@ -429,7 +429,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     // Scope and tab setters can share this turn; optional reads follow their committed surface.
     onSettled(() => void presentation.runTask((current) => loadCronRuns(current, options)));
     await Promise.all([
-      presentation.runTask((current) => loadCronStatus(current, options)),
+      presentation.refreshStatus(options),
       presentation.runTask((current) =>
         loadCronJobsPage(current, { ...options, tableFilters: true }),
       ),
@@ -687,7 +687,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     setDetailTab(tab);
     onSettled(() => {
       ensureEditorSources();
-      void presentation.runTask(loadCronRuns);
+      // Leaving the draft resumes the saved definition as well as its activity.
+      void refreshCron({ coalesce: true });
     });
   }
 

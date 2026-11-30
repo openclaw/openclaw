@@ -4,6 +4,7 @@ import { action, createMemo, createOptimistic, createSignal } from "solid-js";
 import { tryResolveCronJobEffectiveAgentId } from "../../../../src/cron/agent-id.js";
 import type { AgentsListResult, CronJob } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { loadCronStatus, startCronEdit } from "../../lib/cron/index.ts";
 import type { CronFormState, CronState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
@@ -21,6 +22,7 @@ type CronPresentationDeps = {
   connection: ReturnType<typeof createGatewayConnectionLifecycle>;
   context: () => ApplicationContext;
   active: () => boolean;
+  readingJob: () => boolean;
   modelAgentId: (state: CronState) => string | undefined;
   publish: (state: CronState) => void;
 };
@@ -218,6 +220,19 @@ export function createCronPresentation(deps: CronPresentationDeps) {
     ensureModels,
     resetModels,
     runTask: runCronTask,
+    refreshStatus(options: { coalesce?: boolean }) {
+      return runCronTask((current) =>
+        loadCronStatus(current, {
+          ...options,
+          onDefinitionChanged(job) {
+            // Reading follows the saved definition. An open form keeps its draft and revision.
+            if (deps.readingJob() && !current.cronBusy) {
+              startCronEdit(current, job);
+            }
+          },
+        }),
+      );
+    },
     async mutate(
       view: ReturnType<typeof presentation>,
       pending: Promise<unknown>,

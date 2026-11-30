@@ -511,6 +511,47 @@ it.each([
   }
 });
 
+it("updates the open automation after a rename without replacing an active edit", async () => {
+  let job = scheduledJob("digest", { name: "Morning digest", configRevision: "original" });
+  const { page, gateway } = mountCronPage(
+    cronRpc({
+      "cron.get": () => job,
+      "cron.list": () => harness.cronListResponse([job]),
+      "cron.runs": () => cronRunsResponse(),
+    }),
+  );
+  page.routeSearch = "?job=digest";
+  await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Morning digest"));
+  dom.click(page, dom.testId("cron-runs-filters-toggle"));
+  job = { ...job, name: "Release digest", configRevision: "renamed" };
+  emitEvent(gateway);
+  await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Release digest"));
+  expect(
+    page.querySelector(dom.testId("cron-runs-filters-toggle"))?.getAttribute("aria-expanded"),
+  ).toBe("true");
+  dom.click(page, dom.testId("cron-edit"));
+  await dom.waitForElement(page, "#cron-name");
+  expect(dom.inputValue(page, "#cron-name")).toBe("Release digest");
+  dom.fillInput(page, "#cron-name", "My draft");
+  job = {
+    ...job,
+    name: "Evening digest",
+    schedule: { kind: "every", everyMs: 45 * 60_000 },
+    configRevision: "renamed-again",
+  };
+  emitEvent(gateway);
+  await waitFor(() => expect(page.cron.cronJobs[0]?.name).toBe("Evening digest"));
+  expect(dom.inputValue(page, "#cron-name")).toBe("My draft");
+  expect(page.cron.cronEditingJob?.configRevision).toBe("renamed");
+  dom.click(page, dom.testId("cron-cancel"));
+  await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Evening digest"));
+  dom.click(page, dom.testId("cron-edit"));
+  await dom.waitForElement(page, "#cron-name");
+  expect(dom.inputValue(page, "#cron-name")).toBe("Evening digest");
+  expect(page.cron.cronForm.everyAmount).toBe("45");
+  expect(page.cron.cronEditingJob?.configRevision).toBe("renamed-again");
+});
+
 it("syncs form enabled after header pause", async () => {
   const job = scheduledJob("job-1");
   const paused = { ...job, enabled: false, configRevision: "paused" };
