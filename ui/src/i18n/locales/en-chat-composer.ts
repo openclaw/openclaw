@@ -185,6 +185,10 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      removeFailed:
+        "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
+      discardFailed:
+        "Couldn’t confirm that your browser discarded this message. If Discard is still available, try it again.",
       draftStorageFailed:
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
       reviewEdit: "Review edit",
@@ -252,7 +256,6 @@ const catalog = {
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
-      selected: "Notify or invite: {names}",
       invite: "Guest invitations require the session creator or an admin.",
       remove: "Remove mention",
       restoreFailed:

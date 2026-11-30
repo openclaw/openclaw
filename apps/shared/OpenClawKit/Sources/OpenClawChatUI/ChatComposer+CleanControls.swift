@@ -138,12 +138,13 @@ extension OpenClawChatComposer {
         if self.dynamicTypeSize.isAccessibilitySize, !self.cleanShowsCameraFlip {
             self.cleanStackedControls
         } else {
-            self.cleanInlineControls(compactModel: false)
+            self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
         }
         #else
         ViewThatFits(in: .horizontal) {
-            self.cleanInlineControls(compactModel: false)
-            self.cleanInlineControls(compactModel: true)
+            self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
+            self.cleanInlineControls(compactModel: true, showsSessionSettings: true)
+            self.cleanInlineControls(compactModel: true, showsSessionSettings: false)
         }
         #endif
     }
@@ -174,7 +175,7 @@ extension OpenClawChatComposer {
     }
     #endif
 
-    private func cleanInlineControls(compactModel: Bool) -> some View {
+    private func cleanInlineControls(compactModel: Bool, showsSessionSettings: Bool) -> some View {
         // Each control owns its visual padding and touch target; only the model name can compress.
         HStack(spacing: 0) {
             #if !os(iOS)
@@ -184,10 +185,12 @@ extension OpenClawChatComposer {
             #if os(iOS)
             if !self.cleanShowsCameraFlip { self.cleanPhoneModelControls }
             #elseif os(macOS)
-            self.cleanInlineModelPicker(compact: compactModel)
-            self.cleanInlineEffortMenu
+            if showsSessionSettings {
+                self.cleanInlineModelPicker(compact: compactModel)
+                self.cleanInlineEffortMenu
+            }
             #else
-            if !self.cleanShowsCameraFlip {
+            if showsSessionSettings, !self.cleanShowsCameraFlip {
                 self.cleanInlineModelPicker(compact: compactModel)
                 self.cleanInlineEffortMenu.padding(.trailing, -CleanChatComposerMetrics.effortTrailingPadding)
             }
@@ -371,7 +374,7 @@ extension OpenClawChatComposer {
             HStack(spacing: 3) {
                 CleanChatEffortGauge(
                     angle: self.viewModel.composerInlineEffortAngle,
-                    fastModeEnabled: self.viewModel.fastModeIsEnabled,
+                    speedBolt: ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection),
                     accentProgress: self.viewModel.thinkingLevel == "ultra",
                     width: CleanChatComposerMetrics.effortGaugeWidth,
                     ink: CleanChatComposerMetrics.footerInk,
@@ -401,7 +404,7 @@ extension OpenClawChatComposer {
         } label: {
             CleanChatEffortGauge(
                 angle: self.viewModel.composerInlineEffortAngle,
-                fastModeEnabled: self.viewModel.fastModeIsEnabled,
+                speedBolt: self.viewModel.fastModeIsEnabled ? .fast : nil,
                 accentProgress: self.viewModel.thinkingLevel == "ultra",
                 width: 20,
                 ink: .secondary,
@@ -453,13 +456,13 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// Keep recovery visible when authentication blocks send or a voice note replaces the model menu.
-    /// Talk hides the model chip too, but a working chat needs no sign-in link under it.
+    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
+    /// while Talk or voice-note capture hides the chip.
     var showsModelSignInRow: Bool {
         #if os(iOS)
         guard self.composerChrome == .clean else { return true }
-        return self.viewModel.composerModelAvailabilityMessage != nil ||
-            self.voiceNoteControl?.recorder.isRecording == true
+        if self.voiceNoteControl?.recorder.isRecording == true { return true }
+        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
         #else
         !self.usesDesktopModelMenu
         #endif
@@ -542,6 +545,28 @@ extension OpenClawChatComposer {
                 control: talkControl,
                 controlHeight: self.cleanControlHeight,
                 visualSize: self.cleanIconControlSize)
+        }
+
+        #if os(iOS)
+        let usesPhonePrimaryControl = true
+        #else
+        let usesPhonePrimaryControl = false
+        #endif
+        if let talkControl,
+           Self.showsSeparateActiveTalkControl(
+               isTalkEnabled: talkControl.isEnabled,
+               usesPhonePrimaryControl: usesPhonePrimaryControl,
+               hasDraftToSend: self.viewModel.hasDraftToSend,
+               hasBlockingRunActivity: self.viewModel.hasBlockingRunActivity,
+               isLocalVoiceCaptureActive: self.isLocalVoiceCaptureActive)
+        {
+            ChatTalkButton(
+                control: talkControl,
+                sessionKey: self.viewModel.sessionKey,
+                helpText: self.talkHelpText(talkControl),
+                style: .compact(
+                    controlHeight: self.cleanControlHeight,
+                    iconControlSize: self.cleanIconControlSize))
         }
 
         self.cleanTrailingControl

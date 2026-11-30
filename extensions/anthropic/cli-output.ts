@@ -168,6 +168,59 @@ function parseClaudeJsonlRecord(line: string): Record<string, unknown> | null {
   }
 }
 
+export function createClaudeCompactionValidator() {
+  let confirmed = false;
+  let afterBoundary = false;
+  let failed = false;
+  let skipReason: string | undefined;
+  let checkpoint: string | null | undefined;
+  return {
+    observeLine(line: string) {
+      const event = parseClaudeJsonlRecord(line);
+      if (!event || event.parent_tool_use_id) {
+        return;
+      }
+      // The boundary itself resumes before the summary. The following synthetic user row includes it.
+      if (
+        afterBoundary &&
+        event.type === "user" &&
+        event.isSynthetic === true &&
+        event.isReplay === false &&
+        typeof event.uuid === "string" &&
+        event.uuid.trim()
+      ) {
+        checkpoint = event.uuid.trim();
+      }
+      if (
+        failed &&
+        event.type === "result" &&
+        event.subtype === "success" &&
+        event.result === "Not enough messages to compact."
+      ) {
+        skipReason = event.result;
+      }
+      failed ||=
+        event.type === "system" && event.subtype === "status" && event.compact_result === "failed";
+      afterBoundary = event.type === "system" && event.subtype === "compact_boundary";
+      if (afterBoundary) {
+        checkpoint = null;
+      }
+      confirmed ||= afterBoundary || event.compact_result === "success";
+    },
+    finish() {
+      if (skipReason) {
+        return { ok: true as const, compacted: false as const, reason: skipReason };
+      }
+      return confirmed
+        ? {
+            ok: true as const,
+            ...(checkpoint !== undefined ? { resumeCheckpointId: checkpoint } : {}),
+          }
+        : { ok: false as const, reason: "Claude CLI did not confirm that native compaction ran." };
+    },
+  };
+}
+
 function readClaudeTokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }

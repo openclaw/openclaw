@@ -11,12 +11,11 @@ extensions/active-memory/transcript-result.ts	2
 extensions/amazon-bedrock-mantle/discovery.ts	1
 extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts	3
 extensions/amazon-bedrock/config-compat.ts	5
-extensions/amazon-bedrock/embedding-provider.ts	1
 extensions/amazon-bedrock/register.sync.runtime.ts	10
-extensions/amazon-bedrock/stream.runtime.ts	8
+extensions/amazon-bedrock/stream.runtime.ts	6
 extensions/anthropic-vertex/region.ts	1
 extensions/anthropic-vertex/stream-runtime.ts	4
-extensions/anthropic/cli-backend.ts	2
+extensions/anthropic/cli-backend.ts	1
 extensions/anthropic/config-defaults.ts	2
 extensions/anthropic/session-catalog-history.ts	2
 extensions/anthropic/session-catalog-listing.ts	1
@@ -211,7 +210,6 @@ extensions/discord/src/monitor/gateway-plugin.ts	2
 extensions/discord/src/monitor/ingress.ts	5
 extensions/discord/src/monitor/message-channel-info.ts	1
 extensions/discord/src/monitor/message-forwarded.ts	2
-extensions/discord/src/monitor/message-handler.preflight.ts	1
 extensions/discord/src/monitor/message-text.ts	1
 extensions/discord/src/monitor/model-picker-preferences.ts	1
 extensions/discord/src/monitor/native-command-reply.ts	2
@@ -1238,7 +1236,7 @@ src/agents/tool-result-error.ts	1
 src/agents/tool-schema-hints.ts	1
 src/agents/tool-search-catalog.ts	2
 src/agents/tool-search-directory.ts	1
-src/agents/tool-search-runtime.ts	4
+src/agents/tool-search-runtime.ts	3
 src/agents/tool-search-transcript.ts	1
 src/agents/tools-effective-inventory-build.ts	2
 src/agents/tools-effective-inventory.ts	4
@@ -1445,7 +1443,6 @@ src/cli/program/register.migrate.ts	7
 src/cli/program/register.onboard.ts	26
 src/cli/program/register.setup.ts	2
 src/cli/program/register.status-health-sessions.ts	7
-src/cli/run-main.ts	1
 src/cli/secrets-cli.ts	2
 src/cli/secrets-store-cli.ts	1
 src/cli/session-ref.ts	1
@@ -2308,14 +2305,14 @@ ui/src/lib/config/config-draft-model.ts	2
 ui/src/lib/keyboard-shortcuts.ts	1
 ui/src/lib/nodes/index.ts	2
 ui/src/lib/session-pull-requests.ts	2
-ui/src/lib/sessions/grouping.ts	4
+ui/src/lib/sessions/grouping.ts	2
 ui/src/lib/sessions/index.ts	1
 ui/src/lib/sessions/session-key.ts	3
 ui/src/local-storage.ts	2
 ui/src/pages/chat/chat-gateway.ts	1
 ui/src/pages/chat/chat-page-retained-sessions.ts	1
 ui/src/pages/chat/chat-pane-browser-annotation.ts	2
-ui/src/pages/chat/chat-pane-lifecycle.ts	3
+ui/src/pages/chat/chat-pane-lifecycle.ts	2
 ui/src/pages/chat/chat-queue.ts	1
 ui/src/pages/chat/chat-send-ack.ts	1
 ui/src/pages/chat/chat-send-composer.ts	1

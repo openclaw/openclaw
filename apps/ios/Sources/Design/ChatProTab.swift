@@ -9,6 +9,7 @@ struct ChatProTab: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(GatewayConnectionController.self) private var gatewayController
     @AppStorage(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
     @AppStorage(ChatPreferences.followUpModeKey) private var followUpMode = ""
@@ -33,6 +34,9 @@ struct ChatProTab: View {
     @Environment(\.dismiss) private var dismiss
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
+    @State private var linkedAutomation: AutomationLinkTarget?
+    @State private var linkedSession: OpenClawChatSessionLink?
+    var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
 
     private var checkoutRead: ChatInfoCheckoutRead? {
@@ -124,8 +128,41 @@ struct ChatProTab: View {
                 }
             }
             .environment(\.openClawChatUsesFloatingComposer, true)
+            .environment(\.openURL, OpenURLAction { url in
+                if self.selectLinkedSession != nil, let link = self.appModel.transcriptSessionLink(url) {
+                    self.linkedSession = link
+                    return .handled
+                }
+                guard let job = AutomationLink.jobID(in: url, app: self.appModel) else { return .systemAction }
+                self.linkedAutomation = AutomationLinkTarget(id: job)
+                return .handled
+            })
+            .task(id: self.linkedSession) {
+                guard let link = self.linkedSession, let model = self.viewModel else { return }
+                let source = model.currentSessionTarget
+                let entry = try? await self.appModel.readLinkedSession(link, model: model)
+                guard !Task.isCancelled else { return }
+                self.linkedSession = nil
+                guard self.viewModel === model, model.currentSessionTarget == source else { return }
+                if let entry, !self.isAttachmentOwnerPinned, !self.isGatewayTransitionPending {
+                    self.selectLinkedSession?(entry)
+                } else {
+                    self.appModel.toasts.post(.failure(String(localized: "Couldn’t open this session.")))
+                }
+            }
+            .sheet(item: self.$linkedAutomation) { link in
+                NavigationStack {
+                    AutomationsScreen(gatewayID: self.appModel.chatTranscriptCacheGatewayID, initialJobID: link.id)
+                        .id(self.appModel.operatorAuthorityGeneration)
+                }
+            }
             .navigationDestination(item: self.$infoVisit) { visit in
+                let catalog = self.appModel.chatPresentation.infoCatalog(
+                    for: visit,
+                    profileID: self.appModel.sidebarProfileID)
                 ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
+                    .environment(catalog)
+                    .id(catalog.id)
             }
             .task(id: self.checkoutRead) {
                 self.checkoutChanges = nil
@@ -186,9 +223,7 @@ struct ChatProTab: View {
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let headerSidebarAction {
-            OpenClawSidebarToolbarItem(
-                action: headerSidebarAction,
-                placement: .topBarLeading)
+            OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
         ToolbarItem(placement: .principal) {
             self.headerAgentIdentity
@@ -210,6 +245,7 @@ struct ChatProTab: View {
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
+                loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,
                 userAccent: self.chatUserAccent,
@@ -310,6 +346,8 @@ struct ChatProTab: View {
                         .foregroundStyle(.white)
                         .minimumScaleFactor(0.6)
                         .lineLimit(1)
+                } else if self.isHeaderTitlePending {
+                    ChatHeaderTitlePlaceholder.ink
                 } else {
                     Color.clear
                 }
@@ -434,11 +472,31 @@ struct ChatProTab: View {
     private var headerAgentIdentityLabel: some View {
         HStack(spacing: 4) {
             self.headerIdentityBadge()
-            self.sessionHeaderText(
-                title: self.headerSessionTitle ?? self.agentDisplayName,
-                subtitle: self.headerProjectName)
+            ZStack(alignment: .leading) {
+                if self.isHeaderTitlePending {
+                    ChatHeaderTitlePlaceholder()
+                        .transition(.opacity)
+                } else {
+                    self.sessionHeaderText(
+                        title: self.headerSessionTitle ?? self.agentDisplayName,
+                        subtitle: self.headerProjectName)
+                        .transition(.opacity)
+                }
+            }
+            .animation(self.reduceMotion ? nil : .easeOut(duration: 0.2), value: self.isHeaderTitlePending)
         }
         .frame(maxWidth: self.usesSideToolbar ? nil : .infinity, alignment: .leading)
+    }
+
+    /// An existing chat whose row has not arrived yet, while it connects and loads. Its title waits
+    /// as a placeholder, like the transcript below it, rather than showing the agent's name in the
+    /// title's place. Once history has loaded, the header shows what it has.
+    private var isHeaderTitlePending: Bool {
+        guard self.childKey == nil, !self.isMainChat, self.headerSessionTitle == nil else { return false }
+        // A cold start opens the chat before the Gateway connects and the chat itself exists.
+        guard let viewModel else { return true }
+        // Offline, the chat reports the lost connection while it waits; the title is still unknown.
+        return !viewModel.isNewChatDraft && !viewModel.hasLoadedLiveHistory
     }
 
     private func sessionHeaderText(title: String, subtitle: String?) -> some View {
@@ -463,11 +521,19 @@ struct ChatProTab: View {
         .multilineTextAlignment(.leading)
     }
 
+    /// The chat's own row, or the list row that opened it while the chat's row has no title yet.
+    /// Early events can create a row that carries only the key.
+    private var headerSessionEntry: OpenClawChatSessionEntry? {
+        let live = self.viewModel?.activeSessionEntry()
+        if let live, SessionPresentation.title(live, includesRoutingFallback: false) != nil { return live }
+        return self.appModel.chatSessionPreview(for: self.viewModel?.sessionKey ?? self.appModel.chatSessionKey) ?? live
+    }
+
     private var headerNonMainSession: OpenClawChatSessionEntry? {
-        guard let viewModel, let session = viewModel.currentSessionEntry(),
+        guard let session = self.headerSessionEntry,
               session.isMain != true,
               !OpenClawChatSessionKey.matchesIncludingDefaultMainAlias(
-                  viewModel.sessionKey,
+                  self.viewModel?.sessionKey ?? self.appModel.chatSessionKey,
                   self.appModel.mainSessionKey)
         else { return nil }
         return session
@@ -538,7 +604,9 @@ struct ChatProTab: View {
                 }
             },
             toggle: { sessionKey in
-                appModel.focusChatSession(sessionKey)
+                if !appModel.talkMode.isEnabled {
+                    appModel.focusChatSession(sessionKey)
+                }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
     }
@@ -687,6 +755,31 @@ struct ChatProTab: View {
         self.isAttachmentOwnerPinned
             ? self.appModel.chatPresentation.presentationAgentAvatar
             : self.appModel.agentAvatarImage(for: self.currentActiveAgent?.id ?? self.appModel.chatAgentId)
+    }
+}
+
+/// The session title's place while an existing chat loads: one still bar on the title's baseline,
+/// as tall as its capitals, in the transcript skeleton's tone. No motion and no label; the title
+/// fades in over it.
+private struct ChatHeaderTitlePlaceholder: View {
+    static let ink = Color.primary.opacity(0.07)
+
+    /// Cap height of the title's 15-point face, scaled with Dynamic Type.
+    @ScaledMetric(relativeTo: .subheadline) private var capHeight: CGFloat = 11
+    @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 132
+
+    var body: some View {
+        // A blank title in the title's font gives the bar the title's line box and baseline.
+        Text(verbatim: " ")
+            .font(OpenClawType.subheadSemiBold)
+            .frame(width: self.width, alignment: .leading)
+            .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                RoundedRectangle(cornerRadius: self.capHeight / 2.5, style: .continuous)
+                    .fill(Self.ink)
+                    .frame(width: self.width, height: self.capHeight)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+            }
+            .accessibilityHidden(true)
     }
 }
 

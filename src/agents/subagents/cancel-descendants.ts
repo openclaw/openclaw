@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureExecRequestCustodySelection } from "../../infra/exec-request-context.js";
+import type { ExplicitRunStopSource } from "../../sessions/session-run-stopped.js";
 import { captureExecRequestCancellation } from "../bash-process-control.js";
 import { withAgentHarnessDescendantCancellation } from "../harness/descendant-cancellation.js";
 import type { AgentHarnessDescendantCancellationResult } from "../harness/types.js";
@@ -12,6 +13,7 @@ import { killAllControlledSubagentRuns } from "./registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "./registry/subagent-exec-request-ownership.js";
 import { hasRequesterTurnYielded } from "./registry/subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./registry/subagent-run-generation.js";
+import { enqueueStoppedSubagentsNotice } from "./registry/subagent-stop-notice.js";
 
 export async function abortControlledSubagents(params: {
   cfg: OpenClawConfig;
@@ -27,6 +29,8 @@ export async function abortControlledSubagents(params: {
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
   /** Accepted parent effects retain cleanup reporting after a later guard rejects. */
   parentStopAccepted?: () => boolean;
+  /** Explicit Stop callers opt in; administrative cleanup does not announce a Stop. */
+  stopSource?: ExplicitRunStopSource;
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -253,6 +257,15 @@ export async function abortControlledSubagents(params: {
     ...registryCancelledRequesters,
     ...(settledNative?.status === "fulfilled" ? settledNative.value.cancelledRequesters : []),
   ];
+  if (params.stopSource) {
+    enqueueStoppedSubagentsNotice({
+      source: params.stopSource,
+      requesterSessionKey: controller.controllerSessionKey,
+      requesterAgentId: controller.controllerAgentId,
+      killed,
+      labels: descendants?.labels ?? [],
+    });
+  }
   if (failure && !settledNative && !descendants && !execAborted && !params.parentStopAccepted?.()) {
     throw commandErrors.length > 0
       ? new AggregateError([failure.error, ...commandErrors], "Request cancellation was incomplete")

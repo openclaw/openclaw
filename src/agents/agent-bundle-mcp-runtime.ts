@@ -27,17 +27,22 @@ import type { McpRequestOptions, SessionMcpRuntime } from "./agent-bundle-mcp-ty
 import {
   getCatalogListTimeoutMs,
   listAllMcpTools,
+  listenForMcpCatalogChanges,
   listMcpServerItems,
 } from "./mcp-catalog-listing.js";
 import { MCP_ELICITATION_TIMEOUT_MS } from "./mcp-client-elicitation.js";
 import { applyMcpConnectionOverride } from "./mcp-connection-resolver.js";
-import { buildMcpClientCapabilities, summarizeServerCapabilities } from "./mcp-metadata.js";
+import {
+  buildMcpClientCapabilities,
+  buildMcpClientProtocol,
+  summarizeServerCapabilities,
+} from "./mcp-metadata.js";
 import { createMcpRequestLifecycle } from "./mcp-request-lifecycle.js";
 import {
-  mcpCallToolResultSchema,
   mcpGetPromptResultSchema,
   mcpListResourceTemplatesResultSchema,
   mcpListToolsResultSchema,
+  McpSdkCompatibilityError,
   toLegacyMcpCallToolResult,
   toLegacyMcpGetPromptResult,
   toLegacyMcpListResourceTemplatesResult,
@@ -194,6 +199,7 @@ function createServerMcpRuntime(
     session: BundleMcpSession,
     request: () => Promise<T>,
     options?: McpRequestOptions,
+    toolDefinition?: Pick<Tool, "name" | "inputSchema">,
   ): Promise<T> => {
     const requestSignal = getSessionMcpRequestSignal();
     const tracksFailureBackoff = options?.failureBackoff !== "ignore";
@@ -212,18 +218,47 @@ function createServerMcpRuntime(
     if (backoff && backoff.session !== session) {
       serverBackoff = undefined;
     }
-    try {
-      const result = await request();
+    const clearServerFailures = () => {
       if (tracksFailureBackoff && serverBackoff?.session === session) {
         serverBackoff = undefined;
       }
+    };
+    try {
+      const result = await request();
+      clearServerFailures();
       return result;
     } catch (error) {
       const {
         lifecycle: { isMcpHttpSessionExpired },
-        errors: { redactMcpDiagnosticError },
+        errors: {
+          isMcpToolParameterHeaderMismatch,
+          McpSessionInputRefusalError,
+          redactMcpDiagnosticError,
+        },
       } = await loadBundleMcpRuntimeModules();
+      if (
+        error instanceof McpSessionInputRefusalError ||
+        error instanceof McpSdkCompatibilityError
+      ) {
+        // The server responded. A refusal or a local conversion failure leaves sibling tools available.
+        clearServerFailures();
+        throw error;
+      }
       if (currentSession !== session || session.retiring) {
+        throw error;
+      }
+      if (
+        toolDefinition &&
+        !nativeContext &&
+        session.client.getProtocolEra() === "modern" &&
+        isMcpToolParameterHeaderMismatch(error)
+      ) {
+        // The server rejected this call before dispatch. The next caller waits for a
+        // fresh tool definition; this caller receives the original rejection.
+        session.toolMetadata?.rejectInputSchema(toolDefinition);
+        invalidateCatalog();
+        awaitSessionRecovery = true;
+        clearServerFailures();
         throw error;
       }
       // A stateful server uses HTTP 404 to invalidate an expired MCP session.
@@ -256,11 +291,13 @@ function createServerMcpRuntime(
     session: BundleMcpSession,
     request: (signal: AbortSignal, holdForHumanInput: () => () => void) => Promise<T>,
     options?: McpRequestOptions,
+    toolDefinition?: Pick<Tool, "name" | "inputSchema">,
   ) =>
     runGuardedServerRequest(
       session,
       () => requests.run(session, withSessionMcpCallerAuthority(request)),
       options,
+      toolDefinition,
     );
   const collectServerItems = (session: BundleMcpSession, kind: "prompts" | "resources") =>
     listMcpServerItems(kind, {
@@ -281,7 +318,7 @@ function createServerMcpRuntime(
     }
     const inFlight = (async (): Promise<McpToolCatalog> => {
       const {
-        client: { Client },
+        client: { Client, SessionMcpClient },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
         lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
@@ -303,6 +340,9 @@ function createServerMcpRuntime(
           agentDir: params.agentDir,
           prepareDataDir: loaded.prepareDataDirsByServer?.[serverName]?.dataDir,
           requesterScope: params.requesterScope,
+          modernClientCapabilities: nativeContext
+            ? undefined
+            : buildMcpClientCapabilities(mcpAppsEnabled, "modern"),
         });
       const resolved = resolveTransport();
       if (!resolved) {
@@ -313,7 +353,6 @@ function createServerMcpRuntime(
       const launchDescription = override
         ? `${serverName}: requester-scoped connection`
         : resolved.description;
-      failIfDisposed();
 
       let session = currentSession;
       if (session && !session.connected && !session.connectPromise) {
@@ -327,14 +366,14 @@ function createServerMcpRuntime(
         transport: NonNullable<ReturnType<typeof resolveTransport>>,
         legacy = false,
       ) => {
-        const client = new Client(
+        const ClientType = nativeContext ? Client : SessionMcpClient;
+        const client = new ClientType(
           {
             name: "openclaw-bundle-mcp",
             version: "0.0.0",
           },
           {
-            capabilities: nativeContext?.capabilities ?? buildMcpClientCapabilities(mcpAppsEnabled),
-            versionNegotiation: { mode: nativeContext && !legacy ? "auto" : "legacy" },
+            ...buildMcpClientProtocol(transport, mcpAppsEnabled, nativeContext, legacy),
             ...(nativeContext ? { inputRequired: { autoFulfill: false } } : {}),
             jsonSchemaValidator: schemaValidator,
             ...(nativeContext
@@ -455,7 +494,7 @@ function createServerMcpRuntime(
               await initializing.detach();
             }
           };
-          const probe = nativeContext ? observeNativeMcpProbe(session.transport) : undefined;
+          const probe = observeNativeMcpProbe(session.transport);
           try {
             await startup.connect(async () => {
               try {
@@ -487,18 +526,14 @@ function createServerMcpRuntime(
             probe?.detach();
           }
         }
-        if (
-          session.nativeBridge &&
-          session.client.getProtocolEra() === "modern" &&
-          !session.nativeSubscription
-        ) {
+        if (session.client.getProtocolEra() === "modern" && !session.catalogSubscription) {
           const subscribedSession = session;
-          const subscription = await session.nativeBridge.listenForCatalogChanges(
-            session.requestTimeoutMs,
-          );
-          session.nativeSubscription = subscription;
+          const subscription = session.nativeBridge
+            ? await session.nativeBridge.listenForCatalogChanges(session.requestTimeoutMs)
+            : await listenForMcpCatalogChanges(session.client, session.requestTimeoutMs);
+          session.catalogSubscription = subscription;
           void subscription?.closed.then(() => {
-            subscribedSession.nativeSubscription = undefined;
+            subscribedSession.catalogSubscription = undefined;
             if (!subscribedSession.retiring && !retiredCatalog) {
               invalidateCatalog();
               subscribedSession.nativeBridge?.emit({ kind: "invalidated" });
@@ -544,6 +579,7 @@ function createServerMcpRuntime(
           launchDescription,
           rawServer,
           listedTools,
+          previousCatalog: listedCatalogs?.get(catalogIdentity) ?? lastListedCatalog,
           schemaValidator,
           denialMap: params.toolOverrides?.mcpToolsDeny,
           capabilities,
@@ -754,34 +790,41 @@ function createServerMcpRuntime(
     async callTool(requestedServer, toolName, input, options) {
       const session = await getActiveSession(requestedServer);
       const validateResult = session.toolMetadata?.validatorForCall(toolName);
-      const result = await runGuardedMcpRequest(session, (signal, holdForHumanInput) => {
-        options?.assertCurrent?.();
-        const call = () =>
-          withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
-            session.client.request(
-              {
-                method: "tools/call",
-                params: {
+      const toolDefinition: Pick<Tool, "name" | "inputSchema"> = {
+        name: toolName,
+        inputSchema: session.toolMetadata?.inputSchemaForCall(toolName) ?? { type: "object" },
+      };
+      const result = await runGuardedMcpRequest(
+        session,
+        (signal, holdForHumanInput) => {
+          options?.assertCurrent?.();
+          const call = () =>
+            withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
+              session.client.callTool(
+                {
                   name: toolName,
                   arguments: isRecord(input) ? input : {},
                   ...(options?._meta ? { _meta: options._meta } : {}),
                 },
-              },
-              mcpCallToolResultSchema,
-              {
-                // The local deadline owns active work; the SDK bounds the total
-                // call, including one shared allowance for pending human input.
-                timeout:
-                  session.requestTimeoutMs +
-                  (mcpAppsEnabled && session.withElicitation ? MCP_ELICITATION_TIMEOUT_MS : 0),
-                signal,
-              },
-            ),
-          );
-        return session.withElicitation
-          ? session.withElicitation(signal, call, holdForHumanInput)
-          : call();
-      });
+                {
+                  // The catalog owns the input schema used to mirror MCP parameter headers.
+                  toolDefinition,
+                  // The local deadline owns active work; the SDK bounds the total
+                  // call, including one shared allowance for pending human input.
+                  timeout:
+                    session.requestTimeoutMs +
+                    (mcpAppsEnabled && session.withElicitation ? MCP_ELICITATION_TIMEOUT_MS : 0),
+                  signal,
+                },
+              ),
+            );
+          return session.withElicitation
+            ? session.withElicitation(signal, call, holdForHumanInput)
+            : call();
+        },
+        undefined,
+        toolDefinition,
+      );
       validateResult?.(result);
       return toLegacyMcpCallToolResult(result);
     },

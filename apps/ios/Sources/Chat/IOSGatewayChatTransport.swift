@@ -352,8 +352,17 @@ ChatPRReaderTransport {
               let agentID = agentID ?? self.globalAgentId
         else { return nil }
         let gateway = self.gateway
+        let scopes = await gateway.currentOperatorScopes(ifCurrentRoute: route) ?? []
+        async let keyMethod = gateway.supportsServerMethod("models.authSetApiKey", ifCurrentRoute: route)
+        async let probeMethod = gateway.supportsServerMethod("models.probe", ifCurrentRoute: route)
+        async let logoutMethod = gateway.supportsServerMethod("models.authLogout", ifCurrentRoute: route)
+        let (key, probe, logout) = await (keyMethod, probeMethod, logoutMethod)
         return OpenClawChatModelSignInContext(
             agentID: agentID,
+            canRemoveSignIn: scopes.contains("operator.admin") && logout == true,
+            canStartSignIn: scopes.contains("operator.admin"),
+            canSetAPIKey: scopes.contains("operator.admin") && key == true,
+            canCheckConnection: scopes.contains("operator.admin") && probe == true,
             request: { method, params in
                 try await gateway.request(
                     OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: 26 * 60 * 1000),
@@ -634,6 +643,37 @@ ChatPRReaderTransport {
         return await self.sourceResourceLoader?.loadFavicon(host: host, ifCurrentRoute: route)
     }
 
+    func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData? {
+        if let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
+            guard let route = await gateway.currentRoute() else { return nil }
+            let target = self.sessionTarget(for: sessionKey)
+            return await self.sourceResourceLoader?.loadInboundImage(
+                source,
+                original: false,
+                compactThumbnail: true,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                ifCurrentRoute: route)
+        }
+        guard OpenClawChatMediaKind.image.acceptsManagedArtifactID(artifactId), let mediaArtifactLoader,
+              let route = await gateway.currentRoute(),
+              let gatewayID = await gateway.currentGatewayID(ifCurrentRoute: route)
+        else { return nil }
+        let target = self.sessionTarget(for: sessionKey)
+        let request = OpenClawChatGatewayRequests.artifactDownload(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            artifactId: artifactId,
+            previewWidth: IOSMediaArtifactLoader.tilePreviewWidth)
+        let bytes = try await gateway.request(request, ifCurrentRoute: route)
+        let response = try await GatewayPayloadDecoding.decode(ArtifactsDownloadResult.self, from: bytes)
+        guard response.artifact.id == artifactId,
+              await self.gateway.currentRoute() == route else { throw CancellationError() }
+        let data = try await mediaArtifactLoader.tileThumbnail(from: response, expectedGatewayID: gatewayID)
+        guard await self.gateway.currentRoute() == route else { throw CancellationError() }
+        return OpenClawChatMediaData(data: data, mimeType: "image/webp")
+    }
+
     func loadMediaArtifact(
         sessionKey: String,
         artifactId: String,
@@ -666,11 +706,12 @@ ChatPRReaderTransport {
         let data = try await gateway.request(request, ifCurrentRoute: route)
         let response = try JSONDecoder().decode(ArtifactsDownloadResult.self, from: data)
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
-        let loaded = try await mediaArtifactLoader.load(
-            response: response,
-            kind: kind,
-            playback: playback,
-            expectedGatewayID: gatewayID)
+        let loaded: OpenClawChatLoadedMedia = if kind == .image, playback == nil {
+            try await mediaArtifactLoader.transcriptImage(from: response, expectedGatewayID: gatewayID)
+        } else {
+            try await mediaArtifactLoader.load(
+                response: response, kind: kind, playback: playback, expectedGatewayID: gatewayID)
+        }
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
         return loaded
     }

@@ -32,6 +32,7 @@ import {
 } from "./gateway-state-owner-directory.js";
 import {
   GatewayStateOwnerContentionError,
+  isStateDatabaseAdmissionRefusal,
   isTransientStateSchemaOwner,
   StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
@@ -59,17 +60,13 @@ function comparableStateOwnerStaleReason(
 }
 
 /** Reclamation uses native identity for local owners and heartbeat expiry across namespaces. */
-export function isGatewayStateOwnerDefinitelyStale(
-  value: unknown,
-  lockPath?: string,
-  databasePath?: string,
-): boolean {
+export function isGatewayStateOwnerDefinitelyStale(value: unknown, lockPath?: string): boolean {
   const payload = isRecord(value) ? value : null;
   if (!payload) {
     // Exclusive creation precedes publication; an incomplete record still owns its lock.
     return false;
   }
-  const namespace = classifyGatewayLockProcessNamespace(payload, lockPath, databasePath);
+  const namespace = classifyGatewayLockProcessNamespace(payload, lockPath);
   if (namespace === "unknown") {
     throw new GatewayLockNamespaceError(payload, lockPath);
   }
@@ -86,8 +83,7 @@ export {
 export const isStateDatabaseMaintenanceContention = (error: unknown): boolean =>
   error instanceof AggregateError
     ? error.errors.length > 0 && error.errors.every(isStateDatabaseMaintenanceContention)
-    : error instanceof StateDatabaseAdmissionPendingError ||
-      error instanceof StateDatabaseOfflineMaintenanceError;
+    : isStateDatabaseAdmissionRefusal(error);
 
 /** Persisted ownership can identify a holder but cannot lend this process maintenance authority. */
 export function assertPersistedStateDatabaseAccessAllowed(params: {
@@ -120,7 +116,7 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   }
   // Ordinary SQLite access does not reclaim the owner or borrow schema custody.
   // Unknown namespaces retain maintenance contention without probing a local PID.
-  const namespace = classifyGatewayLockProcessNamespace(owner, ownerPath, databasePath);
+  const namespace = classifyGatewayLockProcessNamespace(owner, ownerPath);
   const staleReason = comparableStateOwnerStaleReason(owner, namespace);
   if (staleReason) {
     if (inspection && staleReason === "owner-process-exited") {
@@ -146,11 +142,16 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
     assertMaintenance();
     return;
   }
-  const maintenancePending = `OpenClaw state at ${databasePath} is undergoing offline maintenance by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`;
-  if (isTransientStateSchemaOwner(owner)) {
-    throw new StateDatabaseAdmissionPendingError(databasePath, maintenancePending);
-  }
-  throw new StateDatabaseOfflineMaintenanceError(databasePath, maintenancePending);
+  const schema = isTransientStateSchemaOwner(owner);
+  const Refusal = schema
+    ? StateDatabaseAdmissionPendingError
+    : StateDatabaseOfflineMaintenanceError;
+  const activity = schema ? "has a schema lock held" : "is undergoing offline maintenance";
+  throw new Refusal(
+    databasePath,
+    `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`,
+    owner.pid,
+  );
 }
 
 export function defaultPayload(databasePath: string): LockPayload {
@@ -261,7 +262,7 @@ export function acquireGatewayStateOwnerFile(
   const observed: { holder: LockPayload | null } = { holder: null };
   const stale = ({ payload: value }: { payload: unknown }) => {
     observed.holder = LockPayloadSchema.safeParse(value).data ?? null;
-    return isGatewayStateOwnerDefinitelyStale(observed.holder, pathname, databasePath);
+    return isGatewayStateOwnerDefinitelyStale(observed.holder, pathname);
   };
   if (busyTimeoutMs > 0) {
     try {
@@ -270,7 +271,7 @@ export function acquireGatewayStateOwnerFile(
       ));
       if (
         previous &&
-        !isGatewayStateOwnerDefinitelyStale(previous, pathname, databasePath) &&
+        !isGatewayStateOwnerDefinitelyStale(previous, pathname) &&
         (previous.pid === process.pid ||
           ((previous.role ?? "gateway") === "gateway" && isPidAlive(previous.pid)))
       ) {
