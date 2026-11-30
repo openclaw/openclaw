@@ -1671,7 +1671,9 @@ activate_pending_update() {
   local status_json="${1}.status" settled_json="${1}.settled" probe_json="${1}.probe"
   local GATEWAY_LOG="$ARTIFACT_ROOT/pending-activation-launcher.log"
   local fixture=scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs
-  node "$fixture" prepared "$before" "$receipt" "$expected_version" "$OPENCLAW_STATE_DIR" "${receipt}.trial" || return "$?"
+  if [ -n "$before" ]; then
+    node "$fixture" prepared "$before" "$receipt" "$expected_version" "$OPENCLAW_STATE_DIR" "${receipt}.trial" || return "$?"
+  fi
   resident_install=1
   start_gateway || return "$?"
   # The release-update lane grants this same twelve-minute settlement budget.
@@ -1824,10 +1826,13 @@ update_candidate() {
     "OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT=$observation_root"
     "NODE_OPTIONS=$update_node_options"
   )
-  local serving_before="${update_json}.serving-before"
-  if [ "$verify_restart" != 1 ]; then
+  local serving_before=""
+  if [ "${SCENARIO:-}" = base ] && [ "$UPDATE_RESTART_MODE" = manual ]; then
+    local serving_root
+    serving_root="$(realpath "$(package_root)")" || return "$?"
+    serving_before="${update_json}.serving-before"
     node scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs snapshot \
-      "$(package_root)" "$OPENCLAW_STATE_DIR" "$serving_before" || return "$?"
+      "$serving_root" "$OPENCLAW_STATE_DIR" "$serving_before" || return "$?"
   fi
   local update_status=0
   local update_phase="${CURRENT_PHASE:-}"
