@@ -110,7 +110,7 @@ export function waitForGooglePlanChatPaste(params: {
 export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
   api.on("before_message_write", (event, ctx) => {
     if (event.message.role !== "user") {
-      return;
+      return undefined;
     }
     const { message } = event;
     const text =
@@ -119,11 +119,11 @@ export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
         : message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
     const callback = findCallback(text);
     if (!callback) {
-      return;
+      return undefined;
     }
     const state = callbackState(callback);
     if (!state || (!registry().waiters.has(state) && !registry().delivered.has(state))) {
-      return;
+      return undefined;
     }
     const waiter = state ? registry().waiters.get(state) : undefined;
     const sessionKey = event.sessionKey ?? ctx.sessionKey;
@@ -171,7 +171,7 @@ export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
         !registry().delivered.has(state) &&
         !registry().captured.has(state))
     ) {
-      return;
+      return undefined;
     }
     const sessionKey = event.sessionKey ?? ctx.sessionKey;
     if (event.isGroup || (sessionKey && GROUP_RE.test(sessionKey))) {
