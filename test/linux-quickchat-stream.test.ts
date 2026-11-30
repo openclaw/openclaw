@@ -136,7 +136,12 @@ function createFakeElement(tagName = "div") {
 }
 
 function createQuickChatHarness(
-  options: { initialize?: boolean; deferRegistration?: boolean; deferReady?: boolean } = {},
+  options: {
+    initialize?: boolean;
+    deferRegistration?: boolean;
+    deferReady?: boolean;
+    silentRunId?: string;
+  } = {},
 ): Record<string, any> {
   const browserBindingsEnd = quickchatSource.indexOf("elements.input.addEventListener");
   assert.notEqual(browserBindingsEnd, -1, "quickchat browser binding boundary");
@@ -193,6 +198,7 @@ function createQuickChatHarness(
             widgets?: unknown[];
             expanded?: boolean;
             gatewayGeneration?: number;
+            runId?: string;
           },
         ) {
           calls.push({ method, args: args ?? {} });
@@ -207,6 +213,11 @@ function createQuickChatHarness(
               nativeVisible = method === "quickchat_activate";
             }
             return Promise.resolve(nativeReady);
+          }
+          if (method === "quickchat_confirm_silent_reply") {
+            return Promise.resolve(
+              options.silentRunId !== undefined && args?.runId === options.silentRunId,
+            );
           }
           if (method === "quickchat_send") {
             return new Promise((resolve, reject) => {
@@ -463,8 +474,8 @@ function expectState(
   expect(actual).toMatchObject(expected);
 }
 
-function readyHarness(message: string) {
-  const harness = createQuickChatHarness();
+function readyHarness(message: string, options?: Parameters<typeof createQuickChatHarness>[0]) {
+  const harness = createQuickChatHarness(options);
   harness.setGatewayUp();
   harness.setMessage(message);
   return harness;
@@ -783,6 +794,25 @@ test("a matching error after reconnect replaces the connection warning", async (
   });
 });
 
+test("a confirmed silent final clears the reconnect warning without changing the next draft", async () => {
+  const harness = readyHarness("Finish silently", { silentRunId: "reply" });
+  await acknowledge(harness, "reply");
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Next question");
+  expectState(harness, { replyState: "Interrupted" });
+  harness.event("reply", "final");
+  await harness.drain();
+  expectState(harness, {
+    replyState: "",
+    replyError: "",
+    replyText: "",
+    draft: "Next question",
+    sendDisabled: false,
+  });
+});
+
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");
   await acknowledge(harness, "reply");
@@ -798,6 +828,8 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   harness.event("reply", "final", { ...snapshot, agentId: "another" });
   harness.event("reply", "final", { ...snapshot, gatewayGeneration: 0 });
   harness.event("reply", "final", { deltaText: " suffix" });
+  harness.event("reply", "final");
+  await harness.drain();
   expectState(harness, { replyState: "Interrupted", replyText: "Partial", sendDisabled: false });
 
   harness.event("reply", "final", snapshot);

@@ -780,7 +780,7 @@ function startReply(target, prompt, expanded) {
   scheduleWidgetSync();
 }
 
-function applyChatEvent(payload) {
+async function applyChatEvent(payload) {
   if (!activeReply) {
     return;
   }
@@ -790,11 +790,20 @@ function applyChatEvent(payload) {
     return;
   }
   if (activeReply.terminalState) {
-    // After a gap, only a successful final needs the full reply text to confirm the outcome.
-    const confirmsOutcome = payload.state === "aborted" || payload.state === "error" ||
-      (payload.state === "final" && assembleChatDelta(null, payload) !== null);
-    if (activeReply.terminalState !== "disconnected" || !confirmsOutcome) {
+    if (activeReply.terminalState !== "disconnected" ||
+        !["final", "aborted", "error"].includes(payload.state)) {
       return;
+    }
+    if (payload.state === "final" && assembleChatDelta(null, payload) === null) {
+      // An omitted message alone cannot distinguish silence from text missed during the gap.
+      if (payload.message !== undefined || payload.deltaText !== undefined) return;
+      const reply = activeReply;
+      const silent = await invoke("quickchat_confirm_silent_reply", {
+        runId: reply.runId,
+        gatewayGeneration: reply.gatewayGeneration,
+      }).catch(() => false);
+      if (!silent || activeReply !== reply || reply.gatewayGeneration !== gatewayGeneration ||
+          reply.terminalState !== "disconnected") return;
     }
     elements.reply.classList.remove("has-error");
     elements.replyError.textContent = "";
