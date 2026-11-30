@@ -17,7 +17,11 @@ import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
-import { canArchiveSessionRow, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
+import {
+  canArchiveSessionRow,
+  canToggleSessionPin,
+  resolveUiConfiguredMainKey,
+} from "../lib/sessions/session-key.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import type {
   CatalogBackingSessionDisplay,
@@ -382,7 +386,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               data-sidebar-session-pin="true"
               type="button"
               aria-label={pinLabel()}
-              disabled={!pinnable()}
+              disabled={!canToggleSessionPin(session())}
               onClick={() => host().toggleSessionPin(actionSession())}
             >
               <Icon name="pin" />
