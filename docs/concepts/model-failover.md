@@ -471,7 +471,7 @@ necessarily that the account has no credit. Explicit key spending limits receive
 key-limit guidance; other billing failures retain balance and usage-limit guidance.
 These messages do not reduce token limits or add retries automatically.
 
-Configured inline API keys cannot retry during an active disable window. After the window expires, they become eligible again. Another billing failure starts a new ten-minute window. Stored auth profiles can also recover through bounded primary-provider checks during a disable window. Recharging does not itself clear persisted state, and upgrading leaves an already-active window at its existing deadline.
+Configured inline API keys cannot retry during an active disable window. Without configured fallback models, a chat reply that would otherwise be the generic failure text says the key is paused and roughly how many minutes remain. After the window expires, they become eligible again. Another billing failure starts a new ten-minute window. Stored auth profiles can also recover through bounded primary-provider checks during a disable window. Recharging does not itself clear persisted state, and upgrading leaves an already-active window at its existing deadline.
 
 <Note>
 Not every billing-shaped response is `402`, and not every HTTP `402` lands here. OpenClaw keeps explicit billing text in the billing bucket, even when a provider returns `401` or `403` instead. Provider-specific matchers stay scoped to the provider that owns them, for example OpenRouter `403 Key limit exceeded`.

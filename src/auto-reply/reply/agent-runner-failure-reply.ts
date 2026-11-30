@@ -46,7 +46,10 @@ import {
   type ReplyFallbackAttempt,
 } from "../../agents/failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import {
+  InlineProviderApiKeyCooldownError,
+  isProviderAuthError,
+} from "../../agents/model-auth-runtime-shared.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -453,6 +456,21 @@ export function buildExternalRunFailureReply(
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
+  }
+  // Host-written and carries no provider text. Checked last so fallback runs keep their failover
+  // copy; verbose channel sessions keep the forwarded diagnostic below.
+  const keyCooldown =
+    options?.includeDetails && !options.shouldSurfaceToControlUi
+      ? undefined
+      : collectErrorGraphCandidates(error, readErrorCauses).find(
+          (candidate) => candidate instanceof InlineProviderApiKeyCooldownError,
+        );
+  if (keyCooldown) {
+    const minutes = `${keyCooldown.waitMinutes} minute${keyCooldown.waitMinutes === 1 ? "" : "s"}`;
+    return {
+      text: `⚠️ This API key is paused for about ${minutes} after a billing or sign-in error. Please try again after that.`,
+      isGenericRunnerFailure: false,
+    };
   }
   // Only unclassified thrown text reaches this branch. Verbose mode is the
   // explicit opt-in because sanitization does not make raw provider bodies safe.

@@ -41,6 +41,7 @@ import {
   SECRETREF_ENV_HEADER_MARKER_PREFIX,
 } from "./model-auth-markers.js";
 import {
+  InlineProviderApiKeyCooldownError,
   resolveAwsSdkEnvVarName,
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
@@ -595,9 +596,9 @@ export function assertInlineProviderApiKeyUsable(params: {
     return;
   }
   const waitMs = Math.max(0, unusableUntil - Date.now());
-  const waitMinutes = Math.max(1, Math.ceil(waitMs / 60_000));
-  throw new Error(
-    `Inline API key for provider "${params.provider}" is temporarily disabled after a provider auth/billing failure. Retry after about ${waitMinutes} minute${waitMinutes === 1 ? "" : "s"}, or switch to a different auth profile/API key.`,
+  throw new InlineProviderApiKeyCooldownError(
+    params.provider,
+    Math.max(1, Math.ceil(waitMs / 60_000)),
   );
 }
 

@@ -1,9 +1,11 @@
 import { expect, it } from "vitest";
+import { resolveInlineProviderApiKeyUsageId } from "../../agents/auth-profiles/usage-state.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { assertInlineProviderApiKeyUsable } from "../../agents/model-auth-provider-config.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
@@ -46,6 +48,27 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
   expect(
     knownReply(error, { Provider: "webchat", Surface: "webchat", ChatType: "direct" }),
   ).toMatchObject({ text: reply.text, isError: true });
+});
+
+it("names the inline API key pause instead of the generic failure", () => {
+  const usageId = resolveInlineProviderApiKeyUsageId("litellm");
+  const store = {
+    version: 1,
+    profiles: {},
+    usageStats: {
+      [usageId]: { disabledUntil: Date.now() + 150_000, disabledReason: "billing" as const },
+    },
+  };
+  let error: unknown;
+  try {
+    assertInlineProviderApiKeyUsable({ store, provider: "litellm" });
+  } catch (err) {
+    error = err;
+  }
+  expect(knownReply(error)).toMatchObject({
+    text: "⚠️ This API key is paused for about 3 minutes after a billing or sign-in error. Please try again after that.",
+    isError: true,
+  });
 });
 
 it.each([
