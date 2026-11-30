@@ -74,7 +74,11 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   /**
    * Set on `agent_end` only when this attempt is the host's durable-advancement
    * candidate, not completed retention. Absent for prompt errors, aborts, yield
-   * aborts, and degraded leases that ran the legacy engine.
+   * aborts, and degraded leases that ran the legacy engine. The field is a
+   * correlation key: plugins keep fallback capture for every attempt and correlate
+   * it by `logicalTurnId`; `commitTurn`'s `advancementKey` is that id and supersedes
+   * a recorded capture. The candidate can still be declined by the outer runner,
+   * in which case `commitTurn` is never called for that id.
    */
   contextEngineTurn?: { logicalTurnId: string; enginePluginId?: string };
   channelId?: string;

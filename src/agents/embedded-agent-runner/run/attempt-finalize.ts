@@ -269,7 +269,10 @@ export async function completeEmbeddedAttemptAfterTurn(
             // already dropped prompt errors, aborts, yield aborts, and turns
             // without an admission plus a terminal anchor. A degraded lease runs
             // the legacy engine, so that attempt gets no field. Record first so a
-            // throw leaves the field unset.
+            // throw leaves the field unset. The field is a correlation key, not
+            // capture ownership: the recorded candidate can still be declined by
+            // the outer runner, and plugins correlate fallback capture by
+            // logicalTurnId.
             record: (facts) => {
               recordContextEngineTurnCandidate(facts);
               if (supportsContextEngineDurableTurnAdvancement(activeContextEngine)) {

@@ -466,7 +466,7 @@ It gives a plugin that owns both paths the identity to reconcile them: record th
 `logicalTurnId` supersede it, and deliver the capture when no commit for that id
 arrives. After acceptance, the outbox recovers unpublished turns, so a commit can
 arrive after a later run starts. Native Codex and generic CLI hosts do not
-advertise this handoff. It is separate from `ownsCompaction` and does not require
+advertise this capability. It is separate from `ownsCompaction` and does not require
 another capability-negotiation API.
 
 ### Failure isolation
