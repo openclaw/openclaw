@@ -3,4 +3,7 @@
 # with live survivors; cancellation and collection before a cold progress import
 # settles; and release of a pending reader-settlement frame when its owner resets.
 # After 45 LF of fixture reuse: 112 joined + 136 postjoin = 248 additional test LF.
-248
+# Add 150 LF for cold-tail cancellation/collection across reset and prewire reads,
+# 92 LF for real prefetch cold-import failure, retirement and surviving consumers,
+# and 6 LF for joined assertion/helper repairs: 248 + 150 + 92 + 6 = 496.
+496
