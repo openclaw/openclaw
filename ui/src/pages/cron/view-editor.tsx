@@ -10,6 +10,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { CronScratchEditor } from "./scratch-editor.tsx";
 import { EnabledSwitch } from "./view-controls.tsx";
+import { ConversationFields } from "./view-conversations.tsx";
 import { Advanced } from "./view-delivery.tsx";
 import {
   collectBlockingFields,
@@ -185,6 +186,7 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
                 placeholder={t("cron.form.webhookPlaceholder")}
               />
             ) : undefined}
+            <ConversationFields {...props} />
           </fieldset>
         </div>
         <fieldset class="cron-editor-section cron-editor-extra" disabled={formDisabled()}>

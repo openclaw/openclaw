@@ -214,7 +214,7 @@ export async function runGatewaySessionCompaction(
       provider: resolvedModel.provider,
       model: resolvedModel.model,
       contextTokenBudget,
-      authProfileId: runTarget.cliSessionBinding?.authProfileId ?? params.entry.authProfileOverride,
+      authProfileId: params.entry.authProfileOverride,
       authProfileIdSource: resolveCollapsedSessionAuthPinSource(params.entry),
       ...runTarget,
       sessionEntry: params.entry,
