@@ -1,14 +1,14 @@
 import fs from "node:fs/promises";
 import { expect, it } from "vitest";
-import type { PluginInstallRecord } from "../../config/types.plugins.js";
-import { resolvePluginArtifactDeclaredSurface } from "../../plugins/capability-artifact.js";
-import { computeDeclaredSurfaceHash } from "../../plugins/capability-summary.js";
-import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
-import { reloadManagedPlugin } from "../../plugins/management-mutations.js";
-import { createColdPluginFixture } from "../../plugins/test-helpers/cold-plugin-fixtures.js";
-import { seedInstalledPluginIndex } from "../../plugins/test-helpers/installed-plugin-index.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { collectPluginReloadTargets } from "./update-command-plugin-records.js";
+import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
+import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "./installed-plugin-index-records.js";
+import { reloadManagedPlugin } from "./management-mutations.js";
+import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
+import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 it.each([false, true])(
   "reloads only its own published npm record (outside change: %s)",
