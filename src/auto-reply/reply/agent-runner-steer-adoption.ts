@@ -27,6 +27,7 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -449,8 +450,12 @@ export async function runActiveReplySteer(
     parked.consume("consumed");
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
+      // The runtime's error describes its receipt transport; the sender needs only the outcome.
+      diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
+        error: finalization.outcome.errorMessage.slice(0, 512),
+      });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: finalization.outcome.errorMessage,
+        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }

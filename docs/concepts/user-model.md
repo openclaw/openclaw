@@ -13,6 +13,32 @@ read_when:
 
 OpenClaw loads `USER.md` beside `MEMORY.md` at session start. It has a separate small bootstrap budget, and edits are picked up on later turns in a long-lived session. If the file is absent, startup continues without it.
 
+## One USER.md for several agents
+
+Agents with separate workspaces each load their own `USER.md` by default. To
+give several agents the same file, keep one `USER.md` in a directory you own
+and opt each agent in with `sharedUserDir`:
+
+```json5
+{
+  agents: {
+    entries: {
+      work: { workspace: "~/.openclaw/workspace-work", sharedUserDir: "~/openclaw-user" },
+      home: { workspace: "~/.openclaw/workspace-home", sharedUserDir: "~/openclaw-user" },
+    },
+  },
+}
+```
+
+An opted-in agent loads `~/openclaw-user/USER.md` in place of its workspace
+`USER.md`, which it then ignores. Agents without `sharedUserDir` keep their own.
+The file is read on every turn through the same guarded reader as a workspace
+file, confined to that directory, and the `USER.md` cap and personal files below
+still apply. The directory is not part of
+any workspace, so workspace file tools and **Agents → Files** do not show or edit
+it; edit it directly. If it is missing, the agent runs without a `USER.md` and
+logs a warning.
+
 ## Personal USER files on a shared Gateway
 
 Single-user Gateways use only the agent workspace's root `USER.md`, editable in
@@ -120,6 +146,16 @@ conversation history. Do not store secrets in these files.
 Your authenticated Gateway profile is separate from `USER.md`. Open **Settings → Profile → Identity** to set the display name and avatar shown to other people on the Gateway. A custom OpenClaw avatar remains authoritative when a GitHub account is verified. Without an upload, profile images use the verified GitHub photo, then the existing Gravatar fallback. The avatar route returns images, not linked email addresses, and browsers make no avatar-provider requests. Person identity displays use one rule across account cards, sidebar people, chat, mentions, sharing, and owner selectors: a saved display name, then the verified GitHub login, and otherwise a shortened “Person” label instead of a raw profile UUID. This is presentation only; editing a name still reads and writes the saved value. The Profile header follows your live user identity, including names cleared from another browser, even when several agents are configured. Unidentified connections retain the default-agent preview.
 
 Authenticated users can read their own profile with `operator.read`, `operator.sessions.read`, or their implied write/admin scopes, even when the shared People roster is unavailable. Refresh and reconnect read the current authenticated profile. Those same grants allow members to edit their own display name, avatar, and Git co-author credit preference without general write or administrator access. Session-only users can load avatar images by exact profile ID, so people shown in shared sessions and owner filters do not require broader directory access. This does not grant the People roster, emails, roles, or account metadata. The server checks the authenticated profile on every edit; selecting another profile ID does not grant access. Server-wide upload restrictions still apply.
+
+In authenticated Control UI chat, the agent receives the current requester’s
+verified primary GitHub login and profile URL in `requester_profile.github` when
+available, including the host for Enterprise accounts. This works for guests
+without access to the People directory. The per-message context contains only
+that requester’s public identity, not emails, credentials, roles, or other
+people’s profiles. It does not grant GitHub or Gateway permissions; publication
+still checks current authority separately. Unlinked or unverified requesters
+receive no GitHub identity, and names or profile IDs pasted into a message cannot
+establish one.
 
 ### Member and administrator controls
 

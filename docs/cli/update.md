@@ -113,8 +113,10 @@ service owner. For other service managers, run `openclaw doctor --fix` first.
 On Linux, an OpenClaw-managed systemd Gateway backs up and migrates
 supported older databases during activation, including after an OS image update
 or an `ExecStart` drop-in selects a new source build. Healthy restarts skip this
-repair. The running service keeps its existing account, environment, and state
-selection; Doctor does not stop or restart the unit from inside it.
+repair and read cleanly closed agent databases in place instead of copying them;
+the shared state database, and a read that fails in place, can still use a
+private copy. The running service keeps its existing account, environment, and
+state selection; Doctor does not stop or restart the unit from inside it.
 
 Newer, unreadable, or foreign-owned databases remain protected. If activation
 refuses state, stop the service and run `openclaw doctor --fix` to inspect the
@@ -191,7 +193,7 @@ Invalid configuration reports `invalid-config` before database schema inspection
 An unreadable configuration file or failed configuration loading step instead
 reports `config-read-failed`, with a recognized filesystem error code when available.
 An ownership refusal during loading includes the `gateway-ownership-unverified`
-failure fact and points to `openclaw gateway recover-lock` for inspection. Active
+failure fact and advises stopping the recorded Gateway before retrying. Active
 maintenance instead reports `gateway-maintenance-busy` with wait or stop guidance.
 Neither diagnostic includes the recorded holder's private details.
 For supported package targets, the candidate makes that
@@ -262,7 +264,10 @@ default. Declining or cancelling preserves the failed update's nonzero exit
 status. JSON, non-interactive, `--yes`, and managed-service handoff invocations do
 not prompt after rollback.
 
-Update completion prints the terminal outcome and a local Markdown report path before exiting, including unexpected failures. Failed runs keep rollback-facing diagnostic JSON within the released 8 KiB limit. That file links a separate artifact containing every individually bounded Doctor finding; the Markdown report also retains the complete inventory. JSON output includes `reportPath`; a report-write failure prints a warning and preserves the update outcome.
+The release-update run settles once after required plugin maintenance. Its CLI,
+status and final notice use the same summary: the version serving, any failed
+plugin step, and its exact recovery command. Plugin failures do not change a
+successful core update into a failure or trigger rollback.
 
 When another process holds the state database writer, the update driver gives
 its worker-backed phase and progress writes up to two minutes to acquire the
@@ -309,11 +314,13 @@ After a final interactive update failure, **Diagnose update failure** and
 **Report update failure** are separate choices. Reporting first shows the exact
 sanitized issue body and defaults confirmation to **No**. After confirmation,
 OpenClaw checks the GitHub CLI's active `github.com` account with a silent,
-read-only request before issue creation. Fallback and pending outcomes retain the
-sanitized report locally; a confirmed issue keeps only its durable issue URL.
-If the CLI is missing, authentication is unavailable, or GitHub rejects the
-upload, OpenClaw keeps the sanitized report locally and returns to the previous
-action menu. Fix the problem, then choose **Report update failure** and confirm
+read-only request, then searches for the exact report before creating an issue.
+If a matching issue is found, OpenClaw returns its URL instead.
+The report is prepared from the failed
+update's recorded outcome and steps; no separate report file or publication receipt
+is saved. If the CLI is missing, authentication is unavailable, or GitHub rejects
+the upload, OpenClaw returns to the previous action menu.
+Fix the problem, then choose **Report update failure** and confirm
 again to retry the same report, or choose **Report in browser** to review and
 submit it with your browser's GitHub account. The browser choice is available
 when the prepared report fits a prefilled link and no uncertain upload is pending;
@@ -323,12 +330,11 @@ upload stays pending: **Check report status** looks for the existing issue witho
 creating another one, and no browser handoff is offered.
 Successful submission, explicit exit, and cancellation retain their normal
 behavior; Diagnose runs only when selected explicitly.
-In the Control UI, an interrupted
-pre-create preparation becomes retryable after its local reservation expires.
-After an uncertain creation result, OpenClaw checks for an issue matching the
-exact report. If neither a verified issue URL nor a definitive rejection is
-available, the report stays pending with no replay link because an issue may
-already exist.
+The Control UI uses the same recorded run and requires confirmation before
+submission. After an uncertain creation result, OpenClaw checks for an issue
+matching the exact report. If neither a verified issue URL nor a definitive
+rejection is available, the report stays pending with no replay link because an
+issue may already exist.
 `--yes`, `--json`, non-interactive runs, and managed-service handoffs never
 submit a report.
 
@@ -846,13 +852,14 @@ work, and retained generations. See
 for retention, cleanup warnings, and legacy recovery distinctions.
 
 Candidate SQLite migrations use whole-database `quick_check`, full integrity
-checks of rewritten or re-indexed tables, and foreign-key checks by default.
+checks of rewritten or re-indexed tables, and foreign-key checks by default. Agent
+database version steps check only the schema catalog and the tables they declare.
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `--full-integrity-check` before creating a run; they do not support this selection.
 Run `openclaw doctor --fix --full-integrity-check` separately for full checks
 during Doctor migrations, then update without the flag. This does not scan an
 already-current database as a separate verification job. See
-[migration integrity checks](/install/updating#migration-integrity-checks).
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
 database mutation, their installed updater keeps exact SQLite captures and
@@ -1032,8 +1039,8 @@ source checkouts remain untouched. Failed updates and rollbacks preserve those
 historical backups, and separately retained database snapshots keep their own
 recovery lifetime.
 
-Optional Doctor inspections that have matching lint checks can run after the
-restarted Gateway is ready. The target Doctor reports the checks it actually
+For legacy in-place updates, optional Doctor inspections that have matching lint
+checks can run after the restarted Gateway is ready. The target Doctor reports the checks it actually
 deferred; the updater runs those checks against the updated installation and
 current configuration. Older update parents or targets keep these inspections
 inside Doctor. If the target does not provide a usable report, the updater records

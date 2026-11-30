@@ -1,4 +1,5 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { isToolResultContentType } from "../../chat/tool-content.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import {
   extractAssistantPhaseText,
@@ -9,7 +10,7 @@ import { sanitizeAssistantVisibleTextWithProfile } from "../../shared/text/assis
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderUserFacingText } from "../embedded-agent-helpers/user-facing-text.js";
 
-export function stripToolMessages(messages: unknown[]): unknown[] {
+export function stripToolMessages(messages: unknown[], { allResultRoles = false } = {}): unknown[] {
   return messages.filter((msg) => {
     if (!msg || typeof msg !== "object") {
       return true;
@@ -18,6 +19,7 @@ export function stripToolMessages(messages: unknown[]): unknown[] {
     return (
       role !== "toolResult" &&
       role !== "tool" &&
+      !(allResultRoles && (isToolResultContentType(role) || role === "function")) &&
       !(role === "custom" && customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE)
     );
   });

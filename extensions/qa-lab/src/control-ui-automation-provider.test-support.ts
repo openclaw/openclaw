@@ -39,8 +39,12 @@ export async function startAutomationProvider() {
         throw new Error("Expected a Responses request");
       }
       const input = body.input.filter(isRecord);
+      const userText = extractLastUserText(input);
+      const completionCheck =
+        userText ===
+        "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
       marker =
-        /\[automation-proof:([a-z-]+)\]/u.exec(extractLastUserText(input))?.[1] ??
+        /\[automation-proof:([a-z-]+)\]/u.exec(userText)?.[1] ??
         (restartHold && JSON.stringify(input).includes(`[automation-proof:${restartHold.marker}]`)
           ? restartHold.marker
           : undefined);
@@ -53,7 +57,7 @@ export async function startAutomationProvider() {
         });
         return;
       }
-      const script = marker ? requests.get(marker) : undefined;
+      const script = marker && !completionCheck ? requests.get(marker) : undefined;
       const output = extractToolOutput(input);
       // Responses continuations carry the completed calls from the same turn.
       const completed = countCurrentToolOutputs(input);
@@ -72,7 +76,9 @@ export async function startAutomationProvider() {
       const reply =
         marker && script
           ? `${marker}:\n\n\`\`\`json\n${output}\n\`\`\``
-          : "Scheduled reminder completed.";
+          : completionCheck
+            ? "NO_REPLY"
+            : "Scheduled reminder completed.";
       const events = args
         ? toolAvailable
           ? buildToolCallEventsWithArgs("automations", args)

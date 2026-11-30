@@ -451,10 +451,14 @@ final class ChatSendHydrationTests: XCTestCase {
             } else {
                 await gateway.armHealth()
                 composer.send()
+                let atTap = original.messages
+                XCTAssertEqual(atTap.map(\.role), ["user"])
+                XCTAssertEqual(atTap.map(\.rawText), [text])
+                XCTAssertEqual(composer.input, "")
                 await gateway.waitForHeldHealth()
+                XCTAssertEqual(original.messages.map(\.id), atTap.map(\.id))
                 XCTAssertTrue(original.isSending)
                 XCTAssertTrue(original.isSubmittingDraft)
-                XCTAssertTrue(original.messages.isEmpty)
                 let before = await gateway.sentTexts()
                 XCTAssertTrue(before.isEmpty)
                 switch transition {

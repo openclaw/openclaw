@@ -29,7 +29,6 @@ export async function cancelGatewayWorkerSessionWork(
     // archive/delete do; these internal flags do not elevate the RPC caller.
     requester: { isAdmin: true },
     includeProtectedRuns: true,
-    abortOrigin: "rpc",
     stopReason: "rpc",
     stopSource: "operator-revocation",
     assertCurrent: request.assertCurrent,

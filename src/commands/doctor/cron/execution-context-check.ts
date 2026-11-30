@@ -10,7 +10,7 @@ import { resolveCliRuntimeExecutionProvider } from "../../../agents/model-runtim
 import { isCliProvider } from "../../../agents/model-selection-cli.js";
 import { resolveDefaultModelForAgent } from "../../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../../agents/model-selection-shared.js";
-import { isConfiguredCommandOwner } from "../../../auto-reply/command-auth.js";
+import { isConfiguredCommandOwner } from "../../../auto-reply/command-owner-facts.js";
 import { resolveAgentMainSessionKey } from "../../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
@@ -218,7 +218,7 @@ async function reviewJob(
   const actor = job.createdActor;
   const profile =
     actor?.type === "human" && actor.id ? await readCreatorProfile(env, actor.id) : undefined;
-  // Read the parent row and requester only for a job linked to an exact incarnation.
+  // Read the parent row and requester for a job linked to its conversation, exactly or by key.
   const parentKey = scheduledParentKeyOf(job);
   let entry: SessionEntry | undefined;
   let parentRow;
