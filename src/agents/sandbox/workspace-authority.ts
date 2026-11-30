@@ -32,6 +32,8 @@ const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
   "view_image",
   "process",
   "read",
+  // The runtime matcher treats skills_read as the ordinary read grant.
+  "skills_read",
   "session_status",
   "sessions_history",
   "sessions_list",
@@ -61,16 +63,25 @@ function policyToolNames(policies: Array<SandboxToolPolicy | undefined>): string
       }
     }
   }
-  if (globs.length > 0) {
+  for (const glob of globs) {
     const patterns = compileGlobPatterns({
-      raw: globs,
+      raw: [glob],
       normalize: normalizeToolPolicyName,
     });
+    let matchedCoreTool = false;
     for (const tool of CORE_TOOL_DEFINITIONS) {
       const id = normalizeToolPolicyName(tool.id);
-      if (matchesAnyGlobPattern(id, patterns)) {
-        names.add(id);
+      if (!matchesAnyGlobPattern(id, patterns)) {
+        continue;
       }
+      names.add(id);
+      matchedCoreTool = true;
+    }
+    // A glob that matches no core id can still admit a plugin tool. Keep the
+    // pattern so admission rejects it. A glob that matches a core id is judged
+    // as that id, so sessions_* still reports sessions_spawn.
+    if (!matchedCoreTool) {
+      names.add(glob);
     }
   }
   return [...names];

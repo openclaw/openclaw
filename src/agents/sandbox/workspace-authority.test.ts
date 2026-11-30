@@ -152,6 +152,16 @@ it("rejects a glob allow list that admits sessions_spawn", async () => {
   ).toContain("sessions_spawn");
 });
 
+it("rejects a plugin glob that matches no core tool", async () => {
+  expect(
+    await confinement(config({}, { sandbox: { tools: { allow: ["diff*", ...safeTools] } } })),
+  ).toContain("diff*");
+});
+
+it("keeps a coding profile confined when sandbox allow is the workspace set", async () => {
+  expect(await confinement(config({}, { profile: "coding" }))).toBeUndefined();
+});
+
 it("ignores unconfined tools denied by the effective policy stack", async () => {
   expect(
     await confinement(
