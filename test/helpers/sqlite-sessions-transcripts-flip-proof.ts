@@ -227,10 +227,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         await record("after-rollback-restore");
 
         await inst.startGateway();
-        const owner = await readActiveGatewayLockIdentity({ env: inst.env });
-        if (!owner || owner.pid !== inst.child?.pid) {
-          throw new Error("SQLite flip proof Gateway is serving without its state lock");
-        }
         await record("after-gateway-start");
 
         const inspectDoctor = await runDoctor(inst, "inspect", context.storePath);
@@ -241,6 +237,15 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
 
         let { client: restartedClient, disconnect: disconnectRestartedClient } =
           await connectProofClient(inst, context, "sqlite-sessions-transcripts-flip-proof");
+        const { pid: servingPid } = await restartedClient.request<{ pid: number }>("status", {
+          includeChannelSummary: false,
+        });
+        const owner = await readActiveGatewayLockIdentity({ env: inst.env });
+        if (!owner || owner.pid !== servingPid) {
+          throw new Error(
+            `SQLite flip proof Gateway PID ${servingPid} does not own its state lock (owner: ${owner?.pid ?? "none"})`,
+          );
+        }
         await waitForHistoryContains(restartedClient, context.resetSessionKey, "legacy hello");
         const resetPreludeRunId = await sendGatewayUserMessage(
           restartedClient,
