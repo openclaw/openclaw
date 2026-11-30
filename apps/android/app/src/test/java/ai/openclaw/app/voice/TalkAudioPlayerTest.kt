@@ -66,16 +66,25 @@ class TalkAudioPlayerTest {
   }
 
   @Test
-  fun playsG711AsMonoPcmWithoutSendingRawBytesToMediaPlayer() =
+  fun playsRawAudioAsMonoPcmAtTheRequestedSampleRate() =
     runBlocking {
       val codes = byteArrayOf(0, 0x80.toByte(), 0x55, 0xd5.toByte())
-      ShadowMediaPlayer.setMediaInfoProvider { error("G.711 reached the compressed player") }
+      ShadowMediaPlayer.setMediaInfoProvider { error("Raw audio reached the compressed player") }
       val player = TalkAudioPlayer(context)
-      for ((law, expected) in listOf("ulaw" to shortArrayOf(-32124, 32124, -716, 716), "alaw" to shortArrayOf(-5504, 5504, -8, 8))) {
+      val pcmSamples = shortArrayOf(Short.MIN_VALUE, 0xd555.toShort())
+      val formats =
+        listOf(
+          Triple("ulaw_8000", 8_000, shortArrayOf(-32124, 32124, -716, 716)),
+          Triple("alaw_8000", 8_000, shortArrayOf(-5504, 5504, -8, 8)),
+          Triple("pcm_8000", 8_000, pcmSamples),
+          Triple("pcm_32000", 32_000, pcmSamples),
+          Triple("pcm_48000", 48_000, pcmSamples),
+        )
+      for ((outputFormat, sampleRate, expected) in formats) {
         val written = CompletableDeferred<ShortArray>()
         val listener =
           ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, format ->
-            assertEquals(8_000, format.sampleRate)
+            assertEquals(sampleRate, format.sampleRate)
             assertEquals(1, format.channelCount)
             assertEquals(AudioFormat.ENCODING_PCM_16BIT, format.encoding)
             val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -84,7 +93,7 @@ class TalkAudioPlayerTest {
         ShadowAudioTrack.addAudioDataListener(listener)
         try {
           withTimeout(5_000) {
-            player.play(TalkSpeakAudio(codes, "${law}_8000", null, ".$law"))
+            player.play(TalkSpeakAudio(codes, outputFormat, null, "." + outputFormat.substringBefore('_')))
             assertArrayEquals(expected, written.await())
           }
         } finally {

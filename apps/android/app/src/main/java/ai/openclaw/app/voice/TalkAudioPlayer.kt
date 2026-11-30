@@ -74,10 +74,13 @@ internal class TalkAudioPlayer(
       when (outputFormat) {
         "ulaw_8000" -> TalkPlaybackMode.Pcm(8_000, G711Law.MuLaw)
         "alaw_8000" -> TalkPlaybackMode.Pcm(8_000, G711Law.ALaw)
+        "pcm_8000" -> TalkPlaybackMode.Pcm(8_000)
         "pcm_16000" -> TalkPlaybackMode.Pcm(16_000)
         "pcm_22050" -> TalkPlaybackMode.Pcm(22_050)
         "pcm_24000" -> TalkPlaybackMode.Pcm(24_000)
+        "pcm_32000" -> TalkPlaybackMode.Pcm(32_000)
         "pcm_44100" -> TalkPlaybackMode.Pcm(44_100)
+        "pcm_48000" -> TalkPlaybackMode.Pcm(48_000)
         else -> null
       }
 
