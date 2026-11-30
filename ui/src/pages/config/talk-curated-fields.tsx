@@ -38,7 +38,7 @@ function useField(props: FieldProps) {
   return { value, write };
 }
 
-function TalkInput(
+export function TalkInput(
   props: FieldProps & {
     number?: { min: number; max?: number; step: number | "any" };
     multiline?: boolean;

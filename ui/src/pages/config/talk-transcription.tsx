@@ -24,7 +24,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { SettingsPickerRow } from "./settings-select-row.tsx";
-import { TalkSpeechLocale } from "./talk-curated-fields.tsx";
+import { TalkInput, TalkSpeechLocale } from "./talk-curated-fields.tsx";
 import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
 
 const AUTOMATIC = "";
@@ -136,20 +136,33 @@ function TalkProviderPicker(props: {
     ];
   });
   return (
-    <SettingsPickerRow
-      setting={configSettingId(["talk", "transcription", "provider"])}
-      title={t("talkPage.provider.title")}
-      value={value()}
-      options={options()}
-      disabled={props.disabled}
-      onChange={(next) => {
-        if (next) {
-          context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
-        } else {
-          context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);
-        }
-      }}
-    />
+    // Without a catalog there is no provider list; keep the saved id editable as text.
+    <Show
+      when={loaded()}
+      fallback={
+        <TalkInput
+          config={props.configObject}
+          disabled={props.disabled}
+          title={t("talkPage.provider.title")}
+          path={["talk", "transcription", "provider"]}
+        />
+      }
+    >
+      <SettingsPickerRow
+        setting={configSettingId(["talk", "transcription", "provider"])}
+        title={t("talkPage.provider.title")}
+        value={value()}
+        options={options()}
+        disabled={props.disabled}
+        onChange={(next) => {
+          if (next) {
+            context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
+          } else {
+            context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);
+          }
+        }}
+      />
+    </Show>
   );
 }
 

@@ -3,6 +3,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { SelectPicker } from "../../components/select-picker.ts";
 import { t } from "../../i18n/index.ts";
+import { configSettingId } from "../../lib/config-setting-id.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createTalkMutationHarness } from "./talk.test-support.tsx";
@@ -504,3 +505,26 @@ it.each([
     ).toBe(inModels);
   },
 );
+
+it("keeps the Talk transcription provider editable when the catalog fails", async () => {
+  const { page, runtimeConfig } = createTalkMutationHarness({
+    schema: {
+      properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+    },
+    catalogRequest: () => Promise.reject(new Error("catalog unavailable")),
+  });
+  page.configObject = {
+    talk: { realtime: { mode: "stt-tts" }, transcription: { provider: "openai" } },
+  };
+  const input = () =>
+    document
+      .getElementById(configSettingId(["talk", "transcription", "provider"])!)
+      ?.querySelector("input");
+  await waitForSolid(() => expect(input()?.value).toBe("openai"));
+  input()!.value = "deepgram";
+  input()!.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+    ["talk", "transcription", "provider"],
+    "deepgram",
+  );
+});
