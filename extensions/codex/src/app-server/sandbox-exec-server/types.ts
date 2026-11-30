@@ -76,6 +76,8 @@ export type ManagedProcess = {
   terminationRequested: boolean;
   child: SandboxChild | null;
   startPromise?: Promise<void>;
+  /** Aborted by termination so a start still queued behind backend admission can finish. */
+  preparation: AbortController;
   inputTail?: Promise<void>;
   evictionTimer?: ReturnType<typeof setTimeout>;
   waiters: Array<() => void>;

@@ -55,6 +55,7 @@ export async function startProcess(
     tty,
     pipeStdin,
     terminationRequested: false,
+    preparation: new AbortController(),
     child: null,
     waiters: [],
     emitNotification: notify,
@@ -167,6 +168,7 @@ async function runProcess(
     workdir: params.cwd,
     env: remoteExec.env,
     usePty: managed.tty,
+    signal: managed.preparation.signal,
   });
   if (managed.terminationRequested) {
     await backend.finalizeExec?.({
@@ -424,6 +426,7 @@ export async function terminateProcess(
 async function terminateManagedProcess(managed: ManagedProcess): Promise<JsonObject> {
   const running = !managed.exited;
   managed.terminationRequested = true;
+  managed.preparation.abort();
   await managed.startPromise?.catch(() => undefined);
   if (managed.child) {
     await managed.child.terminate();
