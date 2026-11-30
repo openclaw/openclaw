@@ -113,7 +113,7 @@ function settle(db: DatabaseSync) {
   throw new Error("Bounded projection maintenance did not finish");
 }
 
-it.each(["preflight", "sweep"] as const)(
+it.each(["preflight", "backlog", "sweep"] as const)(
   "%s leaves the writer lock free during both host grants and reads subsequent writes",
   (type) => {
     const { filename, db, other } = pairedDatabases("index-admission-");
@@ -141,7 +141,9 @@ it.each(["preflight", "sweep"] as const)(
     });
     const result = backend.execute({ type, input: undefined });
     expect(writable).toEqual([true, true]);
-    expect(result).toMatchObject({ sessionIds: ["arrived-during-admission"] });
+    expect(result).toMatchObject(
+      type === "preflight" ? { hasPending: true } : { sessionIds: ["arrived-during-admission"] },
+    );
     backend.assertSettled();
   },
 );
@@ -157,7 +159,7 @@ it("yields contended maintenance without a transaction and reacquires admission 
   other.exec("BEGIN IMMEDIATE");
   try {
     expect(backend.execute({ type: "preflight", input: undefined })).toEqual({
-      sessionIds: [],
+      hasPending: false,
       hasMore: true,
       traversalComplete: false,
     });
@@ -167,7 +169,7 @@ it("yields contended maintenance without a transaction and reacquires admission 
   }
   expect(admit.mock.calls).toEqual([["transaction"], ["commit"]]);
   expect(backend.execute({ type: "preflight", input: undefined })).toMatchObject({
-    sessionIds: [],
+    hasPending: false,
     hasMore: false,
     traversalComplete: true,
   });
@@ -220,6 +222,25 @@ it("bounds admission and detects writes behind its cursor without starving later
   const pending = settle(db);
   expect(pending).toMatchObject({ hasMore: false, traversalComplete: true });
   expect(pending.sessionIds).toHaveLength(300);
+  const backend = bindSqliteWorkerBackend(undefined, {
+    database: db,
+    databasePath: ":memory:",
+    admit() {},
+  });
+  const reads = trackSqliteStatementExecutions(db, ["pending"], (sql) =>
+    sql.includes('"openclaw_transcript_index_pending"') ? "pending" : null,
+  );
+  try {
+    const readiness = backend.execute({ type: "preflight", input: undefined });
+    expect(reads.rowCounts.pending).toBeLessThanOrEqual(1);
+    expect(readiness).toMatchObject({ hasPending: true, hasMore: false, traversalComplete: true });
+    expect(readiness).not.toHaveProperty("sessionIds");
+    expect(backend.execute({ type: "backlog", input: undefined })).toMatchObject({
+      sessionIds: pending.sessionIds,
+    });
+  } finally {
+    reads.restore();
+  }
 });
 
 it("classifies a pending batch with bounded SQL and preserves later projection changes", () => {
