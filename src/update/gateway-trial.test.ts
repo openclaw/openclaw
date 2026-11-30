@@ -238,7 +238,7 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
 it.each(["timestamps", "gitCommit"] as const)(
   "reloads a boot-maintained plugin only when its artifact changes (%s)",
   async (change) => {
-    await useState("openclaw-boot-plugin-identity-");
+    const state = await useState("openclaw-boot-plugin-identity-");
     const previous = {
       source: "git" as const,
       spec: "git+https://example.com/example.git",
