@@ -517,10 +517,6 @@
     color: var(--muted);
     font-size: var(--control-ui-text-sm);
   }
-  summary {
-    min-height: 44px;
-    align-content: center;
-  }
   .oc-dialog__footer .btn {
     min-height: 44px;
   }

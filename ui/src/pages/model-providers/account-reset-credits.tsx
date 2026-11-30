@@ -539,17 +539,7 @@ function CreditAction(props: {
           <div class="oc-dialog confirm-dialog model-providers__reset-dialog">
             <DialogHeader title={dialogTitle()} />
             <div class="oc-dialog__body">
-              <Show
-                when={props.selection.accountEmail}
-                fallback={<p class="model-providers__reset-scope">{accountScope()}</p>}
-              >
-                <details class="model-providers__reset-scope">
-                  <summary>{accountScope()}</summary>
-                  <p>
-                    {t("modelProviders.resetCredits.memberId")}: {props.selection.memberId}
-                  </p>
-                </details>
-              </Show>
+              <p class="model-providers__reset-scope">{accountScope()}</p>
               <div class="model-providers__reset-notice">
                 {props.children}
                 <p>{warning()}</p>

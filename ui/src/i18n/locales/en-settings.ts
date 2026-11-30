@@ -1168,7 +1168,6 @@ const enSettings = {
       retryWarning:
         "Retrying can spend 1 credit if the first reset didn’t go through. It won’t spend a second credit.",
       accountScope: "{account} · Workspace: {workspace}",
-      memberId: "Member ID",
       readOnly: "This balance is read-only.",
       countOnly: "Credit details unavailable.",
       title: "Spend 1 reset credit?",

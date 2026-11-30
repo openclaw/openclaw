@@ -210,11 +210,8 @@ it("opens a non-spending preparation; after its reply five full seconds enable o
   expect(first.dialog.querySelector("input")).toBeNull();
   const target = `${account.accountEmail} · Workspace: ${account.workspaceId}`;
   expect(first.dialog.getAttribute("aria-description")).toContain(target);
-  const scope = view.getByText(target, { selector: "summary" });
-  const details = scope.closest("details")!;
-  expect(details.open).toBe(false);
-  expectContent(details, [account.memberId], ["No expiry"]);
-  expect(view.getByText("No expiry").closest("details")).toBeNull();
+  expect(view.getByText(target, { selector: "p" }).closest("details")).toBeNull();
+  expectContent(first.dialog, ["No expiry"], [account.memberId]);
   expect(first.dialog.textContent).not.toContain(account.accountLabel);
   expect(document.activeElement).toBe(first.cancel);
   expect(previews()).toEqual([
@@ -995,9 +992,8 @@ it("keeps reset counts, review and completion on the selected account across reo
   expect(track("Credits")).toEqual(["0", "42,219", "0"]);
   expect(request).toHaveBeenCalledTimes(6); // one detail and one cache read per account
   const { dialog, button } = await open(view, /Use reset credit/);
-  expectContent(dialog, [account.memberId, account.workspaceId], ["credit-b"]);
   const identity = `${b} · ${account.accountEmail} · Workspace: ${account.workspaceId}`;
-  expect(view.getByText(identity, { selector: "summary" })).toBeTruthy();
+  expectContent(dialog, [identity], [account.memberId, "credit-b"]);
   refreshing = true;
   setOrder([b, ids[0]!, ids[2]!]);
   refreshView(view);
