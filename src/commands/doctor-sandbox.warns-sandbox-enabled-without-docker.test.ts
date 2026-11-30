@@ -3,15 +3,18 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { DEFAULT_SANDBOX_IMAGE } from "../agents/sandbox/constants.js";
+import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { withMockedPlatform as onPlatform } from "../test-utils/vitest-spies.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
+import { resolveDoctorRepairMode } from "./doctor-repair-mode.js";
 
 const runExec = vi.fn();
 const runCommandWithTimeout = vi.fn<typeof import("../process/exec.js").runCommandWithTimeout>();
 const note = vi.fn();
+const noteCommandBlock = vi.fn();
 const validateSandboxContainerEngineTarget = vi.fn();
 const resolveCodexHealthApi = vi.fn();
 const probeCodexWorkspaceWriteSandbox = vi.fn();
@@ -31,7 +34,7 @@ vi.mock("../agents/sandbox/docker.js", () => ({
 }));
 
 // mock-isolation: Capture Doctor notices without writing to the real terminal.
-vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
+vi.mock("../../packages/terminal-core/src/note.js", () => ({ note, noteCommandBlock }));
 
 // mock-isolation: Image health fixtures exclude agent-directory registration and filesystem observers.
 vi.mock("../agents/agent-scope-config.js", async (importOriginal) => ({
@@ -181,9 +184,10 @@ describe("sandbox health", () => {
     expectNote("A gateway role requires a sandbox but Docker is not available");
     expectNote("gateway.roles.definitions.<role>.sandbox to inherit");
 
-    // Codex's host namespace check still follows sandbox mode, not role requirements.
+    // A role requirement alone doesn't run the container or Codex namespace probe.
+    resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await probeOnLinux(cfg);
-    expectNoCodexProbe();
+    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
   });
 
   it("validates the explicit Podman target before checking images", async () => {
@@ -252,11 +256,161 @@ describe("sandbox health", () => {
     if (!engine) {
       runExec.mockRejectedValue(new Error("Docker not installed"));
     }
+    // Neither the disabled nor the unconfigured outer sandbox selects a Codex runtime.
+    resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await onPlatform(platform, () => noteCodexBwrapNamespaceWarnings(cfg));
     expect(runExec.mock.calls.some(([command]) => command === "unshare")).toBe(false);
-    expectNoCodexProbe();
+    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
     expect(note).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["Ubuntu 24.04", "24.04", "1", true],
+    ["another release", "26.04", "1", false],
+    ["unrestricted Ubuntu", "24.04", "0", false],
+  ] as const)(
+    "diagnoses local Codex without Docker on %s",
+    async (_label, osRelease, restriction, showRepair) => {
+      const denial = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted";
+      const probeLocalCodexWorkspaceWriteSandbox = vi.fn().mockResolvedValue({
+        status: "denied",
+        command: codexSandboxCommand,
+        denial,
+      });
+      resolveCodexHealthApi.mockReturnValue({
+        status: "available",
+        api: { probeLocalCodexWorkspaceWriteSandbox },
+      });
+      const hostRead = vi.spyOn(fs.promises, "readFile").mockImplementation(async (file) => {
+        if (file === "/etc/os-release") {
+          return ["ID=ubuntu", `VERSION_ID="${osRelease}"`].join("\n");
+        }
+        if (file === "/proc/sys/kernel/apparmor_restrict_unprivileged_userns") {
+          return restriction;
+        }
+        throw new Error("Unexpected host file in the namespace check");
+      });
+      try {
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
+          plugins: {
+            entries: { codex: { enabled: true, config: { appServer: { mode: "guardian" } } } },
+          },
+        };
+        await probeOnLinux(cfg);
+        expect(probeLocalCodexWorkspaceWriteSandbox).toHaveBeenCalledOnce();
+        expectNote(denial);
+        expect(noteCommandBlock).toHaveBeenCalledTimes(showRepair ? 1 : 0);
+        expect(runExec).not.toHaveBeenCalled();
+        expect(runCommandWithTimeout).not.toHaveBeenCalled();
+      } finally {
+        hostRead.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ["docker", "denied", "denied"],
+    ["podman", "ok", "denied"],
+    ["docker", "denied", "skipped"],
+    ["podman", "unshare denied", "denied"],
+    ["docker", "denied", "older plugin"],
+  ] as const)(
+    "keeps mixed %s (%s) and local Codex (%s) findings independent",
+    async (backend, containerResult, localResult) => {
+      const cfg: OpenClawConfig = {
+        agents: {
+          entries: {
+            isolated: { sandbox: { mode: "all", backend, docker: { network: "none" } } },
+            local: { sandbox: { mode: "off" } },
+          },
+        },
+      };
+      const denied = (command: string) => ({
+        status: "denied",
+        command,
+        denial: "bwrap: setting up uid map: Permission denied",
+      });
+      const local = vi
+        .fn()
+        .mockResolvedValue(
+          localResult === "denied"
+            ? denied("local-codex sandbox")
+            : { status: "skipped", reason: "No local workspace-write agent." },
+        );
+      resolveCodexHealthApi.mockReturnValue({
+        status: "available",
+        api: {
+          probeCodexWorkspaceWriteSandbox,
+          ...(localResult !== "older plugin" && { probeLocalCodexWorkspaceWriteSandbox: local }),
+        },
+      });
+      probeCodexWorkspaceWriteSandbox.mockResolvedValue(
+        containerResult === "denied"
+          ? denied("container-check sandbox")
+          : { status: "ok", command: "container-check sandbox" },
+      );
+      const unshareDenied = containerResult === "unshare denied";
+      if (unshareDenied) {
+        runExec.mockImplementation(async (command: string) => {
+          if (command === "unshare") {
+            throw new Error("user namespace denied");
+          }
+          return { stdout: "", stderr: "" };
+        });
+      }
+      const hostRead = vi
+        .spyOn(fs.promises, "readFile")
+        .mockImplementation(async (file) =>
+          file === "/etc/os-release" ? 'ID=ubuntu\nVERSION_ID="24.04"' : "1",
+        );
+      const tty = createCliTtyMock();
+      tty.set(true);
+      try {
+        const prompter = {
+          repairMode: resolveDoctorRepairMode({}, {}),
+          confirmRuntimeRepair: mockPrompter.confirmRuntimeRepair,
+        };
+        await onPlatform("linux", () => noteCodexBwrapNamespaceWarnings(cfg, {}, prompter));
+        expect(prompter.confirmRuntimeRepair).toHaveBeenCalledTimes(
+          localResult === "denied" ? 1 : 0,
+        );
+        const warnings = note.mock.calls.map(([message]) => String(message));
+        const container = warnings.find((message) => message.includes("sandbox mode is enabled"));
+        expect(Boolean(container)).toBe(containerResult !== "ok");
+        if (container) {
+          expect(container).toContain(
+            unshareDenied ? "user namespace denied" : "container-check sandbox",
+          );
+          expect(container).not.toContain("packaged Bubblewrap");
+        }
+        const repair = warnings.find((message) => message.includes("its local workspace-write"));
+        expect(Boolean(repair)).toBe(localResult === "denied");
+        if (repair) {
+          expect(repair).toContain("local-codex sandbox");
+          expect(repair).toContain("packaged Bubblewrap");
+        }
+        expect(noteCommandBlock).toHaveBeenCalledTimes(localResult === "denied" ? 1 : 0);
+        if (localResult === "older plugin") {
+          expectNote("Update the Codex plugin to check its local agents");
+        } else {
+          expect(local).toHaveBeenCalledExactlyOnceWith({
+            cfg,
+            env: undefined,
+            localAgentIds: ["local"],
+            sessionAgentIds: ["isolated", "local"],
+            hasLocalSession: expect.any(Function),
+          });
+        }
+        expect(probeCodexWorkspaceWriteSandbox).toHaveBeenCalledTimes(unshareDenied ? 0 : 1);
+        expect(runExec.mock.calls.filter(([command]) => command === "unshare")).toHaveLength(1);
+        expect(resolveCodexHealthApi).toHaveBeenCalledOnce();
+      } finally {
+        tty.restore();
+        hostRead.mockRestore();
+      }
+    },
+  );
 
   const guestRole = {
     roles: {
@@ -372,7 +526,8 @@ describe("sandbox health", () => {
         expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
       }
       if (scenario === "egress-enabled") {
-        expect(resolveCodexHealthApi).not.toHaveBeenCalled();
+        // A saved sandboxMode=off row can still require the local Codex check.
+        expect(resolveCodexHealthApi).toHaveBeenCalledOnce();
       }
       return;
     }

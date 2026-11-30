@@ -666,10 +666,11 @@ export function resolveInitialDoctorHealthContributions(params: {
       updateWork: { kind: "standalone" },
       async run(ctx) {
         const { noteCodexBwrapNamespaceWarnings } = await import("../commands/doctor-sandbox.js");
-        await noteCodexBwrapNamespaceWarnings(ctx.cfg, {
-          env: ctx.env,
-          cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
-        });
+        await noteCodexBwrapNamespaceWarnings(
+          ctx.cfg,
+          { env: ctx.env, cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env) },
+          ctx.prompter,
+        );
       },
     }),
   ];
