@@ -18,7 +18,7 @@ type WorkboardLiveRefreshEntry = {
 };
 
 type WorkboardRuntime = {
-  listeners?: Set<() => void>;
+  listeners?: Set<(deletedBoardId?: string) => void>;
   state?: WorkboardUiState;
   cardsRevision?: WorkboardChange | null;
   /** Optional exact card presented in addition to the paged window. */
@@ -34,16 +34,19 @@ type WorkboardRuntime = {
 };
 
 const workboardRuntimes = new WeakMap<WorkboardHost, WorkboardRuntime>();
-export function subscribeWorkboard(host: WorkboardHost, listener: () => void) {
+export function subscribeWorkboard(
+  host: WorkboardHost,
+  listener: (deletedBoardId?: string) => void,
+) {
   const runtime = getWorkboardRuntime(host);
   const listeners = (runtime.listeners ??= new Set());
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-export function notifyWorkboard(host: WorkboardHost) {
+export function notifyWorkboard(host: WorkboardHost, deletedBoardId?: string) {
   for (const listener of getWorkboardRuntime(host).listeners ?? []) {
-    listener();
+    listener(deletedBoardId);
   }
 }
 
