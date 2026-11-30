@@ -87,11 +87,15 @@ const compilerTempDir = useAutoCleanupTempDirTracker(afterAll).make(
 const runCiManifestFixture = (options: Parameters<typeof runManifestFixture>[0]) =>
   runManifestFixture(options, compilerTempDir);
 
-const volumeFullPlan = (changedPaths: string[], runnerBackend?: "blacksmith") =>
+const volumeFullPlan = (
+  changedPaths: string[],
+  runnerBackend?: "blacksmith",
+  includePrExemptRuntimeTests = false,
+) =>
   createNodeTestShardBundles({
     changedPaths,
     includeReleaseOnlyRuntimeTests: false,
-    includePrExemptRuntimeTests: false,
+    includePrExemptRuntimeTests,
     includeReleaseOnlyPluginShards: false,
     includeReleaseOnlyToolingShards: false,
     includeProofTests: false,
@@ -13253,6 +13257,12 @@ describe("ci workflow guards", () => {
   it("keeps the volume-enabled PR manifest within bounds and aligned through warm runtime admission", async () => {
     const databaseConfig = "test/vitest/vitest.gateway-database-workers.config.ts";
     const targets = listNodeTestConfigFiles(databaseConfig)!;
+    const fullInventory = {
+      count: targets.length,
+      digest: createHash("sha256")
+        .update(JSON.stringify([...new Set(targets)].toSorted()))
+        .digest("hex"),
+    };
     const planner = pathToFileURL(path.resolve("scripts/lib/ci-changed-node-test-plan.mts")).href;
     const sourceRoot = process.cwd();
     const normalEnv = {
@@ -13267,7 +13277,9 @@ describe("ci workflow guards", () => {
     };
     const manifest = runCiManifestFixture({
       bundledPlanner: true,
-      nodeTestShards: volumeFullPlan(targets, "blacksmith"),
+      // Every file in this family is an explicit target. Building its denominator
+      // does not need dependency scans for unrelated PR-exempt families.
+      nodeTestShards: volumeFullPlan(targets, "blacksmith", true),
       historicalCompatibility: false,
       eventName: "pull_request",
       changedPaths: targets,
@@ -13331,7 +13343,7 @@ describe("ci workflow guards", () => {
         }
         for (const entry of plan.plan.volume?.entries ?? []) {
           expect(entry.runtime).toBe("node");
-          expect(entry.full).not.toBeNull();
+          expect(entry.full).toMatchObject(fullInventory);
           if (entry.full) {
             const key = JSON.stringify([entry.config, entry.runtime, entry.profile]);
             denominators.set(key, [...(denominators.get(key) ?? []), entry.full.id]);
