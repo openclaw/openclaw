@@ -554,3 +554,54 @@ it.each([
     );
   },
 );
+
+it("persists one switch boundary and keys the switch turn's OpenAI cache to it", async () => {
+  const fixture = createFixture();
+  const id = fixture.entry.sessionId;
+  mocks.readEntry.mockResolvedValue({ sessionId: id, updatedAt: 1 });
+  const reply = createAssistantOutput(model);
+  reply.content = [{ type: "text", text: "GOAL noted." }];
+  const manager = SessionManager.fromEntries([
+    { type: "session", version: 3, id, cwd: "/synthetic" },
+    {
+      type: "custom",
+      id: "snap",
+      parentId: null,
+      customType: "model-snapshot",
+      data: { timestamp: 1, provider: "cliproxy", modelApi: "anthropic-messages", modelId: "opus" },
+    },
+    {
+      type: "message",
+      id: "u1",
+      parentId: "snap",
+      message: { role: "user", content: "GOAL_TOKEN aurora-7", timestamp: 1 },
+    },
+    { type: "message", id: "a1", parentId: "u1", message: reply },
+    {
+      type: "message",
+      id: "u2",
+      parentId: "a1",
+      message: { role: "user", content: "Switch now", timestamp: 2 },
+    },
+  ]);
+  fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
+  Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+  });
+  Object.assign(fixture.input.attempt, {
+    model: { api: "openai-responses", id: "gpt-5.5" },
+    modelId: "gpt-5.5",
+    provider: "openai",
+    promptCacheKey: `${id}:0`,
+  });
+
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+
+  expect(manager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+  const [summary, ...kept] = fixture.agent.state.messages;
+  expect(summary).toMatchObject({ role: "compactionSummary" });
+  expect(Reflect.get(summary!, "summary")).toMatch(/^\[OpenClaw context handoff\]/);
+  expect(kept).toMatchObject([{ role: "user", content: "Switch now" }]);
+  expect(fixture.input.attempt.promptCacheKey).toBe(`${id}:1`);
+});

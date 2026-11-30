@@ -32,6 +32,7 @@ import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-typ
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
@@ -157,6 +158,18 @@ export async function prepareEmbeddedAttemptHistory(
     ) {
       assertActive();
       activeSession.agent.state.messages = sessionManager.buildSessionContext().messages;
+      // OpenAI routes cache by `<sessionId>:<boundaries>`; key the switch turn to the new
+      // boundary so the next turn reads the prefix this one writes.
+      const boundaryKey = (boundaryCount: number) =>
+        resolveSessionBoundaryPromptCacheKey({
+          api: attempt.model.api,
+          boundaryCount,
+          sessionId: attempt.sessionId,
+        });
+      const boundaries = sessionManager.getBoundaryCount();
+      if (attempt.promptCacheKey === boundaryKey(boundaries - 1)) {
+        attempt.promptCacheKey = boundaryKey(boundaries);
+      }
     }
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
