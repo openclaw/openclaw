@@ -261,6 +261,16 @@ export function isApplicationEntryPath(pathname: string, basePath: string): bool
   );
 }
 
+export function routeSearch(values: Record<string, string | null | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(values)) {
+    if (value) {
+      params.set(key, value);
+    }
+  }
+  return params.size ? `?${params}` : "";
+}
+
 export function pathForRoute(routeId: RouteId, basePath = ""): string {
   return `${normalizeBasePath(basePath)}${APP_ROUTE_DEFINITIONS[routeId].path}`;
 }
@@ -361,10 +371,6 @@ export function agentRouteFromPath(pathname: string, basePath = ""): AgentRouteP
     panelSegment,
     invalidPanel: rawPanel !== null && panelSegment === null,
   };
-}
-
-export function memoryImportSearch(agentId: string | null): string {
-  return agentId ? `?agent=${encodeURIComponent(agentId)}` : "";
 }
 
 export function pathForMemoryTab(tab: MemoryRouteTab, basePath = ""): string {

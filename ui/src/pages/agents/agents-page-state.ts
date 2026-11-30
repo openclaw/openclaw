@@ -1,6 +1,6 @@
 import { createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { memoryImportSearch, pathForAgentPanel } from "../../app-route-paths.ts";
+import { pathForAgentPanel, routeSearch } from "../../app-route-paths.ts";
 import { togglePinnedAgent } from "../../app/bootstrap-navigation-preferences.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canDeleteAgent, deleteAgent } from "../../lib/agents/delete-agent.ts";
@@ -618,7 +618,7 @@ export function createAgentsPageState(
         navigateToAgentPanel(context, selectedAgentId, state.agentsPanel, panel),
       onConfigRetry: () => void context.runtimeConfig.refresh(),
       onOpenMemoryImport: () =>
-        context.navigate("memory-import", { search: memoryImportSearch(selectedAgentId) }),
+        context.navigate("memory-import", { search: routeSearch({ agent: selectedAgentId }) }),
       onOpenMemorySettings: () => context.navigate("memory"),
       onOpenAgentDefaults: () => context.navigate("ai-agents"),
       onSetDefault: selectDefaultAgent,

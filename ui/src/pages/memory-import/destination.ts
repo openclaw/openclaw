@@ -1,4 +1,4 @@
-import { memoryImportSearch, routeIdFromPath } from "../../app-route-paths.ts";
+import { routeIdFromPath, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 
@@ -29,7 +29,7 @@ export function memoryImportDestination(context: ApplicationContext) {
     },
     select(this: void, agentId: string) {
       if (routeAgent() !== null) {
-        context.replace("memory-import", { search: memoryImportSearch(agentId) });
+        context.replace("memory-import", { search: routeSearch({ agent: agentId }) });
       } else {
         context.agentSelection.set(agentId);
       }

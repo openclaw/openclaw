@@ -10,7 +10,7 @@ import {
   Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
-import { memoryImportSearch, pathForMemoryTab } from "../../app-route-paths.ts";
+import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
@@ -640,7 +640,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
         onAddonChange={(pluginId, enabled) => void changeAddon(pluginId, enabled)}
         pluginsHref={props.pluginsHref}
-        memoryImportHref={props.memoryImportHref + memoryImportSearch(agentId())}
+        memoryImportHref={props.memoryImportHref + routeSearch({ agent: agentId() })}
         canImportMemory={readGatewayOperatorAccess(gateway.read().snapshot).canAdmin}
         overview={
           <ControlUiSettingsPresentation
