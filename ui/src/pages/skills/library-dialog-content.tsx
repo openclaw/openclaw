@@ -1,9 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import type { SkillsLibraryMutateParams } from "../../../../packages/gateway-protocol/src/index.ts";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -19,22 +19,33 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
   const busy = () => props.library.saving() || current().busy;
   const disabled = () => busy() || !props.library.canEdit() || current().loading;
   const support = () => draft().files.find((file) => file.path === draft().selectedFile);
-  const deleteSelectedFile = async () => {
-    const active = draft();
-    const path = active.selectedFile;
-    const confirmed = await showConfirmDialog({
-      title: t("skillLibrary.deleteFileConfirm", { path }),
-      message: t("skillLibrary.deleteFileBody"),
-      confirmLabel: t("common.remove"),
-      danger: true,
-    });
-    if (!confirmed || draft() !== active) {
-      return;
-    }
+  let filePicker: HTMLSelectElement | undefined;
+  const deleteSelectedFile = () => {
     props.library.edit((state) => {
-      state.draft!.files = state.draft!.files.filter((file) => file.path !== path);
-      state.draft!.selectedFile = "SKILL.md";
+      const active = state.draft!;
+      const index = active.files.findIndex((file) => file.path === active.selectedFile);
+      const file = active.files[index];
+      if (file) {
+        active.removedFile = { file, index };
+        active.files = active.files.toSpliced(index, 1);
+        active.selectedFile = "SKILL.md";
+      }
     });
+    filePicker?.focus();
+  };
+  const undoRemoval = () => {
+    props.library.edit((state) => {
+      const active = state.draft!;
+      const removed = active.removedFile;
+      if (removed) {
+        active.files = active.files.toSpliced(removed.index, 0, removed.file);
+        if (active.selectedFile === "SKILL.md") {
+          active.selectedFile = removed.file.path;
+        }
+        delete active.removedFile;
+      }
+    });
+    filePicker?.focus();
   };
   const text = createMemo(() =>
     draft().selectedFile === "SKILL.md"
@@ -163,6 +174,9 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
         <label class="field" style={{ "min-width": "0", flex: "1" }}>
           <span>{t("skillLibrary.file")}</span>
           <SettingsSelect
+            ref={(element) => {
+              filePicker = element;
+            }}
             aria-label={t("skillLibrary.file")}
             value={draft().selectedFile}
             onChange={(event) =>
@@ -180,16 +194,27 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
           />
         </label>
         <Show when={support() && props.library.canEdit()}>
-          <button
-            type="button"
-            class="btn"
-            disabled={disabled()}
-            onClick={() => void deleteSelectedFile()}
-          >
+          <button type="button" class="btn" disabled={disabled()} onClick={deleteSelectedFile}>
             {t("skillLibrary.deleteFile")}
           </button>
         </Show>
       </div>
+      <Show when={props.library.canEdit() && draft().removedFile}>
+        {(removed) => (
+          <InlineAlert
+            compact
+            tone="info"
+            style={{ "overflow-wrap": "anywhere" }}
+            action={
+              <button type="button" class="btn btn--sm" disabled={disabled()} onClick={undoRemoval}>
+                {t("common.undo")}
+              </button>
+            }
+          >
+            {t("skillLibrary.fileRemoved", { path: removed().file.path })}
+          </InlineAlert>
+        )}
+      </Show>
       <Show when={support() && props.library.canEdit()}>
         <label class="field checkbox">
           <Checkbox
@@ -259,6 +284,9 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
                   state.error = t("skillLibrary.fileExists");
                 } else {
                   const active = state.draft!;
+                  if (active.removedFile?.file.path.toLowerCase() === path.toLowerCase()) {
+                    delete active.removedFile;
+                  }
                   active.files = [...active.files, { path, content: "", encoding: "utf8" }];
                   active.selectedFile = path;
                 }
