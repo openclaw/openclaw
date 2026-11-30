@@ -129,7 +129,7 @@ installGatewayTestHooks({ scope: "suite" });
 const FAST_WAIT_OPTS = { timeout: 2_000, interval: 1 } as const;
 function waitForFast<T>(
   callback: () => T | Promise<T>,
-  options: { timeout?: number; interval?: number } = {},
+  options: { timeout?: number; interval?: number },
 ) {
   return vi.waitFor(callback, { interval: 1, ...options });
 }
@@ -239,7 +239,7 @@ async function requestChat(
 
 async function requestControlUiChat(
   options: Omit<Parameters<typeof sendControlUiChat>[0], "respond">,
-  capture = captureChatResponse,
+  capture: typeof captureChatResponse,
 ) {
   const responses: CapturedChatResponse[] = [];
   await sendControlUiChat({ ...options, respond: capture(responses) });
@@ -287,7 +287,7 @@ function replayEvent(
 
 function historyPage<T extends Record<string, unknown> = HistoryPage>(
   ws: GatewaySocket,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   return rpcReq<T>(ws, "chat.history", makeMainSessionParams(params));
 }
@@ -377,7 +377,7 @@ function makeMainSessionScope(storePath: string | undefined) {
   return { agentId: "main", sessionId: "sess-main", sessionKey: "agent:main:main", storePath };
 }
 
-function makeGatewayWebchatClient(id: string = GATEWAY_CLIENT_NAMES.CONTROL_UI) {
+function makeGatewayWebchatClient(id: string) {
   return {
     client: { id, version: "1.0.0", platform: "web", mode: GATEWAY_CLIENT_MODES.WEBCHAT },
   };

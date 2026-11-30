@@ -263,7 +263,7 @@ export function SessionRenameInput(
 
 let nextWorkspaceMenuId = 0;
 
-export function ProjectCrumb(props: ChatPaneHeaderProps) {
+function ProjectCrumb(props: ChatPaneHeaderProps) {
   const overflow = useScrollState(true, false);
   const id = `chat-workspace-${++nextWorkspaceMenuId}`;
   const copied = () => props.copiedAction === "copy-path" || props.copiedAction === "copy-branch";
