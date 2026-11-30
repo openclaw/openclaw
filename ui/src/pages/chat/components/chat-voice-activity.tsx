@@ -23,9 +23,7 @@ export function voiceStatusLabel(
         ? "chat.voice.asking"
         : status === "connecting"
           ? "chat.voice.connecting"
-          : status === "speaking"
-            ? "chat.voice.speaking"
-            : "chat.voice.listening",
+          : "chat.voice.listening",
     )
   );
 }

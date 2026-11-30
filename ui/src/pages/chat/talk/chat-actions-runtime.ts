@@ -195,8 +195,6 @@ export async function startChatRealtimeSession(
     voiceController = controller;
     state.realtimeTalk.update({ realtimeTalkVoiceController: controller });
   }
-  let inputLevel = 0;
-  let playbackLevel = 0;
   let autoEnableCameraAttempted = false;
   const forCurrentSession =
     <Args extends unknown[]>(callback: (...args: Args) => void) =>
@@ -250,12 +248,7 @@ export async function startChatRealtimeSession(
         });
       }),
       onInputLevel: forCurrentSession((level) => {
-        inputLevel = level;
-        state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(Math.max(inputLevel, playbackLevel));
-      }),
-      onPlaybackLevel: forCurrentSession((level) => {
-        playbackLevel = level;
-        state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(Math.max(inputLevel, playbackLevel));
+        state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(level);
       }),
       onTranscript: forCurrentSession((entry) => {
         state.realtimeTalk.update({
