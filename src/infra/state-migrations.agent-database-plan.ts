@@ -294,10 +294,10 @@ async function planAgentDatabaseMaintenance(
       return finish(target, conditions);
     }
     conditions["schema-version"] = "none";
-    // Boot with the admission owner's clean-close proof skips the planner's whole-store reads
-    // (statistics, archive verification, integrity). The runtime owners keep planner statistics
-    // (WAL maintenance) and the writer version (a validated reopen keeps it as found), so neither
-    // sends a sealed store through the writing pass.
+    // Boot with the admission owner's clean-close proof skips archive verification and the
+    // integrity read. The runtime owners keep planner statistics (WAL maintenance) and the writer
+    // version (a validated reopen keeps it as found), so neither sends a sealed store through
+    // the writing pass and its whole-store reads.
     const sealed =
       context.reuseCleanCloseIntegrity === true &&
       readSqliteDatabaseIntegrityVerification(database) !== undefined;
