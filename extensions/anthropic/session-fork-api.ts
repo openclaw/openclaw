@@ -89,12 +89,13 @@ export async function forkClaudeSessionAtCheckpoint(params: {
     },
     { dir, includeSubagents: false },
   );
-  const { uuid: childCheckpoint, sessionId: transcriptUuid, forkedFrom } = terminal ?? {};
+  const childCheckpoint = terminal?.uuid;
+  const transcriptUuid = terminal?.sessionId;
   if (
     !childCheckpoint ||
     childCheckpoint === checkpointId ||
     transcriptUuid !== childUuid ||
-    !isDeepStrictEqual(forkedFrom, { sessionId: sourceUuid, messageUuid: checkpointId })
+    !isDeepStrictEqual(terminal?.forkedFrom, { sessionId: sourceUuid, messageUuid: checkpointId })
   ) {
     throw new Error("Claude fork did not retain the requested terminal checkpoint.");
   }
