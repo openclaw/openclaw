@@ -193,7 +193,9 @@ bound comparison; it does not substitute the launch record's comparison base.
 Exact configuration, lock, environment and runtime identities must match. The
 test checkout can remain shallow; no test process fetches history or calls GitHub.
 Unknown source, dirty checkout, stale bundle or incompatible inputs
-produce an explicit fallback. Different shard membership can still prevent a
+produce an explicit fallback. Context incompatibility is reported before
+decoding the prior graph; compatible contexts still require valid graph data.
+Different shard membership can still prevent a
 match; graph-input comparability alone does not relax the selector.
 
 The frozen decision records prior provenance, changed paths, graph candidates
