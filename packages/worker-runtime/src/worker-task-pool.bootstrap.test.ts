@@ -199,6 +199,39 @@ it("latches startup failure when a cleanup receipt closes before the native erro
   }
 });
 
+it("joins host cleanup after native exit when a cleanup receipt is lost", async () => {
+  const { pool, workers, host } = createPool();
+  const result = pool.run("active", {});
+  void result.catch(() => {});
+  const worker = workers[0]!;
+  worker.ready();
+  const entered = Promise.withResolvers<void>();
+  const joined = Promise.withResolvers<void>();
+  host.workerStopped = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return joined.promise;
+    })
+    .mockResolvedValue(undefined);
+  const { cleanup, receipt } = resourceReceipt(pool, worker);
+  const settled = vi.fn();
+  void cleanup.then(settled, settled);
+  try {
+    receipt.close();
+    await entered.promise;
+    await nextTurn();
+    expect(settled).not.toHaveBeenCalled();
+    const failure = new Error("host cleanup failed after native exit");
+    joined.reject(failure);
+    await expect(cleanup).rejects.toMatchObject({ errors: [failure] });
+  } finally {
+    joined.resolve();
+    await pool.close();
+    await Promise.allSettled([result, cleanup]);
+  }
+});
+
 it.each([
   { method: "run", restartOnError: true },
   { method: "runTask", restartOnError: true },

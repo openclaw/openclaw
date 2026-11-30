@@ -206,7 +206,11 @@ function startCloseWorkerTaskResources<Input, Output>(
         finish(toErrorObject(error, "Worker resource cleanup receipt could not be decoded"));
       }
     });
-  const stopObservingExit = observeResourceWorkerExit(worker, closures, () => finish());
+  const stopObservingExit = observeResourceWorkerExit(worker, closures, () => {
+    if (!awaitingRetirement) {
+      finish();
+    }
+  });
   port1.once("message", receive);
   port1.once("messageerror", (error) =>
     finish(toErrorObject(error, "Worker resource cleanup receipt could not be decoded")),
@@ -216,8 +220,8 @@ function startCloseWorkerTaskResources<Input, Output>(
       return;
     }
     // A retiring worker can close a late receipt before the host observes its retirement.
-    const retirement = slot.retiring ?? retire(slot);
     awaitingRetirement = true;
+    const retirement = slot.retiring ?? retire(slot);
     selectedRetirement = retirement;
     void retirement.result.then(
       () => finish(),
