@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { captureTranscriptSql } from "../../../test/helpers/transcript-plan-stats.js";
+import { buildExecForegroundResult } from "../../agents/bash-tools.exec-support.js";
 import {
   readSqliteDatabaseScopedWriteToken,
   sqliteSessionIdWriteScope,
@@ -401,11 +402,29 @@ function accountingEvents(olderCount: number, textSuffix = "", repeat = 256) {
       __openclaw: { turnTainted: true },
     }),
   );
+  const call = {
+    type: "toolCall",
+    id: "synthetic-tool",
+    name: "exec",
+    arguments: { command: "cat output" },
+  };
   const trailing = {
     role: "toolResult",
-    toolCallId: "synthetic-tool",
-    toolName: "exec",
-    content: [{ type: "text", text: "tool result ".repeat(repeat) + textSuffix }],
+    toolCallId: call.id,
+    toolName: call.name,
+    ...buildExecForegroundResult({
+      cwd: "/workspace",
+      outcome: {
+        status: "completed",
+        exitCode: 0,
+        exitSignal: null,
+        exitReason: "exit",
+        durationMs: 1,
+        aggregated: "output ".repeat(repeat) + textSuffix,
+        timedOut: false,
+        noOutputTimedOut: false,
+      },
+    }),
     isError: false,
     timestamp: 1,
   };
@@ -419,7 +438,8 @@ function accountingEvents(olderCount: number, textSuffix = "", repeat = 256) {
       }),
       messageEvent("current-answer", "current-user", {
         role: "assistant",
-        content: "current answer ".repeat(repeat) + textSuffix,
+        content: [{ type: "text", text: "current answer ".repeat(repeat) + textSuffix }, call],
+        stopReason: "toolUse",
         usage: { input: 200, output: 7 },
       }),
       messageEvent("current-tool", "current-answer", trailing),
