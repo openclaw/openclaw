@@ -202,7 +202,7 @@ describe("PostgreSQL conformance selection", () => {
     },
   );
 
-  it("qualifies pg17 daily and pg16/pg18 weekly in four shards each on main", () => {
+  it("qualifies pg17 daily and pg16/pg18/pg19 weekly in four shards each on main", () => {
     const workflow = parse(
       readFileSync(".github/workflows/postgres-conformance-weekly.yml", "utf8"),
     );
@@ -215,15 +215,15 @@ describe("PostgreSQL conformance selection", () => {
     });
     const versions = workflow.on.workflow_dispatch.inputs.versions;
     expect(versions.default).toBe("all");
-    expect(versions.options).toEqual(["all", "pg16", "pg17", "pg18"]);
+    expect(versions.options).toEqual(["all", "pg16", "pg17", "pg18", "pg19"]);
     const job = workflow.jobs["postgres-conformance"];
     expect(job.strategy["max-parallel"]).toBe(4);
     expect(job.strategy["fail-fast"]).toBe(false);
     for (const [eventName, schedule, input, expected] of [
       ["schedule", "17 7 * * *", undefined, ["pg17"]],
-      ["schedule", "43 6 * * 1", undefined, ["pg16", "pg18"]],
-      ["workflow_dispatch", undefined, versions.default, ["pg16", "pg17", "pg18"]],
-      ...["pg16", "pg17", "pg18"].map(
+      ["schedule", "43 6 * * 1", undefined, ["pg16", "pg18", "pg19"]],
+      ["workflow_dispatch", undefined, versions.default, ["pg16", "pg17", "pg18", "pg19"]],
+      ...["pg16", "pg17", "pg18", "pg19"].map(
         (version) => ["workflow_dispatch", undefined, version, [version]] as const,
       ),
     ] as const) {
@@ -267,6 +267,10 @@ describe("PostgreSQL conformance selection", () => {
       [
         "pg18",
         "pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+      ],
+      [
+        "pg19",
+        "pgvector/pgvector:pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5",
       ],
     ]) {
       expect(

@@ -42,6 +42,18 @@ type FollowupDeliveryOptions = {
   onDeliveredTerminalDuplicate?: () => void;
 };
 
+export function resolveFollowupImplicitReply(
+  run: AdmittedFollowupTurn["queued"],
+  sourceId: string | undefined,
+) {
+  const reply = run.queuedOriginReply;
+  return reply &&
+    reply.replyToId === sourceId &&
+    run.originatingReplyThreading?.implicitCurrentMessage !== "deny"
+    ? reply
+    : undefined;
+}
+
 export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
   return {
     cfg: turn.config,

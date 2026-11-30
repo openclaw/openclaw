@@ -4,6 +4,7 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "./inbound/send-result.test-helper.js";
 import type { ActiveWebListener } from "./inbound/types.js";
+import { imageMarkdownDeliveryCases } from "./markdown-image.test-support.js";
 
 const hoisted = vi.hoisted(() => ({
   loadOutboundMediaFromUrl: vi.fn(),
@@ -132,18 +133,17 @@ describe("web outbound", () => {
     hoisted.controllerListeners.clear();
   });
 
-  it("delivers an image without alt text instead of reporting an unsent success", async () => {
-    await expect(sendText("![](https://example.com/diagram.png)")).resolves.toEqual({
-      messageId: "msg123",
-      toJid: "1555@s.whatsapp.net",
-    });
-    expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
-      "+1555",
-      "![](https://example.com/diagram.png)",
-      undefined,
-      undefined,
-    );
-  });
+  it.each(imageMarkdownDeliveryCases)(
+    "delivers $name with an accepted message id",
+    async ({ text, expected }) => {
+      await expect(sendText(text)).resolves.toEqual({
+        messageId: "msg123",
+        toJid: "1555@s.whatsapp.net",
+      });
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith("+1555", expected, undefined, undefined);
+      expect(hoisted.loadOutboundMediaFromUrl).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects provider-unaccepted voice sends without synthetic delivery progress", async () => {
     media(Buffer.from("voice"), "audio/ogg", "audio");

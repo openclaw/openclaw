@@ -24,6 +24,7 @@ import {
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
+  hasExplicitReplyTarget,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -302,9 +303,7 @@ export function filterMessagingToolReplyPayload(
   const decision = resolveMessagingToolPayloadDedupe({
     ...params,
     replyToId: params.payload.replyToId,
-    replyToIsExplicit: Boolean(
-      metadata?.replyToIdExplicit || params.payload.replyToTag || params.payload.replyToCurrent,
-    ),
+    replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   });

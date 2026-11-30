@@ -112,6 +112,12 @@ export function applyJobResult(
     pacedNextRunAtMs: job.state.pacedNextRunAtMs,
     forcePreservedNextRunAtMs: job.state.forcePreservedNextRunAtMs,
   };
+  // Capture a borrowed occurrence before clearing its reservation marker. For a
+  // paused retry, that marker is the only deadline: nextRunAtMs is absent.
+  const oneShotOccurrenceAtMs =
+    opts.scheduleMode === "preserve"
+      ? resolveManualOneShotOccurrenceAtMs(job, opts.scheduleOwnershipAtMs ?? result.startedAt)
+      : undefined;
   // A provider's stated rate-limit reset bounds every retry: running earlier only hits it again.
   const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
   const previousRunInterruptedByRestart = job.state.lastError === STARTUP_INTERRUPTED_ERROR;
@@ -219,10 +225,7 @@ export function applyJobResult(
   // An operator force-run borrows a future at-schedule; it cannot consume,
   // disable, or retry that scheduled occurrence. On-exit watchers also use
   // force, but their terminal callback owns and must retire the watched job.
-  const scheduleOwnershipAtMs = opts.scheduleOwnershipAtMs ?? result.startedAt;
-  const oneShotOccurrenceAtMs = resolveManualOneShotOccurrenceAtMs(job, scheduleOwnershipAtMs);
-  const preserveOneShotSchedule =
-    opts.scheduleMode === "preserve" && oneShotOccurrenceAtMs !== undefined;
+  const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const oneShotNextCheck =
@@ -401,13 +404,12 @@ export function applyJobResult(
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
-          // Schedule retry with backoff (#24355).
-          if (scheduleNextRun(result.endedAt + retryDecision.backoffMs) !== undefined) {
-            pendingTransientRetry = holdsFailureNotificationForRetry(
-              job,
-              result,
-              retryDecision.retryCategory,
-            );
+          const backoffAtMs = result.endedAt + retryDecision.backoffMs;
+          if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            // A long provider reset must not hide the failure while the job waits.
+            pendingTransientRetry =
+              retryFloorMs <= backoffAtMs &&
+              holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
             state.deps.log.info(
               {
                 jobId: job.id,

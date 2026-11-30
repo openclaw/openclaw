@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
@@ -60,15 +61,39 @@ type GoalSettlement = {
 };
 
 // Weak projection only. The existing Goal queue owner supplies context and decides every enqueue.
-const { goalReturns, goalSettlements, cohortReturns, retainedReturns } = resolveGlobalSingleton(
-  Symbol.for("openclaw.goalContinuationReturns"),
-  () => ({
+const { goalReturns, goalSettlements, cohortReturns, retainedReturns, goalStarters } =
+  resolveGlobalSingleton(Symbol.for("openclaw.goalContinuationReturns"), () => ({
     goalReturns: new AsyncLocalStorage<GoalReturn>(),
     goalSettlements: new AsyncLocalStorage<GoalSettlement>(),
     cohortReturns: new WeakMap<object, GoalReturn>(),
     retainedReturns: new Set<GoalReturn>(),
-  }),
-);
+    // Who started each Goal, by canonical session key and Goal id: the identity admitted for the
+    // turn that started it, kept whole because the stop check asserts a host-issued authority
+    // (chat-abort-authorization.ts canRequesterAbortChatRun). A successor created in the same
+    // turn leaves the running Goal's starter.
+    // Entries live until the Gateway restarts. That is safe: there is one per Goal started in this
+    // Gateway's lifetime, and Goal ids are fresh UUIDs, so an entry can never match a later Goal.
+    // On a miss only an administrator or the session creator can stop that Goal's turns.
+    goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
+  }));
+
+type GoalIdentity = { sessionKey: string; goalId: string };
+const goalStarterKey = (goal: GoalIdentity) => JSON.stringify([goal.sessionKey, goal.goalId]);
+
+/** Records who started a Goal; a Goal started with no person has none. */
+export function recordGoalStarter(
+  goal: GoalIdentity,
+  starter: AdmittedRunOperatorAuthority | undefined,
+): void {
+  if (starter) {
+    goalStarters.set(goalStarterKey(goal), starter);
+  }
+}
+
+/** The person who started exactly this Goal, if any; every later turn of the Goal carries it. */
+export function readGoalStarter(goal: GoalIdentity): AdmittedRunOperatorAuthority | undefined {
+  return goalStarters.get(goalStarterKey(goal));
+}
 
 function closeGoalReturn(owner: GoalReturn): void {
   if (owner.closed) {
@@ -159,7 +184,14 @@ function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | und
 /** A Goal created by this execution can use its admitted chat return, never another command's. */
 export function bindCreatedGoalContinuation(params: GoalToolContinuation): void {
   const owner = activeGoalReturnForTool(params);
-  if (owner && !owner.continuation) {
+  if (!owner) {
+    return;
+  }
+  recordGoalStarter(
+    { sessionKey: params.sessionKey, goalId: params.goalId },
+    owner.params.base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
+  );
+  if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
   }
 }
@@ -582,4 +614,5 @@ registerAgentEventLifecycleRotationHandler("goal-continuation-returns", () => {
   for (const owner of retainedReturns) {
     owner.close();
   }
+  goalStarters.clear();
 });

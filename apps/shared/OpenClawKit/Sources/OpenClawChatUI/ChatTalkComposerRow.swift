@@ -86,8 +86,8 @@ extension OpenClawChatTalkControl {
 
 #if os(iOS)
 /// The composer card while Talk is on: it takes the place of the draft's row, in the same height.
-/// Mute leads where "+" sits; the state and its live mark fill the field's place; the camera and
-/// the main button (End Talk) keep their slots on the trailing side.
+/// Mute leads where "+" sits; the state and its live mark fill the field's place; the camera,
+/// End Talk and, while a reply can be canceled, Stop keep their slots on the trailing side.
 @MainActor
 struct ChatTalkComposerRow<Trailing: View>: View {
     let control: OpenClawChatTalkControl
@@ -223,7 +223,7 @@ extension OpenClawChatComposer {
     }
 
     func talkRow(_ control: OpenClawChatTalkControl) -> some View {
-        // The trailing slots are the composer's own: the camera when Talk offers it, then the main button.
+        // The trailing slots are the composer's own: the camera when Talk offers it, then End Talk and Stop.
         ChatTalkComposerRow(control: control, controlHeight: self.cleanControlHeight) {
             self.cleanCaptureAndPrimaryControls
         }
