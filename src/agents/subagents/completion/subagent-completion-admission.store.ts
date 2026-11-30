@@ -164,6 +164,9 @@ async function appendChildStatusToRequester(
   // this append fails and another child appends first, the retry repeats this entry. Accepted:
   // a rare repeated history line, never a lost result.
   const runId = buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
+  // The status entry and its notice line dedupe on the same id, so they share one check.
+  const alreadyReported = (latest: { details?: unknown } | undefined) =>
+    isRecord(latest?.details) && latest.details.runId === runId;
   // Children are joined by "\n\n"; reserve those separators before sharing the budget.
   const budget = Math.min(
     MAX_CHILD_STATUS_CHARS,
@@ -177,7 +180,7 @@ async function appendChildStatusToRequester(
       kind: "custom",
       customTypes: [CHILD_STATUS_CUSTOM_TYPE],
       selectReport: (latest) =>
-        isRecord(latest?.details) && latest.details.runId === runId
+        alreadyReported(latest)
           ? undefined
           : {
               customType: CHILD_STATUS_CUSTOM_TYPE,
@@ -215,7 +218,7 @@ async function appendChildStatusToRequester(
       kind: "custom",
       customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
       selectReport: (latest) =>
-        isRecord(latest?.details) && latest.details.runId === runId
+        alreadyReported(latest)
           ? undefined
           : {
               customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
