@@ -8,13 +8,18 @@ import type { ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
 import { isIconName, type IconName } from "../components/icon-data.ts";
 import type { SidebarMenus } from "../components/sidebar-menus.tsx";
 import { Icon } from "../components/solid/icon.tsx";
+import { PluginSvgIcon } from "../components/solid/plugin-svg-icon.tsx";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { findUiSessionRow } from "../lib/sessions/route-navigation.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
-import { runControlUiPluginAction, type ControlUiComposerDraft } from "./control-ui-actions.ts";
+import {
+  runControlUiPluginAction,
+  type BindComposerActionMenu,
+  type ControlUiComposerDraft,
+} from "./control-ui-actions.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
 import { PluginContribution } from "./control-ui-view.solid.tsx";
@@ -34,6 +39,7 @@ type ContributionsProps = {
   composer: ControlUiComposerDraft | undefined;
   /** The pane has a composer toolbar for icon actions; without one they render as text buttons. */
   composerToolbar: boolean;
+  bindActionMenu: BindComposerActionMenu | undefined;
 };
 export type ContributionsElement = SolidBridgeElement<ContributionsProps>;
 
@@ -134,6 +140,10 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     const appearance = icon && !isIconName(icon) ? normalizeSessionIconValue(icon) : null;
     return appearance?.startsWith(SESSION_ICON_SVG_DATA_URL_PREFIX) ? null : appearance;
   };
+  // Manifest artwork replaces only the generic fallback: a registered built-in icon name or
+  // emoji, including one inherited from the parent, still wins.
+  const navigationArtwork = (entry: Navigation["entry"], fallback?: string) =>
+    isIconName(entry.value.icon) || isIconName(fallback) ? undefined : entry.navigationIcon;
   function NavigationLink(link: { item: Navigation; child?: boolean; fallbackIcon?: string }) {
     const menu: JSX.EventHandler<HTMLAnchorElement, MouseEvent | KeyboardEvent> = (event) => {
       if (!link.item.entry.value.actions?.length) {
@@ -179,7 +189,12 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
           <Show
             when={emojiIcon(link.item.entry)}
             fallback={
-              <Icon name={iconName(link.item.entry, link.fallbackIcon)} filled={link.item.active} />
+              <PluginSvgIcon
+                icon={iconName(link.item.entry, link.fallbackIcon)}
+                iconSvg={navigationArtwork(link.item.entry, link.fallbackIcon)}
+                size={16}
+                filled={link.item.active}
+              />
             }
           >
             {(icon) => <span class="session-glyph__emoji">{icon()}</span>}
@@ -351,7 +366,10 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
                   </Errored>
                 )}
               </For>
-              <For each={actions()} keyed={(action) => action.entry.signal}>
+              <For
+                each={props.bindActionMenu ? [] : actions()}
+                keyed={(action) => action.entry.signal}
+              >
                 {(action) => (
                   <Show
                     when={props.kind === "composer-toolbar"}
@@ -387,6 +405,24 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
                   </Show>
                 )}
               </For>
+              <Show when={props.bindActionMenu} keyed>
+                {(bind) => {
+                  const menuActions = createMemo(() =>
+                    actions().map((action) => ({
+                      key: action.entry.key,
+                      pluginId: action.entry.pluginId,
+                      pluginName: action.entry.pluginName ?? action.entry.pluginId,
+                      label: action.state?.label ?? action.entry.value.label,
+                      icon: actionIcon(action.entry.value.icon),
+                      disabled: action.state?.disabled ?? false,
+                      running: runningTask(action),
+                      run: () => runAction(action),
+                    })),
+                  );
+                  onSettled(() => bind(menuActions));
+                  return null;
+                }}
+              </Show>
             </>
           }
         >
@@ -466,6 +502,7 @@ defineSolidBridge<ContributionsProps>("openclaw-plugin-contributions", PluginCon
     presented: { default: true, type: Boolean },
     composer: { default: undefined, attribute: false },
     composerToolbar: { default: true, type: Boolean },
+    bindActionMenu: { default: undefined, attribute: false },
   },
 });
 

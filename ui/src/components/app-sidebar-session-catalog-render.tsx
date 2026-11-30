@@ -5,6 +5,7 @@ import type {
   SessionCatalogHost,
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
@@ -22,7 +23,6 @@ import {
 import {
   catalogErrorMessages,
   formatSidebarTimestamp,
-  normalizeCatalogTimestamp,
   type CatalogSessionMenuRequest,
   type CatalogRowControls,
   catalogSessionActivity,
@@ -31,6 +31,7 @@ import {
 import type { SessionCatalogGroupsParams } from "./app-sidebar-session-render-types.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
+import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -118,6 +119,7 @@ function renderCatalogHostGroup(
       agentId: params.snapshot.newSessionAgentId,
       routeId,
       navigation: target().options,
+      profileRelation: readHost().profileRelation,
       canOpenTerminal: readSession().canOpenTerminal === true,
       canDelete: readSession().canArchive && readCatalog().capabilities.archive,
       name: readSession().name ?? readSession().threadId,
@@ -136,14 +138,12 @@ function renderCatalogHostGroup(
     }));
     const color = createMemo(() => normalizeSessionColorValue(readSession().color ?? ""));
     const active = createMemo(() => key() === params.snapshot.routeSessionKey);
-    const ownRunActive = () => {
+    const running = () => {
       const row = adoptedRow();
       return row
         ? row.isRunVisuallyActive === true
         : readSession().status === "active" || readSession().status === "running";
     };
-    const background = () => !ownRunActive() && (adoptedRow()?.backgroundProcessCount ?? 0) > 0;
-    const running = () => ownRunActive() || background();
     const canOpenTerminal = () =>
       readSession().canOpenTerminal === true && params.snapshot.terminalAvailable;
     const openMenu = (x: number, y: number, trigger?: HTMLElement) =>
@@ -207,6 +207,11 @@ function renderCatalogHostGroup(
                     params.snapshot.newSessionAgentId,
                   );
                 } else {
+                  params.host.prepareSessionNavigation(
+                    key(),
+                    target().options.pathname,
+                    readHost().profileRelation,
+                  );
                   params.host.onNavigate?.(routeId, target().options);
                 }
               })
@@ -217,7 +222,6 @@ function renderCatalogHostGroup(
                 <SessionGlyph
                   content={undefined}
                   running={running()}
-                  background={background()}
                   runVisibility={sessionRunVisibility}
                 />
               ) : undefined}
@@ -445,12 +449,7 @@ function renderCatalogGroup(
   params: SessionCatalogGroupsParams,
 ) {
   const newSessionAccess = createMemo(() => params.host.readNewSessionAccess());
-  const groupWriteAccess = createMemo(() =>
-    params.host.readSessionMutationAccess({
-      method: "sessions.groups.put",
-      requiredScope: "operator.write",
-    }),
-  );
+  const canWriteGroups = createMemo(() => canWriteSidebarGroups(params.host));
   const sectionId = createMemo(() => `catalog:${readCatalog().id}`);
   const collapsed = createMemo(() => params.host.collapsedSessionSections.has(sectionId()));
   const rows = createMemo(() => readCatalog().visibleHosts.flatMap((host) => host.sessions));
@@ -478,6 +477,11 @@ function renderCatalogGroup(
       error: errorMessage(),
     }),
   );
+  const sectionDrag = (event: DragEvent) => {
+    if (canWriteGroups()) {
+      params.host.sessionOrganizer.sectionDrag(event, sectionId());
+    }
+  };
   return (
     <div
       class={[
@@ -491,21 +495,9 @@ function renderCatalogGroup(
         },
       ]}
       data-session-section={sectionId()}
-      onDragOver={(event: DragEvent) => {
-        if (groupWriteAccess().allowed) {
-          params.host.sessionOrganizer.sectionDragOver(event, sectionId());
-        }
-      }}
-      onDragLeave={(event: DragEvent) => {
-        if (groupWriteAccess().allowed) {
-          params.host.sessionOrganizer.sectionDragLeave(event, sectionId());
-        }
-      }}
-      onDrop={(event: DragEvent) => {
-        if (groupWriteAccess().allowed) {
-          params.host.sessionOrganizer.sectionDrop(event, sectionId());
-        }
-      }}
+      onDragOver={sectionDrag}
+      onDragLeave={(event) => params.host.sessionOrganizer.sectionDragLeave(event, sectionId())}
+      onDrop={sectionDrag}
     >
       <SessionSectionHeader
         sectionId={sectionId()}
@@ -529,7 +521,7 @@ function renderCatalogGroup(
               }
             : undefined
         }
-        draggable={groupWriteAccess().allowed}
+        draggable={canWriteGroups()}
         onStartDrag={(id) => params.host.sessionOrganizer.startSidebarSectionDrag(id)}
         onFinishDrag={() => params.host.sessionOrganizer.finishSidebarSectionDrag()}
         onContextMenu={(event) => {

@@ -153,6 +153,14 @@ Unscoped launches use fixed classifications such as `unscoped.shell-command`,
 and paths never become labels. Linux OOM-protection exec wrappers report the
 logical target command, since the spawn broker can omit the wrapper shell.
 Counts represent successful admitted launches, not a census of grandchildren.
+Shared command launches also report a bounded `transport` label: `broker`,
+`native.no-broker`, `native.ipc`, `native.independent`, `native.descriptor`,
+`native.inherit`, or `native.stdio`. These distinguish missing broker context
+from the option class requiring in-process spawning; native-process API stdio
+fallbacks use `native.stdio`. `thread` is `main` or `worker`. The Prometheus
+`openclaw_child_process_spawn_total` counter retains these labels alongside the
+operation and command family above, without recording arguments or paths.
+This diagnostic does not change spawn routing.
 
 Gateway RPC diagnostics retain exact core and registered plugin method names,
 including `node.invoke.result` and `workboard.cards.list`; unregistered request
@@ -856,10 +864,13 @@ limit (`worker_heap_threshold`), including process-wide heap flag overrides. RSS
 includes every worker and native allocation, so `rss_threshold` uses the smaller of
 physical RAM and the process/cgroup memory constraint, independently of V8 heap
 limits. On Node/Linux with a positive process constraint below physical RAM,
-`process_memory_threshold` also checks the remaining constrained allowance using
-`process.availableMemory()`. Its `usedBytes` is the constraint minus that remaining
-allowance, not process RSS: cgroup charges can exhaust headroom before RSS reaches
-the same 80%/90% thresholds. This signal follows heap and RSS priority within each
+`process_memory_threshold` also checks the remaining constrained allowance. Its
+`usedBytes` is the constraint minus that remaining allowance, not process RSS: cgroup
+charges can exhaust headroom before RSS reaches the same 80%/90% thresholds. In a
+cgroup v2 leaf, used memory is the working set, `memory.current` minus
+`inactive_file`: file cache the kernel reclaims on demand does not count, and active
+file cache still does. Without a visible cgroup v2 leaf it is the constraint minus
+`process.availableMemory()`. This signal follows heap and RSS priority within each
 severity. Unknown limits are omitted; Bun's compatibility heap metadata is not
 treated as a V8 limit. RSS growth alone does not indicate pressure.
 

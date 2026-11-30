@@ -102,6 +102,46 @@ function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "
   return JSON.parse(text);
 }
 
+it("publishes sanitized baseline updater output and exit status after conversion fails", () => {
+  const f = fixture();
+  write(path.join(f.artifacts, "baseline-update.json"), {
+    status: "error",
+    reason: "baseline-conversion-refused",
+    token: secret,
+    steps: [
+      {
+        name: "preflight-deps-install",
+        exitCode: 0,
+        stdoutTail: Array(64)
+          .fill(`Installed dependencies: ${"x".repeat(400)}`)
+          .join("\n"),
+      },
+      {
+        name: "preflight-build",
+        exitCode: 1,
+        stderrTail: `Preflight build failed: token=${secret}`,
+      },
+    ],
+  });
+  fs.writeFileSync(
+    path.join(f.artifacts, "baseline-update.err"),
+    `Baseline conversion refused: token=${secret}\n`,
+  );
+  fs.writeFileSync(path.join(f.artifacts, "baseline-update.exit"), "1\n");
+  const report = capture(f);
+  expect(report.logs["baseline-update.json"]).toContain("baseline-conversion-refused");
+  expect(report.logs["baseline-update.err"]).toContain("Baseline conversion refused");
+  expect(report.logs["baseline-update.exit"]).toBe("1\n");
+  const update = JSON.parse(report.logs["baseline-update.json"]);
+  expect(update.steps).toHaveLength(2);
+  expect(update.steps[0].stdoutTail).toContain("Installed dependencies");
+  expect(update.steps[1]).toMatchObject({
+    name: "preflight-build",
+    exitCode: 1,
+    stderrTail: expect.stringContaining("Preflight build failed"),
+  });
+});
+
 it.each([
   { name: "update.json", prefix: "", status: "ok", failure: { exitCode: 1 } },
   { name: "update.json", prefix: "", status: "error", failure: { exitCode: 1 } },
