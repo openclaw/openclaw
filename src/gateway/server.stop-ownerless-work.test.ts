@@ -141,13 +141,12 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
       });
       await until(() => stream.closed("hold-creator"), "creator stopped the scheduled turn");
 
-      // In alice's session, carol starts a run and stops it herself.
+      // In alice's session, carol starts a run. dave, another member, cannot stop it; carol can,
+      // with a typed /stop from her second device.
       const shared = await createSession(fixture, "sender", "Member run");
-      await fixture.sender.request("session.members.add", {
-        agentId: "main",
-        sessionKey: shared,
-        identityId: fixture.carol.id,
-      });
+      await addMembers(fixture, shared, [fixture.carol.id, fixture.dave.id]);
+      const dave = await fixture.connectMember("dave", "dave-device");
+      const carolB = await fixture.connectMember("carol", "carol-device-b");
       await fixture.invited.request("chat.send", {
         agentId: "main",
         sessionKey: shared,
@@ -155,14 +154,57 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
         idempotencyKey: "hold-own",
       });
       await until(() => stream.held("hold-own"), "member run streaming");
-      await expect(
-        fixture.invited.request("chat.abort", { sessionKey: shared }),
-      ).resolves.toMatchObject({ aborted: true });
+      await expect(typedStop(dave, shared, "dave")).rejects.toThrow("unauthorized");
+      expect(stream.held("hold-own")).toBe(true);
+      await typedStop(carolB, shared, "carol-b");
       await until(() => stream.closed("hold-own"), "member stopped her own run");
     },
     { cronEnabled: true },
   );
 });
+
+type Client = Fixture["sender"];
+
+async function addMembers(fixture: Fixture, sessionKey: string, identityIds: string[]) {
+  for (const identityId of identityIds) {
+    await fixture.sender.request("session.members.add", {
+      agentId: "main",
+      sessionKey,
+      identityId,
+    });
+  }
+}
+
+const typedStop = (client: Client, sessionKey: string, key: string) =>
+  client.request("chat.send", {
+    agentId: "main",
+    sessionKey,
+    message: "/stop",
+    idempotencyKey: `stop-${key}`,
+  });
+
+const startGoal = (client: Client, sessionKey: string, id: string) =>
+  client.request("chat.send", {
+    agentId: "main",
+    sessionKey,
+    message: `Reply to ${id}`,
+    idempotencyKey: `${id}-start`,
+    intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+  });
+
+/** `client` starts a Goal; resolves while its first continuation turn streams. */
+async function holdGoalContinuation(
+  stream: ReturnType<typeof holdReplies>,
+  client: Client,
+  sessionKey: string,
+  id: string,
+) {
+  await startGoal(client, sessionKey, id);
+  await until(() => stream.held(id), "goal's first turn streaming");
+  stream.release(id);
+  // The continuation turn carries the goal's objective, so it holds under the same id.
+  await until(() => stream.turns(id) === 2 && stream.held(id), "continuation");
+}
 
 it.for([
   { who: "sender", route: "chat.abort" },
@@ -174,33 +216,11 @@ it.for([
     await withInvitedGuestGateway(signal, async (fixture) => {
       const stream = holdReplies(fixture);
       const sessionKey = await createSession(fixture, "sender", "Goal");
-      await fixture.sender.request("session.members.add", {
-        agentId: "main",
-        sessionKey,
-        identityId: fixture.carol.id,
-      });
-      await fixture[who].request("chat.send", {
-        agentId: "main",
-        sessionKey,
-        message: "Reply to hold-goal",
-        idempotencyKey: "hold-goal-start",
-        intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
-      });
-      await until(() => stream.held("hold-goal"), "goal's first turn streaming");
-      stream.release("hold-goal");
-      // The continuation turn carries the goal's objective, so it holds under the same id.
-      await until(
-        () => stream.turns("hold-goal") === 2 && stream.held("hold-goal"),
-        "continuation",
-      );
+      await addMembers(fixture, sessionKey, [fixture.carol.id]);
+      await holdGoalContinuation(stream, fixture[who], sessionKey, "hold-goal");
 
       if (route === "/stop") {
-        await fixture[who].request("chat.send", {
-          agentId: "main",
-          sessionKey,
-          message: "/stop",
-          idempotencyKey: "stop",
-        });
+        await typedStop(fixture[who], sessionKey, who);
       } else {
         const stop = await fixture[who].request<{ runIds: string[] }>("chat.abort", { sessionKey });
         expect(stop.runIds).toHaveLength(1);
@@ -209,3 +229,93 @@ it.for([
     });
   },
 );
+
+it("keeps members from stopping a goal someone else started", async ({ signal }) => {
+  await withInvitedGuestGateway(signal, async (fixture) => {
+    const stream = holdReplies(fixture);
+    const dave = await fixture.connectMember("dave", "dave-device");
+    const refused = async (client: Client, sessionKey: string, id: string, key: string) => {
+      await expect(client.request("chat.abort", { sessionKey })).rejects.toThrow("unauthorized");
+      await expect(typedStop(client, sessionKey, key)).rejects.toThrow("unauthorized");
+      // Both refusals arrive after the plan ran; a stopped turn would already be closing.
+      expect(stream.held(id)).toBe(true);
+      await fixture.sender.request("chat.abort", { sessionKey });
+      await until(() => stream.closed(id), "administrator stopped the continuation");
+    };
+
+    // carol's goal in alice's session: dave, a member with write access, cannot stop it.
+    const carolsGoal = await createSession(fixture, "sender", "Carol's goal");
+    await addMembers(fixture, carolsGoal, [fixture.carol.id, fixture.dave.id]);
+    await holdGoalContinuation(stream, fixture.invited, carolsGoal, "hold-carol");
+    await refused(dave, carolsGoal, "hold-carol", "dave");
+
+    // alice's goal in her own session: carol, a member, cannot stop it.
+    const alicesGoal = await createSession(fixture, "sender", "Alice's goal");
+    await addMembers(fixture, alicesGoal, [fixture.carol.id]);
+    await holdGoalContinuation(stream, fixture.sender, alicesGoal, "hold-alice");
+    await refused(fixture.invited, alicesGoal, "hold-alice", "carol");
+  });
+});
+
+it("leaves a goal turn without a starter after another member's turn", async ({ signal }) => {
+  await withInvitedGuestGateway(signal, async (fixture) => {
+    const stream = holdReplies(fixture);
+    const dave = await fixture.connectMember("dave", "dave-device");
+    const sessionKey = await createSession(fixture, "sender", "Shared goal");
+    await addMembers(fixture, sessionKey, [fixture.carol.id, fixture.dave.id]);
+    await startGoal(fixture.invited, sessionKey, "hold-edge");
+    await until(() => stream.held("hold-edge"), "goal's first turn streaming");
+    // dave's message queues behind carol's first turn, so his turn, not hers, ends before the
+    // next goal turn. Accepted edge: that turn has no starter, and carol cannot stop it.
+    await dave.request("chat.send", {
+      agentId: "main",
+      sessionKey,
+      message: "One more note",
+      idempotencyKey: "dave-note",
+      queueMode: "followup",
+    });
+    stream.release("hold-edge");
+    // History carries carol's objective, so dave's turn and the goal turn hold under her id.
+    await until(() => stream.turns("hold-edge") === 2 && stream.held("hold-edge"), "dave's turn");
+    stream.release("hold-edge");
+    await until(() => stream.turns("hold-edge") === 3 && stream.held("hold-edge"), "goal turn");
+
+    await expect(fixture.invited.request("chat.abort", { sessionKey })).rejects.toThrow(
+      "unauthorized",
+    );
+    expect(stream.held("hold-edge")).toBe(true);
+    await fixture.sender.request("chat.abort", { sessionKey });
+    await until(() => stream.closed("hold-edge"), "administrator stopped the goal turn");
+  });
+});
+
+it("leaves a goal turn without a starter after a Gateway restart", async ({ signal }) => {
+  await withInvitedGuestGateway(signal, async (fixture) => {
+    const stream = holdReplies(fixture);
+    const sessionKey = await createSession(fixture, "sender", "Goal across restart");
+    await addMembers(fixture, sessionKey, [fixture.carol.id]);
+    await holdGoalContinuation(stream, fixture.invited, sessionKey, "hold-restart");
+    // The mark lives only in memory: the restart ends the running goal turn and forgets its starter.
+    await fixture.restart();
+    await until(() => stream.closed("hold-restart"), "restart ended the goal turn");
+
+    await fixture.invited.request("chat.send", {
+      agentId: "main",
+      sessionKey,
+      message: "Carry on",
+      idempotencyKey: "carol-after-restart",
+    });
+    await until(() => stream.turns("hold-restart") === 3, "carol's turn after restart");
+    stream.release("hold-restart");
+    await until(
+      () => stream.turns("hold-restart") === 4 && stream.held("hold-restart"),
+      "goal turn after restart",
+    );
+    await expect(fixture.invited.request("chat.abort", { sessionKey })).rejects.toThrow(
+      "unauthorized",
+    );
+    expect(stream.held("hold-restart")).toBe(true);
+    await fixture.sender.request("chat.abort", { sessionKey });
+    await until(() => stream.closed("hold-restart"), "administrator stopped the goal turn");
+  });
+});

@@ -65,12 +65,16 @@ async function startInvitedGuestGateway(
   const alice = ensureProfileForEmail("alice@committed-mention.example.test");
   const bob = ensureProfileForEmail("bob@committed-mention.example.test");
   const carol = ensureProfileForEmail("carol@committed-mention.example.test");
+  // dave is a second member with carol's role and scopes.
+  const dave = ensureProfileForEmail("dave@committed-mention.example.test");
   setDisplayName(alice.id, "Alice");
   setUserProfileRole(alice.id, options.approvalOwnership ? "guest" : "administrator");
   setDisplayName(bob.id, "Bob");
   setUserProfileRole(bob.id, "guest");
   setDisplayName(carol.id, "Carol");
   setUserProfileRole(carol.id, options.carolRole ?? "invited");
+  setDisplayName(dave.id, "Dave");
+  setUserProfileRole(dave.id, options.carolRole ?? "invited");
   const senderEmail = options.approvalOwnership
     ? "admin@committed-mention.example.test"
     : "alice@committed-mention.example.test";
@@ -138,6 +142,7 @@ async function startInvitedGuestGateway(
         "alice@committed-mention.example.test",
         "bob@committed-mention.example.test",
         "carol@committed-mention.example.test",
+        "dave@committed-mention.example.test",
         ...(options.approvalOwnership ? [senderEmail] : []),
       ],
       allowLoopback: true,
@@ -146,6 +151,7 @@ async function startInvitedGuestGateway(
     identityScopes: {
       "bob@committed-mention.example.test": guestScopes,
       "carol@committed-mention.example.test": invitedScopes,
+      "dave@committed-mention.example.test": invitedScopes,
       "alice@committed-mention.example.test": options.approvalOwnership ? guestScopes : scopes,
       ...(options.approvalOwnership ? { [senderEmail]: scopes } : {}),
     },
@@ -269,24 +275,26 @@ async function startInvitedGuestGateway(
     });
   let sender = await connectSender();
   cleanup.defer(() => disconnectGatewayClient(sender));
-  const connectInvited = () =>
+  const connectMember = (email: string, device: string, onEvent?: (event: GatewayEvent) => void) =>
     connectGatewayClient({
       signal,
       url: `wss://127.0.0.1:${gateway.port}`,
       tlsFingerprint,
       origin,
-      edgeAuthHeaders: headers("carol@committed-mention.example.test"),
+      edgeAuthHeaders: headers(email),
       clientName: "openclaw-control-ui",
       mode: "webchat",
       scopes: invitedScopes,
       caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
-      onEvent: (event) => {
-        events.invited.push(event);
-        options.onInvitedEvent?.(event);
-      },
+      onEvent,
       deviceIdentity: loadOrCreateDeviceIdentity({
-        path: state.path("invited-device", "client", "credentials.sqlite"),
+        path: state.path(device, "client", "credentials.sqlite"),
       }),
+    });
+  const connectInvited = () =>
+    connectMember("carol@committed-mention.example.test", "invited-device", (event) => {
+      events.invited.push(event);
+      options.onInvitedEvent?.(event);
     });
   let invited = await connectInvited();
   cleanup.defer(() => disconnectGatewayClient(invited));
@@ -318,9 +326,16 @@ async function startInvitedGuestGateway(
       invited = await connectInvited();
       await gateway.server.startupSettled;
     },
+    /** Connects dave, or carol from another device, with carol's role and scopes; not kept across restart. */
+    async connectMember(who: "carol" | "dave", device: string) {
+      const client = await connectMember(`${who}@committed-mention.example.test`, device);
+      cleanup.defer(() => disconnectGatewayClient(client));
+      return client;
+    },
     alice,
     bob,
     carol,
+    dave,
     model,
     events,
     providerRequests,

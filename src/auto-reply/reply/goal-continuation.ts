@@ -273,6 +273,29 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
       run.senderIsOwner = false;
     }
   }
+  // Only the run that started this Goal, or an earlier continuation of it, passes on who started
+  // it, so that person can stop the next turn. Accepted edge: when another person's message retires
+  // the queued Goal turn, the continuation after her turn has no starter; session members cannot
+  // stop it, while an administrator or the session creator still can.
+  const baseSource = base.controllerInput?.sourceAdapter;
+  const starter =
+    baseSource?.startsGoal || base.goalContinuation?.goalId === continuation.goalId
+      ? baseSource?.initiatingPersonalOperator
+      : undefined;
+  const reserved =
+    !params.controllerInput && starter
+      ? reserveSessionControllerSource(params.queueKey, {
+          policy: params.settings,
+          target: captureSessionTarget({
+            storeScope: params.storePath,
+            sessionKey: params.sessionKey,
+            agentId: base.run.agentId,
+            incarnation: continuation.sessionId,
+          }),
+          adapter: { scope: params.storePath, initiatingPersonalOperator: starter },
+        })
+      : undefined;
+  const controllerInput = params.controllerInput ?? reserved;
   const nudge: FollowupRun = {
     ...transcript,
     run,
@@ -283,22 +306,29 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     abortSignal: sourceSignal
       ? AbortSignal.any([sourceSignal, cancellation.signal])
       : cancellation.signal,
-    controllerInput: params.controllerInput,
+    controllerInput,
     strandedReplyRetry: undefined,
     stalledTurnRecovery: undefined,
   };
-  if (params.controllerInput) {
-    bindSessionControllerSource(params.controllerInput, nudge);
+  let enqueued = false;
+  try {
+    if (controllerInput) {
+      bindSessionControllerSource(controllerInput, nudge);
+    }
+    enqueued = enqueueFollowupRun(
+      params.queueKey,
+      nudge,
+      params.settings,
+      "message-id",
+      params.runFollowup,
+      false,
+      { storePath: params.storePath },
+    );
+  } finally {
+    if (reserved && !enqueued) {
+      retireSessionControllerInput(reserved);
+    }
   }
-  const enqueued = enqueueFollowupRun(
-    params.queueKey,
-    nudge,
-    params.settings,
-    "message-id",
-    params.runFollowup,
-    false,
-    { storePath: params.storePath },
-  );
   if (enqueued) {
     // Model completion precedes source delivery. A later terminal handling failure
     // invalidates this queued candidate before the existing owner starts its drain.
