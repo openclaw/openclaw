@@ -704,7 +704,7 @@ test("/stop can interrupt the reply streaming in Quick Chat", async () => {
   });
 });
 
-test("/stop replaces the connection warning when the reconnected reply is aborted", async () => {
+test("/stop after reconnect shows the abort and retries only that reply if the receipt is lost", async () => {
   const harness = readyHarness("First question");
   await acknowledge(harness, "first");
   harness.event("first", "delta", { message: { content: "Partial" } });
@@ -713,9 +713,19 @@ test("/stop replaces the connection warning when the reconnected reply is aborte
   await harness.advanceTime(450);
   harness.setMessage("/stop");
   const stopping = harness.send(false);
+  const target = { sessionKey: "global", agentId: "work", gatewayGeneration: 1 };
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual(target);
   harness.event("first", "aborted");
-  harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
+  harness.rejectSend("chat.send request timed out.");
   await stopping;
+  expectState(harness, { draft: "/stop", replyState: "Stopped" });
+  const retry = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    ...target,
+    retryRunId: "first",
+  });
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: false, runIds: [] });
+  await retry;
   expectState(harness, {
     draft: "",
     replyState: "Stopped",
