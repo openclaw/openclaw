@@ -14,7 +14,7 @@ import {
   normalizePluginConfig,
   readActiveMemoryConfig,
 } from "./config.js";
-import { resolveRecallEscalationDecision } from "./escalation.js";
+import { chinesePastOutcomeTopic, resolveRecallEscalationDecision } from "./escalation.js";
 import { buildPromptPrefix, buildRecallOutcomePrefix } from "./prompt.js";
 import { buildQuery, buildSearchQuery, extractRecentTurns, getModelRef } from "./query.js";
 import { forgetActiveRecallRun, toSingleLineErrorMessage } from "./recall-state.js";
@@ -591,7 +591,7 @@ export default definePluginEntry({
               channelId: ctx.channelId,
               query,
               requestKey,
-              searchQuery,
+              searchQuery: chinesePastOutcomeTopic(searchQuery) || searchQuery,
               currentModelProviderId: ctx.modelProviderId,
               currentModelId: ctx.modelId,
               conversationRecall,

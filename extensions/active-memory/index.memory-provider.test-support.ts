@@ -70,6 +70,16 @@ export function registerActiveMemoryProviderTests(params: MemoryProviderTestPara
     expect(params.getActiveMemoryProvider).not.toHaveBeenCalled();
   });
 
+  it("searches for the named topic but keeps the Chinese question in the helper context", async () => {
+    const question = "剛剛白色水平飾帶最後是怎麼處理的？";
+    params.registerPluginConfig({ mode: "escalate", queryMode: "message" });
+    params.seedSession(ownerContext.sessionKey, ownerContext.sessionId);
+    await params.runPromptBuild({ prompt: question }, ownerContext);
+    const { prompt } = params.lastRuntimeEmbeddedRunParams();
+    expect(prompt).toContain("Bounded memory search query:\n白色水平飾帶\n\n");
+    expect(prompt).toContain(`Conversation context:\n${question}`);
+  });
+
   it("keeps native and deep recall scoped to the live audience", async () => {
     const search = nativeProvider({ mode: "always", cacheTtlMs: 1_000 }, [
       {

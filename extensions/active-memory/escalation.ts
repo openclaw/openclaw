@@ -17,12 +17,32 @@ const RECALL_INTENT_PATTERNS = [
   /\bremind\s+(?:me|us)\s+(?:what|which|who|where|why|how)\b/iu,
 ];
 
+// Recognize the user's question, not an outcome phrase embedded in an instruction.
+// A matched question can have no named topic (e.g. 當時的結果是什麼？).
+export function chinesePastOutcomeTopic(message: string): string | undefined {
+  const text = message.trim();
+  const reference =
+    /^(?:[請请][問问][，, ]*)?(?:[剛刚](?:[剛刚]|才)|稍早|先前|[之以]前|上[次回]|[當当那][時时]|那次|前面|那[個个]|(?=[後后][來来]怎))(?:那[個个]|[講讲]的|的)?/u.exec(
+      text,
+    );
+  if (!reference) {
+    return undefined;
+  }
+  const outcome =
+    /^([\p{L}\p{N} ]{0,30}?)(?:(?:最[後后])?是?怎[麼么](?:[處处]理|解[決决]|[決决]定)的|(?:最[後后])?(?:[決决]定用|[選选]了)哪(?:[個个][\p{L}\p{N}]{0,10})?|[結结]果是什[麼么]|[後后][來来]怎[麼么]?[樣样]了?)[呢嗎吗]?(?:[?？](?:[\p{L}\p{N} ]{1,30}了[嗎吗][?？])?)?$/u.exec(
+      text.slice(reference[0].length),
+    );
+  const topic = outcome?.[1]?.trim();
+  return topic !== undefined && !/[這这][次回]|[現现]在/u.test(topic) ? topic : undefined;
+}
+
 // Future reminders stay quiet unless a completed past discussion or decision
 // shows that its future topic is itself the subject of retrospective recall.
 const LOCALIZED_RECALL_INTENT_PATTERNS = [
   {
     intent:
-      /[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))|(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)|(?:[剛刚](?:[剛刚]|才)|稍早|先前|[之以]前|上[次回]|[當当那][時时]|那次|前面)[\p{L}\p{N} ]{0,30}?(?:怎[麼么](?:[處处]理|解[決决]|[決决]定)的|(?:[決决]定用|[選选]了)哪|[結结]果是什[麼么])|[後后][來来]怎[麼么]?[樣样]了?[呢嗎吗]?(?:$|[?？](?![」』”’"']))/u,
+      /[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))|(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)/u,
+    outcomeTopic: chinesePastOutcomeTopic,
     future:
       /明(?:天|日|晚|年|早)|今(?:晚|夜|后|後)|[后後](?:天|日)|下(?:周|週|星期|(?:个|個)?月|次|回|礼拜|禮拜)|以(?:后|後)|之(?:后|後)|将来|將來|未来|未來|稍(?:后|後|晚)|待(?:会|會)|等(?:会|會|下)/u,
     retrospective:
@@ -95,8 +115,9 @@ export function hasRecallIntent(message: string): boolean {
     normalized.length > 0 &&
     (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(normalized)) ||
       LOCALIZED_RECALL_INTENT_PATTERNS.some(
-        ({ intent, future, retrospective }) =>
-          intent.test(normalized) && (!future.test(normalized) || retrospective.test(normalized)),
+        ({ intent, outcomeTopic, future, retrospective }) =>
+          (intent.test(normalized) || outcomeTopic?.(normalized) !== undefined) &&
+          (!future.test(normalized) || retrospective.test(normalized)),
       ))
   );
 }

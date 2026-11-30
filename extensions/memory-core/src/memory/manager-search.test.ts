@@ -35,22 +35,18 @@ function supportsFts(ftsTokenizer: "unicode61" | "trigram" = "unicode61"): boole
 
 const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
-itWithTrigramFts("recovers the subject of an unspaced Han question on the body retry", async () => {
+itWithTrigramFts("does not fill an exact Han term miss with partial matches", async () => {
   const { db } = createKeywordSearch("trigram");
-  insertKeywordFixture(db, {
-    id: "decision",
-    path: "sessions/a.jsonl",
-    source: "sessions",
-    text: "白色水平飾帶的最後定案：把飾帶反折成三角扣。",
-  });
-  insertKeywordFixture(db, {
-    id: "other",
-    path: "sessions/b.jsonl",
-    source: "sessions",
-    text: "剛剛開會，最後是怎麼處理的？",
-  });
-  const result = await searchBodyAndPath(db, "剛剛白色水平飾帶最後是怎麼處理的？", "trigram");
-  expect(result.body.rows[0]?.id).toBe("decision");
+  for (let i = 0; i < 12; i++) {
+    insertKeywordFixture(db, {
+      id: String(i),
+      path: `memory/promo-${i}.md`,
+      text: "花店本週信用卡優惠活動。",
+    });
+  }
+  const search = (term: string) => searchBodyAndPath(db, term, "trigram");
+  expect((await search("信用卡")).body.rows).toHaveLength(10);
+  expect((await search("信用卡號")).body).toEqual({ rows: [], error: undefined });
 });
 
 itWithTrigramFts("applies fallback lexical boosts without exceeding bounded scores", async () => {
