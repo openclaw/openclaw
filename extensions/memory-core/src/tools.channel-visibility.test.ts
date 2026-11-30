@@ -25,7 +25,7 @@ const recalls = vi.hoisted(() => ({
 vi.mock("./short-term-promotion-record.js", () => recalls);
 
 it.each(["route", "incarnation", "new-alias"] as const)(
-  "withholds transcript citations and recall effects after %s revocation during wiki aggregation",
+  "preserves admitted route authority but revalidates %s identity during wiki aggregation",
   async (change) => {
     await withOpenClawTestState({ label: "memory-channel-final-disclosure" }, async (state) => {
       clearMemoryPluginState();
@@ -147,13 +147,30 @@ it.each(["route", "incarnation", "new-alias"] as const)(
         expect(output).toContain("retained-synthetic-evidence");
         expect(output).toContain("wiki-synthetic-evidence");
         expect(output).toContain("durable-synthetic-evidence");
-        expect(output).not.toContain("revoked-synthetic-evidence");
-        expect(output).not.toContain("sessions/main/revoked.jsonl");
+        if (change === "route") {
+          expect(output).toContain("revoked-synthetic-evidence");
+          expect(output).toContain("sessions/main/revoked.jsonl");
+          const next = await gateway.runInGatewayScope(() =>
+            tool.execute("after-route-change", {
+              query: "synthetic",
+              corpus: "all",
+              maxResults: 6,
+            }),
+          );
+          expect(JSON.stringify(next)).not.toContain("revoked-synthetic-evidence");
+        } else {
+          expect(output).not.toContain("revoked-synthetic-evidence");
+          expect(output).not.toContain("sessions/main/revoked.jsonl");
+        }
         await vi.dynamicImportSettled();
         expect(recalls.recordShortTermRecalls).toHaveBeenCalled();
         const bookkeeping = JSON.stringify(recalls.recordShortTermRecalls.mock.calls);
         expect(bookkeeping).toContain("retained-synthetic-evidence");
-        expect(bookkeeping).not.toContain("revoked-synthetic-evidence");
+        if (change === "route") {
+          expect(bookkeeping).toContain("revoked-synthetic-evidence");
+        } else {
+          expect(bookkeeping).not.toContain("revoked-synthetic-evidence");
+        }
       } finally {
         releaseWiki.resolve();
         await execution?.catch(() => {});
