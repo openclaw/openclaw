@@ -95,6 +95,46 @@ async function requestProgress(route: string, prompt: string, results: ProgressR
   return (await expectOk(postJson(server, `/v1/${route}`, body))).json();
 }
 
+it.each([
+  {
+    prompt: "Image generation check IMAGE_TASK_LIFECYCLE: generate the QA lighthouse image.",
+    tool: "image_generate",
+    result: "Image generation task mock-image is already running.",
+    answer: "Image generation is already running.",
+  },
+  {
+    prompt:
+      "Failed tool terminal recovery QA check: read the missing file, then respond with exact marker: `QA-FAILED-TOOL-FINALIZED-OK`.",
+    tool: "read",
+    result: "ENOENT: qa-failed-terminal-missing-file.txt",
+    answer: "The requested file could not be read: ENOENT. QA-FAILED-TOOL-FINALIZED-OK",
+  },
+  {
+    prompt: "Read QA_TELEMETRY_PROBE.md, then reply exactly TELEMETRY-QA-BUS-OK.",
+    tool: "read",
+    result: "Telemetry QA bus probe.",
+    answer: "TELEMETRY-QA-BUS-OK",
+  },
+])(
+  "does not repeat completed $tool work during the runtime completion check ($result)",
+  async ({ prompt, tool, result, answer }) => {
+    const server = await startMockServer();
+    const check = await respond(
+      server,
+      userInputs(
+        prompt,
+        functionCall(tool, {}, "completed"),
+        makeToolOutputWithCallId("completed", result),
+        { role: "assistant", content: [{ type: "output_text", text: answer }] },
+        "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+      ),
+      { tools: [{ type: "function", name: tool }] },
+    );
+    expect(outputItems(check).map((item) => item.type)).toEqual(["message"]);
+    expect(outputText(check)).toBe("NO_REPLY");
+  },
+);
+
 it("honors the Matrix required failure after exit 0", async () => {
   const prompt = buildMatrixToolProgressMentionSafetyPrompt(
     "@qa-sut:matrix-qa.test",

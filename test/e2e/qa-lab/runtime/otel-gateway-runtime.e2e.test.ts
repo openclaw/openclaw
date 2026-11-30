@@ -175,7 +175,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     expect(readPlans).toHaveLength(1);
     expect(readPlans[0]?.plannedToolCallId).toBeTruthy();
     expect(readPlans[0]?.plannedWireToolName).toBe("exec");
-    expect(scenarioRequests).toHaveLength(2);
+    expect(scenarioRequests).toHaveLength(3);
     const continuation = scenarioRequests[1]!;
     expect(continuation.toolOutputCallId).toBe(readPlans[0]?.plannedToolCallId);
     expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);
@@ -191,6 +191,14 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
         ),
       ).toHaveLength(1);
     }
+    const completionCheck = scenarioRequests[2]!;
+    const check = completionCheck.body?.input?.findLast((item) => item.role === "user");
+    expect(JSON.stringify(check?.content)).toContain(
+      "Continue unfinished work from the current results",
+    );
+    expect(completionCheck.plannedToolName).toBeUndefined();
+
+    const expectedTraceCounts = [1, 1, 3];
     const failureEvidence = await waitFor(
       () => {
         const toolError = activeReceiver.capturedSpans.find(
@@ -207,7 +215,8 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
           (span) => span.traceId === toolError.traceId,
         );
         const { terminal, layers } = traceLayers(sameTrace);
-        return terminal && layers.every((group, index) => group.length >= [1, 1, 2][index]!)
+        return terminal &&
+          layers.every((group, index) => group.length >= expectedTraceCounts[index]!)
           ? { sameTrace, toolError }
           : undefined;
       },
@@ -218,7 +227,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       }),
     );
 
-    expectTraceParents(failureEvidence.sameTrace, failureEvidence.toolError, [1, 1, 2]);
+    expectTraceParents(failureEvidence.sameTrace, failureEvidence.toolError, expectedTraceCounts);
 
     const successEvidence = activeReceiver.capturedSpans.find(
       (span) =>

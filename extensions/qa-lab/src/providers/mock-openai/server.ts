@@ -38,7 +38,6 @@ import {
   resolveCompactionRecoverySummary,
 } from "./mock-openai-compaction-summaries.js";
 import {
-  type ResponsesInputItem,
   type StreamEvent,
   type MockOpenAiRequestKind,
   type MockCompactionSummaryFaultMode,
@@ -195,7 +194,7 @@ import {
   encodeCodeModeTarget,
   resolveCodeModeExecSurface,
   canCallScenarioTool,
-  readProgressCommand,
+  planPendingCommandProgress,
   readScenarioToolCompletion,
   resolveCurrentToolDeclarationSurface,
   readRestartCheckpointProgress,
@@ -428,29 +427,6 @@ async function buildResponsesPayload(
   } = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
-  const pendingCommandProgress = (
-    progressInput: ResponsesInputItem[],
-    command: string,
-    expectedOutcome: "success" | "failure" | "either" = "success",
-  ) => {
-    const progress = readProgressCommand(progressInput, command);
-    if (progress.error) {
-      return buildAssistantEvents(progress.error);
-    }
-    if (progress.sessionId) {
-      return buildToolCallEventsWithArgs("process", {
-        action: "poll",
-        sessionId: progress.sessionId,
-        timeout: 30_000,
-      });
-    }
-    if (expectedOutcome === "failure" && !progress.failed) {
-      return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
-    }
-    return progress.failed && expectedOutcome === "success"
-      ? buildAssistantEvents("BUG-TOOL-FAILED")
-      : null;
-  };
   const hasCompactionRetryDurableContext = allInputText.includes(
     QA_COMPACTION_RETRY_DURABLE_MARKER,
   );
@@ -476,6 +452,21 @@ async function buildResponsesPayload(
           ? QA_COMPACTION_RETRY_HISTORICAL_SUMMARY
           : resolveCompactionRecoverySummary(allInputText),
     );
+  }
+  if (
+    prompt ===
+    "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status."
+  ) {
+    const assignment = extractUserTurnTexts(input).at(-2) ?? "";
+    if (
+      QA_IMAGE_GENERATION_PROMPT_RE.test(assignment) ||
+      QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE.test(assignment) ||
+      /\bQA_TELEMETRY_PROBE\.md\b/u.test(assignment)
+    ) {
+      // These fixtures finished their scripted work before the hidden check.
+      // Don't replay the tool or replace the original answer with a generic response.
+      return buildAssistantEvents("NO_REPLY");
+    }
   }
   if (
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
@@ -1203,7 +1194,8 @@ async function buildResponsesPayload(
   }
   if (slackProgressDirectives) {
     if (hasToolOutput(slackProgressInput)) {
-      const pending = pendingCommandProgress(
+      const pending = planPendingCommandProgress(
+        toolDeclarationBody,
         slackProgressInput,
         slackProgressDirectives.execCommand,
       );
@@ -1242,7 +1234,8 @@ async function buildResponsesPayload(
       );
     }
     if (command) {
-      const pending = pendingCommandProgress(
+      const pending = planPendingCommandProgress(
+        toolDeclarationBody,
         progressInput,
         command,
         /command fails/iu.test(scenarioFamilyPrompt)
