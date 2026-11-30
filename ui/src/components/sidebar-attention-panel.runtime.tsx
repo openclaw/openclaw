@@ -237,7 +237,13 @@ function SidebarInboxItem(props: {
               get onDismiss() {
                 return props.entry.dismissal ? dismiss : undefined;
               },
-              onNavigate: (route, options) => props.panel.onNavigate(route, options),
+              onNavigate: (route, options) => {
+                const recovery = entry().inlineAction;
+                if (recovery?.routeId === route && recovery.agentId) {
+                  props.readContext().settingsAgentSelection.set(recovery.agentId);
+                }
+                props.panel.onNavigate(route, options);
+              },
               onOpen: (item) => props.panel.onOpen(item),
             }}
           />
