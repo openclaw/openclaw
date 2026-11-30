@@ -1,8 +1,14 @@
 import { iterateSseFrames } from "@openclaw/ai/internal/shared";
 import { asOptionalObjectRecord as record } from "@openclaw/normalization-core/record-coerce";
+import type { ResponseError } from "openai/resources/responses/responses.js";
 import { readResponseTextPrefix } from "../infra/http-response-body.js";
 
 const MAX_BYTES = 128 * 1024;
+const PUBLIC_ERROR_CODES = [
+  "invalid_prompt",
+  "rate_limit_exceeded",
+  "server_error",
+] satisfies ResponseError["code"][];
 
 export async function summarizeToolSearchResponse(
   response: Response,
@@ -14,8 +20,8 @@ export async function summarizeToolSearchResponse(
   let errorCode: string | undefined;
   let partial = false;
   function noteError(value: unknown) {
-    if (typeof value === "string") {
-      errorCode = /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : "unknown";
+    if (value !== undefined) {
+      errorCode = PUBLIC_ERROR_CODES.find((code) => code === value) ?? "unknown";
     }
   }
   function addItem(value: unknown) {

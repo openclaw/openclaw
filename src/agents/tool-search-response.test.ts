@@ -39,3 +39,21 @@ it("reports terminal metadata before EOF without consuming the caller's stream o
   }
   expect(await response.text()).toBe(wire);
 });
+
+it.each(["http", "stream", "terminal"] as const)(
+  "redacts an unlisted %s error code from the failure summary",
+  async (source) => {
+    const error = { code: "private_fixture_phrase" };
+    const event =
+      source === "stream"
+        ? { type: "error", ...error }
+        : { type: "response.failed", response: { error } };
+    const response =
+      source === "http"
+        ? Response.json({ error }, { status: 400 })
+        : new Response("data: " + JSON.stringify(event) + "\n\n");
+    const summary = await summarizeToolSearchResponse(response, []);
+    expect(summary.errorCode).toBe("unknown");
+    expect(JSON.stringify(summary)).not.toContain(error.code);
+  },
+);
