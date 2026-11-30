@@ -52,6 +52,7 @@ import {
   isStartupEntryInstalled,
   launchFallbackTaskScript,
   removeStartupEntries,
+  resolveControllableFallbackRuntime,
   resolveFallbackRuntime,
   waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
@@ -426,8 +427,25 @@ export async function installScheduledTask(
             }),
             mode: 0o600,
           });
+          // Reinstalling a login item replaces its supervisor, not just its serving child.
+          // Match the old command: the launcher on disk already names the new port.
+          const previous =
+            startupEntryInstalled && registration && !registration.registered
+              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+              : null;
+          if (previous?.pid) {
+            await registration?.assertCurrent();
+            await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
+          }
           registration?.retainRecovery();
-          await launchFallbackTaskScript(activationEnv);
+          try {
+            await launchFallbackTaskScript(activationEnv);
+          } catch (error) {
+            if (previous?.pid && installedCommand) {
+              await launchFallbackTaskScript(fallbackEnv, installedCommand);
+            }
+            throw error;
+          }
           writeFormattedLines(stdout, [
             { label: "Installed Windows login item", value: startupEntryPath },
             { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },
