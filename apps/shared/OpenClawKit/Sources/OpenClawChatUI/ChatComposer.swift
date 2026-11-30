@@ -1233,7 +1233,7 @@ extension OpenClawChatComposer {
 
     @ViewBuilder
     var sendButton: some View {
-        if self.viewModel.pendingRunCount > 0 {
+        if self.viewModel.hasAbortableRun {
             Button {
                 self.viewModel.abort()
             } label: {
@@ -1259,7 +1259,7 @@ extension OpenClawChatComposer {
             .disabled(self.viewModel.isAborting)
             .modifier(ChatStopGuard())
         }
-        if self.viewModel.pendingRunCount == 0 || self.viewModel.hasDraftToSend {
+        if !self.viewModel.hasAbortableRun || self.viewModel.hasDraftToSend {
             Button {
                 self.sendDraftIfEnabled()
             } label: {
