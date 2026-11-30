@@ -16,7 +16,7 @@ import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 import {
-  packFailingDoctorUpdateFixture,
+  packFailingGatewayUpdateFixture,
   packFirstHopUpdateFixture,
   stampFixtureVersion,
 } from "../update-first-hop-package-fixtures.mjs";
@@ -44,7 +44,7 @@ const linkedRoot = process.env.OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT === "1";
 // OpenClaw owns, so an updater with release directories converts it on its first update.
 const ownedPrefix = process.env.OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX === "1";
 // After the published updater's update: the candidate updates itself once more ("switch"),
-// or fails post-switch Doctor and rolls back ("rollback").
+// or fails the candidate Gateway trial and rolls back ("rollback").
 const followUp = process.env.OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP ?? "";
 // "rebind" checks the candidate replaces the release that a published updater bound the service
 // to, its restart rebinds the service to the package path, and the next update switches.
@@ -764,7 +764,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       const second = path.join(runtime, "openclaw-follow-up.tgz");
       const fixture =
         followUp === "rollback"
-          ? packFailingDoctorUpdateFixture(candidatePackage, second, 1)
+          ? packFailingGatewayUpdateFixture(candidatePackage, second, 1)
           : packFirstHopUpdateFixture(candidatePackage, second, 1);
       writeJson("follow-up-candidate", fixture);
       const npmLauncher = "../lib/node_modules/openclaw/openclaw.mjs";
@@ -964,24 +964,43 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           "The previous release changed",
         );
         if (followUp === "rollback") {
-          // The switch happened, the new release's Doctor failed, and the link was pointed back.
-          const result = output("follow-up-update");
-          const steps = result.steps ?? [];
-          console.log(
-            "follow-up rollback result:",
-            JSON.stringify({
-              status: result.status,
-              reason: result.reason,
-              steps: steps.map(({ name, exitCode }) => ({ name, exitCode })),
-            }),
+          // The resident launcher tried the admitted candidate, then restored its predecessor.
+          const rollbackResult = output("follow-up-update");
+          const releasePrefix = path.join(state, "git-install");
+          const trial = readJson(path.join(releasePrefix, "releases", ".trial"));
+          writeJson("follow-up-trial", trial);
+          assert.equal(rollbackResult.runId, trial.runId, "Rollback belongs to another update");
+          assert.equal(rollbackResult.status, "failed", "The faulted update reported success");
+          assert.equal(rollbackResult.phase, "finished", "Rollback did not settle the update");
+          assert.equal(trial.phase, "rolled-back", "The candidate trial did not roll back");
+          assert.equal(trial.outcome.status, "rolled-back");
+          assert.equal(trial.attempts, 2, "The launcher did not try the candidate");
+          assert.match(trial.outcome.stderrTail, /fixture: candidate Gateway startup fails/u);
+          assert(
+            rollbackResult.steps.some(
+              ({ step, status: stepStatus }) =>
+                step === "candidate-release-check" && stepStatus === "completed",
+            ),
+            "The candidate did not pass admission before the startup fault",
           );
-          const stepExit = (name) => steps.find((entry) => entry.name === name)?.exitCode;
-          assert.equal(stepExit("package-swap"), 0, "The release switch did not run");
-          assert.equal(stepExit("openclaw doctor"), 1, "The post-switch Doctor did not fail");
-          assert.equal(stepExit("package-rollback"), 0, "The link was not pointed back");
-          assert(releaseOf(fixture.targetVersion), "The rolled-back candidate is not retained");
+          assert.equal(rollbackResult.verification.rollbackOutcome.status, "succeeded");
+          assert.equal(rollbackResult.verification.runningVersion, build.version);
+          for (const field of ["booted", "serviceRunning", "coreReady"]) {
+            assert.equal(
+              rollbackResult.verification[field],
+              true,
+              `Rollback did not verify ${field}`,
+            );
+          }
+          const selected = fs.realpathSync(path.join(releasePrefix, "openclaw"));
+          assert.equal(selected, fs.realpathSync(path.resolve(releasePrefix, trial.previous)));
+          assert.equal(selected, firstReleaseRoot, "Rollback did not restore the first candidate");
+          assert.equal(
+            readJson(path.join(releasePrefix, trial.target, "package.json")).version,
+            fixture.targetVersion,
+            "The rolled-back candidate is not retained",
+          );
           assert.notEqual(switched.exitCode, 0, "The faulted update reported success");
-          assert.equal(selectedRelease(), firstRelease, "Rollback did not restore the link");
           await ready("follow-up-ready", port);
           await probe("follow-up-running-version", build.version);
           followUps.push({ mode: followUp, selected: firstRelease, exitCode: switched.exitCode });

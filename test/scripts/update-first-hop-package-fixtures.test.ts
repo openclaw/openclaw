@@ -9,7 +9,7 @@ import {
   LEGACY_UPDATE_COMPAT_CHUNKS as legacyChunks,
   listFirstHopSourceVersions as listSources,
   markFutureUpdateFixture as markFuture,
-  packFailingDoctorUpdateFixture as packFailingDoctor,
+  packFailingGatewayUpdateFixture as packFailingGateway,
   packFirstHopUpdateFixture as packFirstHop,
   packFuturePluginFixture as packFuturePlugin,
   packFutureUpdateFixture as packFuture,
@@ -94,24 +94,24 @@ function makePackageFixture({
   return root;
 }
 
-it("faults only the post-activation Doctor without requiring a state override", () => {
-  const root = tempDirs.make("openclaw-failing-doctor-");
-  const workerPath = "infra/update-migrated-finalize.worker.js";
+it("admits the candidate before failing its resident-launcher Gateway child", () => {
+  const root = tempDirs.make("openclaw-failing-gateway-");
   makePackageFixture({
     root: path.join(root, "package"),
-    distFiles: { [workerPath]: 'process.stdout.write("worker reached\\n");\n' },
+    distFiles: { "index.js": '#!/usr/bin/env node\nprocess.stdout.write("entry reached\\n");\n' },
   });
   const output = path.join(root, "faulted.tgz");
-  packFailingDoctor(archive(root), output, 1);
+  packFailingGateway(archive(root), output, 1);
   tar("-xzf", output, "-C", root);
-  const worker = path.join(root, "package/dist", workerPath);
-  const env = { ...process.env, OPENCLAW_STATE_DIR: undefined };
-  for (const mode of ["--check", "doctor"]) {
-    expect(runProcess(process.execPath, [worker, mode], env).status).toBe(0);
-  }
-  const doctor = runProcess(process.execPath, [worker, "--doctor"], env);
-  expect(doctor.status).toBe(1);
-  expect(doctor.stderr).toContain("fixture: post-activation Doctor fails");
+  const entry = path.join(root, "package/dist/index.js");
+  const env = { ...process.env, OPENCLAW_LAUNCHER_IPC: undefined };
+  expect(runProcess(process.execPath, [entry, "update", "--check-release"], env).status).toBe(0);
+  const gateway = runProcess(process.execPath, [entry, "gateway", "run"], {
+    ...env,
+    OPENCLAW_LAUNCHER_IPC: "1",
+  });
+  expect(gateway.status).toBe(1);
+  expect(gateway.stderr).toContain("fixture: candidate Gateway startup fails");
 });
 
 it("excludes newer-schema sources while retaining supported releases", () => {

@@ -369,46 +369,40 @@ function packNegativeUpdateFixture(candidateTarball, outputTarball, expectedMiss
 }
 
 /**
- * A same-schema future fixture whose post-activation Doctor worker fails.
- * Rehearsal runs the `doctor` command on copied state, so only the worker's
- * `--doctor` mode fails, which must roll the activation back.
+ * A same-schema future fixture whose resident-launcher Gateway child fails.
+ * Candidate checks clear the launcher marker, so admission succeeds before
+ * the trial starts the broken Gateway and restores its predecessor.
  */
-export function packFailingDoctorUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
+export function packFailingGatewayUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
   return {
-    method: "candidate-failing-post-activation-doctor-fixture",
+    method: "candidate-failing-gateway-startup-fixture",
     ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
       stampFixtureVersion(root, futureFixtureVersion(sourceVersion, sequence));
-      prependPostActivationDoctor(
-        root,
-        `process.stderr.write("fixture: post-activation Doctor fails\\n"); process.exit(1);`,
+      const relative = "dist/index.js";
+      const entry = path.join(root, relative);
+      const source = fs.readFileSync(entry, "utf8");
+      const fault = `if (process.env.OPENCLAW_LAUNCHER_IPC === "1") { process.stderr.write("fixture: candidate Gateway startup fails\\n"); process.exit(1); }\n`;
+      fs.writeFileSync(
+        entry,
+        source.replace(/^(#![^\n]*\n)?/u, (shebang) => `${shebang}${fault}`),
+      );
+      const bytes = fs.readFileSync(entry);
+      updateFixtureContentInventory(resolveFixturePaths(root), (entries) =>
+        entries.map((item) =>
+          item.path === relative
+            ? createPackageDistContentInventoryEntry(
+                item.path,
+                {
+                  bytes: bytes.byteLength,
+                  digest: createHash("sha256").update(bytes).digest("hex"),
+                },
+                fs.statSync(entry).mode,
+              )
+            : item,
+        ),
       );
     }),
   };
-}
-
-/** Rehearsal runs `doctor` on copied state, so only the post-activation Doctor runs `body`. */
-function prependPostActivationDoctor(root, body) {
-  const relative = "dist/infra/update-migrated-finalize.worker.js";
-  const worker = path.join(root, relative);
-  fs.writeFileSync(
-    worker,
-    `if (process.argv.includes("--doctor")) { ${body} }\n${fs.readFileSync(worker, "utf8")}`,
-  );
-  const bytes = fs.readFileSync(worker);
-  updateFixtureContentInventory(resolveFixturePaths(root), (entries) =>
-    entries.map((entry) =>
-      entry.path === relative
-        ? createPackageDistContentInventoryEntry(
-            entry.path,
-            {
-              bytes: bytes.byteLength,
-              digest: createHash("sha256").update(bytes).digest("hex"),
-            },
-            fs.statSync(worker).mode,
-          )
-        : entry,
-    ),
-  );
 }
 
 export function packFutureUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
