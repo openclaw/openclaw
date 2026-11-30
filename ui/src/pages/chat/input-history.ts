@@ -14,37 +14,33 @@ type ChatInputDraft = {
   chatMentions?: readonly HumanMention[];
 };
 
-type ChatRecallNavigation = {
-  chatInputHistorySessionKey: string | null;
-  chatInputHistoryItems: string[] | null;
-  chatInputHistoryIndex: number;
-  chatDraftBeforeHistory: string | null;
-  chatMentionsBeforeHistory?: readonly HumanMention[];
+type ChatInputRecall = {
+  sessionKey: string;
+  items: string[];
+  index: number;
+  draft: ChatInputDraft;
 };
-
-export type ChatInputHistoryState = ChatInputDraft &
-  ChatRecallNavigation & {
-    sessionKey: string;
-    chatLoading: boolean;
-    chatMessages: unknown[];
-    chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
-  };
 
 export type ChatDraftWithRecall = ChatInputDraft & {
   sessionKey: string;
-} & Partial<ChatRecallNavigation>;
+  chatInputRecall?: ChatInputRecall;
+};
 
-function isShowingRecalledPrompt(state: ChatDraftWithRecall): boolean {
-  return (
-    state.chatInputHistorySessionKey === state.sessionKey &&
-    state.chatInputHistoryItems?.[state.chatInputHistoryIndex ?? -1] === state.chatMessage
-  );
+export type ChatInputHistoryState = ChatDraftWithRecall & {
+  chatLoading: boolean;
+  chatMessages: unknown[];
+  chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
+};
+
+function activeRecall(state: ChatDraftWithRecall) {
+  const recall = state.chatInputRecall;
+  return recall?.sessionKey === state.sessionKey && recall.items[recall.index] === state.chatMessage
+    ? recall
+    : undefined;
 }
 
 export function chatDraftForPersistence(state: ChatDraftWithRecall): ChatInputDraft {
-  return state.chatDraftBeforeHistory != null && isShowingRecalledPrompt(state)
-    ? { chatMessage: state.chatDraftBeforeHistory, chatMentions: state.chatMentionsBeforeHistory }
-    : state;
+  return activeRecall(state)?.draft ?? state;
 }
 
 export type ChatInputHistoryKeyInput = {
@@ -80,12 +76,8 @@ export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, te
   ].slice(0, CHAT_INPUT_HISTORY_LIMIT);
 }
 
-export function resetChatInputHistoryNavigation(state: Partial<ChatRecallNavigation>) {
-  state.chatInputHistorySessionKey = null;
-  state.chatInputHistoryItems = null;
-  state.chatInputHistoryIndex = -1;
-  state.chatDraftBeforeHistory = null;
-  state.chatMentionsBeforeHistory = undefined;
+export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
+  state.chatInputRecall = undefined;
 }
 
 export function handleChatDraftChange(
@@ -98,14 +90,7 @@ export function handleChatDraftChange(
   resetChatInputHistoryNavigation(state);
 }
 
-function ensureChatInputHistorySnapshot(state: ChatInputHistoryState): string[] {
-  if (
-    state.chatInputHistoryIndex !== -1 &&
-    state.chatInputHistoryItems !== null &&
-    state.chatInputHistorySessionKey === state.sessionKey
-  ) {
-    return state.chatInputHistoryItems;
-  }
+function collectChatInputHistory(state: ChatInputHistoryState): string[] {
   // Snapshot once per navigation round so incoming chat events don't shift arrow-key traversal order.
   const messages = state.chatMessages;
   const localEntries = state.chatLocalInputHistoryBySession[state.sessionKey] ?? [];
@@ -132,32 +117,7 @@ function ensureChatInputHistorySnapshot(state: ChatInputHistoryState): string[] 
 
   candidates.sort((a, b) => b.ts - a.ts);
   // Recalled drafts use textarea line endings, so reading the field back is not an edit.
-  const items = [...new Set(candidates.map(({ text }) => text.replace(/\r\n?/g, "\n")))];
-  state.chatInputHistoryItems = items;
-  state.chatInputHistorySessionKey = state.sessionKey;
-  state.chatInputHistoryIndex = -1;
-  state.chatDraftBeforeHistory = state.chatMessage;
-  state.chatMentionsBeforeHistory = state.chatMentions;
-  return items;
-}
-
-function navigateChatInputHistory(state: ChatInputHistoryState, direction: "up" | "down"): boolean {
-  const items = ensureChatInputHistorySnapshot(state);
-  if (items.length === 0) {
-    return false;
-  }
-
-  const nextIndex = state.chatInputHistoryIndex + (direction === "up" ? 1 : -1);
-  if (nextIndex < -1 || nextIndex >= items.length) {
-    return false;
-  }
-  state.chatInputHistoryIndex = nextIndex;
-  state.chatMessage =
-    nextIndex === -1
-      ? (state.chatDraftBeforeHistory ?? "")
-      : (items[nextIndex] ?? state.chatMessage);
-  state.chatMentions = nextIndex === -1 ? state.chatMentionsBeforeHistory : [];
-  return true;
+  return [...new Set(candidates.map(({ text }) => text.replace(/\r\n?/g, "\n")))];
 }
 
 export function handleChatInputHistoryKey(
@@ -166,9 +126,8 @@ export function handleChatInputHistoryKey(
 ): ChatInputHistoryKeyResult {
   // Programmatic draft updates can bypass handleChatDraftChange(); if the current
   // draft no longer matches the active recalled item, drop back to editing mode.
-  if (state.chatInputHistoryIndex !== -1 && !isShowingRecalledPrompt(state)) {
-    resetChatInputHistoryNavigation(state);
-  }
+  const recall = activeRecall(state);
+  state.chatInputRecall = recall;
   if (
     state.chatLoading ||
     input.altKey ||
@@ -180,16 +139,31 @@ export function handleChatInputHistoryKey(
     input.selectionStart !== input.selectionEnd ||
     (input.selectionStart !== 0 &&
       (input.key === "ArrowUp" || input.selectionEnd !== state.chatMessage.length)) ||
-    (state.chatInputHistoryIndex === -1 && input.key === "ArrowDown")
+    (!recall && input.key === "ArrowDown")
   ) {
     return { handled: false, preventDefault: false, restoreCaret: null };
   }
 
-  const direction = input.key === "ArrowUp" ? "up" : "down";
-  const navigated = navigateChatInputHistory(state, direction);
-  return {
-    handled: navigated,
-    preventDefault: navigated,
-    restoreCaret: navigated ? direction : null,
+  const up = input.key === "ArrowUp";
+  const round = recall ?? {
+    sessionKey: state.sessionKey,
+    items: collectChatInputHistory(state),
+    index: -1,
+    draft: { chatMessage: state.chatMessage, chatMentions: state.chatMentions },
   };
+  const index = round.index + (up ? 1 : -1);
+  if (index < 0) {
+    Object.assign(state, round.draft);
+    resetChatInputHistoryNavigation(state);
+  } else {
+    const text = round.items[index];
+    if (text === undefined) {
+      return { handled: false, preventDefault: false, restoreCaret: null };
+    }
+    round.index = index;
+    state.chatInputRecall = round;
+    state.chatMessage = text;
+    state.chatMentions = [];
+  }
+  return { handled: true, preventDefault: true, restoreCaret: up ? "up" : "down" };
 }
