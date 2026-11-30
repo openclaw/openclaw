@@ -12,7 +12,11 @@ import { gatewayServiceControl, type RunCommand } from "./update-early-release-r
 import { startEarlyGitReleaseRecovery } from "./update-early-release-recovery-start.js";
 import type { StartDeps } from "./update-early-release-recovery-start.js";
 import * as recovery from "./update-early-release-recovery.js";
-import { getUpdateRunAsync, getUpdateRunStatusAsync } from "./update-run-reader.js";
+import {
+  getUpdateRunAsync,
+  getUpdateRunStatusAsync,
+  listUpdateRunsAsync,
+} from "./update-run-reader.js";
 import { createUpdateRunAsync, finishUpdateRunAsync } from "./update-run-write.async.js";
 
 type RunnerDeps = NonNullable<Parameters<typeof recovery.runEarlyGitReleaseRecovery>[1]>;
@@ -886,19 +890,82 @@ posix("records the interrupted run reclaimed by its acquired recovery lock", asy
   }
 });
 
-posix("releases acquired custody when interrupted-run recording fails", async () => {
-  const fx = runner({});
-  vi.stubEnv("OPENCLAW_STATE_DIR", fx.plan.stateDir);
-  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
-  await seedInterruptedRecoveryRun();
-  const write = await import("./update-run-write.async.js");
-  vi.spyOn(write, "finishUpdateRunAsync").mockRejectedValueOnce(
-    new Error("Synthetic interrupted-run failure"),
-  );
+posix.each([false, true])(
+  "settles failed recovery startup (recording also fails=%s)",
+  async (recordingFails) => {
+    const fx = runner({});
+    vi.stubEnv("OPENCLAW_STATE_DIR", fx.plan.stateDir);
+    vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
+    const previous = await seedInterruptedRecoveryRun();
+    const write = await import("./update-run-write.async.js");
+    const initial = new Error("Synthetic interrupted-run failure");
+    const recording = new Error("Synthetic recovery-outcome failure");
+    const finish = vi.spyOn(write, "finishUpdateRunAsync").mockRejectedValueOnce(initial);
+    if (recordingFails) {
+      finish.mockRejectedValueOnce(recording);
+    }
+    const store = await import("../update/store.js");
+    const acquire = store.acquireUpdateLock;
+    let statusAtRelease: string | undefined;
+    vi.spyOn(store, "acquireUpdateLock").mockImplementationOnce(async (...args) => {
+      const lock = await acquire(...args);
+      if (lock.acquired) {
+        const release = lock.release;
+        lock.release = async () => {
+          statusAtRelease = (await getUpdateRunAsync(lock.lock.runId))?.status;
+          await release();
+        };
+      }
+      return lock;
+    });
 
-  await expect(recovery.defaultRunnerDeps(fx.plan).hold(fx.plan)).rejects.toThrow(
-    "Synthetic interrupted-run failure",
-  );
+    const failure = await recovery
+      .defaultRunnerDeps(fx.plan)
+      .hold(fx.plan)
+      .catch((error: unknown) => error);
+    if (recordingFails) {
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect((failure as AggregateError).errors).toEqual([initial, recording]);
+      expect(String(failure)).toContain(initial.message);
+    } else {
+      expect(failure).toBe(initial);
+    }
 
-  expect(await readUpdateLock()).toBeNull();
-});
+    expect(await readUpdateLock()).toBeNull();
+    expect(statusAtRelease).toBe(recordingFails ? "running" : "failed");
+    const rows = await listUpdateRunsAsync();
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.runId !== previous)).toMatchObject(
+      recordingFails
+        ? { status: "running" }
+        : { status: "failed", reason: "early-release-recovery-error" },
+    );
+    expect(await getUpdateRunAsync(previous)).toMatchObject({ status: "running" });
+  },
+);
+
+posix.each(["hold", "record"] as const)(
+  "settles the row when %s cannot acquire custody",
+  async (entry) => {
+    const fx = runner({});
+    vi.stubEnv("OPENCLAW_STATE_DIR", fx.plan.stateDir);
+    vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
+    const releases = path.join(fx.plan.prefix, "releases");
+    fs.writeFileSync(releases, "Not a directory");
+    const { recordOutcome } = await import("./update-early-release-recovery-record.js");
+    const operation =
+      entry === "hold"
+        ? recovery.defaultRunnerDeps(fx.plan).hold(fx.plan)
+        : recordOutcome({
+            plan: fx.plan,
+            status: "failed",
+            reason: "test-failure",
+            detail: "test",
+          });
+    await expect(operation).rejects.toMatchObject({ code: "EEXIST" });
+    expect((await getUpdateRunStatusAsync()).activeRun).toBeUndefined();
+    expect(await listUpdateRunsAsync()).toMatchObject([
+      { status: "failed", reason: "early-release-recovery-error" },
+    ]);
+  },
+);

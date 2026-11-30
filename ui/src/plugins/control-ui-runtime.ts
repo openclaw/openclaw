@@ -583,6 +583,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           ...(kind === "panels" && owner.descriptor.panelIcon
             ? { panelIcon: owner.descriptor.panelIcon }
             : {}),
+          ...(kind === "navigation" && owner.descriptor.navigationIcon
+            ? { navigationIcon: owner.descriptor.navigationIcon }
+            : {}),
           host: owner.host,
           signal: entry.signal,
         });
