@@ -1,13 +1,25 @@
 import { resolveAuthProfileDisplayLabel } from "../agents/auth-profiles.js";
+import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { resolveModelAuthLabelAsync } from "../agents/model-auth-label.js";
 import { prepareModelCatalogDecisions } from "../agents/model-catalog-decisions.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { getPreparedModelRuntimeAuthStore } from "../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.types.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
+import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { formatModelEndpointUrl } from "./status-model-endpoint.js";
+
+/** Only an explicit selection supersedes the account the CLI recorded for this conversation. */
+export function resolveClaudeCliStatusProfileId(entry: SessionEntry | undefined) {
+  if (resolveCollapsedSessionAuthPinSource(entry) === "user") {
+    return entry?.authProfileOverride?.trim();
+  }
+  const binding = getCliSessionBinding(entry, "claude-cli");
+  return binding && (binding.authProfileId ?? CLAUDE_CLI_PROFILE_ID);
+}
 
 /** Status borrows the account and route selected by the prepared model owner. */
 export function createStatusModelResolver(params: {
@@ -16,6 +28,7 @@ export function createStatusModelResolver(params: {
   agentDir: string;
   workspaceDir: string;
   sessionEntry?: SessionEntry;
+  claudeCliProfileId?: string;
   owner?: PreparedModelRuntimeSnapshot;
 }) {
   const { owner, sessionEntry } = params;
@@ -60,20 +73,25 @@ export function createStatusModelResolver(params: {
       runtimeId === "auto" ||
       provider === runtimeId;
     const hasAuthOverride = Object.hasOwn(selection, "authLabelOverride");
+    const claudeProfile = provider === "claude-cli" ? params.claudeCliProfileId : undefined;
     const authLabel = hasAuthOverride
       ? selection.authLabelOverride
-      : usesHostAuth
-        ? await resolveModelAuthLabelAsync({
-            provider,
-            acceptedProviderIds: selection.acceptedProviderIds,
-            cfg: params.cfg,
-            sessionEntry,
-            agentDir: params.agentDir,
-            workspaceDir: params.workspaceDir,
-            includeExternalProfiles: false,
-            authStore,
-          })
-        : "unknown";
+      : claudeProfile === CLAUDE_CLI_PROFILE_ID
+        ? "native (claude-cli)"
+        : usesHostAuth || claudeProfile
+          ? await resolveModelAuthLabelAsync({
+              provider,
+              acceptedProviderIds: selection.acceptedProviderIds,
+              cfg: params.cfg,
+              sessionEntry: claudeProfile
+                ? { authProfileOverride: claudeProfile, authProfileOverrideSource: "user" }
+                : sessionEntry,
+              agentDir: params.agentDir,
+              workspaceDir: params.workspaceDir,
+              includeExternalProfiles: false,
+              authStore,
+            })
+          : "unknown";
     if (!decisions?.isCurrent() || !authStore) {
       return { authLabel };
     }
@@ -98,7 +116,7 @@ export function createStatusModelResolver(params: {
       : undefined;
     // Prepared auth remains authoritative without a route; provider-wide labels
     // can prefer another stored credential over an explicitly configured key.
-    if (hasAuthOverride || (usesHostAuth && !evaluation.selectedCredential)) {
+    if (hasAuthOverride || claudeProfile || (usesHostAuth && !evaluation.selectedCredential)) {
       return { authLabel, endpoint };
     }
     const mode =

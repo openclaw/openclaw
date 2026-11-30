@@ -20,10 +20,12 @@ without attribution, and conflicting account measurements show **Quota account
 unknown** instead of guessing. Model pickers and account summaries likewise do
 not borrow a plan name measured for another account.
 
-In a Claude CLI chat pinned to a saved account, `/status` reports quota only
-for that account. A setup token can run turns but cannot read subscription
-quota, so the chat reports it as unavailable. The host-wide
-`openclaw status --usage` command can still use the native Claude login.
+In a Claude CLI chat, `/status` follows an explicit account pin. Otherwise,
+it uses the account recorded for the conversation. Saving another account
+does not change the quota shown for a chat that keeps using the native Claude
+login. A chat running on a setup token reports quota as unavailable rather
+than borrowing the native login’s quota. Host-wide `openclaw status --usage`
+can still use the native login.
 
 An unknown quota account does not change subscription billing into token-based
 billing. The composer keeps token-cost estimates hidden when the session

@@ -323,6 +323,34 @@ describe("buildStatusReply subagent summary", () => {
     );
   });
 
+  it("reports the resumed native Claude account despite an automatic saved-token preference", async () => {
+    providerUsageMock.loadProviderUsageSummary.mockImplementation(async (options) => ({
+      updatedAt: Date.now(),
+      providers:
+        options?.requiredAuthProfileId === "anthropic:claude-cli"
+          ? [
+              {
+                provider: "anthropic",
+                displayName: "Claude",
+                windows: [{ label: "5h", usedPercent: 89 }],
+              },
+            ]
+          : [],
+    }));
+    const text = await renderStatus({
+      provider: "anthropic",
+      model: "claude-sonnet-5",
+      resolvedHarness: "claude-cli",
+      sessionEntry: {
+        ...statusDefaults.sessionEntry,
+        authProfileOverride: "anthropic:work",
+        authProfileOverrideSource: "auto",
+        cliSessionBindings: { "claude-cli": { sessionId: "native-conversation" } },
+      },
+    });
+    expectText(text, ["native (claude-cli)", "5h 11% left"], ["anthropic:work"]);
+  });
+
   it("does not forward stale non-OpenAI profile overrides to Codex usage", async () => {
     registerStatusCodexHarness();
     providerUsageMock.loadProviderUsageSummary.mockResolvedValue({

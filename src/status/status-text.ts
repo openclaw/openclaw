@@ -8,6 +8,7 @@ import {
   resolveSessionAgentId,
   resolveAgentModelFallbacksOverride,
 } from "../agents/agent-scope.js";
+import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
 import { readLastPromptCacheKeyFact } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
@@ -67,7 +68,7 @@ import {
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 import { readSessionFallbackModelAsync } from "./session-fallback-model.js";
 import type { StatusMessageParts } from "./status-message.js";
-import { createStatusModelResolver } from "./status-model-auth.js";
+import { createStatusModelResolver, resolveClaudeCliStatusProfileId } from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
@@ -226,12 +227,14 @@ export async function buildStatusReplyParts(
   });
   const owner = preparedOwner ? materializePreparedModelCatalogOwner(preparedOwner) : undefined;
   // This lookup borrows existing facts; status never starts inventory discovery.
+  const claudeCliProfileId = resolveClaudeCliStatusProfileId(sessionEntry);
   const resolveModel = createStatusModelResolver({
     cfg,
     agentId: statusAgentId,
     agentDir: statusAgentDir,
     workspaceDir: statusWorkspaceDir,
     sessionEntry,
+    claudeCliProfileId,
     owner,
   });
   const resolveStatusRuntimeProvider = (inputProvider: string): string => {
@@ -358,10 +361,13 @@ export async function buildStatusReplyParts(
     resolveUsageProviderId(usageProvider, { credentialType: usageCredentialType });
   let usageLine: string | null = null;
   const normalizedUsageAuth = normalizeOptionalLowercaseString(usageAuthLabel);
+  const requiredAuthProfileId =
+    usageStatusProvider === "claude-cli" ? claudeCliProfileId : undefined;
   // OAuth-only endpoints cannot report usage for API-key sessions.
   if (
     currentUsageProvider &&
     (!USAGE_OAUTH_ONLY_PROVIDERS.has(currentUsageProvider) ||
+      requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID ||
       usageCredentialType === "oauth" ||
       usageCredentialType === "token" ||
       normalizedUsageAuth?.startsWith("oauth") ||
@@ -371,8 +377,6 @@ export async function buildStatusReplyParts(
       // Usage summary is optional operator context. Bound it tightly so a slow
       // provider usage probe cannot delay the status command.
       const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
-      const requiredAuthProfileId =
-        usageStatusProvider === "claude-cli" ? sessionEntry?.authProfileOverride : undefined;
       const usageSummary = await loadProviderUsageSummary({
         timeoutMs: usageSummaryTimeoutMs,
         providers: [currentUsageProvider],
