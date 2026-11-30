@@ -217,6 +217,10 @@ internal fun OpenClawWearApp(
   val target = state.draftTarget
   val draft = drafts[target]
 
+  LaunchedEffect(state.draftNotice) {
+    if (state.draftNotice == WearDraftNotice.SENT) onMessageSubmitted()
+  }
+
   fun beginInput(): Boolean {
     if (draft != null) {
       onMessageSubmitted() // The original chat already has an editable composer.

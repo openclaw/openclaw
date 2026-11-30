@@ -83,7 +83,7 @@ internal enum class WearDraftNotice(
 ) {
   SAVED(R.string.draft_saved, R.string.draft_saved_detail),
   UNCONFIRMED(R.string.draft_delivery_unconfirmed, R.string.draft_delivery_unconfirmed_detail),
-  UPDATE_PHONE(R.string.update_required, R.string.update_required_detail),
+  SENT(R.string.draft_sent, R.string.draft_sent_detail),
 }
 
 internal enum class WearInteractionState {

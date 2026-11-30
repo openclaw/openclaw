@@ -2692,6 +2692,46 @@ class WearChatEventFlowTest {
   @Test
   @Config(qualifiers = "w227dp-h227dp-round-hdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun legacyPhoneTypeAndDictateSendToTheChatSelectedAtConfirmation() {
+    for (dictate in listOf(false, true)) {
+      withFlow { flow ->
+        flow.gatewayRoute = null
+        flow.sessionList = """[{"key":"agent:main:proof"},{"key":"agent:main:other"}]"""
+        flow.observeMainActivity(WearLaunchTarget.Voice)
+        flow.launchVoiceInput(dictate)
+        flow.vm.openSession(flow.state.sessions.last())
+        flow.idle()
+        flow.completeInput(dictate, "For the selected chat")
+        assertEquals(listOf("agent:main:other"), flow.sentSessionKeys)
+        assertNull(flow.sentGatewayRoute)
+        flow.scrollAppTo(0)
+        assertTrue(flow.hasAppText("CHAT"))
+      }
+    }
+  }
+
+  @Test
+  fun routedInputCannotFallBackToALegacyPhone() =
+    withFlow { flow ->
+      val origin = checkNotNull(flow.state.draftTarget)
+      assertTrue(flow.vm.beginInput(flow.state))
+      flow.gatewayRoute = null
+      flow.vm.refresh()
+      flow.idle()
+      flow.vm.sendReply(flow.vm.finishInput("For A"), "For A")
+      flow.idle()
+      assertEquals(0, flow.sendRequests)
+      assertEquals(
+        "For A",
+        flow.vm.drafts.value[origin]
+          ?.text,
+      )
+      assertEquals(WearDraftNotice.SAVED, flow.state.draftNotice)
+    }
+
+  @Test
+  @Config(qualifiers = "w227dp-h227dp-round-hdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun typeAndDictateSendToTheirOriginalBackgroundGateway() {
     for (dictate in listOf(false, true)) {
       withFlow { flow ->
@@ -2700,11 +2740,16 @@ class WearChatEventFlowTest {
         flow.gatewayRoute = "gateway-b"
         flow.vm.refresh()
         flow.idle()
+        flow.sendGate = CompletableDeferred()
         flow.completeInput(dictate, "Only for Gateway A")
+        assertNull("No receipt before the phone accepts", flow.state.draftNotice)
+        assertTrue(flow.hasAppText(if (dictate) "Dictate" else "Start Live to see the conversation here."))
+        flow.sendGate?.complete(Unit)
+        flow.settleApp()
         assertEquals(listOf("Only for Gateway A"), flow.sentMessages)
         assertEquals("gateway-a", flow.sentGatewayRoute)
         assertNull(flow.state.pendingReply)
-        assertNull(flow.state.draftNotice)
+        flow.assertOriginalChatReceipt()
         assertTrue(
           flow.vm.drafts.value
             .isEmpty(),
@@ -2712,6 +2757,27 @@ class WearChatEventFlowTest {
       }
     }
   }
+
+  @Test
+  @Config(qualifiers = "w227dp-h227dp-round-hdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun foregroundSendAcknowledgedAfterGatewaySwitchShowsOnlyAnOriginalChatReceipt() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Voice)
+      flow.launchVoiceInput(dictate = true)
+      flow.sendGate = CompletableDeferred()
+      flow.completeInput(dictate = true, text = "Only for Gateway A")
+      flow.gatewayRoute = "gateway-b"
+      flow.historyMessages = """[{"id":"b","role":"assistant","content":"Reply on B"}]"""
+      flow.vm.refresh()
+      flow.settleApp()
+      assertNull(flow.state.draftNotice)
+      flow.sendGate?.complete(Unit)
+      flow.settleApp()
+      flow.assertOriginalChatReceipt()
+      assertEquals(listOf("Reply on B"), flow.state.messages.map { it.text })
+      assertNull(flow.state.pendingReply)
+    }
 
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
@@ -2943,7 +3009,7 @@ class WearChatEventFlowTest {
     var sendErrorCode = "internal_error"
     var sendAck: JsonObject? = null
     var gatewayConnected = true
-    var gatewayRoute = "gateway-a"
+    var gatewayRoute: String? = "gateway-a"
     var connectionFailure: String? = null
     var connectionStatus = "Offline"
     var statusGate: CompletableDeferred<Unit>? = null
@@ -3118,6 +3184,14 @@ class WearChatEventFlowTest {
           node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
       }
 
+    fun assertOriginalChatReceipt() {
+      assertEquals("Sent to the chat where you started.", state.draftNotice?.let { app.getString(it.detail) })
+      vm.dismissDraftNotice()
+      settleApp()
+      scrollAppTo(0)
+      assertTrue("The receipt opens Chat without following the other gateway", hasAppText("CHAT"))
+    }
+
     fun captureApp(name: String) {
       val directory = System.getenv("WEAR_NAVIGATION_PROOF_DIR") ?: return
       val root = checkNotNull(replyObserver).get().window.decorView
@@ -3235,10 +3309,10 @@ class WearChatEventFlowTest {
             val snapshot =
               buildJsonObject {
                 put("connected", gatewayConnected)
-                put("gatewayRoute", gatewayRoute)
+                gatewayRoute?.let { put("gatewayRoute", it) }
                 put("status", connectionStatus)
                 connectionFailure?.let { put("failure", it) }
-                put("activeAgentId", "main")
+                if (gatewayRoute != null) put("activeAgentId", "main")
                 put("activeSessionKey", "agent:main:proof")
                 if (sessionSearchList != null) put("capabilities", Json.parseToJsonElement("""["session-search-pagination"]"""))
               }
@@ -3248,7 +3322,10 @@ class WearChatEventFlowTest {
 
           WearRpcMethod.SessionsList -> {
             val sessions = if ("search" in request.params) checkNotNull(sessionSearchList) else sessionList
-            Json.parseToJsonElement("""{"sessions":$sessions,"gatewayRoute":"$gatewayRoute"}""")
+            buildJsonObject {
+              put("sessions", Json.parseToJsonElement(sessions))
+              gatewayRoute?.let { put("gatewayRoute", it) }
+            }
           }
 
           WearRpcMethod.ChatHistory -> {

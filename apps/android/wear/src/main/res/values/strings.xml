@@ -85,6 +85,8 @@
     <string name="selection_not_found">Selection no longer available</string>
     <string name="message_not_sent">Action not accepted</string>
     <string name="draft" tools:ignore="MissingTranslation">Draft</string>
+    <string name="draft_sent" tools:ignore="MissingTranslation">Message sent</string>
+    <string name="draft_sent_detail" tools:ignore="MissingTranslation">Sent to the chat where you started.</string>
     <string name="draft_saved" tools:ignore="MissingTranslation">Draft saved</string>
     <string name="draft_saved_detail" tools:ignore="MissingTranslation">Open the original chat to edit or send it.</string>
     <string name="draft_delivery_unconfirmed" tools:ignore="MissingTranslation">Delivery not confirmed</string>
