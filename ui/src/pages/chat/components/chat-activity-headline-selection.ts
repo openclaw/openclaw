@@ -41,18 +41,17 @@ export function selectActivityHeadline(
       hasRawCard = true;
       const addressed = addressedSession(card, subagentSessions, recordedStopNames);
       const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
+      const outcome =
+        status === "completed"
+          ? "succeeded"
+          : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
       operationLabel =
         addressed &&
         !addressed.name &&
         toolName !== "sessions_history" &&
         toolName !== "agents_wait"
           ? operation.title
-          : resolveToolOperationLabel(
-              card,
-              operation.status === "completed" ? "succeeded" : (operation.status ?? "unknown"),
-              addressed,
-              operation.meta,
-            );
+          : resolveToolOperationLabel(card, outcome, addressed, operation.meta);
       if (operationLabel) {
         break;
       }

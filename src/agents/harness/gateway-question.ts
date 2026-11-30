@@ -76,7 +76,9 @@ type PendingAgentSecretInput = {
   settle: (text?: string) => boolean;
 };
 
-type PendingAgentQuestion = PendingAgentGatewayQuestion | PendingAgentSecretInput;
+type PendingAgentQuestion = (PendingAgentGatewayQuestion | PendingAgentSecretInput) & {
+  channelAnswerScope?: string;
+};
 
 const pendingAgentQuestions = resolveGlobalMap<string, PendingAgentQuestion>(
   Symbol.for("openclaw.pendingAgentQuestions"),
@@ -150,6 +152,7 @@ function reserveQuestionInput(state: PendingAgentQuestion, authority?: QuestionI
 
 /** Registers one gateway question as the next plain-text claim target for its session. */
 export function registerPendingAgentQuestion(params: {
+  channelAnswerScope?: string;
   questionId: string;
   sessionKey: string;
   agentId?: string;
@@ -249,20 +252,16 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
     }
     return refuseQuestionDispatch(error);
   }
+  const { sessionKey, text, persist, sourceRecorder, onAnswerProcessed } = params;
   return claimQuestionAnswer(
-    {
-      sessionKey: params.sessionKey,
-      text: params.text,
-      persist: params.persist,
-      sourceRecorder: params.sourceRecorder,
-      authority,
-    },
-    params.onAnswerProcessed,
+    { sessionKey, text, persist, sourceRecorder, authority },
+    { onAnswerProcessed },
   );
 }
 
 /** Owns reservation and persistence; absent questions return before checking caller authority. */
 export async function claimPendingAgentQuestionAnswer(params: {
+  channelAnswerScope?: string;
   sessionKey?: string;
   text: string;
   persist?: () => Promise<void>;
@@ -272,33 +271,69 @@ export async function claimPendingAgentQuestionAnswer(params: {
   return claimQuestionAnswer(params);
 }
 
+function readClaimableQuestion(key: string | undefined) {
+  const state = key ? pendingAgentQuestions.get(key) : undefined;
+  return state && !state.resolving && !(state.kind === "gateway" && state.cancelRequested)
+    ? state
+    : undefined;
+}
+
+/** Retain the exact question across mailbox admission; a replacement cannot inherit this reply. */
+export function capturePendingChannelQuestion(sessionKey: string, scope: string) {
+  const key = sessionKey.trim();
+  const captured = readClaimableQuestion(key);
+  if (captured?.channelAnswerScope !== scope) {
+    return undefined;
+  }
+  return (
+    params: Omit<
+      Parameters<typeof claimPreparedPendingAgentQuestionAnswer>[0],
+      "sessionKey" | "channelAnswerScope"
+    >,
+    assertCurrent: () => Promise<void>,
+    settleBeforeCreator?: () => void,
+  ) =>
+    pendingAgentQuestions.get(key) === captured &&
+    claimQuestionAnswer(
+      { ...params, sessionKey: key, channelAnswerScope: scope },
+      {
+        assertPreparedCurrent: assertCurrent,
+        onAnswerProcessed: settleBeforeCreator,
+        onSourcePersistenceFailed: settleBeforeCreator,
+      },
+    );
+}
+
 /** Core ingress revalidates its prepared route after question and source preparation. */
 export async function claimPreparedPendingAgentQuestionAnswer(
   params: Parameters<typeof claimPendingAgentQuestionAnswer>[0],
   assertPreparedCurrent: () => Promise<void>,
 ): Promise<boolean> {
-  return claimQuestionAnswer(params, undefined, assertPreparedCurrent);
+  return claimQuestionAnswer(params, { assertPreparedCurrent });
 }
 
 async function claimQuestionAnswer(
   params: Parameters<typeof claimPendingAgentQuestionAnswer>[0],
-  onAnswerProcessed?: () => void,
-  assertPreparedCurrent?: () => Promise<void>,
+  options: {
+    onAnswerProcessed?: () => void;
+    assertPreparedCurrent?: () => Promise<void>;
+    onSourcePersistenceFailed?: () => void;
+  } = {},
 ): Promise<boolean> {
   const sessionKey = params.sessionKey?.trim();
-  const state = sessionKey ? pendingAgentQuestions.get(sessionKey) : undefined;
-  if (!state || state.resolving || (state.kind === "gateway" && state.cancelRequested)) {
+  const state = readClaimableQuestion(sessionKey);
+  if (
+    !state ||
+    (state.channelAnswerScope !== undefined &&
+      state.channelAnswerScope !== params.channelAnswerScope)
+  ) {
     return false;
   }
   let authority = params.authority;
   if (authority?.toolAuthorityPreparation || authority?.prepareCurrent) {
     authority = await prepareQuestionDispatchAuthority(authority);
   }
-  if (
-    pendingAgentQuestions.get(sessionKey!) !== state ||
-    state.resolving ||
-    (state.kind === "gateway" && state.cancelRequested)
-  ) {
+  if (readClaimableQuestion(sessionKey) !== state) {
     return false;
   }
   withQuestionInputAssertion(() => authority?.assertCurrent());
@@ -327,27 +362,29 @@ async function claimQuestionAnswer(
     // Secret answers never create transcript custody. Only commit source bytes
     // the caller already staged; ordinary callbacks retain their shipped behavior.
     if (state.kind !== "secret" || stagedSource) {
-      if (sourceRecorder) {
-        try {
+      try {
+        if (sourceRecorder) {
           await sourceRecorder.persistApproved();
           if (stagedSource && !sourceRecorder.hasPersisted()) {
             throw new Error("staged question source was not committed");
           }
-        } catch (error) {
-          if (stagedSource) {
-            throw new QuestionDispatchRefusedError("Question answer source was not persisted", {
-              cause: error,
-            });
-          }
-          throw error;
+        } else {
+          await params.persist?.();
         }
-      } else {
-        await params.persist?.();
+      } catch (error) {
+        // A failed ACP source write must reject while its asking turn is still open.
+        options.onSourcePersistenceFailed?.();
+        if (stagedSource) {
+          throw new QuestionDispatchRefusedError("Question answer source was not persisted", {
+            cause: error,
+          });
+        }
+        throw error;
       }
     }
-    if (assertPreparedCurrent) {
+    if (options.assertPreparedCurrent) {
       try {
-        await assertPreparedCurrent();
+        await options.assertPreparedCurrent();
         reservation.assertCurrent();
       } catch (error) {
         throw new PreparedQuestionAnswerRefusedError(error);
@@ -386,7 +423,7 @@ async function claimQuestionAnswer(
           rejection.code === "INVALID_REQUEST" &&
           rejection.reason === "QUESTION_INVALID_ANSWER"
         ) {
-          onAnswerProcessed?.();
+          options.onAnswerProcessed?.();
         }
         throw error;
       }
@@ -404,7 +441,7 @@ async function claimQuestionAnswer(
       consumed = answer.status === "answered" && answer.resolutionId === resolutionId;
     }
     if (consumed) {
-      onAnswerProcessed?.();
+      options.onAnswerProcessed?.();
     }
     return consumed;
   } finally {
@@ -500,7 +537,8 @@ function runAgentHarnessSecretInput(
     const onAbort = () => finish();
     const timeout = setTimeout(onAbort, params.timeoutMs);
     timeout.unref();
-    const state: PendingAgentSecretInput = {
+    const state: PendingAgentQuestion = {
+      channelAnswerScope: params.delivery.channelAnswerScope,
       kind: "secret",
       sessionKey,
       answerAuthority,
@@ -558,6 +596,7 @@ async function runScopedAgentHarnessQuestion(
   params.signal?.throwIfAborted();
   using prompt = createQuestionPromptLifetime(params.signal);
   const claim = registerPendingAgentQuestion({
+    channelAnswerScope: params.delivery.channelAnswerScope,
     questionId,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
