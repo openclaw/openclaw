@@ -7,7 +7,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readPackageReleaseSlotSync } from "../../../../src/infra/package-release-slot-path.ts";
 import {
   evaluateInstalledPackageBudget,
   measureInstalledPackageTree,
@@ -631,11 +630,20 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(result.after?.version, build.version);
     assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
-    // it installed against the release budget those updaters still need. Resolve a product-owned
-    // release slot even when this cell began with a directory; reject unrecognized links as before.
+    // it installed against the release budget those updaters still need. Public update status
+    // resolves product-owned release slots; do not import product internals into this harness.
+    const selectedPackageRelease = output("recorded-run").packageReleases?.find(
+      (release) => release.selected,
+    );
     const servingPackageRoot =
-      readPackageReleaseSlotSync(packageRoot)?.releaseRoot ??
-      (linkedRoot ? fs.realpathSync(packageRoot) : packageRoot);
+      selectedPackageRelease?.path ?? (linkedRoot ? fs.realpathSync(packageRoot) : packageRoot);
+    if (selectedPackageRelease) {
+      assert.equal(
+        fs.realpathSync(packageRoot),
+        servingPackageRoot,
+        "Update status selected a different serving package root",
+      );
+    }
     const installedTree = await measureInstalledPackageTree(servingPackageRoot);
     writeJson("installed-tree", {
       entries: installedTree.entries,
