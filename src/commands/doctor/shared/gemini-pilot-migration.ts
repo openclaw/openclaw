@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { resolveUserPath } from "../../../infra/home-dir.js";
 
 /** Pilot refresh grants packed their host-bound device key after the last tilde. */
 export function unpackGeminiRefresh(profile: Record<string, unknown>): boolean {
@@ -89,7 +90,8 @@ export function removeGeminiPlugin(raw: { plugins?: unknown }): boolean {
       }
       try {
         const manifest: unknown = JSON.parse(
-          fs.readFileSync(path.join(entry, "openclaw.plugin.json"), "utf8"),
+          // Same resolution as plugin discovery, so `~/…` paths are checked too.
+          fs.readFileSync(path.join(resolveUserPath(entry), "openclaw.plugin.json"), "utf8"),
         );
         return !isRecord(manifest) || manifest.id !== "gemini";
       } catch {

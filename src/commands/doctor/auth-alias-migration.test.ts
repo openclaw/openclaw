@@ -170,7 +170,7 @@ describe("Doctor stored auth alias migration", () => {
         order: { gemini: ["gemini:pilot"] },
         usageStats: { "gemini:pilot": { useCount: 2 } },
       });
-      const pluginDir = fixture.statePath("pilot-plugin");
+      const pluginDir = path.join(fixture.home, "pilot-plugin");
       fs.mkdirSync(pluginDir, { recursive: true });
       writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), { id: "gemini" });
       const cfg: OpenClawConfig = {
@@ -191,7 +191,7 @@ describe("Doctor stored auth alias migration", () => {
           entries: { gemini: { enabled: true } },
           allow: ["gemini", "google"],
           deny: ["gemini"],
-          load: { paths: [pluginDir] },
+          load: { paths: ["~/pilot-plugin"] },
         },
       };
       const repaired = await repairAliases(cfg, fixture.env);
