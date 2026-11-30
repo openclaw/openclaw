@@ -212,6 +212,7 @@ export type MediaGenerationCompletionWakeOutcome =
   | { status: "delivered" }
   | { status: "queued" }
   | { status: "pending" }
+  | { status: "unconfirmed" }
   | { status: "permanent_failure" };
 
 type MediaGenerationCompletionParams = {
@@ -555,7 +556,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
     });
     // Send evidence makes another attempt unsafe even when the transport's
     // terminal acknowledgment failed, so settle without risking a duplicate.
-    return { status: "delivered" };
+    return { status: "unconfirmed" };
   }
   if (delivery.error) {
     log.error("Media generation completion wake failed; requester session was not woken", {

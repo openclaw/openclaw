@@ -638,8 +638,8 @@ describe("createMediaGenerationTaskLifecycle", () => {
         disposition: "ambiguous",
         error: "generated media direct delivery failed after partial upload",
       },
-      outcome: "delivered",
-      mediaUrls: undefined,
+      outcome: "unconfirmed",
+      mediaUrls: ["/tmp/proof.png"],
     },
     {
       suffix: "abandoned",
@@ -673,6 +673,7 @@ describe("createMediaGenerationTaskLifecycle", () => {
           ...(mediaUrls ? { mediaUrls } : {}),
         }),
       ).resolves.toEqual({ status: outcome });
+      expect(subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement).toHaveBeenCalledTimes(1);
     },
   );
 
