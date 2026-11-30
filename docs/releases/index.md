@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.1" href="/releases/2026.12.1">
-    OpenClaw v2026.12.1 brings faster multi-step runs with Code Mode, lighter prompts with Tool Search, and ready-made agents you can install or share with Templates.
+    OpenClaw v2026.12.1 introduces batched tool execution with Code Mode, lighter prompts with Tool Search, and reusable agent setups with Templates.
   </Card>
 </CardGroup>
 
