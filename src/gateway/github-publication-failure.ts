@@ -12,6 +12,7 @@ import {
   NodeWorkerWorkspaceTransferError,
   NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
 } from "../worker/node-workspace-transfer-protocol.js";
+import { sanitizeGitHubPublicationGitDiagnostic } from "./github-publication-git-error.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import { WORKSPACE_RESULT_LIMIT_ERROR_CODE } from "./worker-environments/workspace-inventory-limits.js";
 
@@ -143,7 +144,7 @@ export class GitHubPublicationBranchChangedError extends GitHubPublicationKnownF
  * killed or signalled push, or a moved remote) stays unconfirmed for recovery to settle.
  */
 export function gitHubPublicationPushFailure(
-  pushed: { code: number | null; signal: unknown; killed: boolean },
+  pushed: Pick<BufferedCommandResult, "code" | "signal" | "killed" | "stderr" | "stdout">,
   remoteUnchanged: boolean,
   { login, pushRepository }: { login: string; pushRepository: string },
 ): Error {
@@ -152,10 +153,47 @@ export function gitHubPublicationPushFailure(
       pushed.code === 0 ? "GitHub push verification failed." : "GitHub push was rejected.",
     );
   }
-  return new GitHubPublicationKnownFailure(`GitHub rejected the push to ${pushRepository}.`, {
-    code: "push_rejected",
-    nextAction: `Nothing was pushed as @${login}. Give @${login} write access (or point the worktree's origin at a fork it owns) and check the repository's branch rules, then request publication again.`,
-  });
+  // --porcelain puts the per-ref rejection on stdout; never include the refs or remote URL.
+  const rejected = /^!\t[^\t\r\n]+\t\[(?:remote )?rejected\] \(([^\r\n]+)\)\r?$/mu.exec(
+    pushed.stdout.toString("utf8"),
+  )?.[1];
+  const stderr = pushed.stderr
+    .toString("utf8")
+    .replace(/^error: failed to push some refs to .*$/gmu, "");
+  const detail = sanitizeGitHubPublicationGitDiagnostic(
+    [rejected, stderr].filter(Boolean).join(": "),
+  );
+  let action = detail
+    ? "Inspect the reported Git error before publishing again."
+    : "Git provided no further detail. Check the target branch and the publishing account’s repository access before retrying.";
+  if (/non-fast-forward|fetch first|stale info/iu.test(detail)) {
+    action =
+      "Fetch and reconcile the remote branch with your saved work, then publish again without force-pushing.";
+  } else if (/src refspec .* does not match any|invalid refspec/iu.test(detail)) {
+    action =
+      "Verify that the local publication branch exists and points to a commit, then publish again.";
+  } else if (/GH006|GH013|protected branch|repository rule|hook declined/iu.test(detail)) {
+    action = "Address the repository rule or hook that rejected the update, then publish again.";
+  } else if (
+    /could not resolve host|failed to connect|connection (?:reset|timed out)|HTTP 5\d\d/iu.test(
+      detail,
+    )
+  ) {
+    action = "Check connectivity from the Gateway to the Git host, then publish again.";
+  } else if (
+    /authentication failed|permission .* denied|write access .*not granted|returned error: 40[13]/iu.test(
+      detail,
+    )
+  ) {
+    action = `Check that @${login} is connected and has write access to ${pushRepository}, or publish to a fork it can write to.`;
+  }
+  return new GitHubPublicationKnownFailure(
+    `Nothing was pushed to ${pushRepository} as @${login}.`,
+    {
+      code: "push_rejected",
+      nextAction: detail ? `Git reported: “${detail}”. ${action}` : action,
+    },
+  );
 }
 
 export class GitHubPublicationSessionChangedError extends GitHubPublicationKnownFailure {

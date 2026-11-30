@@ -64,18 +64,14 @@ async function historyFixture() {
         );
       }
       if (argv.includes("push")) {
-        try {
-          const remoteIndex = argv.indexOf("--") + 1;
-          const output = await git(
-            ...argv.slice(1).map((arg, index) => (index + 1 === remoteIndex ? remote : arg)),
-          );
-          if (published) {
-            pr.headSha = await remoteHead();
-          }
-          return commandResult(output);
-        } catch {
-          return commandResult("", 1);
+        const remoteIndex = argv.indexOf("--") + 1;
+        const result = await workspace.local(
+          argv.map((arg, i) => (i === remoteIndex ? remote : arg)),
+        );
+        if (published && result.code === 0) {
+          pr.headSha = await remoteHead();
         }
+        return result;
       }
       if (argv.includes("state=all")) {
         return commandResult(JSON.stringify(published ? [pr] : []));
@@ -428,12 +424,19 @@ describe("GitHub publication branch history", () => {
 
   it("fails a push the remote rejected instead of leaving it unconfirmed", async () => {
     const hook = path.join(f.remote, "hooks", "pre-receive");
-    await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    expect(await f.publish("rejected-push")).toMatchObject({
+    const token = `ghp_${"x".repeat(36)}`;
+    await fs.writeFile(
+      hook,
+      `#!/bin/sh\necho 'missing release note; https://user:fixture-pass@example.invalid/ GH_TOKEN=${token}' >&2\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const receipt = await f.publish("rejected-push");
+    expect(receipt).toMatchObject({
       status: "failed",
       code: "push_rejected",
-      nextAction: expect.stringContaining("openclaw/openclaw. Nothing was pushed as @"),
+      nextAction: expect.stringMatching(/pre-receive hook declined.*missing release note.*hook/isu),
     });
+    expect(JSON.stringify(receipt)).not.toMatch(new RegExp(`fixture-pass|${token}`, "u"));
     expect(await f.remoteHead()).toBe("");
     expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
   });
