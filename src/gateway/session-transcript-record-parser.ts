@@ -274,9 +274,7 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
   const prefix = line.slice(0, OVERSIZED_TRANSCRIPT_METADATA_PREFIX_CHARS);
   const messageMatch = /"message"\s*:/.exec(prefix);
   const recordPrefix = messageMatch ? prefix.slice(0, messageMatch.index) : prefix;
-  // Only the record's own fields, never an `id` nested in the payload: promoting a
-  // content-block id would point the stand-in's exact read at a row that cannot exist.
-  const id = extractJsonStringFieldPrefix(recordPrefix, "id");
+  const id = extractJsonStringFieldPrefix(prefix, "id");
   const parentId = TRANSCRIPT_PARENT_ID_NULL_RE.test(prefix)
     ? null
     : extractJsonStringFieldPrefix(prefix, "parentId");
