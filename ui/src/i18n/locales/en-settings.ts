@@ -8,6 +8,7 @@ import { en } from "./en.ts";
 
 // Settings copy loads with its lazy page or search, not the startup shell.
 const enSettings = {
+  attention: registerModelProviderAuthEnglish.catalog.attention,
   languages: {
     en: "English",
     zhCN: "简体中文 (Simplified Chinese)",

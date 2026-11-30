@@ -7,7 +7,6 @@ import {
   isMonitoredAuthProvider,
   listEffectiveModelAuthProviders,
 } from "../lib/model-auth.ts";
-import { items } from "./sidebar-attention-auth-deadline.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerSidebarAttentionEnglish();
@@ -19,7 +18,7 @@ export function buildSidebarAttentionEntries(params: {
   modelAuthAgentId?: string | null;
   now: number;
 }): SidebarAttentionItem[] {
-  const entries = items(params.modelAuthStatus, params.modelAuthAgentId ?? null, params.now);
+  const entries: SidebarAttentionItem[] = [];
   const monitored = listEffectiveModelAuthProviders(params.modelAuthStatus?.providers ?? []).filter(
     isMonitoredAuthProvider,
   );

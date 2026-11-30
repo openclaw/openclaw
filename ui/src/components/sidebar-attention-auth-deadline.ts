@@ -1,8 +1,11 @@
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
+import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
 import { listEffectiveModelAuthProviders } from "../lib/model-auth.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
+
+registerModelProviderAuthEnglish();
 
 /** Loaded only for accounts with a fixed grant deadline, not ordinary token renewal. */
 export function items(

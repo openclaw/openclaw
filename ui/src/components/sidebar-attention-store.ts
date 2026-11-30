@@ -17,6 +17,7 @@ import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import type * as AuthDeadline from "./sidebar-attention-auth-deadline.ts";
 import {
   deferredCronFailurePrefix,
   dismissSidebarAttention,
@@ -29,13 +30,13 @@ import {
   type SidebarAttentionDismissal,
 } from "./sidebar-attention-dismissals.ts";
 import { buildSidebarInboxEntries, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import type { OpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
 import {
   resolveSidebarHistoricalUpdateAttention,
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
-import type * as AuthDeadline from "./sidebar-model-auth-attention.ts";
 
 type SidebarAttentionOwner = {
   connectionRevision: number;
@@ -283,16 +284,16 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const overlay = this.sources.overlays.snapshot;
     const update = resolveSidebarUpdateAttention(this.sources);
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
-    const attention =
-      this.#authDeadline?.buildSidebarAttentionEntries({
-        modelAuthStatus: this.#modelAuthStatus,
-        modelAuthAgentId: this.#modelAuthAgentId,
-        now,
-      }) ?? [];
+    const attention = buildSidebarAttentionEntries({
+      modelAuthStatus: this.#modelAuthStatus,
+      modelAuthAgentId: this.#modelAuthAgentId,
+      now,
+    });
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
+        ...(this.#authDeadline?.items(this.#modelAuthStatus, this.#modelAuthAgentId, now) ?? []),
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#openClawIdAttention?.items(now) ?? []),
       ],
@@ -454,17 +455,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             while (refresh.requested && currentAuth()) {
               refresh.requested = false;
               const status = await loadModelAuthStatus(client, { agentId }).catch(() => null);
-              if (
-                status?.providers.some(
-                  (provider) =>
-                    provider.status === "missing" ||
-                    provider.status === "expired" ||
-                    provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
-                )
-              ) {
-                // Load auth attention only for accounts that have something to report.
-                this.#authDeadline ??= await import("./sidebar-model-auth-attention.ts");
-              }
               // An unavailable catalog cannot establish that a dismissed warning has cleared.
               if (currentAuth() && status && !status.unavailable) {
                 this.#modelAuthStatus = status;
@@ -473,6 +463,24 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 this.#reconcileDismissals(agentId);
                 this.#scheduleHealthRefresh();
                 this.onChange();
+                if (
+                  !this.#authDeadline &&
+                  status.providers.some((provider) =>
+                    provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
+                  )
+                ) {
+                  // Optional notices must never delay credential status or its deadlines.
+                  void import("./sidebar-attention-auth-deadline.ts").then(
+                    (runtime) => {
+                      if (current()) {
+                        this.#authDeadline = runtime;
+                        this.#reconcileDismissals(agentId);
+                        this.onChange();
+                      }
+                    },
+                    () => undefined,
+                  );
+                }
               }
             }
           } finally {

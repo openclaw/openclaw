@@ -14,7 +14,7 @@ import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
 export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
   return (
     profile.type === "oauth" &&
-    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now()) &&
+    (profile.refreshExpiresAt ?? Infinity) > Date.now() &&
     (profile.status === "expiring" || profile.status === "expired") &&
     profile.reasonCode === undefined
   );
@@ -25,7 +25,7 @@ export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean 
   return (
     profile.type === "oauth" &&
     profile.reasonCode === "expired" &&
-    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now())
+    (profile.refreshExpiresAt ?? Infinity) > Date.now()
   );
 }
 
@@ -137,10 +137,11 @@ export async function loadModelAuthStatus(
       // Probe the Gateway's warning windows conservatively: OAuth refresh ownership is private.
       // These are at most three freshness reads per expiry, never local health classifications.
       for (const provider of snapshot.providers) {
-        for (const credential of [
-          { expiry: provider.expiry, refreshExpiresAt: undefined },
+        const credentials: Pick<ModelAuthStatusProfile, "expiry" | "refreshExpiresAt">[] = [
+          provider,
           ...provider.profiles,
-        ]) {
+        ];
+        for (const credential of credentials) {
           const deadlines = [credential.expiry?.at, credential.refreshExpiresAt];
           for (const deadline of deadlines) {
             if (deadline === undefined) {
@@ -150,10 +151,7 @@ export async function loadModelAuthStatus(
               const at = deadline - margin;
               // Map the Gateway clock onto this request's local start, preserving time in transport.
               if (at > snapshot.ts) {
-                const localAt = requestedAt + (at - snapshot.ts);
-                if (next === undefined || localAt < next) {
-                  next = localAt;
-                }
+                next = Math.min(next ?? Infinity, requestedAt + at - snapshot.ts);
               }
             }
           }
