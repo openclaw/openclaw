@@ -462,7 +462,7 @@ suite.define(() => {
     }
   }, 120_000);
 
-  it("keeps retained models usable in automation editors and search after a provider refresh fails", async () => {
+  it("keeps automation editors and model search quiet and usable after acquisition failures", async () => {
     const outcomes: unknown[] = [];
     const refresh = async () => {
       const payload = requireRecord(
@@ -509,12 +509,12 @@ suite.define(() => {
         // Without an automation, the page's empty state offers New automation.
         const create = automations.locator('[data-test-id="cron-new-task"]');
         const editorError = automations.locator('.callout[role="alert"]');
-        const retainedModel = "ollama/refresh-fixture:latest";
         const openEditorAndSelectRetainedModel = async () => {
           await create.click();
           const select = automations.locator("[data-chat-model-select]");
           await select.click();
           await automations.locator("[data-chat-model-search]").fill("refresh-fixture");
+          const retainedModel = "ollama/refresh-fixture:latest";
           await automations.locator(`[data-chat-model-option="${retainedModel}"]`).click();
           await expect
             .poll(() => select.getAttribute("data-chat-select-value"))
@@ -538,6 +538,7 @@ suite.define(() => {
         });
         await model.waitFor({ state: "visible" });
         expect(await model.count()).toBe(1);
+        expect(await editorError.count()).toBe(0);
         const searchError = palette.locator(".cmd-palette__source-error");
         expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
@@ -558,7 +559,14 @@ suite.define(() => {
         }
         console.log(
           "catalog-refresh-consumer-proof",
-          JSON.stringify({ providerTraffic, outcomes }),
+          JSON.stringify({
+            providerTraffic,
+            outcomes,
+            automationEditorWarning: false,
+            paletteWarning: false,
+            retainedModelCount: 1,
+            successfulEmptyClearedModelAndWarnings: true,
+          }),
         );
       });
     } finally {
