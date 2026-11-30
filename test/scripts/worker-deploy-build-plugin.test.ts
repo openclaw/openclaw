@@ -350,6 +350,7 @@ try {
                 "--eval",
                 `
 import assert from "node:assert/strict";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
 process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
@@ -375,7 +376,7 @@ try {
   await updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "full", ask: "off" }, agents: { main: { allowlist: [match] } } } } });
   assert.deepEqual(await readSecretStoreExecEnvironment({ includeSecretSentinels: false }), {});
   const transcriptPool = createSessionTranscriptHistoryPool(1);
-  const storePath = process.env.OPENCLAW_STATE_DIR + "/transcript.sqlite";
+  const storePath = path.join(process.env.OPENCLAW_STATE_DIR, "transcript.sqlite");
   try {
     const reply = await transcriptPool.run(
       { kind: "sqlite-target", storePath, env: process.env, registeredDatabases: [] },
