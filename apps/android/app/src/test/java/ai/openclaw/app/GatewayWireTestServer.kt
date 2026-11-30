@@ -74,6 +74,7 @@ internal class GatewayWireTestServer(
         if (frame["type"]?.jsonPrimitive?.content != "req") return
         val request =
           GatewayWireRequest(
+            gatewayId = endpoint.stableId,
             connection = number,
             id = frame.getValue("id"),
             method = frame.getValue("method").jsonPrimitive.content,
@@ -116,6 +117,7 @@ internal class GatewayWireTestServer(
 }
 
 internal class GatewayWireRequest(
+  val gatewayId: String,
   val connection: Int,
   private val id: JsonElement,
   val method: String,

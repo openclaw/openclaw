@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.node.ConnectionManager
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.robolectric.util.ReflectionHelpers
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -28,16 +30,20 @@ internal class NodeRuntimeGatewayTestFixture(
   private val session = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
   private val consumed = mutableSetOf<GatewayWireRequest>()
   private var controlledScope: CoroutineScope? = null
-  private var nextHello = Hello()
-  private val wire =
+  private val hellos = ConcurrentHashMap<String, Hello>()
+  private val servers = mutableListOf<GatewayWireTestServer>()
+  private val wire = createServer()
+  private var connectedEndpoint: GatewayEndpoint? = null
+
+  private fun createServer(): GatewayWireTestServer =
     GatewayWireTestServer { request ->
       requests += request
-      val hello = nextHello
+      val hello = hellos[request.gatewayId] ?: Hello()
       suspend {
         val payload = respond(request) ?: defaultResponse(request, hello)
         request.reply(payload)
       }
-    }
+    }.also(servers::add)
 
   val endpoint get() = wire.endpoint
   val requests = CopyOnWriteArrayList<GatewayWireRequest>()
@@ -50,14 +56,18 @@ internal class NodeRuntimeGatewayTestFixture(
     val scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
   )
 
+  fun addGateway(): GatewayEndpoint = createServer().endpoint
+
   suspend fun connect(
     methods: Set<String>? = null,
     scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
+    endpoint: GatewayEndpoint = this.endpoint,
   ) {
     runtime.disconnect()
     session.disconnectAndJoin()
     ReflectionHelpers.getField<GatewaySession>(runtime, "nodeSession").disconnectAndJoin()
-    nextHello = Hello(methods, scopes)
+    hellos[endpoint.stableId] = Hello(methods, scopes)
+    connectedEndpoint = endpoint
     ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
     val manager = ReflectionHelpers.getField<ConnectionManager>(runtime, "connectionManager")
     session.connect(endpoint, "synthetic-runtime-proof", null, null, manager.buildOperatorConnectOptions())
@@ -84,16 +94,20 @@ internal class NodeRuntimeGatewayTestFixture(
       .single { it !in previous }
   }
 
-  suspend fun request(method: String): GatewayWireRequest {
+  suspend fun request(
+    method: String,
+    endpoint: GatewayEndpoint = checkNotNull(connectedEndpoint),
+  ): GatewayWireRequest {
     var found: GatewayWireRequest? = null
     await {
-      found = requests.firstOrNull { it.method == method && it !in consumed }
+      found = requests.firstOrNull { it.method == method && it.gatewayId == endpoint.stableId && it !in consumed }
       found != null
     }
     return checkNotNull(found).also { consumed += it }
   }
 
   suspend fun awaitWire() {
+    val endpoint = checkNotNull(connectedEndpoint)
     coroutineScope {
       val barrier = async { session.requestForEndpoint(endpoint.stableId, "health", "{}") }
       await { barrier.isCompleted }
@@ -162,7 +176,8 @@ internal class NodeRuntimeGatewayTestFixture(
     try {
       closeNodeRuntimeTestFixture(runtime)
     } finally {
-      wire.close()
+      val results = servers.map { runCatching { it.close() } }
+      results.forEach { it.getOrThrow() }
     }
   }
 }
