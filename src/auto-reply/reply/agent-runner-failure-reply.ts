@@ -24,7 +24,10 @@ import {
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  readAuthRouteUserMessage,
+} from "../../agents/failover/error.js";
 import {
   ContextPreparationTimeoutError,
   findLocalWorkerTaskFailure,
@@ -328,7 +331,7 @@ export function buildExternalRunFailureReply(
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
     failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
+      ? (readAuthRouteUserMessage(error) ?? renderFailoverCodeUserCopy(failoverFacts.code))
       : undefined;
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };

@@ -75,6 +75,8 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
     suppressErrorNotice?: unknown;
     /** Host-authored failure copy the requester already saw; recorded verbatim. */
     errorNotice?: unknown;
+    summaryAsTitle?: unknown;
+    providerAuthoredErrorNotice?: unknown;
     /** Desktop-only presentation; shared transcript copy stays unchanged. */
     desktopErrorNotice?: unknown;
     errorObservation?: unknown;

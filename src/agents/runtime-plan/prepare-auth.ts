@@ -610,15 +610,14 @@ export function prepareAgentRuntimeAuth(
     if (decision.reason === "all-cooldown" && decision.source) {
       return createAuthProfileCooldownError(params, decision.source.profileId);
     }
-    // Signing in again cannot fix a credential class the route does not accept; keep the
-    // selector's guidance. Required-profile text names the profile, so it stays diagnostic.
-    if (decision.authModeIncompatible && decision.reason !== "required-profile") {
+    if (decision.authModeIncompatible) {
       return new FailoverError(decision.message, {
         reason: "auth",
         status: resolveFailoverStatus("auth"),
         provider: params.provider,
         model: params.modelId,
         code: AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
+        userMessage: decision.userMessage,
       });
     }
     return new Error(decision.message);

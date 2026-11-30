@@ -62,6 +62,24 @@ export function isProviderRefusalNoticeText(text: string): boolean {
   );
 }
 
+/** Public lifecycle projections must not replace a sender-facing title with its private diagnostic. */
+export function resolvePublicLifecycleErrorNotice(
+  data:
+    | {
+        errorNotice?: unknown;
+        summaryAsTitle?: unknown;
+        providerAuthoredErrorNotice?: unknown;
+      }
+    | undefined,
+): { text: string; source: "provider" | "host" } | undefined {
+  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+    ? {
+        text: data.errorNotice,
+        source: data.providerAuthoredErrorNotice === true ? "provider" : "host",
+      }
+    : undefined;
+}
+
 export function formatProviderRefusalText(message: {
   diagnostics?: unknown;
   errorCode?: unknown;

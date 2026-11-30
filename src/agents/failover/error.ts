@@ -68,6 +68,8 @@ export class FailoverError extends Error {
   readonly status?: number;
   readonly code?: string;
   readonly rawError?: string;
+  /** Public guidance for the host-authored route incompatibility code only. */
+  readonly userMessage?: string;
   /** Controller-owned count exhaustion; zero means retries were disabled. Not a provider fact. */
   readonly rateLimitRetriesExhausted?: number;
   // Preserve the provider fact before the message becomes user-facing copy.
@@ -99,6 +101,7 @@ export class FailoverError extends Error {
     this.status = params.status;
     this.code = params.code;
     this.rawError = params.rawError;
+    this.userMessage = params.userMessage;
     this.rateLimitRetriesExhausted = params.rateLimitRetriesExhausted;
     this.requestSizeCeiling = isProviderRequestSizeCeilingError(params.rawError ?? message);
     this.authProfileFailure = params.authProfileFailure;
@@ -111,6 +114,12 @@ export class FailoverError extends Error {
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
   }
+}
+
+export function readAuthRouteUserMessage(error: unknown): string | undefined {
+  return error instanceof FailoverError && error.code === AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE
+    ? error.userMessage
+    : undefined;
 }
 
 export function assertModelSupportsChat(

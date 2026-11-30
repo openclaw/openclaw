@@ -5,7 +5,7 @@ import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
-import { getFailoverErrorCode } from "../../agents/failover/error.js";
+import { getFailoverErrorCode, readAuthRouteUserMessage } from "../../agents/failover/error.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
@@ -161,6 +161,11 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.error = workspaceFailure.message;
     } else if (terminalPhase === "error") {
       const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
+      const authRouteNotice = readAuthRouteUserMessage(terminalValue);
+      if (authRouteNotice) {
+        data.errorNotice = authRouteNotice;
+        data.summaryAsTitle = true;
+      }
       data.error =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??

@@ -6,7 +6,10 @@ import {
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
-import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
+import {
+  isCliPartialOutputRejected,
+  readAuthRouteUserMessage,
+} from "../../agents/failover/error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
@@ -281,6 +284,10 @@ export async function handleAgentExecutionError(params: {
       stopReason: "restart",
     });
     return { kind: "aborted", reason: "restart" };
+  }
+  const authRouteNotice = readAuthRouteUserMessage(err);
+  if (authRouteNotice) {
+    return await settleFailure({ text: authRouteNotice });
   }
   if (isCompactionFailure) {
     takePendingLifecycleTerminal().emit("error", err);
