@@ -7,6 +7,10 @@ import {
   withDevicePairingWaitObservation,
   type DevicePairingWaitObservation,
 } from "../infra/device-pairing-lock.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../infra/gateway-state-owner-errors.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -305,6 +309,30 @@ test.each([
   ["bounded message object", { message: longText }, `${"a".repeat(239)}...`],
 ])("formats %s safely", (_name, input, expected) => {
   expect(formatForLog(input)).toBe(expected);
+});
+
+test("compacts long database paths in StateDatabaseAdmissionPendingError so holder diagnostics remain visible", () => {
+  const longPath =
+    "/home/runner/work/openclaw/openclaw/.test-tmp/var/openclaw-state-123456789/state/openclaw.sqlite";
+  const message = `OpenClaw state at ${longPath} is undergoing schema lock by sqlite-maintenance process 4242, started 2026-11-30T12:00:00.000Z; retry when it finishes. holder 4242 at runner-host/pid-ns 99999, last renewed 0 s ago. The holder 4242 is alive on this host, stop it first.`;
+  const error = new StateDatabaseAdmissionPendingError(longPath, message);
+  const formatted = formatForLog(error);
+  expect(formatted).toContain("StateDatabaseAdmissionPendingError");
+  expect(formatted).toContain("schema lock by sqlite-maintenance process 4242");
+  expect(formatted).toContain("holder 4242 at runner-host");
+  expect(formatted).not.toContain(longPath);
+  expect(formatted).toContain("…");
+});
+
+test("compacts long database paths in StateDatabaseOfflineMaintenanceError", () => {
+  const longPath =
+    "/home/runner/work/openclaw/openclaw/.test-tmp/var/openclaw-state-123456789/state/openclaw.sqlite";
+  const message = `OpenClaw state at ${longPath} is undergoing offline maintenance by sqlite-maintenance process 4242, started 2026-11-30T12:00:00.000Z; retry when it finishes. For update progress, run \`openclaw update status --json\`. holder 4242 at runner-host`;
+  const error = new StateDatabaseOfflineMaintenanceError(longPath, message);
+  const formatted = formatForLog(error);
+  expect(formatted).toContain("StateDatabaseOfflineMaintenanceError");
+  expect(formatted).toContain("offline maintenance by sqlite-maintenance process 4242");
+  expect(formatted).not.toContain(longPath);
 });
 
 test.each([

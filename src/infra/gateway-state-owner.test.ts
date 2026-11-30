@@ -276,7 +276,7 @@ describe("Gateway state ownership", () => {
       ).toThrow(
         observation === "persistent malformed publication"
           ? "could not be verified"
-          : "offline maintenance",
+          : "schema lock",
       );
       expect(now).toBe(25);
       expect(open).not.toHaveBeenCalled();
@@ -685,6 +685,12 @@ describe("Gateway state ownership", () => {
             );
             expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow(
               StateDatabaseAdmissionPendingError,
+            );
+            expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow(
+              `schema lock by ${role} process ${record.pid}, started ${record.createdAt}; retry when it finishes.`,
+            );
+            expect(() => assertStateDatabaseAccessAllowed(databasePath)).not.toThrow(
+              "openclaw update status --json",
             );
             fs.writeFileSync(pathname, raw);
           } else {

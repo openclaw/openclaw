@@ -121,6 +121,32 @@ function shortId(value: string): string {
   return `${sliceUtf16Safe(s, 0, 12)}…${sliceUtf16Safe(s, -4)}`;
 }
 
+/** Compacts long database paths so refusal holder diagnostics remain within the log value limit. */
+function compactDatabasePathForLog(pathname: string): string {
+  const s = pathname.trim();
+  if (s.length <= 40) {
+    return s;
+  }
+  return `${sliceUtf16Safe(s, 0, 16)}…${sliceUtf16Safe(s, -20)}`;
+}
+
+function formatErrorMessageForLog(message: string, record?: unknown): string {
+  let text = message.trim();
+  if (!text) {
+    return "";
+  }
+  const databasePath =
+    isRecord(record) && typeof record.databasePath === "string" ? record.databasePath : undefined;
+  if (databasePath && databasePath.length > 40 && text.includes(databasePath)) {
+    return text.replace(databasePath, compactDatabasePathForLog(databasePath));
+  }
+  const statePathMatch = text.match(/OpenClaw state at (\S+)/);
+  if (statePathMatch && statePathMatch[1] && statePathMatch[1].length > 40) {
+    return text.replace(statePathMatch[1], compactDatabasePathForLog(statePathMatch[1]));
+  }
+  return text;
+}
+
 /** Formats and redacts arbitrary values before they are written to gateway logs. */
 export function formatForLog(value: unknown): string {
   try {
@@ -138,7 +164,7 @@ export function formatForLog(value: unknown): string {
         const name = typeof rec.name === "string" ? rec.name.trim() : "";
         const code =
           typeof rec.code === "string" || typeof rec.code === "number" ? String(rec.code) : "";
-        const parts = [name, rec.message.trim()].filter(Boolean);
+        const parts = [name, formatErrorMessageForLog(rec.message, rec)].filter(Boolean);
         if (code) {
           parts.push(`code=${code}`);
         }
@@ -177,7 +203,7 @@ function renderSingleErrorForLog(error: Error): string {
     parts.push(error.name);
   }
   if (error.message) {
-    parts.push(error.message);
+    parts.push(formatErrorMessageForLog(error.message, error));
   }
   const codeValue = isRecord(error) ? error.code : undefined;
   const code =

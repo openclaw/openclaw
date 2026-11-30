@@ -73,11 +73,16 @@ export const StateDatabaseMaintenanceScopeError = resolveGlobalSingleton(
       }
     },
 );
+export type StateDatabaseMaintenanceScopeError = InstanceType<
+  typeof StateDatabaseMaintenanceScopeError
+>;
 
 export const StateDatabaseAdmissionPendingError = resolveGlobalSingleton(
   Symbol.for("openclaw.stateDatabaseAdmissionPendingError"),
   () =>
     class extends StateDatabaseAccessError {
+      override name = "StateDatabaseAdmissionPendingError";
+
       constructor(
         readonly databasePath: string,
         message: string,
@@ -86,12 +91,17 @@ export const StateDatabaseAdmissionPendingError = resolveGlobalSingleton(
       }
     },
 );
+export type StateDatabaseAdmissionPendingError = InstanceType<
+  typeof StateDatabaseAdmissionPendingError
+>;
 
 /** A live foreign process holds offline-maintenance custody of this database. */
 export const StateDatabaseOfflineMaintenanceError = resolveGlobalSingleton(
   Symbol.for("openclaw.stateDatabaseOfflineMaintenanceError"),
   () =>
     class extends StateDatabaseAccessError {
+      override name = "StateDatabaseOfflineMaintenanceError";
+
       constructor(
         readonly databasePath: string,
         message: string,
@@ -100,3 +110,6 @@ export const StateDatabaseOfflineMaintenanceError = resolveGlobalSingleton(
       }
     },
 );
+export type StateDatabaseOfflineMaintenanceError = InstanceType<
+  typeof StateDatabaseOfflineMaintenanceError
+>;
