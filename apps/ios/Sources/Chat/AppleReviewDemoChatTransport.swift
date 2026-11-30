@@ -325,6 +325,9 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 contextWindow: 128_000,
                 supportsFastMode: true),
         ] + self.fixture.additionalModels
+        if let marks = ScreenshotFixtureMode.providerMarksModels {
+            choices += marks
+        }
         if ScreenshotFixtureMode.composerModelLayout {
             choices += [
                 OpenClawChatModelChoice(

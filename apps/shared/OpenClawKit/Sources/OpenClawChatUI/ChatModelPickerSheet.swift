@@ -376,7 +376,10 @@ private struct ChatModelPickerModelRow: View {
             self.onPick()
         } label: {
             HStack(spacing: 12) {
-                ChatProviderMark(providerID: self.providerID)
+                // A routed model shows its maker, like the composer chip; the provider row keeps the router's.
+                ChatProviderMark(providerID: ChatProviderMarks.markProviderID(
+                    provider: self.providerID,
+                    modelID: self.model.modelID) ?? self.providerID)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: name).font(OpenClawChatTypography.settingsBody).foregroundStyle(Color.primary)
                     if !detail.isEmpty {
