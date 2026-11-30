@@ -1008,6 +1008,7 @@
 /* An adjacent standalone activity is not part of this run. Keep its neighbor's
    identity available, without reserving a second row between operations. */
 .chat-virtual-row--compact-activity > .chat-group.assistant {
+  --chat-opening-activity-inset: 0px;
   grid-template: auto / [avatar] var(--chat-avatar-column) [message] minmax(0, 1fr) fit-content(30%);
 }
 
@@ -1022,9 +1023,15 @@
 
 .chat-virtual-row--compact-activity > .chat-group.assistant > .chat-group-footer {
   grid-area: 1 / 3;
+  align-self: center;
   width: auto;
   min-height: 0;
   margin-block-start: 0;
+
+  /* This identity sits beside the activity, not in a separate 24px footer row. */
+  > .chat-group-footer__meta {
+    min-height: 0;
+  }
 }
 
 .chat-group.chat-group--frame-fragment {

@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import * as immutableInstall from "../infra/update-immutable-install.js";
+import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -432,25 +432,35 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     },
   );
 
-  it("keeps optional immutable ownership failures out of Gateway boot", async () => {
-    const inspection = vi
-      .spyOn(immutableInstall, "inspectImmutableInstall")
-      .mockRejectedValueOnce(new Error("Immutable Node executable identity changed"));
-    onTestFinished(() => inspection.mockRestore());
-    listGatewayMethods.mockReturnValueOnce(["ping", "update.run"]);
-    const log = createLog();
+  it.each(["root", "current", "release"] as const)(
+    "suppresses immutable self-update without worker-backed reads (%s)",
+    async (entry) => {
+      await withOpenClawTestState({ label: "startup-immutable-update-methods" }, async () => {
+        const root = path.join(process.env.OPENCLAW_STATE_DIR!, "installation");
+        const release = path.join(root, "releases", "a".repeat(40));
+        const current = path.join(root, "current");
+        fs.mkdirSync(release, { recursive: true });
+        fs.symlinkSync(release, current, "dir");
+        const inspection = vi
+          .spyOn(immutableInstallRecord, "readImmutableInstallRecord")
+          .mockRejectedValueOnce(new Error("The SQLite worker must not run before bind"));
+        onTestFinished(() => inspection.mockRestore());
+        resolveOpenClawPackageRootSync.mockReturnValue({ root, current, release }[entry]);
+        listGatewayMethods.mockReturnValueOnce(["ping", "update.status", "update.run"]);
+        const log = createLog();
 
-    const result = await prepareGatewayBootstrap({
-      cfgAtStart: { plugins: { enabled: false } },
-      minimalTestGateway: true,
-      log,
-    });
+        const result = await prepareGatewayBootstrap({
+          cfgAtStart: { plugins: { enabled: false } },
+          minimalTestGateway: true,
+          log,
+        });
 
-    expect(result.baseGatewayMethods).toEqual(["ping", "update.run"]);
-    expect(log.warn).toHaveBeenCalledWith(
-      "Gateway update ownership inspection failed: Immutable Node executable identity changed",
-    );
-  });
+        expect(result.baseGatewayMethods).toEqual(["ping", "update.status"]);
+        expect(inspection).not.toHaveBeenCalled();
+        expect(log.warn).not.toHaveBeenCalled();
+      });
+    },
+  );
 
   it("derives startup activation from source config instead of runtime plugin defaults", async () => {
     const sourceConfig = {

@@ -125,7 +125,7 @@
     .chat-activity-group--step,
     .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
   ):first-child {
-  margin-block: 4px;
+  margin-block: var(--chat-opening-activity-inset, 4px);
 
   + .chat-bubble:not(.chat-bubble--tool-shell) {
     margin-block-start: calc(-1 * var(--chat-message-gap));
@@ -140,7 +140,10 @@
     .chat-activity-group--step,
     .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
   ):first-child {
-  margin-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
+  margin-block-start: var(
+    --chat-opening-activity-inset,
+    calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
+  );
 }
 
 .chat-group.tool {
