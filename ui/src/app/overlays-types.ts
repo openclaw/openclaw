@@ -1,15 +1,12 @@
 import type { SessionApprovalEvent } from "../../../packages/gateway-protocol/src/index.js";
+import type { InstallOwner } from "../../../src/infra/install-owner.js";
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import type { DevicePairSetupAccess, DevicePairSetupLifecycle } from "../lib/device-pair-setup.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "./exec-approval.ts";
 import type { SubmittedUpdateReport } from "./update-failure-report.ts";
-import type {
-  ApplicationStatusBanner,
-  RecordedUpdateAttempt,
-  createUpdateStatusRefresher,
-} from "./update-overlay-helpers.ts";
+import type { ApplicationStatusBanner, RecordedUpdateAttempt } from "./update-overlay-helpers.ts";
 
 export type UpdateFailureReportNotice = {
   attemptId: string;
@@ -17,6 +14,19 @@ export type UpdateFailureReportNotice = {
 };
 
 export type ApplicationUpdateOverlaySnapshot = {
+  updateRequestToken?: symbol | null;
+  /** A manual check permits a new confirmation, never an automatic retry. */
+  updateRequestOutcome?:
+    | {
+        runId: string;
+        run?: UpdateRunRecord;
+        readError?: string;
+        deliveryUnknown?: "unchecked" | "checked";
+      }
+    | { banner: ApplicationStatusBanner; deliveryUnknown?: "unchecked" | "checked" }
+    | null;
+  updateInstallOwner?: Pick<InstallOwner, "displayName" | "updateHint"> | null;
+  updateAdmissionFailure?: ApplicationStatusBanner | null;
   updateAvailable: UpdateAvailable | null;
   updateSchedule: UpdateScheduleState | null;
   heldUpdateCampaignId: string | null;
@@ -50,10 +60,12 @@ export type ApplicationOverlaySnapshot = ApplicationUpdateOverlaySnapshot & {
 export type ApplicationOverlays = {
   readonly snapshot: ApplicationOverlaySnapshot;
   subscribe: (listener: (snapshot: ApplicationOverlaySnapshot) => void) => () => void;
-  refreshUpdateStatus: ReturnType<typeof createUpdateStatusRefresher>;
-  acknowledgeUpdateRun: () => void;
+  refreshUpdateStatus: (
+    intent?: "manual" | "background" | "completion" | "recovery",
+  ) => Promise<boolean>;
+  acknowledgeUpdateRun: (expectedRunId?: string) => void;
   captureUpdateTarget: () => () => boolean;
-  runUpdate: () => Promise<void>;
+  runUpdate: (requestToken?: symbol) => Promise<void>;
   holdUpdate: () => Promise<boolean>;
   diagnoseUpdateFailure: (attemptId: string) => void;
   reportUpdateFailure: (attemptId: string) => Promise<void>;

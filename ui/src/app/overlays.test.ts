@@ -723,7 +723,13 @@ describe("application update overlays", () => {
     });
     const harness = createGatewayHarness(client(request));
     let updateRunningWhenDrained = false;
-    harness.update({ sessionKey: "agent:main:originating-chat" });
+    harness.update({
+      sessionKey: "agent:main:originating-chat",
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["update.run"] },
+      } as ApplicationGatewaySnapshot["hello"],
+    });
     const overlays = ownOverlays(harness.gateway, {
       getActiveSessionKey: () => harness.gateway.snapshot.sessionKey,
       drainConfigWrites: async () => {

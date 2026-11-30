@@ -12,11 +12,8 @@ import {
   isPending,
   latest,
   Loading,
-  refresh,
   Show,
 } from "solid-js";
-import { deviceSettingsGroupLabelKey } from "../../app-navigation.ts";
-import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
 import {
   formatUpdateCampaignLabel,
   formatUpdateTargetLabel,
@@ -40,8 +37,8 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatDateTimeMs, formatTimeAgo } from "../../lib/format.ts";
-import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { DeviceUpdates } from "./updates-device.tsx";
 import { RecordedAttempt } from "./updates-recorded-attempt.tsx";
 import { UpdatesSchedule } from "./updates-schedule.tsx";
 import { UpdatesStatus } from "./updates-status.tsx";
@@ -51,123 +48,6 @@ import {
   type UpdatesViewProps,
   type UpdatesCommandPresentation,
 } from "./updates-types.ts";
-
-function DeviceUpdates(props: {
-  capability: NativeDeviceSettingsCapability;
-  captureCommandPresentation: () => UpdatesCommandPresentation;
-}) {
-  const native = createMemo(() => projectNativeDeviceSettings(props.capability));
-  const snapshot = () => native().read();
-  const updates = () => snapshot()?.updates;
-  const [automatic, setAutomatic] = createOptimistic(() => updates()?.automatic ?? false);
-  const [saving, setSaving] = createOptimistic(false);
-  const [completed, setCompleted] = createSignal<Promise<void> | null>(null);
-  const outcome = createMemo(async () => completed());
-  const checked = createMemo(() => {
-    if (!saving() && completed()) {
-      latest(outcome);
-    }
-    return automatic();
-  });
-  let requestedValue = false;
-  const presentChange = action(function* (
-    view: UpdatesCommandPresentation,
-    value: boolean,
-    completion: Promise<void>,
-  ) {
-    if (view.isCurrent()) {
-      setAutomatic(value);
-      setSaving(true);
-    }
-    // The async receipt owns errors; this action owns only the saving affordance.
-    yield completion.catch(() => {});
-    if (view.isCurrent()) {
-      yield refresh(automatic);
-    }
-  });
-  const changeAutomatic = async (value: boolean) => {
-    const view = props.captureCommandPresentation();
-    requestedValue = value;
-    const capability = props.capability;
-    const pending = new Promise<void>((resolve, reject) => {
-      void capability.set("updates.automatic", value, (error) =>
-        error ? reject(error) : resolve(),
-      );
-    });
-    const completion = Promise.race([pending, view.retired]);
-    void setCompleted(() => completion);
-    await Promise.resolve();
-    return presentChange(view, value, completion);
-  };
-  return (
-    <Show when={snapshot() && updates()}>
-      <SettingsSection title={t(deviceSettingsGroupLabelKey(snapshot()!))}>
-        <SettingsRow
-          title={t("updates.device.version")}
-          control={
-            <SettingsValue
-              value={t("updates.device.versionBuild", {
-                version: snapshot()!.device.appVersion,
-                build: snapshot()!.device.appBuild,
-              })}
-            />
-          }
-        />
-        <Show
-          when={updates()!.available}
-          fallback={
-            <SettingsRow
-              title={t("updates.device.unavailable")}
-              description={updates()!.unavailableReason}
-            />
-          }
-        >
-          <Errored
-            fallback={(error, reset) => (
-              <SettingsRow
-                title={t("updates.device.automatic")}
-                description={formatUiError(error())}
-                control={
-                  <button
-                    class="btn btn--sm"
-                    type="button"
-                    onClick={() => {
-                      reset();
-                      void changeAutomatic(requestedValue);
-                    }}
-                  >
-                    {t("common.retry")}
-                  </button>
-                }
-              />
-            )}
-          >
-            <Loading fallback={<SettingsValue value={t("common.saving")} />}>
-              <SettingsToggleRow
-                title={t("updates.device.automatic")}
-                checked={checked()}
-                saving={saving()}
-                onChange={(value) => void changeAutomatic(value)}
-              />
-            </Loading>
-          </Errored>
-          <SettingsRow
-            title={t("updates.device.check")}
-            control={
-              <button
-                class="btn primary"
-                type="button"
-                onClick={() => props.capability.checkForUpdates()}
-              >
-                {t("updates.device.check")}
-              </button>
-            }
-          />
-        </Show>
-      </SettingsSection>
-    </Show>
-  );
-}
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
 
@@ -310,7 +190,18 @@ function GatewayUpdates(props: UpdatesViewProps) {
     // The receipt below owns errors; this action only owns the pending affordance.
     yield pending.catch(() => {});
   });
+  const needsDeliveryCheck = () =>
+    props.update.updateRequestOutcome?.deliveryUnknown === "unchecked";
+  const mayRequestUpdate = () =>
+    props.connected &&
+    props.canAdmin &&
+    props.canUpdate &&
+    !props.update.updateInstallOwner &&
+    !needsDeliveryCheck();
   const updateNow = async () => {
+    if (!mayRequestUpdate()) {
+      return;
+    }
     const view = props.captureCommandPresentation();
     const pending = Promise.race([props.onUpdateNow(), view.retired]);
     void setConfirmation(() => pending);
@@ -406,6 +297,7 @@ function GatewayUpdates(props: UpdatesViewProps) {
     );
   };
   const checkRequired = () =>
+    needsDeliveryCheck() ||
     Boolean(
       props.update.updateStatusCheckBanner &&
       !isUpdateActionable(
@@ -437,6 +329,7 @@ function GatewayUpdates(props: UpdatesViewProps) {
         {...props}
         confirming={confirming()}
         checking={checking()}
+        needsDeliveryCheck={needsDeliveryCheck()}
         onUpdateNow={updateNow}
       />
       <SettingsSection title={t("updates.page.policyTitle")}>
@@ -462,7 +355,7 @@ function GatewayUpdates(props: UpdatesViewProps) {
           onChange={props.onUpdateChecksChange}
         />
         <Show
-          when={props.canUpdate}
+          when={props.canUpdate && !props.update.updateInstallOwner}
           fallback={
             <SettingsRow
               title={t("updates.page.automaticUpdates")}
@@ -542,7 +435,7 @@ function GatewayUpdates(props: UpdatesViewProps) {
                   />
                 </Show>
               </div>
-              <Show when={props.update.updateStatusCheckBanner}>
+              <Show when={props.update.updateStatusCheckBanner || needsDeliveryCheck()}>
                 <button
                   type="button"
                   class="btn btn--sm"
@@ -638,35 +531,52 @@ function GatewayUpdates(props: UpdatesViewProps) {
         <Show when={!run()}>
           <CommitList {...props} />
         </Show>
-        <Show when={props.canUpdate}>
-          <SettingsRow
-            title={t("updates.page.updateNow")}
-            description={t(
-              formatUpdateTargetLabel(props.update.updateSchedule, props.update.updateAvailable)
-                ? "updates.page.updateNowDescription"
-                : "updates.page.noKnownUpdateDescription",
-            )}
-            control={
-              <button
-                type="button"
-                class="btn"
-                title={updateButtonTitle()}
-                disabled={
-                  confirming() ||
-                  props.updateBusy ||
-                  props.update.updateStatusRefreshing ||
-                  !props.connected ||
-                  !props.canAdmin ||
-                  !props.canUpdate ||
-                  checkRequired()
+        <Show
+          when={props.update.updateInstallOwner}
+          fallback={
+            <Show when={props.canUpdate}>
+              <SettingsRow
+                title={t("updates.page.updateNow")}
+                description={
+                  props.update.updateAdmissionFailure?.text ??
+                  t(
+                    formatUpdateTargetLabel(
+                      props.update.updateSchedule,
+                      props.update.updateAvailable,
+                    )
+                      ? "updates.page.updateNowDescription"
+                      : "updates.page.noKnownUpdateDescription",
+                  )
                 }
-                onClick={() => void updateNow()}
-              >
-                <Icon name="download" />
-                {props.updateBusy ? t("updates.page.updating") : t("updates.page.updateNow")}
-              </button>
-            }
-          />
+                control={
+                  <button
+                    type="button"
+                    class="btn"
+                    title={updateButtonTitle()}
+                    disabled={
+                      confirming() ||
+                      props.updateBusy ||
+                      props.update.updateStatusRefreshing ||
+                      !props.connected ||
+                      !props.canAdmin ||
+                      checkRequired()
+                    }
+                    onClick={() => void updateNow()}
+                  >
+                    <Icon name="download" />
+                    {props.updateBusy ? t("updates.page.updating") : t("updates.page.updateNow")}
+                  </button>
+                }
+              />
+            </Show>
+          }
+        >
+          {(owner) => (
+            <SettingsRow
+              title={t("updates.page.hostManagedStatus", { name: owner().displayName })}
+              description={owner().updateHint}
+            />
+          )}
         </Show>
       </SettingsSection>
       <p class="settings-page__hint">
@@ -678,13 +588,21 @@ function GatewayUpdates(props: UpdatesViewProps) {
         fallback={(error, reset) => (
           <InlineAlert tone="danger" role="alert">
             {formatUiError(error())}
-            <RetryAction
-              type="button"
-              onRetry={() => {
-                reset();
-                void updateNow();
-              }}
-            />
+            <Show
+              when={
+                mayRequestUpdate() &&
+                props.update.updateAdmissionFailure?.retryable !== false &&
+                props.update.updateStatusBanner?.retryable !== false
+              }
+            >
+              <RetryAction
+                type="button"
+                onRetry={() => {
+                  reset();
+                  void updateNow();
+                }}
+              />
+            </Show>
           </InlineAlert>
         )}
       >

@@ -15,7 +15,7 @@ import type { UpdatesCommandPresentation, UpdatesViewProps } from "./updates-typ
 registerEnglishCatalog(registerUpdateActionsEnglish);
 
 export function RecordedAttempt(
-  props: UpdatesViewProps & { confirming: boolean; checking: boolean },
+  props: UpdatesViewProps & { confirming: boolean; checking: boolean; needsDeliveryCheck: boolean },
 ) {
   const [reporting, setReporting] = createOptimistic(false);
   const presentReport = action(function* (
@@ -56,6 +56,9 @@ export function RecordedAttempt(
     }
     if (props.updateBusy) {
       return t("updates.sidebar.updating");
+    }
+    if (props.needsDeliveryCheck) {
+      return t("updates.page.checkRequired");
     }
     return props.update.updateStatusRefreshing ? t("updates.page.checking") : null;
   };
@@ -122,7 +125,14 @@ export function RecordedAttempt(
                     {t("updates.page.diagnoseFailure")}
                   </button>
                 </Show>
-                <Show when={failed()}>
+                <Show
+                  when={
+                    failed() &&
+                    !props.update.updateInstallOwner &&
+                    props.update.updateAdmissionFailure?.retryable !== false &&
+                    props.update.updateStatusBanner?.retryable !== false
+                  }
+                >
                   <button
                     class="btn btn--sm primary"
                     type="button"

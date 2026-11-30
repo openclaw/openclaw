@@ -42,7 +42,7 @@ it("uses the connected Gateway version to keep a previous failure read-only", as
     createComponent(UpdatesPage, {
       ...createUpdatesViewProps({ configObject: {} }),
       context,
-      onCheckStatus: () => overlays.refreshUpdateStatus(),
+      onCheckStatus: () => overlays.refreshUpdateStatus("recovery"),
     }),
   );
   try {
@@ -93,7 +93,7 @@ it.each(["loading", "open"] as const)(
         ...createUpdatesViewProps({ configObject: {} }),
         context,
         nowMs: undefined,
-        onCheckStatus: () => overlays.refreshUpdateStatus(),
+        onCheckStatus: () => overlays.refreshUpdateStatus("recovery"),
       }),
     );
     const updateButton = () =>

@@ -56,10 +56,10 @@ export function CustodianAlertCard(props: {
                   isCurrentTarget: context.overlays.captureUpdateTarget(),
                   canStartNativeUpdate: () =>
                     canCallGatewayMethod(context.gateway.snapshot, "update.run", "operator.admin"),
-                  startGatewayUpdate: () => void context.overlays.runUpdate(),
+                  startGatewayUpdate: (token) => void context.overlays.runUpdate(token),
                   watchUpdateProgress: createUpdateProgressWatcher(context),
-                  onAcknowledge: () => context.overlays.acknowledgeUpdateRun(),
-                  onCheckStatus: () => context.overlays.refreshUpdateStatus(),
+                  onAcknowledge: context.overlays.acknowledgeUpdateRun,
+                  onCheckStatus: () => context.overlays.refreshUpdateStatus("recovery"),
                   onReviewUpdate: () => context.navigate("updates"),
                   updateAvailable: context.overlays.snapshot.updateAvailable,
                   updateSchedule: context.overlays.snapshot.updateSchedule,

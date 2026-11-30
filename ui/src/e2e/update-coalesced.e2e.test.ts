@@ -181,76 +181,130 @@ suite.define(() => {
     });
   });
 
-  it.each([
-    ["response-first", true],
-    ["disconnect-first", false],
-  ] as const)("settles the managed update (%s)", async (artifactName, responseFirst) => {
-    const expectedText = "Expected v2.0.0, running v1.0.0";
-    await suite.withPage(pageOptions(), async ({ page }) => {
-      const pageErrors = watchPageErrors(page);
-      let run = createUpdateRunFixture({
-        phase: "restarting",
-        before: { version: "1.0.0" },
-        target: { kind: "package", version: "2.0.0" },
-      });
-      const response = { ok: true, runId: run.runId, handoff: { status: "started" } };
-      const gateway = await installMockGateway(page, {
-        deferredMethods: ["update.run"],
-        methodResponses: runResponses(run),
-      });
-
-      await announceUpdate(page, gateway);
-      await startUpdate(page);
-      await gateway.waitForRequest("update.run");
-      if (responseFirst) {
-        await gateway.resolveDeferred("update.run", response);
-        await button(page, "Updating…").waitFor();
-      }
-      await gateway.setOnline(false);
-      run = {
-        ...run,
-        phase: "finished",
-        status: "failed",
-        reason: "version-mismatch",
-        updatedAtMs: run.updatedAtMs + 1,
-        finishedAtMs: Date.now(),
-        after: { version: "2.0.0" },
-        verification: {
-          booted: true,
-          serviceRunning: true,
-          runningVersion: "1.0.0",
-          versionMatch: false,
-        },
-        steps: [{ step: "verifying", status: "failed", detail: expectedText }],
-      };
-      await gateway.setMethodResponse("update.runs.get", { run });
-      await gateway.setMethodResponse("update.status", { activeRun: null, lastRun: run });
-      await gateway.setGatewayBootId(`managed-handoff-${artifactName}`);
-      await gateway.setOnline(true);
-
-      try {
-        const dialog = updateDialog(page);
-        await dialog.locator('[data-run-status="failed"]').waitFor();
-        const diagnostics = dialog.locator(".update-run-view__diagnostics");
-        expect(await diagnostics.getAttribute("open")).toBeNull();
-        await diagnostics.locator("summary").click();
-        await text(dialog.locator(".update-run-view__details"), expectedText).waitFor();
-        expect(await dialog.locator('[data-oracle="version"]').getAttribute("data-state")).toBe(
-          "fail",
-        );
-        expect(await dialog.locator("[data-run-id]").getAttribute("data-run-id")).toBe(run.runId);
-      } catch (error) {
-        await captureControlUiE2eFailureDiagnostics(page, {
-          error: error instanceof Error ? error : new Error(String(error)),
-          label: `managed-handoff-${artifactName}`,
-          pageErrors,
+  it.each(["response-first", "disconnect-first"] as const)(
+    "keeps the initiating update separate from Settings history (%s)",
+    async (order) => {
+      const expectedText = "Expected v2.0.0, running v1.0.0";
+      await suite.withPage(pageOptions(), async ({ page }) => {
+        const pageErrors = watchPageErrors(page);
+        const run = createUpdateRunFixture({
+          phase: "restarting",
+          before: { version: "1.0.0" },
+          target: { kind: "package", version: "2.0.0" },
         });
-        throw error;
-      }
-      expect(await gateway.getRequests("update.run")).toHaveLength(1);
-      expect(pageErrors).toEqual([]);
-    });
-  });
+        const gateway = await installMockGateway(page, {
+          deferredMethods: ["update.run"],
+          methodResponses: runResponses(order === "response-first" ? run : null),
+        });
+
+        await announceUpdate(page, gateway);
+        await startUpdate(page);
+        await gateway.waitForRequest("update.run");
+        const dialog = updateDialog(page);
+        const tracked = dialog.locator(`[data-run-id="${run.runId}"]`);
+        const unknown = dialog.getByText("Couldn’t confirm the update outcome.");
+        if (order === "response-first") {
+          await gateway.resolveDeferred("update.run", {
+            ok: true,
+            runId: run.runId,
+            handoff: { status: "started" },
+          });
+          await tracked.waitFor();
+        }
+        await gateway.setOnline(false);
+        const now = Date.now();
+        if (order === "response-first") {
+          await gateway.setMethodResponse("update.runs.get", {
+            run: {
+              ...run,
+              phase: "finished",
+              status: "failed",
+              reason: "version-mismatch",
+              updatedAtMs: now - 1,
+              finishedAtMs: now - 1,
+              after: { version: "2.0.0" },
+              verification: {
+                booted: true,
+                serviceRunning: true,
+                runningVersion: "1.0.0",
+                versionMatch: false,
+              },
+              steps: [{ step: "verifying", status: "failed", detail: expectedText }],
+            },
+          });
+        } else {
+          await unknown.waitFor();
+        }
+        const other = createUpdateRunFixture({
+          runId: "0b59a772-31ce-4238-8603-eb80a2d325f1",
+          trigger: "cli",
+          phase: "finished",
+          status: "failed",
+          reason: "global-install-failed",
+          createdAtMs: now,
+          updatedAtMs: now,
+          finishedAtMs: now,
+          steps: [{ step: "install", status: "failed", detail: "CLI package install failed." }],
+        });
+        await gateway.setMethodResponse("update.status", { activeRun: null, lastRun: other });
+        await gateway.setGatewayBootId(`managed-handoff-${order}`);
+        await gateway.setOnline(true);
+
+        try {
+          const check = dialog.getByRole("button", { name: "Check status", exact: true });
+          const retry = dialog.getByRole("button", { name: "Retry update", exact: true });
+          const review = dialog.getByRole("button", { name: "Review update", exact: true });
+          const close = dialog
+            .locator("openclaw-modal-actions")
+            .getByRole("button", { name: "Close", exact: true });
+          if (order === "response-first") {
+            await expect.poll(() => tracked.getAttribute("data-run-status")).toBe("failed");
+          } else {
+            await expect.poll(() => check.isEnabled()).toBe(true);
+            await unknown.waitFor();
+            await review.waitFor();
+            await close.waitFor();
+            expect(await retry.count()).toBe(0);
+          }
+          await check.click();
+          await text(dialog, "Status refreshed.").waitFor();
+          if (order === "response-first") {
+            expect(await tracked.getAttribute("data-run-status")).toBe("failed");
+            const diagnostics = tracked.locator(".update-run-view__diagnostics");
+            expect(await diagnostics.getAttribute("open")).toBeNull();
+            await diagnostics.locator("summary").click();
+            await text(tracked.locator(".update-run-view__details"), expectedText).waitFor();
+            expect(
+              await tracked.locator('[data-oracle="version"]').getAttribute("data-state"),
+            ).toBe("fail");
+            await close.click();
+            await dialog.waitFor({ state: "detached" });
+            await page.keyboard.press("Control+Shift+,");
+            await page.locator('.settings-sidebar a[href="/settings/updates"]').click();
+          } else {
+            await unknown.waitFor();
+            expect(await dialog.locator("openclaw-update-run-view").count()).toBe(0);
+            expect(await retry.count()).toBe(0);
+            await review.click();
+            await dialog.waitFor({ state: "detached" });
+          }
+          await page.waitForURL("**/settings/updates");
+          await page.locator(`openclaw-config-page [data-run-id="${other.runId}"]`).waitFor();
+          await openUpdateConfirmation(page, true);
+          await dialog.locator(`[data-run-id="${other.runId}"]`).waitFor();
+        } catch (error) {
+          await captureControlUiE2eFailureDiagnostics(page, {
+            error: error instanceof Error ? error : new Error(String(error)),
+            label: `managed-handoff-${order}`,
+            pageErrors,
+          });
+          throw error;
+        }
+        expect(await gateway.getRequests("update.run")).toHaveLength(1);
+        expect(pageErrors).toEqual([]);
+      });
+    },
+  );
 
   it.each(["available", "failed", "skipped"] as const)(
     "routes the %s sidebar update through live Mac app ownership",

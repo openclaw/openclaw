@@ -143,6 +143,7 @@ const enUpdateActions = {
     checkError: en.updates.checkError,
     status: en.updates.status,
     outcomeUnknown: en.updates.outcomeUnknown,
+    requestNotSent: en.updates.requestNotSent,
     triage: {
       hostHint: en.updates.triage.hostHint,
       failedTitle: "Diagnose failed update",

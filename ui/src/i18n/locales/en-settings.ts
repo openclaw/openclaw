@@ -1460,6 +1460,7 @@ const enSettings = {
       available: "Update available {target}",
       upToDate: "Up to date",
       statusUnavailable: "Update status unavailable",
+      hostManagedStatus: "Managed by {name}",
       gitCommitAhead: "{count} commit ahead of tracked upstream",
       gitCommitsAhead: "{count} commits ahead of tracked upstream",
       gitDiverged: "Diverged · {ahead} ahead, {behind} behind",

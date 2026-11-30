@@ -120,21 +120,18 @@ function attachTheme(context: ApplicationContext) {
   onTestFinished(() => theme.dispose());
   return theme;
 }
-function updateReadContext(
-  first: Promise<boolean>,
-  second: Promise<boolean>,
-  text = "Current update status",
-  source?: "read",
-) {
+function updateReadContext(first: Promise<boolean>, second: Promise<boolean>, source?: "read") {
   const refreshUpdateStatus = vi
     .fn<ApplicationContext["overlays"]["refreshUpdateStatus"]>()
     .mockReturnValueOnce(first)
     .mockReturnValueOnce(second);
+  const banner = { source, tone: "warn", text: "Current update status" };
+  const updateRequestOutcome = { banner, deliveryUnknown: "unchecked" };
   const context = configContext({
     gateway: connectedGateway(["update.status", "update.run"]),
     overlays: {
       refreshUpdateStatus,
-      snapshot: { updateStatusBanner: { ...(source ? { source } : {}), tone: "warn", text } },
+      snapshot: { updateStatusBanner: banner, updateRequestOutcome },
     },
   });
   return { context, refreshUpdateStatus };
@@ -720,20 +717,21 @@ it.each([
   expect(state.mutationDisabled()).toBe(true);
 });
 
-it.each([false, true])("presents and retries update status reads (failed=%s)", async (failed) => {
+const statusChecks = ["Check status", "Check for updates", "Retry"];
+it.each(statusChecks)("only requests recovery after clicking %s", async (label) => {
+  const failed = label === "Retry";
   const initial = deferred<boolean>();
   const manual = deferred<boolean>();
   const { context, refreshUpdateStatus } = updateReadContext(
     initial.promise,
     manual.promise,
-    "Current update status",
     failed ? undefined : "read",
   );
   const { container } = mountConfigPage(context, { pageId: "updates" });
   const status = () => container.querySelector(".settings-status")?.textContent;
   await waitForSolid(() => expect(status()).toContain("Checking for updates…"));
   expect(container.querySelectorAll('input[role="switch"]')).toHaveLength(2);
-  expect(refreshUpdateStatus).toHaveBeenCalledOnce();
+  expect(refreshUpdateStatus.mock.calls).toEqual([["manual"]]);
 
   if (failed) {
     initial.reject(new Error("Synthetic status read failed"));
@@ -747,9 +745,11 @@ it.each([false, true])("presents and retries update status reads (failed=%s)", a
     await waitForSolid(() => expect(status()).toContain("Current update status"));
   }
   expect(container.querySelectorAll('input[role="switch"]')).toHaveLength(2);
+  expect(buttonNamed(container, "Update Gateway…").disabled).toBe(true);
+  expect(buttonNamed(container, "Retry update").disabled).toBe(true);
   const check = failed
     ? container.querySelector<HTMLButtonElement>(".updates-status-check-failed button")!
-    : buttonNamed(container, "Check status");
+    : buttonNamed(container, label);
   check.click();
   await waitForSolid(() => expect(status()).toContain("Checking for updates…"));
   if (!failed) {
@@ -763,7 +763,7 @@ it.each([false, true])("presents and retries update status reads (failed=%s)", a
     }
   });
   expect(container.querySelector(".updates-status-check-failed")).toBeNull();
-  expect(refreshUpdateStatus).toHaveBeenCalledTimes(2);
+  expect(refreshUpdateStatus.mock.calls).toEqual([["manual"], ["recovery"]]);
 });
 
 it("retires an update status receipt when the page leaves and re-enters", async () => {
@@ -779,7 +779,7 @@ it("retires an update status receipt when the page leaves and re-enters", async 
   expect(refreshUpdateStatus).toHaveBeenCalledOnce();
   view.update({ pageId: "advanced" });
   view.update({ pageId: "updates" });
-  expect(refreshUpdateStatus).toHaveBeenCalledTimes(2);
+  expect(refreshUpdateStatus.mock.calls).toEqual([["manual"], ["manual"]]);
   first.resolve(false);
   await waitForSolid(() => expect(status()).toContain("Checking for updates…"));
   second.resolve(true);

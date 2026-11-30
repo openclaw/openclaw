@@ -373,7 +373,7 @@ describe("update triage presentation", () => {
         ? { sessionId: params?.sessionId, reply: "Ready to inspect the installation." }
         : {};
     });
-    const { context, setGatewaySnapshot } = createContext(request);
+    const { context, setGatewaySnapshot } = createContext(request, ["openclaw.chat", "update.run"]);
     const overlays = createApplicationOverlays(context.gateway, {
       onUpdateFailure: (failure, admission) =>
         presentUpdateFailureTriage(context, failure, admission),

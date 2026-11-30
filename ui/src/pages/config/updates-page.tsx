@@ -70,11 +70,11 @@ export function UpdatesPage(props: {
         const update = overlays().read();
         return confirmAndStartUpdate({
           isCurrentTarget: context.overlays.captureUpdateTarget(),
-          startGatewayUpdate: () => void context.overlays.runUpdate(),
+          startGatewayUpdate: (token) => void context.overlays.runUpdate(token),
           // The dialog outlives this page, so read live snapshots after each change.
           watchUpdateProgress: createUpdateProgressWatcher(context),
-          onCheckStatus: () => context.overlays.refreshUpdateStatus(),
-          onAcknowledge: () => context.overlays.acknowledgeUpdateRun(),
+          onCheckStatus: () => context.overlays.refreshUpdateStatus("recovery"),
+          onAcknowledge: context.overlays.acknowledgeUpdateRun,
           updateAvailable: update.updateAvailable,
           updateSchedule: update.updateSchedule,
           // Keep Gateway routing: this row has no native-decline listener.

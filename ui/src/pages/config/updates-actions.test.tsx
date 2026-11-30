@@ -39,6 +39,8 @@ function toggle(title: string) {
   return row(title).querySelector<HTMLInputElement>('input[role="switch"]')!;
 }
 
+const owner = { displayName: "Test desktop app", updateHint: "Update in the app." };
+
 it.each([
   ["onUpdateNow", "Update Gateway…"],
   ["onReportFailure", "Report update failure"],
@@ -96,6 +98,67 @@ it("offers retry after rollback without telling the user to diagnose before retr
   expect(onUpdateNow).toHaveBeenCalledOnce();
 });
 
+it("replaces the Gateway update action with host instructions until ownership clears", () => {
+  const onUpdateNow = vi.fn(async () => {});
+  renderUpdates({ onUpdateNow, update: { updateInstallOwner: owner } });
+  expect(toggle("Automatic updates")).toBeNull();
+  expect(container.querySelector('[aria-label="Update schedule"]')).toBeNull();
+  expect(container.textContent).toContain(owner.displayName);
+  expect(container.textContent).toContain(owner.updateHint);
+  expect(container.textContent).not.toContain("Update Gateway…");
+  renderUpdates({ onUpdateNow, update: { updateInstallOwner: null } });
+  expect(toggle("Automatic updates")).not.toBeNull();
+  expect(container.querySelector('[aria-label="Update schedule"]')).not.toBeNull();
+  expect(container.textContent).not.toContain(owner.updateHint);
+  row("Update Gateway…").querySelector<HTMLButtonElement>("button")!.click();
+  expect(onUpdateNow).toHaveBeenCalledOnce();
+});
+
+it("does not offer a retry for an explicitly non-retryable rejection", () => {
+  const banner = { tone: "danger", text: "Update request refused" } as const;
+  const onUpdateNow = vi.fn(async () => {});
+  const retry = () =>
+    [...container.querySelectorAll<HTMLButtonElement>("button:enabled")].find(
+      (button) => button.textContent?.trim() === "Retry update",
+    );
+  renderUpdates({ onUpdateNow, update: { updateStatusBanner: { ...banner, retryable: false } } });
+  expect(container.textContent).toContain(banner.text);
+  expect(retry()).toBeUndefined();
+  renderUpdates({ onUpdateNow, update: { updateStatusBanner: banner } });
+  retry()?.click();
+  expect(onUpdateNow).toHaveBeenCalledOnce();
+});
+
+it("keeps a refused Gateway action separate from a historical failed run", () => {
+  const other = createUpdateRunFixture({
+    runId: "06f54aa9-f9e8-477c-b7cb-ba249417ab97",
+    status: "failed",
+    phase: "finished",
+    reason: "Other operator install failed",
+    verification: { serviceRunning: true, runningVersion: "0.9.0" },
+  });
+  const history = () => container.querySelector(`[data-run-id="${other.runId}"]`);
+  const text = "Gateway refused this request";
+  renderUpdates({
+    update: {
+      updateRun: other,
+      updateAdmissionFailure: { tone: "danger", retryable: false, text },
+    },
+  });
+  expect(row("Update Gateway…").textContent).toContain(text);
+  expect(history()?.textContent).toContain(
+    "Last update run failed (Other operator install failed)",
+  );
+  expect(history()?.textContent).not.toContain(text);
+
+  renderUpdates({ update: { updateRun: other, updateInstallOwner: owner } });
+  expect(container.textContent).toContain(owner.updateHint);
+  expect(history()?.textContent).toContain(
+    "Last update run failed (Other operator install failed)",
+  );
+  expect(history()?.textContent).not.toContain(owner.updateHint);
+});
+
 it("shows a failed confirmation load and retries the command", async () => {
   const onUpdateNow = vi
     .fn<() => Promise<void>>()
@@ -105,6 +168,11 @@ it("shows a failed confirmation load and retries the command", async () => {
   row("Update Gateway…").querySelector<HTMLButtonElement>("button")!.click();
   const alert = () => container.querySelector('[role="alert"]');
   await waitForSolid(() => expect(alert()?.textContent).toContain("Confirmation unavailable"));
+  renderUpdates({ onUpdateNow, canUpdate: false });
+  expect(alert()?.textContent).toContain("Confirmation unavailable");
+  expect(alert()?.querySelector("button")).toBeNull();
+  expect(onUpdateNow).toHaveBeenCalledOnce();
+  renderUpdates({ onUpdateNow });
   container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
   await waitForSolid(() => expect(alert()).toBeNull());
   expect(onUpdateNow).toHaveBeenCalledTimes(2);

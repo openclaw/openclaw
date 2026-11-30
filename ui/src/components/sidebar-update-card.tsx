@@ -20,7 +20,7 @@ import {
 import {
   confirmAndStartUpdate,
   type ConfirmAndStartUpdateParams,
-  type UpdateProgress,
+  type WatchUpdateProgress,
 } from "../app/update-confirmation.ts";
 import type { ApplicationStatusBanner } from "../app/update-overlay-helpers.ts";
 import { projectUpdateRun } from "../app/update-run-projection.ts";
@@ -47,6 +47,8 @@ registerEnglishCatalog(registerSidebarAttentionEnglish);
 // Update titles and finishing-campaign copy.
 registerEnglishCatalog(registerUpdateActionsEnglish);
 
+type SidebarStatusCheckMode = "manual" | "recovery";
+
 export type SidebarUpdateCardProps = {
   compact: boolean;
   updateAvailable: UpdateAvailable | null;
@@ -57,16 +59,16 @@ export type SidebarUpdateCardProps = {
   updateRunAcknowledged: boolean;
   connected: boolean;
   serving?: UpdateRunServingIdentity;
-  onCheckStatus?: () => Promise<boolean>;
+  onCheckStatus?: (mode: SidebarStatusCheckMode) => Promise<boolean>;
   prepareRetry?: ConfirmAndStartUpdateParams["prepareRetry"];
-  onAcknowledge?: () => void;
+  onAcknowledge?: ConfirmAndStartUpdateParams["onAcknowledge"];
   statusBanner: ApplicationStatusBanner | null;
-  watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
+  watchUpdateProgress?: WatchUpdateProgress;
   canUpdate: boolean;
   canNativeUpdate: boolean;
   canStartNativeUpdate?: ConfirmAndStartUpdateParams["canStartNativeUpdate"];
   canHoldUpdate: boolean;
-  onUpdate: () => void;
+  onUpdate: ConfirmAndStartUpdateParams["startGatewayUpdate"];
   captureUpdateTarget?: () => () => boolean;
   refreshRequired: boolean;
   onRefresh: () => Promise<boolean>;
@@ -199,7 +201,7 @@ export function SidebarUpdateCard(
     return refreshed;
   });
 
-  const checkTarget = async () => {
+  const checkTarget = async (mode: SidebarStatusCheckMode) => {
     const check = props.onCheckStatus;
     if (!check) {
       return true;
@@ -209,7 +211,7 @@ export function SidebarUpdateCard(
     }
     targetCheckPending = true;
     // Observe the owner operation, not the action whose settlement these reads can hold.
-    const completion = (async () => check())().catch(() => false);
+    const completion = (async () => check(mode))().catch(() => false);
     setTargetCompletion({ result: completion });
     try {
       return await checkStatus(completion);
@@ -224,7 +226,7 @@ export function SidebarUpdateCard(
     const viaNativeApp = hasNativeUpdateBridge();
     const canStart = () => (viaNativeApp ? props.canNativeUpdate : props.canUpdate);
     // Native-app updates own their discovery; Gateway freshness cannot gate them.
-    if (busy || !canStart() || (!viaNativeApp && !(await checkTarget()))) {
+    if (busy || !canStart() || (!viaNativeApp && !(await checkTarget("manual")))) {
       return;
     }
     if (
@@ -248,6 +250,7 @@ export function SidebarUpdateCard(
       return;
     }
     const onUpdate = props.onUpdate ?? (() => undefined);
+    const onCheckStatus = props.onCheckStatus;
     void confirmAndStartUpdate({
       isCurrentTarget,
       existingRun,
@@ -255,7 +258,7 @@ export function SidebarUpdateCard(
       prepareGatewayFallback: props.prepareRetry,
       canStartNativeUpdate: props.canStartNativeUpdate,
       startGatewayUpdate: onUpdate,
-      onCheckStatus: props.onCheckStatus,
+      onCheckStatus: onCheckStatus ? () => onCheckStatus("recovery") : undefined,
       onReviewUpdate: props.onReviewUpdate ?? (() => undefined),
       onAcknowledge: props.onAcknowledge,
       watchUpdateProgress: props.watchUpdateProgress,
@@ -386,7 +389,7 @@ export function SidebarUpdateCard(
             onToggle={(open) => {
               setExpanded(open);
               if (open && expansionChecksTarget()) {
-                void checkTarget();
+                void checkTarget("manual");
               }
             }}
             onDismiss={props.onDismiss}
@@ -622,7 +625,7 @@ export function SidebarUpdateCard(
               type="button"
               class="sidebar-update-card__review"
               disabled={checking() || props.connected === false}
-              onClick={() => void checkTarget()}
+              onClick={() => void checkTarget("recovery")}
             >
               {checking() ? t("updates.sidebar.checking") : t("connection.retryNow")}
             </button>

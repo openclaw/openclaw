@@ -118,6 +118,25 @@ it.for(["resolve", "reject"] as const)(
   },
 );
 
+it("distinguishes retryable: false from an omitted flag on deferred error frames", async ({
+  gatewayPage,
+}) => {
+  gatewayPage.execute(createControlUiMockGatewayInitScript());
+  const gateway = (gatewayPage.window as MockGatewayWindow).openclawControlUiE2eGateway!;
+  const { send } = gatewayPage.connect();
+  await flush();
+
+  const cases = { explicit: { retryable: false }, omitted: {} };
+  for (const [id, flags] of Object.entries(cases)) {
+    gateway.deferNext("health");
+    send(id, "health");
+    await flush();
+    const error = { code: "UNAVAILABLE", message: "Unavailable", ...flags };
+    gateway.rejectDeferred("health", error);
+    expect(gatewayPage.responses.at(-1)).toStrictEqual({ type: "res", id, ok: false, error });
+  }
+});
+
 it("keeps roster deferrals separate from child queries", async ({ gatewayPage }) => {
   const { window, execute, responses: frames } = gatewayPage;
   execute(createControlUiMockGatewayInitScript());

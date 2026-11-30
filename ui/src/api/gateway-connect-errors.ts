@@ -26,6 +26,8 @@ export type GatewayBrowserCloseInfo = {
 };
 
 export class GatewayRequestError extends GatewayProtocolRequestError {
+  readonly explicitlyNonRetryable: boolean;
+
   constructor(error: ErrorShape) {
     const details = enrichProtocolMismatchDetails(error.message, error.details);
     super({
@@ -34,6 +36,7 @@ export class GatewayRequestError extends GatewayProtocolRequestError {
       message: formatConnectErrorMessage({ message: error.message, details }),
     });
     this.name = "GatewayRequestError";
+    this.explicitlyNonRetryable = error.retryable === false;
   }
 }
 

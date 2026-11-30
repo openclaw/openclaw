@@ -10,7 +10,7 @@ import { selectApplicationSession } from "../app/agent-selection.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { CatalogOpenTarget } from "../app/settings.ts";
 import type { ThemeMode } from "../app/theme.ts";
-import type { UpdateProgress } from "../app/update-confirmation.ts";
+import type { WatchUpdateProgress } from "../app/update-confirmation.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
 import type { GatewayStatus } from "../lib/gateway-status.ts";
 import {
@@ -64,7 +64,7 @@ export type AppSidebarProps = {
   themeMode: ThemeMode;
   gatewayVersion: string | null;
   devGitBranch: string | null;
-  watchUpdateProgress: ((listener: (progress: UpdateProgress) => void) => () => void) | undefined;
+  watchUpdateProgress: WatchUpdateProgress | undefined;
   onOpenPalette: (() => void) | undefined;
   onRetryConnect: (() => void) | undefined;
   onToggleSidebar: (() => void) | undefined;

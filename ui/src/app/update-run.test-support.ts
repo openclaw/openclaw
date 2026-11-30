@@ -6,6 +6,7 @@ export function updateRunHarness(request: RequestFn) {
   harness.update({
     hello: {
       auth: { role: "operator", scopes: ["operator.admin"] },
+      features: { methods: ["update.run", "update.status"] },
       server: { version: "1.0.0" },
       snapshot: {
         updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },

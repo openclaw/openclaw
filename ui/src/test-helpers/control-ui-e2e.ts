@@ -2246,7 +2246,7 @@ function installControlUiMockGateway(
             code: error?.code ?? "INVALID_REQUEST",
             message: error?.message ?? "mock Gateway rejected request",
             ...(error?.details ? { details: error.details } : {}),
-            ...(error?.retryable ? { retryable: true } : {}),
+            ...(error?.retryable !== undefined ? { retryable: error.retryable } : {}),
           },
         });
       }

@@ -22,8 +22,8 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
     };
   });
   const [read, setRead] = createSignal<Promise<boolean> | null>(null, { ownedWrite: true });
-  function refresh() {
-    const completion = context.overlays.refreshUpdateStatus();
+  function refresh(intent: "manual" | "recovery") {
+    const completion = context.overlays.refreshUpdateStatus(intent);
     void setRead(() => completion);
     return completion;
   }
@@ -33,7 +33,7 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
       return update.updateRunning || update.updateReconciliationPending;
     },
     read,
-    refresh,
+    checkStatus: () => refresh("recovery"),
     captureCommandPresentation(this: void): UpdatesCommandPresentation {
       const captured = presentation;
       return { retired: captured.promise, isCurrent: () => captured === presentation };
@@ -53,7 +53,7 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
         client = next;
         setRead(null);
         if (next) {
-          void refresh();
+          void refresh("manual");
         }
       }
     },

@@ -613,6 +613,8 @@ const startupEnglish = {
     error: "Couldn’t update OpenClaw. {error}",
     checkError: "Couldn’t check for updates. {error}",
     status: "Update {status}: {reason}. {guidance}",
+    requestNotSent:
+      "The update request was not sent. Check the Gateway status before trying again.",
     outcomeUnknown:
       "Couldn’t confirm the update outcome. Run `openclaw triage` on the computer running OpenClaw and inspect the result before retrying.",
     triage: {

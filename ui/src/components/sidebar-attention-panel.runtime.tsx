@@ -5,7 +5,7 @@ import type { ExecApprovalDecision } from "../app/exec-approval.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
-import type { UpdateProgress } from "../app/update-confirmation.ts";
+import type { WatchUpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -138,7 +138,7 @@ export type SidebarAttentionPanelParams = {
   onOpen: (item: SidebarAttentionItem) => void;
   listRef?: (element: HTMLDivElement | null) => void;
   panelPosition: SidebarAttentionPanelPosition;
-  watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
+  watchUpdateProgress?: WatchUpdateProgress;
 };
 
 /** The mounted Inbox owns its controls; DOM order can change when keyed rows move. */

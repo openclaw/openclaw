@@ -5,7 +5,7 @@ import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
 import { hasNativeUpdateBridge } from "../app/native-link-routing.ts";
-import type { UpdateProgress } from "../app/update-confirmation.ts";
+import type { WatchUpdateProgress } from "../app/update-confirmation.ts";
 import { isUpdateActionable } from "../app/update-schedule-projection.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -160,7 +160,7 @@ export function renderSidebarUpdateSurface(params: {
   context: Pick<ApplicationContext, "gateway" | "overlays">;
   onDismiss?: () => void;
   onNavigate: () => void;
-  watchUpdateProgress: ((listener: (progress: UpdateProgress) => void) => () => void) | undefined;
+  watchUpdateProgress: WatchUpdateProgress | undefined;
 }) {
   const context = params.context;
   const snapshot = () => params.context.overlays.snapshot;
@@ -205,18 +205,18 @@ export function renderSidebarUpdateSurface(params: {
       updateRunAcknowledged={snapshot().updateRunAcknowledged}
       connected={gateway().phase === "connected"}
       serving={gateway().hello?.server}
-      onAcknowledge={() => context.overlays.acknowledgeUpdateRun()}
+      onAcknowledge={context.overlays.acknowledgeUpdateRun}
       prepareRetry={prepareRetry}
       canStartNativeUpdate={() =>
         canCallGatewayMethod(context.gateway.snapshot, "update.run", "operator.admin")
       }
-      onCheckStatus={canCheck() ? () => context.overlays.refreshUpdateStatus() : undefined}
+      onCheckStatus={canCheck() ? (mode) => context.overlays.refreshUpdateStatus(mode) : undefined}
       statusBanner={statusBanner()}
       watchUpdateProgress={params.watchUpdateProgress}
       canUpdate={canCheck() && canCallGatewayMethod(gateway(), "update.run", "operator.admin")}
       canNativeUpdate={canCallGatewayMethod(gateway(), "update.run", "operator.admin")}
       canHoldUpdate={canCallGatewayMethod(gateway(), "update.hold", "operator.admin")}
-      onUpdate={() => void context.overlays.runUpdate()}
+      onUpdate={(token) => void context.overlays.runUpdate(token)}
       captureUpdateTarget={context.overlays.captureUpdateTarget}
       refreshRequired={false}
       onHoldUpdate={() => context.overlays.holdUpdate()}

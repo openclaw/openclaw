@@ -32,7 +32,8 @@ const UPDATE_DIALOG_OPEN_CLASS = "update-dialog-open";
 type DialogPhase =
   | { kind: "confirm" | "working" }
   | { kind: "run"; run: UpdateRunRecord }
-  | { kind: "failed"; message: string };
+  | { kind: "managed" | "status"; message: string }
+  | { kind: "failed"; message: string; retryable?: boolean };
 
 type StatusRead = { promise: Promise<"idle" | "success"> } | { error: string };
 
@@ -107,7 +108,7 @@ export async function confirmAndStartUpdateRuntime(
     };
     const finish = () => {
       if (!settled && phase.kind === "run" && phase.run.status !== "running") {
-        params.onAcknowledge?.();
+        params.onAcknowledge?.(phase.run.runId);
       }
       close();
     };
@@ -120,20 +121,47 @@ export async function confirmAndStartUpdateRuntime(
     };
     const watchProgress = (
       watch: NonNullable<ConfirmAndStartUpdateParams["watchUpdateProgress"]>,
+      target: string | symbol,
       listener: (progress: UpdateProgress) => void,
     ) => {
       const stop = watch((progress) => {
-        if (settled) {
+        if (settled || !retainTarget()) {
+          return;
+        }
+        if (
+          typeof target === "symbol" &&
+          progress.requestToken !== undefined &&
+          progress.requestToken !== target
+        ) {
+          if (progress.requestToken === null && latestProgress?.requestToken === target) {
+            close();
+            return;
+          }
+          latestProgress = progress;
+          phase = { kind: "failed", message: t("updates.requestNotSent") };
+          draw();
+          return;
+        }
+        if (
+          phase.kind === "failed" &&
+          latestProgress?.admissionRefused &&
+          !progress.admissionRefused
+        ) {
+          close();
           return;
         }
         latestProgress = progress;
         // Restart retains the scoped row; its removal retires permission to display it.
-        if (phase.kind === "run" && !progress.run) {
+        if (
+          phase.kind === "run" &&
+          !progress.run &&
+          !(progress.requestToken && (progress.failure || progress.deliveryUnknown))
+        ) {
           close();
           return;
         }
         listener(progress);
-      });
+      }, target);
       // Subscribe may synchronously retire an existing row before returning its disposer.
       if (settled) {
         stop();
@@ -165,15 +193,18 @@ export async function confirmAndStartUpdateRuntime(
       const run = current.kind === "run" ? current.run : null;
       const readError = current.kind === "run" ? latestProgress?.readError : null;
       const working = current.kind === "working" || run?.status === "running";
-      const finished = run !== null && run.status !== "running";
+      const finished = current.kind === "managed" || (run !== null && run.status !== "running");
       const failed = current.kind === "failed" || (run !== null && isReportableUpdateRun(run));
       const showRecovery =
-        failed || Boolean(readError) || (current.kind !== "confirm" && statusRead !== null);
+        failed ||
+        current.kind === "status" ||
+        Boolean(readError) ||
+        (current.kind !== "confirm" && statusRead !== null);
       const disconnected = latestProgress?.connected === false;
       const body =
         current.kind === "run"
           ? (readError ?? "")
-          : current.kind === "failed"
+          : current.kind === "failed" || current.kind === "managed" || current.kind === "status"
             ? current.message
             : current.kind === "working"
               ? t(disconnected ? "updates.dialog.reconnecting" : "updates.dialog.starting")
@@ -184,7 +215,11 @@ export async function confirmAndStartUpdateRuntime(
         run,
         working,
         finished,
-        failed,
+        canReview: failed || latestProgress?.deliveryUnknown === true,
+        canRetry:
+          failed &&
+          !(current.kind === "failed" && current.retryable === false) &&
+          !latestProgress?.installOwner,
         statusRead,
         readError,
         showRecovery,
@@ -329,7 +364,7 @@ export async function confirmAndStartUpdateRuntime(
                   >
                     {t("common.close")}
                   </button>
-                  <Show when={view.failed && params.onReviewUpdate}>
+                  <Show when={view.canReview && params.onReviewUpdate}>
                     <button
                       type="button"
                       class="btn"
@@ -358,7 +393,7 @@ export async function confirmAndStartUpdateRuntime(
                       )}
                     </button>
                   </Show>
-                  <Show when={view.failed}>
+                  <Show when={view.canRetry}>
                     <button
                       type="button"
                       class="btn primary"
@@ -440,7 +475,12 @@ export async function confirmAndStartUpdateRuntime(
     }
 
     async function retry() {
-      if (checkingStatus || latestProgress?.connected === false || !retainTarget()) {
+      if (
+        !readView().canRetry ||
+        checkingStatus ||
+        latestProgress?.connected === false ||
+        !retainTarget()
+      ) {
         return;
       }
       if (restoreNativeOwner() === "denied") {
@@ -527,23 +567,36 @@ export async function confirmAndStartUpdateRuntime(
       }
       phase = { kind: "working" };
       draw();
-      // Start before subscribing: an accepted run clears the retained banner
-      // synchronously, before its first await. Producers then emit that fresh
-      // snapshot as the subscribe-time emit, so a failure still present on it
-      // belongs to the previous attempt and is not this update's outcome —
-      // a refused request is reported by the accept timer below instead.
       if (!retainTarget()) {
         return;
       }
-      params.startGatewayUpdate();
+      const requestToken = Symbol("update confirmation");
+      params.startGatewayUpdate(requestToken);
       let retainedEmit = true;
-      watchProgress(watch, (progress) => {
-        const staleFailure = retainedEmit;
+      watchProgress(watch, requestToken, (progress) => {
+        const staleFailure = retainedEmit && progress.requestToken === undefined;
         retainedEmit = false;
         if (phase.kind === "confirm") {
           return;
         }
-        if (progress.run && (!staleFailure || progress.run.status === "running")) {
+        if (phase.kind === "managed" && !progress.installOwner) {
+          close();
+          return;
+        }
+        if (progress.installOwner) {
+          const { updateHint } = progress.installOwner;
+          phase = {
+            kind: "managed",
+            message: progress.readError ? `${updateHint}\n${progress.readError}` : updateHint,
+          };
+          draw();
+          return;
+        }
+        if (
+          !progress.admissionRefused &&
+          progress.run &&
+          (!staleFailure || progress.run.status === "running")
+        ) {
           sawBusy = true;
           phase = { kind: "run", run: progress.run };
           draw();
@@ -554,7 +607,10 @@ export async function confirmAndStartUpdateRuntime(
             ? `${progress.failure}\n${progress.readError}`
             : (progress.failure ?? progress.readError);
         if (failure && !staleFailure) {
-          phase = { kind: "failed", message: failure };
+          phase =
+            progress.failure && !progress.deliveryUnknown
+              ? { kind: "failed", message: failure, retryable: progress.retryable }
+              : { kind: "status", message: failure };
           draw();
           return;
         }
@@ -575,7 +631,7 @@ export async function confirmAndStartUpdateRuntime(
     }
 
     if (params.existingRun && params.watchUpdateProgress) {
-      watchProgress(params.watchUpdateProgress, (progress) => {
+      watchProgress(params.watchUpdateProgress, params.existingRun.runId, (progress) => {
         if (progress.run) {
           phase = { kind: "run", run: progress.run };
           draw();

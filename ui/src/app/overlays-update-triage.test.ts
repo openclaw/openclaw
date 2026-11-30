@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../packages/gateway-client/src/protocol-request.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createUpdateRunFixture as updateRunFixture } from "../test-helpers/update-run.ts";
@@ -193,29 +194,116 @@ it("does not turn failed status or hold requests into a failed update", async ()
   await overlays.holdUpdate();
   expect(onUpdateFailure).not.toHaveBeenCalled();
 });
-it("preserves the sent rejection Invalid update request parameters over historical success", async () => {
-  const failure = { code: "INVALID_REQUEST", message: "Invalid update request parameters" };
-  const previous = updateRunFixture({
-    status: "succeeded",
-    phase: "finished",
-    finishedAtMs: 3_000,
-  });
-  const request = vi.fn<RequestFn>(async (method, _params, options) => {
-    if (method === "update.run") {
-      options?.onSent?.("update-run-request");
-      throw new GatewayRequestError(failure);
+
+const hostDetails = {
+  reason: "host-owned-install",
+  installOwner: {
+    schemaVersion: 1,
+    owner: "desktop-app",
+    displayName: "Test desktop app",
+    updateHint: "Check for updates in the desktop app.",
+  },
+};
+it.each([
+  { label: "invalid request", code: "INVALID_REQUEST", details: undefined, retryable: undefined },
+  { label: "retryable host refusal", code: "UNAVAILABLE", details: hostDetails, retryable: true },
+  {
+    label: "unsupported owner version",
+    code: "UNAVAILABLE",
+    details: { ...hostDetails, installOwner: { ...hostDetails.installOwner, schemaVersion: 2 } },
+    retryable: false,
+  },
+  {
+    label: "unspecified retryability",
+    code: "UNAVAILABLE",
+    details: hostDetails,
+    retryable: undefined,
+  },
+  {
+    label: "malformed host guidance",
+    code: "UNAVAILABLE",
+    details: { ...hostDetails, installOwner: { ...hostDetails.installOwner, updateHint: "  " } },
+    retryable: false,
+  },
+])(
+  "keeps the correlated $label separate from the known failed run and its diagnostics",
+  async ({ code, details, retryable }) => {
+    const message = "Invalid update request parameters";
+    const status = Promise.withResolvers<void>();
+    const request = vi.fn<RequestFn>(async (method, params, options) => {
+      if (method === "update.run") {
+        options?.onSent?.("update-run-request");
+        const refusal = new GatewayRequestError({
+          code,
+          message,
+          details,
+          ...(retryable === undefined ? {} : { retryable }),
+        });
+        retainGatewayResponsePayload(refusal, undefined);
+        throw refusal;
+      }
+      if (method === "update.status" && (params as { refreshCheckout?: boolean }).refreshCheckout) {
+        await status.promise;
+      }
+      return method === "update.status" ? { lastRun: FAILURE } : {};
+    });
+    const { overlays, onUpdateFailure } = triageTest(request);
+    await expectDiagnosableFailure(overlays);
+    const lateStatus = overlays.refreshUpdateStatus();
+    await overlays.runUpdate();
+    const afterRefusal = overlays.snapshot;
+    status.resolve();
+    await lateStatus;
+    for (const snapshot of [afterRefusal, overlays.snapshot]) {
+      expect(snapshot).toMatchObject({
+        updateRun: FAILURE,
+        updateRunAcknowledged: false,
+        updateRunning: false,
+        diagnosableUpdateFailureId: FAILURE.runId,
+        updateStatusBanner: { text: expect.stringContaining("Disk is full") },
+        updateAdmissionFailure: { text: expect.stringContaining(message) },
+      });
+      expect(snapshot.updateStatusBanner?.text).not.toContain(message);
+      expect(snapshot.updateAdmissionFailure?.retryable === false).toBe(retryable === false);
     }
-    return method === "update.status" ? { lastRun: previous } : {};
+    expect(overlays.snapshot.updateInstallOwner ?? null).toBeNull();
+    expect(onUpdateFailure).not.toHaveBeenCalled();
+    overlays.diagnoseUpdateFailure(FAILURE.runId);
+    expect(onUpdateFailure).toHaveBeenCalledOnce();
+    expect(onUpdateFailure.mock.calls[0]![0].id).toBe(FAILURE.runId);
+    await overlays.runUpdate();
+    expect(request.mock.calls.filter(([method]) => method === "update.run")).toHaveLength(2);
+  },
+);
+
+it.each([true, false])("discovers after a typed transport close only if sent: %s", async (sent) => {
+  const run = updateRunFixture();
+  let statusReads = 0;
+  const request = vi.fn<RequestFn>(async (method, _params, options) => {
+    if (method === "update.status") {
+      return ++statusReads === 1 ? {} : { activeRun: run };
+    }
+    if (method === "update.run") {
+      if (sent) {
+        options?.onSent?.("update-run-request");
+      }
+      throw new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Socket closed",
+        retryable: false,
+        details: hostDetails,
+      });
+    }
+    return {};
   });
-  const { overlays, expectState } = runTest(request);
+  const { overlays } = runTest(request);
   await flushMicrotasks();
-  expect(overlays.snapshot.updateRun).toEqual(previous);
+  expect(statusReads).toBe(1);
   await overlays.runUpdate();
-  expectState({
-    updateStatusBanner: { text: expect.stringContaining(failure.message) },
-    updateRun: null,
-    updateRunning: false,
-  });
+  expect(statusReads).toBe(sent ? 2 : 1);
+  expect(overlays.snapshot.updateRun).toEqual(sent ? run : null);
+  expect(overlays.snapshot.updateInstallOwner ?? null).toBeNull();
+  expect(overlays.snapshot.updateAdmissionFailure ?? null).toBeNull();
 });
 
 it("admits each explicit click once when session storage is available", async () => {

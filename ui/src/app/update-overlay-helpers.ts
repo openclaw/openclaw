@@ -13,6 +13,7 @@ import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
 import { resolveHeldUpdateCampaignId } from "./update-schedule-projection.ts";
 
 export type ApplicationStatusBanner = {
+  retryable?: false;
   source?: "read";
   tone: "danger" | "warn" | "info";
   text: string;

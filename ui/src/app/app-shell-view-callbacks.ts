@@ -5,7 +5,7 @@ import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
-import { createUpdateProgressWatcher, type UpdateProgress } from "./update-confirmation.ts";
+import { createUpdateProgressWatcher, type WatchUpdateProgress } from "./update-confirmation.ts";
 
 /** Stable child bindings resolve current owners when invoked, without invalidating every paint. */
 export function createShellViewCallbacks(host: {
@@ -47,9 +47,9 @@ export function createShellViewCallbacks(host: {
         host.shellNavigation.openNewSession(agentId, target);
       }
     },
-    watchUpdateProgress: (listener: (progress: UpdateProgress) => void) => {
+    watchUpdateProgress: (...args: Parameters<WatchUpdateProgress>) => {
       const context = host.context;
-      return context ? createUpdateProgressWatcher(context)(listener) : () => undefined;
+      return context ? createUpdateProgressWatcher(context)(...args) : () => undefined;
     },
   };
 }

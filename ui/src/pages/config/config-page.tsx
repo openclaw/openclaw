@@ -193,7 +193,7 @@ function ConfigBody(props: {
           configBusy={props.state.mutationDisabled()}
           updateBusy={props.state.updateBusy()}
           statusRead={props.state.updates.read()}
-          onCheckStatus={props.state.updates.refresh}
+          onCheckStatus={props.state.updates.checkStatus}
           captureCommandPresentation={props.state.updates.captureCommandPresentation}
         />
       </Show>

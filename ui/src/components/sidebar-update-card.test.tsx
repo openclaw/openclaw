@@ -377,20 +377,21 @@ describe("SidebarUpdateCard", () => {
     },
   );
 
-  it("retries a failed fresh target check in the compact row", async () => {
+  it("uses manual checks for expansion and install, and recovery only for Retry now", async () => {
     const check = createDeferred<boolean>();
     const retryCheck = createDeferred<boolean>();
+    const onCheckStatus = vi
+      .fn()
+      .mockReturnValueOnce(check.promise)
+      .mockReturnValueOnce(retryCheck.promise)
+      .mockResolvedValue(false);
     const element = await mount(stableUpdate, {
       compact: true,
-      onCheckStatus: vi
-        .fn()
-        .mockReturnValueOnce(check.promise)
-        .mockReturnValueOnce(retryCheck.promise)
-        .mockResolvedValue(false),
+      onCheckStatus,
       onUpdate: vi.fn(),
     });
     element.find("details")!.open = true;
-    await vi.waitFor(() => expect(element.props().onCheckStatus).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(onCheckStatus).toHaveBeenCalledExactlyOnceWith("manual"));
     expect(element.action()?.disabled).toBe(true);
     expect(element.action()?.getAttribute("aria-busy")).toBe("true");
     check.reject(new Error("Status unavailable"));
@@ -398,7 +399,7 @@ describe("SidebarUpdateCard", () => {
     const action = element.action()!;
     await vi.waitFor(() => expect(action.disabled).toBe(false));
     action.click();
-    await vi.waitFor(() => expect(element.props().onCheckStatus).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(onCheckStatus).toHaveBeenNthCalledWith(2, "manual"));
     expect(element.action()).toBe(action);
     expect(action.disabled).toBe(true);
     expect(element.text()).not.toContain(checkFailure);
@@ -423,7 +424,9 @@ describe("SidebarUpdateCard", () => {
     );
     expect(retry).toBeDefined();
     retry!.click();
-    await vi.waitFor(() => expect(element.props().onCheckStatus).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() =>
+      expect(onCheckStatus.mock.calls).toEqual([["manual"], ["manual"], ["recovery"]]),
+    );
     expect(element.props().onUpdate).not.toHaveBeenCalled();
   });
 

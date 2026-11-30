@@ -1,7 +1,7 @@
 import { createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
-import type { UpdateProgress } from "../app/update-confirmation.ts";
+import type { WatchUpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { projectGateway, projectSidebarAttention } from "../lib/reactive/application.ts";
@@ -22,7 +22,7 @@ export type SidebarAttentionProps = {
   cachedCount?: number;
   activeRouteId?: NavigationRouteId;
   onNavigate?: ApplicationContext["navigate"];
-  watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
+  watchUpdateProgress?: WatchUpdateProgress;
 };
 
 export type SidebarAttentionMethods = { dismissPanel(): boolean };

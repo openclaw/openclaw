@@ -111,5 +111,6 @@ export const updateHello = (
 ): ApplicationGatewaySnapshot["hello"] =>
   ({
     auth: { role: "operator", scopes: [scope] },
+    features: { methods: ["update.run", "update.status"] },
     ...(schedule === undefined ? {} : { snapshot: { updateSchedule: schedule } }),
   }) as ApplicationGatewaySnapshot["hello"];

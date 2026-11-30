@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../packages/gateway-client/src/protocol-request.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { createUpdateRunFixture as updateRunFixture } from "../test-helpers/update-run.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
@@ -10,21 +12,28 @@ import {
   settleAtCleanup,
   pendingReply,
   updateHello,
+  updateSentinel,
   updateStatusRequest,
   methodRequest,
   requestCalls,
 } from "./overlays-update.test-support.ts";
 
-function admissionTest(status: (sent: boolean) => unknown, getRun: () => unknown = () => ({})) {
+function admissionTest(
+  status: (sent: boolean, checkout: boolean) => unknown,
+  getRun: () => unknown = () => ({}),
+) {
   const admission = pendingReply({});
   let sent = false;
-  const request = vi.fn<RequestFn>(async (method, _params, options) => {
+  const request = vi.fn<RequestFn>(async (method, params, options) => {
     if (method === "update.run") {
       options?.onSent?.("update-run-request");
       sent = true;
       return admission.promise;
     }
-    return method === "update.status" ? status(sent) : method === "update.runs.get" ? getRun() : {};
+    if (method === "update.status") {
+      return status(sent, (params as { refreshCheckout?: boolean }).refreshCheckout === true);
+    }
+    return method === "update.runs.get" ? getRun() : {};
   });
   return { ...runTest(request), admission, request };
 }
@@ -38,6 +47,212 @@ afterEach(async () => {
 });
 
 describe("update run response races", () => {
+  it.each([
+    { result: "missing", status: "running" },
+    { result: "error", status: "running" },
+    { result: "missing", status: "succeeded" },
+    { result: "error", status: "succeeded" },
+  ] as const)(
+    "keeps the observed $status receipt when an older targeted read returns $result",
+    async ({ result, status }) => {
+      const run = status === "running" ? updateRunFixture() : finishedRun({ updatedAtMs: 3_000 });
+      const targeted = pendingReply<{ run: null }>({ run: null });
+      let observed = false;
+      const request = vi.fn<RequestFn>(async (method) => {
+        if (method === "update.run") {
+          return { runId: run.runId };
+        }
+        if (method === "update.runs.get") {
+          return targeted.promise;
+        }
+        return observed && method === "update.status"
+          ? status === "running"
+            ? { activeRun: run }
+            : { lastRun: run }
+          : {};
+      });
+      const { overlays } = runTest(request);
+      const running = settleAtCleanup(overlays.runUpdate());
+      await waitForFast(() => expect(requestCalls(request, "update.runs.get")).toHaveLength(1));
+      observed = true;
+      await overlays.refreshUpdateStatus("background");
+      const check = settleAtCleanup(overlays.refreshUpdateStatus("recovery"));
+      await waitForFast(() => expect(overlays.snapshot.updateStatusRefreshing).toBe(false));
+      if (result === "missing") {
+        targeted.resolve({ run: null });
+      } else {
+        targeted.reject(new Error("stale read error"));
+      }
+      await Promise.all([running, expect(check).resolves.toBe(true)]);
+      expect(overlays.snapshot.updateRequestOutcome).toEqual({ runId: run.runId, run });
+      expect(overlays.snapshot.updateRun).toEqual(run);
+      expect(overlays.snapshot.updateStatusBanner).toBeNull();
+      expect(overlays.snapshot.updateReconciliationPending).toBe(status === "running");
+    },
+  );
+
+  it("checks the accepted ID again when its row is missing and Settings shows another run", async () => {
+    const own = finishedRun();
+    const other = finishedRun({ runId: "foreign", createdAtMs: own.createdAtMs + 1 });
+    let found = false;
+    const { overlays, admission, request } = admissionTest(
+      () => ({ lastRun: other }),
+      () => ({ run: found ? own : null }),
+    );
+    const token = Symbol("accepted update");
+    const running = settleAtCleanup(overlays.runUpdate(token));
+    await waitForFast(() => expect(requestCalls(request, "update.run")).toHaveLength(1));
+    admission.resolve({ runId: own.runId });
+    await running;
+    expect(overlays.snapshot.updateRequestOutcome).toMatchObject({
+      runId: own.runId,
+      deliveryUnknown: "unchecked",
+    });
+    await overlays.runUpdate(Symbol("competing update"));
+    expect(requestCalls(request, "update.run")).toHaveLength(1);
+    found = true;
+    await expect(overlays.refreshUpdateStatus()).resolves.toBe(true);
+    expect(overlays.snapshot.updateRequestOutcome).toEqual({ runId: own.runId, run: own });
+    expect(overlays.snapshot.updateRun).toEqual(other);
+    expect(overlays.snapshot.updateRequestToken).toBe(token);
+    expect(requestCalls(request, "update.run")).toHaveLength(1);
+  });
+
+  it.each(["succeeded", "failed"] as const)(
+    "exposes a fresh read error without replacing the retained %s run",
+    async (status) => {
+      const terminal = finishedRun({ status });
+      const { overlays, harness, expectState } = runTest(async (method) => {
+        if (method === "update.runs.get") {
+          throw new Error("latest read failed");
+        }
+        return method === "update.status" ? { lastRun: terminal } : {};
+      });
+      await waitForFast(() => expect(overlays.snapshot.updateRun).toEqual(terminal));
+      harness.emitEvent("update.run.changed", {
+        runId: terminal.runId,
+        updatedAtMs: terminal.updatedAtMs + 1,
+      });
+      await waitForFast(() =>
+        expectState({
+          updateRun: terminal,
+          updateStatusBanner: {
+            source: "read",
+            text: expect.stringContaining("latest read failed"),
+          },
+        }),
+      );
+    },
+  );
+
+  it("keeps sentinel-only history separate from the new request and its refusal", async () => {
+    const sentinel = updateSentinel("build-failed", 1_000);
+    const { overlays, admission, expectState, request } = admissionTest(() => ({ sentinel }));
+    await waitForFast(() =>
+      expect(overlays.snapshot.recordedUpdateAttempt?.timestampMs).toBe(1_000),
+    );
+    const history = {
+      updateRun: null,
+      recordedUpdateAttempt: overlays.snapshot.recordedUpdateAttempt,
+      updateStatusBanner: overlays.snapshot.updateStatusBanner,
+    };
+    const running = settleAtCleanup(overlays.runUpdate());
+    expectState({ ...history, updateRequestOutcome: null, updateRunning: true });
+    await waitForFast(() => expect(requestCalls(request, "update.run")).toHaveLength(1));
+    const refused = new GatewayRequestError({ code: "UNAVAILABLE", message: "declined" });
+    retainGatewayResponsePayload(refused, undefined);
+    admission.reject(refused);
+    await running;
+    expectState({
+      ...history,
+      updateRequestOutcome: null,
+      updateAdmissionFailure: { text: expect.stringContaining("declined") },
+    });
+  });
+
+  it("requires a fresh manual check after send without a receipt", async () => {
+    let canRead = true;
+    const { overlays, admission, expectState, request, reconnect } = admissionTest(() => {
+      if (!canRead) {
+        throw new Error("read failed");
+      }
+      return {};
+    });
+    const token = Symbol("unconfirmed delivery");
+    const running = settleAtCleanup(overlays.runUpdate(token));
+    await waitForFast(() => expect(requestCalls(request, "update.run")).toHaveLength(1));
+    admission.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "socket closed" }));
+    await running;
+    const unchecked = {
+      updateRequestToken: token,
+      updateRequestOutcome: { deliveryUnknown: "unchecked" },
+    };
+    expectState(unchecked);
+    reconnect();
+    await overlays.refreshUpdateStatus("background");
+    await overlays.refreshUpdateStatus("completion");
+    await overlays.refreshUpdateStatus();
+    expectState(unchecked);
+    canRead = false;
+    await expect(overlays.refreshUpdateStatus("recovery")).resolves.toBe(false);
+    await overlays.runUpdate(Symbol("retry before recovery"));
+    expectState(unchecked);
+    expect(requestCalls(request, "update.run")).toHaveLength(1);
+    canRead = true;
+    await expect(overlays.refreshUpdateStatus("recovery")).resolves.toBe(true);
+    expectState({
+      updateRequestToken: token,
+      updateRequestOutcome: { deliveryUnknown: "checked" },
+    });
+    expect(requestCalls(request, "update.run")).toHaveLength(1);
+    const next = Symbol("retry after recovery");
+    await overlays.runUpdate(next);
+    expect(overlays.snapshot.updateRequestToken).toBe(next);
+    expect(requestCalls(request, "update.run")).toHaveLength(2);
+  });
+
+  it("does not require recovery for a local failure before send", async () => {
+    const request = methodRequest("update.run", () => {
+      throw new Error("not connected");
+    });
+    const { overlays } = runTest(request);
+    await overlays.runUpdate();
+    expect(overlays.snapshot.updateRequestOutcome).toEqual({
+      banner: { tone: "danger", text: expect.stringContaining("not connected") },
+    });
+    await overlays.runUpdate();
+    expect(requestCalls(request, "update.run")).toHaveLength(2);
+  });
+
+  it.each(["already pending", "retired connection"] as const)(
+    "does not unlock a sent request from a manual check (%s)",
+    async (timing) => {
+      const checkout = pendingReply({});
+      const { overlays, admission, request, reconnect } = admissionTest((_sent, manual) =>
+        manual ? checkout.promise : {},
+      );
+      const running = settleAtCleanup(overlays.runUpdate());
+      await waitForFast(() => expect(requestCalls(request, "update.run")).toHaveLength(1));
+      const early =
+        timing === "already pending" ? settleAtCleanup(overlays.refreshUpdateStatus()) : null;
+      admission.reject(new Error("reply lost"));
+      await running;
+      const check = early ?? settleAtCleanup(overlays.refreshUpdateStatus("recovery"));
+      if (early) {
+        await expect(overlays.refreshUpdateStatus("recovery")).resolves.toBe(false);
+      } else {
+        reconnect();
+      }
+      checkout.resolve({});
+      await expect(check).resolves.toBe(Boolean(early));
+      expect(overlays.snapshot.updateRequestOutcome).toMatchObject({
+        deliveryUnknown: "unchecked",
+      });
+      await overlays.runUpdate();
+      expect(requestCalls(request, "update.run")).toHaveLength(1);
+    },
+  );
+
   it("retires privileged run facts when reconnect authenticates without administrator access", async () => {
     const run = finishedRun({ status: "failed", reason: "build-failed" });
     const request = updateStatusRequest(() => ({ lastRun: run }));
@@ -113,24 +328,36 @@ describe("update run response races", () => {
     expect(overlays.snapshot.updateRun).toEqual(finished);
   });
 
-  it("does not send an update after the config-write barrier loses its authority", async () => {
-    const drained = pendingReply(undefined);
-    const request = vi.fn<RequestFn>(async () => ({}));
-    const { harness, overlays } = runTest(request, {
-      drainConfigWrites: () => drained.promise,
-    });
-    const running = settleAtCleanup(overlays.runUpdate());
-    expect(overlays.snapshot.updateRunning).toBe(true);
-    harness.update({ hello: updateHello(undefined, "operator.read") });
-    drained.resolve(undefined);
-    await running;
-    expect(requestCalls(request, "update.run")).toHaveLength(0);
-    expect(overlays.snapshot.updateRunning).toBe(false);
-  });
+  it.each(["admin scope", "update.run advertisement"])(
+    "does not send an update after the config-write barrier loses its %s",
+    async (lost) => {
+      const drained = pendingReply(undefined);
+      const request = vi.fn<RequestFn>(async () => ({}));
+      const { harness, overlays } = runTest(request, {
+        drainConfigWrites: () => drained.promise,
+      });
+      const running = settleAtCleanup(overlays.runUpdate());
+      expect(overlays.snapshot.updateRunning).toBe(true);
+      harness.update({
+        hello:
+          lost === "admin scope"
+            ? updateHello(undefined, "operator.read")
+            : {
+                ...harness.gateway.snapshot.hello!,
+                features: { methods: ["update.status"] },
+              },
+      });
+      drained.resolve(undefined);
+      await running;
+      expect(requestCalls(request, "update.run")).toHaveLength(0);
+      expect(overlays.snapshot.updateRunning).toBe(false);
+    },
+  );
   it.each([
     { baseline: "unknown", discovered: "old", timing: "connected", attach: false },
     { baseline: "unknown", discovered: "old", timing: "disconnect", attach: false },
     { baseline: "previous", discovered: "old", timing: "connected", attach: false },
+    { baseline: "previous", discovered: "old", timing: "disconnect", attach: false },
     { baseline: "previous", discovered: "new", timing: "connected", attach: true },
     { baseline: "empty", discovered: "new", timing: "connected", attach: true },
     { baseline: "unknown", discovered: "active", timing: "connected", attach: true },
@@ -168,8 +395,18 @@ describe("update run response races", () => {
       const outcome =
         timing === "disconnect" ? "Couldn’t confirm the update outcome." : "Admission reply lost";
       await flushMicrotasks();
+      if (baseline === "previous") {
+        overlays.acknowledgeUpdateRun(previous.runId);
+      }
       const operation = settleAtCleanup(overlays.runUpdate());
       await flushMicrotasks();
+      if (baseline === "previous") {
+        expectState({
+          updateRun: previous,
+          updateRunAcknowledged: true,
+          updateRequestOutcome: null,
+        });
+      }
       if (timing === "reconnect") {
         reconnect();
         await flushMicrotasks();
@@ -185,6 +422,12 @@ describe("update run response races", () => {
       }
       await operation;
       await flushMicrotasks();
+      expect(overlays.snapshot.updateRequestOutcome).toMatchObject({
+        deliveryUnknown: "unchecked",
+        banner: {
+          text: expect.stringContaining(timing === "reconnect" ? "Couldn’t confirm" : outcome),
+        },
+      });
       if (attach) {
         expect(overlays.snapshot.updateRun).toEqual(found);
         if (timing === "reconnect") {
@@ -202,24 +445,22 @@ describe("update run response races", () => {
           expect(overlays.snapshot.updateRun).toEqual(found);
         }
       } else {
-        expectState({
-          updateRun: null,
-          updateStatusBanner: { tone: "danger", text: expect.stringContaining(outcome) },
+        const banner = { tone: "danger", text: expect.stringContaining(outcome) };
+        const retained = {
+          updateRun: baseline === "previous" ? previous : null,
+          updateRunAcknowledged: baseline === "previous",
+          updateStatusBanner: baseline === "previous" ? null : banner,
+          updateRequestOutcome: { banner },
           updateRunning: false,
-        });
+        };
+        expectState(retained);
         reconnect();
         await flushMicrotasks();
         harness.emitEvent("update.run.changed", { ...previous, updatedAtMs: 4_000 });
         await flushMicrotasks();
-        expectState({
-          updateRun: null,
-          updateStatusBanner: { text: expect.stringContaining(outcome) },
-        });
+        expectState(retained);
         await overlays.refreshUpdateStatus();
-        expectState({
-          updateRun: null,
-          updateStatusBanner: { text: expect.stringContaining(outcome) },
-        });
+        expectState(retained);
       }
       expect(requestCalls(request, "update.run")).toHaveLength(1);
     },

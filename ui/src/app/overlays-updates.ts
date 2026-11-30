@@ -1,41 +1,40 @@
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { GatewayUpdateAvailableEventPayload } from "../../../src/gateway/events.js";
 import {
-  isAcknowledgedAbandonedUpdateRun,
-  type UpdateRunRecord,
-} from "../../../src/infra/update-run-record.js";
+  GatewayProtocolRequestTimeoutError,
+  gatewayCredentialScope,
+  isGatewayProtocolResponseError,
+} from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isAcknowledgedAbandonedUpdateRun } from "../../../src/infra/update-run-record.js";
 import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { UpdateHoldResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
-import { formatUiError } from "../lib/format-error.ts";
+import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
+import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { readGatewayOperatorAccess } from "./operator-access.ts";
 import type { ApplicationUpdateOverlaySnapshot } from "./overlays-types.ts";
-import { createUpdateCampaignStatusPoller } from "./update-campaign-status-poller.ts";
 import {
   canReportUpdateFailure,
   createUpdateFailureReportOwner,
 } from "./update-failure-report-owner.ts";
 import {
-  createUpdateStatusRefresher,
   projectUpdateSentinel,
-  projectUpdateStatusResponse,
-  projectUpdateRunFailure,
   resolveUnknownUpdateOutcomeBanner,
   resolveUpdateStatusBanner,
-  resolveUpdateStatusCheckBanner,
-  type UpdateRestartStatusResponse,
-  type UpdateRunResponse,
   type UpdateFailureTriage,
+  type UpdateRunResponse,
   type UpdateTriageAdmission,
 } from "./update-overlay-helpers.ts";
 import { createUpdateRunReceipts } from "./update-run-receipts.ts";
 import {
+  createUpdateRunReconciliation,
+  type UpdateAdmissionAttempt,
+  type UpdateReconciliationState,
+} from "./update-run-reconciliation.ts";
+import {
   projectConnectedUpdateSnapshot,
-  projectUpdateAvailableEvent,
   resolveHeldUpdateCampaignId,
 } from "./update-schedule-projection.ts";
 
@@ -48,8 +47,35 @@ export type ApplicationUpdateOverlayHooks = {
   onUpdateFailure?: (failure: UpdateFailureTriage, admission: UpdateTriageAdmission) => void;
 };
 
-type UpdateHistory = { kind: "unknown" } | { kind: "known"; runId: string | null };
-type UpdateAdmissionAttempt = { history: UpdateHistory; requestSent: boolean };
+function readRefusingInstallOwner(error: GatewayRequestError) {
+  const details = error.details;
+  if (
+    error.code !== "UNAVAILABLE" ||
+    !isRecord(details) ||
+    details.reason !== "host-owned-install"
+  ) {
+    return null;
+  }
+  const owner = details.installOwner;
+  if (
+    !isRecord(owner) ||
+    owner.schemaVersion !== 1 ||
+    (owner.owner !== "macos-app" &&
+      owner.owner !== "desktop-app" &&
+      owner.owner !== "container-image" &&
+      owner.owner !== "immutable-deployer") ||
+    typeof owner.displayName !== "string" ||
+    !owner.displayName.trim() ||
+    typeof owner.updateHint !== "string" ||
+    !owner.updateHint.trim()
+  ) {
+    return null;
+  }
+  return {
+    displayName: formatUiExternalText(owner.displayName),
+    updateHint: formatUiExternalText(owner.updateHint),
+  };
+}
 
 export function createApplicationUpdateOverlays(
   gateway: ApplicationGateway,
@@ -75,23 +101,30 @@ export function createApplicationUpdateOverlays(
     updateRunAcknowledged: false,
     controlUiRefreshRequired: false,
   };
-  let disposed = false;
-  let activeClient = gateway.snapshot.client;
+  const state: UpdateReconciliationState = {
+    get snapshot() {
+      return snapshot;
+    },
+    set snapshot(next) {
+      snapshot = next;
+    },
+    disposed: false,
+    activeClient: gateway.snapshot.client,
+    connectedEpoch: 0,
+    updateRequestRunning: false,
+    updateRunGeneration: 0,
+    runId: null,
+    updateHistory: { kind: "unknown" },
+    updateAttempt: null,
+  };
   let activeHello = gateway.snapshot.hello;
-  let connectedSource: NonNullable<typeof activeClient> | null = null;
-  let connectedEpoch = 0;
+  let connectedSource: NonNullable<typeof state.activeClient> | null = null;
   let confirmationTargetGeneration = 0;
   let operatorAccess = readGatewayOperatorAccess(gateway.snapshot);
   let updateGatewayScope = gatewayCredentialScope(gateway.connection.gatewayUrl);
   let profileId = gateway.snapshot.selfUser?.id ?? null;
   const receipts = createUpdateRunReceipts();
-  let updateRequestRunning = false;
-  let updateRunGeneration = 0;
-  let statusProjectionGeneration = 0;
   let updateHoldInFlight = false;
-  let runId: string | null = null;
-  let updateHistory: UpdateHistory = { kind: "unknown" };
-  let updateAttempt: UpdateAdmissionAttempt | null = null;
   let currentFailure: UpdateFailureTriage | null = null;
   let diagnosticGeneration = 0;
 
@@ -129,9 +162,9 @@ export function createApplicationUpdateOverlays(
     invalidateFailureReport();
   }
 
-  const isCurrentClient = (client: NonNullable<typeof activeClient>) =>
-    !disposed &&
-    activeClient === client &&
+  const isCurrentClient = (client: NonNullable<typeof state.activeClient>) =>
+    !state.disposed &&
+    state.activeClient === client &&
     gateway.snapshot.client === client &&
     gateway.snapshot.phase === "connected" &&
     readGatewayOperatorAccess(gateway.snapshot).canAdmin;
@@ -140,8 +173,8 @@ export function createApplicationUpdateOverlays(
     const owned = currentFailure;
     const scope = updateGatewayScope;
     const profile = profileId;
-    const client = activeClient;
-    const epoch = connectedEpoch;
+    const client = state.activeClient;
+    const epoch = state.connectedEpoch;
     if (
       !owned ||
       owned.id !== attemptId ||
@@ -156,7 +189,7 @@ export function createApplicationUpdateOverlays(
     const generation = ++diagnosticGeneration;
     const isCurrent = () =>
       generation === diagnosticGeneration &&
-      epoch === connectedEpoch &&
+      epoch === state.connectedEpoch &&
       isCurrentClient(client) &&
       currentFailure === owned &&
       gatewayCredentialScope(gateway.connection.gatewayUrl) === scope &&
@@ -180,13 +213,19 @@ export function createApplicationUpdateOverlays(
 
   function publish(syncCampaign = false) {
     const campaign = snapshot.updateSchedule?.campaign;
+    const requested = requestedRun();
     const applying =
       campaign?.state === "applying" && snapshot.updateRun?.origin.campaignId !== campaign.id;
     snapshot = {
       ...snapshot,
-      updateRunning: updateRequestRunning || snapshot.updateRun?.status === "running" || applying,
+      updateRunning:
+        state.updateRequestRunning ||
+        requested?.run?.status === "running" ||
+        snapshot.updateRun?.status === "running" ||
+        applying,
       updateReconciliationPending:
-        runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running"),
+        Boolean(requested && !requested.run && !requested.deliveryUnknown) ||
+        (state.runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running")),
     };
     if (applying) {
       setCurrentFailure(null);
@@ -196,8 +235,8 @@ export function createApplicationUpdateOverlays(
       diagnosableUpdateFailureId:
         currentFailure &&
         snapshot.updateRun?.target.installationMethod !== "ocm" &&
-        activeClient &&
-        isCurrentClient(activeClient) &&
+        state.activeClient &&
+        isCurrentClient(state.activeClient) &&
         !snapshot.updateRunning &&
         !snapshot.updateReconciliationPending
           ? currentFailure.id
@@ -222,177 +261,44 @@ export function createApplicationUpdateOverlays(
     }
   }
 
-  const publishError = (error: unknown, source?: "read") => {
-    snapshot = {
-      ...snapshot,
-      updateStatusBanner: {
-        ...(source ? { source } : {}),
-        tone: "danger",
-        text: t("updates.error", { error: formatUiError(error) }),
-      },
+  const publishError = (error: unknown, source?: "read" | "admission") => {
+    const banner = {
+      ...(source === "read" ? { source } : {}),
+      ...(source === "admission" &&
+      error instanceof GatewayRequestError &&
+      error.explicitlyNonRetryable
+        ? { retryable: false as const }
+        : {}),
+      tone: "danger" as const,
+      text: t("updates.error", { error: formatUiError(error) }),
     };
+    snapshot =
+      source === "admission"
+        ? { ...snapshot, updateAdmissionFailure: banner }
+        : { ...snapshot, updateStatusBanner: banner };
     publish();
   };
 
-  const applyRun = (run: UpdateRunRecord, failure: UpdateFailureTriage | null) => {
-    const current = snapshot.updateRun;
-    if (current?.runId === run.runId && current.updatedAtMs > run.updatedAtMs) {
-      // A status read can still carry independently newer schedule fields.
-      publish();
-      return;
-    }
-    // Ledger writes monotonically advance this revision. Keep identical
-    // reconnect results, but retire consent when the authoritative row changes.
-    if (current?.runId !== run.runId || current.updatedAtMs !== run.updatedAtMs) {
-      invalidateFailureReport();
-    }
-    runId = run.runId;
-    updateAttempt = null;
-    setCurrentFailure(failure);
-    snapshot = {
-      ...snapshot,
-      updateRun: run,
-      updateRunAcknowledged:
-        isAcknowledgedAbandonedUpdateRun(run) ||
-        receipts.acknowledged(updateGatewayScope, profileId, run.runId),
-      recordedUpdateAttempt: failure?.attempt ?? null,
-      updateStatusBanner: failure?.banner ?? null,
-    };
-    publish(true);
-  };
-
-  const refreshRun = async () => {
-    const client = activeClient;
-    const id = runId;
-    if (!client || !id || !isCurrentClient(client)) {
-      return;
-    }
-    const epoch = connectedEpoch;
-    const isCurrent = () => epoch === connectedEpoch && id === runId && isCurrentClient(client);
-    try {
-      const response = await client.request<{ run: UpdateRunRecord | null }>("update.runs.get", {
-        runId: id,
-      });
-      if (!isCurrent()) {
-        return;
-      }
-      if (response.run) {
-        const failure = await projectUpdateRunFailure(response.run);
-        if (!isCurrent()) {
-          return;
-        }
-        applyRun(response.run, failure);
-        if (response.run.status !== "running") {
-          // Refresh the install owner's availability after completion so closing
-          // the report cannot re-offer the just-installed target.
-          void refreshUpdateStatus("completion");
-        }
-      } else {
-        // A missing row is an explicit unknown outcome, never inferred success.
-        runId = null;
-        setCurrentFailure(null);
-        snapshot = {
-          ...snapshot,
-          updateRun: null,
-          updateStatusBanner: resolveUnknownUpdateOutcomeBanner(),
-        };
-        publish();
-      }
-    } catch (error) {
-      if (isCurrent()) {
-        publishError(error, "read");
-      }
-    }
-  };
-
-  const applyUpdateStatusResponse = async (
-    response: UpdateRestartStatusResponse,
-    isCurrent: () => boolean,
-  ) => {
-    const generation = ++statusProjectionGeneration;
-    const run = response.activeRun ?? response.lastRun;
-    const runFailure = run ? await projectUpdateRunFailure(run) : null;
-    // Newer status or a changed connection/grant can win the cold formatter load.
-    if (generation !== statusProjectionGeneration || !isCurrent()) {
-      return;
-    }
-    const { failure, updateStatusBanner, recordedUpdateAttempt, ...status } =
-      projectUpdateStatusResponse(response, snapshot);
-    const history = updateAttempt?.history;
-    // A failed history read is not an empty baseline. Until a current identity
-    // is observed, a status check cannot certify terminal history as this attempt.
-    const previousOutcome =
-      history !== undefined &&
-      (!run ||
-        (history.kind === "known" && run.runId === history.runId) ||
-        (history.kind === "unknown" && run.status !== "running" && run.runId !== runId));
-    updateHistory = { kind: "known", runId: run?.runId ?? null };
-    // Availability may refresh independently. Only the selected outcome owner
-    // can replace a run report or its current read error.
-    snapshot = {
-      ...snapshot,
-      ...status,
-      updateCampaignStatusHydrated: true,
-    };
-    if (
-      run &&
-      !previousOutcome &&
-      (!snapshot.updateRun ||
-        run.runId === snapshot.updateRun.runId ||
-        run.createdAtMs >= snapshot.updateRun.createdAtMs)
-    ) {
-      applyRun(run, runFailure);
-    } else {
-      if (!snapshot.updateRun && !previousOutcome) {
-        setCurrentFailure(failure);
-        snapshot = { ...snapshot, updateStatusBanner, recordedUpdateAttempt };
-      }
-      publish();
-    }
-    updateCampaignPoller.sync();
-  };
-  const refreshUpdateStatus = createUpdateStatusRefresher({
-    getClient: () => activeClient,
-    getEpoch: () => connectedEpoch,
+  const {
+    requestedRun,
+    uncheckedDelivery,
+    refreshRun,
+    refreshUpdateStatus,
+    updateCampaignPoller,
+    handlers,
+  } = createUpdateRunReconciliation(state, {
     getAuthorization: () => activeHello?.auth,
-    canRefresh: () => !disposed && operatorAccess.canAdmin,
-    isCurrent: (client, epoch) => epoch === connectedEpoch && isCurrentClient(client),
-    onRefreshing: (updateStatusRefreshing) => {
-      snapshot = { ...snapshot, updateStatusRefreshing };
-      publish();
-    },
-    onStatus: applyUpdateStatusResponse,
-    onError: (error, mode) => {
-      if (mode === "completion" && snapshot.updateStatusCheckBanner?.mode === "manual") {
-        return;
-      }
-      if (error === null && snapshot.updateStatusCheckBanner === null) {
-        return;
-      }
-      snapshot = {
-        ...snapshot,
-        updateStatusCheckBanner:
-          error === null ? null : { ...resolveUpdateStatusCheckBanner(error), mode },
-      };
-      publish();
-    },
+    canRefresh: () => !state.disposed && operatorAccess.canAdmin,
+    isCurrentClient,
+    isAcknowledged: (id) => receipts.acknowledged(updateGatewayScope, profileId, id),
+    acknowledge: (id) => receipts.acknowledge(updateGatewayScope, profileId, id),
+    setCurrentFailure,
+    invalidateFailureReport,
+    invalidateReportRequest: updateFailureReporter.invalidate,
+    publish,
+    publishError,
   });
-  const hasPendingOcmRun = () => runId?.startsWith("ocm:") && snapshot.updateReconciliationPending;
-  const updateCampaignPoller = createUpdateCampaignStatusPoller({
-    canPoll: () =>
-      Boolean(
-        activeClient &&
-        isCurrentClient(activeClient) &&
-        (snapshot.updateSchedule?.campaign || hasPendingOcmRun()),
-      ),
-    refresh: async () => {
-      if (hasPendingOcmRun()) {
-        await refreshRun();
-      } else {
-        await refreshUpdateStatus("background");
-      }
-    },
-  });
+
   const runConnectionBootstrap = (key: string, task: () => Promise<unknown>) =>
     hooks.connectionBootstrap?.run(key, task) ?? task();
 
@@ -412,16 +318,20 @@ export function createApplicationUpdateOverlays(
       confirmationTargetGeneration++;
     }
     if (scopeChanged) {
-      connectedEpoch++;
+      state.connectedEpoch++;
       updateFailureReporter.invalidate();
-      updateRunGeneration++;
-      runId = null;
-      updateHistory = { kind: "unknown" };
-      updateAttempt = null;
-      updateRequestRunning = false;
+      state.updateRunGeneration++;
+      state.runId = null;
+      state.updateHistory = { kind: "unknown" };
+      state.updateAttempt = null;
+      state.updateRequestRunning = false;
       setCurrentFailure(null);
       snapshot = {
         ...snapshot,
+        updateRequestToken: null,
+        updateRequestOutcome: null,
+        updateInstallOwner: null,
+        updateAdmissionFailure: null,
         updateRun: null,
         updateRunAcknowledged: false,
         updateStatusRefreshing: false,
@@ -439,23 +349,46 @@ export function createApplicationUpdateOverlays(
     const connectedSourceChanged = connectedSource !== nextConnectedSource;
     const helloChanged = activeHello !== next.hello;
     operatorAccess = nextAccess;
-    activeClient = next.client;
+    state.activeClient = next.client;
     activeHello = next.hello;
     connectedSource = nextConnectedSource;
     if (connectedSourceChanged) {
       updateFailureReporter.invalidate();
-      snapshot = { ...snapshot, updateFailureReportBusy: false, updateStatusRefreshing: false };
+      const requestSent = state.updateAttempt?.requestSent;
+      if (snapshot.updateAdmissionFailure || snapshot.updateInstallOwner) {
+        state.updateAttempt = null;
+      }
+      snapshot = {
+        ...snapshot,
+        ...(state.updateRequestRunning && !snapshot.updateRequestOutcome
+          ? {
+              updateRequestOutcome: {
+                banner: requestSent
+                  ? resolveUnknownUpdateOutcomeBanner()
+                  : { tone: "warn" as const, text: t("updates.requestNotSent") },
+                ...(requestSent ? { deliveryUnknown: "unchecked" as const } : {}),
+              },
+            }
+          : {}),
+        updateInstallOwner: null,
+        updateAdmissionFailure: null,
+        updateFailureReportBusy: false,
+        updateStatusRefreshing: false,
+      };
       if (
-        updateAttempt?.requestSent &&
-        !runId &&
+        state.updateAttempt?.requestSent &&
+        !state.runId &&
         !snapshot.updateRun &&
         !snapshot.updateStatusBanner
       ) {
         snapshot = { ...snapshot, updateStatusBanner: resolveUnknownUpdateOutcomeBanner() };
       }
-      connectedEpoch++;
-      updateRunGeneration++;
-      updateRequestRunning = false;
+      if (state.updateRequestRunning && !requestSent) {
+        state.updateAttempt = null;
+      }
+      state.connectedEpoch++;
+      state.updateRunGeneration++;
+      state.updateRequestRunning = false;
     }
     if (!connected || !next.client) {
       snapshot = {
@@ -469,7 +402,7 @@ export function createApplicationUpdateOverlays(
       if (next.phase === "reload-required") {
         snapshot = { ...snapshot, controlUiRefreshRequired: true };
       } else if (!next.client) {
-        connectedEpoch = 0;
+        state.connectedEpoch = 0;
         snapshot = { ...snapshot, controlUiRefreshRequired: false };
       } else if (next.hello && helloChanged) {
         // Only a newly fenced hello means build skew; transport loss retains the old one.
@@ -492,115 +425,107 @@ export function createApplicationUpdateOverlays(
     publish(true);
     if ((connectedSourceChanged || scopeChanged || accessGranted) && operatorAccess.canAdmin) {
       void runConnectionBootstrap("update-run", () =>
-        runId ? refreshRun() : refreshUpdateStatus("background"),
+        state.runId && !state.updateAttempt?.requestSent
+          ? refreshRun()
+          : refreshUpdateStatus("background"),
       );
+      const requested = requestedRun();
+      if (
+        requested &&
+        requested.runId !== state.runId &&
+        (!requested.run || requested.run.status === "running")
+      ) {
+        void refreshRun(requested.runId);
+      }
     }
   };
 
   return {
     get snapshot() {
-      return snapshot;
+      return snapshot.updateAdmissionFailure && !snapshot.updateRun && !snapshot.updateStatusBanner
+        ? { ...snapshot, updateStatusBanner: snapshot.updateAdmissionFailure }
+        : snapshot;
     },
     synchronizeGateway,
-    handleUpdateRunChanged(payload: unknown) {
-      const history = updateAttempt?.history;
-      if (
-        !isRecord(payload) ||
-        typeof payload.runId !== "string" ||
-        (history?.kind === "known" && payload.runId === history.runId) ||
-        (!runId && history?.kind === "unknown" && payload.status !== "running") ||
-        typeof payload.updatedAtMs !== "number" ||
-        !activeClient ||
-        !isCurrentClient(activeClient)
-      ) {
-        return;
-      }
-      const current = snapshot.updateRun;
-      if (current?.runId === payload.runId && payload.updatedAtMs <= current.updatedAtMs) {
-        return;
-      }
-      // The event is an invalidation, not the run itself. Privileged facts are
-      // fetched under the current authenticated connection and ordered by row revision.
-      setCurrentFailure(null);
-      updateFailureReporter.invalidate();
-      snapshot = { ...snapshot, updateFailureReportBusy: false };
-      publish();
-      if (runId && runId !== payload.runId) {
-        void refreshUpdateStatus("completion");
-      } else {
-        runId = payload.runId;
-        void refreshRun();
-      }
-    },
-    handleUpdateAvailable(payload: GatewayUpdateAvailableEventPayload | undefined) {
-      if (disposed) {
-        return;
-      }
-      const previousCampaign = snapshot.updateSchedule?.campaign;
-      snapshot = { ...snapshot, ...projectUpdateAvailableEvent(snapshot, payload) };
-      publish(true);
-      if (
-        previousCampaign?.state === "applying" &&
-        snapshot.updateSchedule?.campaign?.state !== "applying"
-      ) {
-        void refreshUpdateStatus("completion");
-      }
-    },
-    refreshUpdateStatus,
+    handleUpdateRunChanged: handlers.handleUpdateRunChanged,
+    handleUpdateAvailable: handlers.handleUpdateAvailable,
+    refreshUpdateStatus: handlers.refreshUpdateStatus,
     diagnoseUpdateFailure,
     captureUpdateTarget(this: void) {
       const generation = confirmationTargetGeneration;
       const revision = gateway.connectionRevision;
       // Keep target identity across reconnects; each action checks its live authority separately.
       return () =>
-        !disposed &&
+        !state.disposed &&
         generation === confirmationTargetGeneration &&
         revision === gateway.connectionRevision;
     },
-    acknowledgeUpdateRun(this: void) {
-      const run = snapshot.updateRun;
-      if (run && run.status !== "running") {
-        receipts.acknowledge(updateGatewayScope, profileId, run.runId);
-        snapshot = { ...snapshot, updateRunAcknowledged: true };
-        publish();
-      }
-    },
-    async runUpdate(this: void) {
-      const client = activeClient;
+    acknowledgeUpdateRun: handlers.acknowledgeUpdateRun,
+    async runUpdate(this: void, requestToken?: symbol) {
+      const client = state.activeClient;
       if (
         !client ||
         !isCurrentClient(client) ||
+        uncheckedDelivery() ||
         snapshot.updateRunning ||
         snapshot.updateReconciliationPending
       ) {
         return;
       }
-      const generation = ++updateRunGeneration;
+      if (snapshot.updateInstallOwner) {
+        if (requestToken) {
+          snapshot = {
+            ...snapshot,
+            updateRequestToken: requestToken,
+            updateRequestOutcome: null,
+            updateAdmissionFailure: null,
+            updateStatusCheckBanner: null,
+          };
+          publish();
+        }
+        return;
+      }
+      const generation = ++state.updateRunGeneration;
       const sessionKey = hooks.getActiveSessionKey?.();
       const attempt: UpdateAdmissionAttempt = {
         history: snapshot.updateRun
           ? { kind: "known", runId: snapshot.updateRun.runId }
-          : updateHistory,
+          : state.updateHistory,
         requestSent: false,
       };
-      updateAttempt = attempt;
-      runId = null;
-      updateRequestRunning = true;
-      setCurrentFailure(null);
+      state.updateAttempt = attempt;
+      state.updateRequestRunning = true;
+      diagnosticGeneration++;
+      invalidateFailureReport();
+      const hasSharedHistory = Boolean(snapshot.updateRun || snapshot.recordedUpdateAttempt);
+      if (!hasSharedHistory) {
+        setCurrentFailure(null);
+      }
       snapshot = {
         ...snapshot,
-        updateRun: null,
-        updateRunAcknowledged: false,
-        updateStatusBanner: null,
+        updateRequestToken: requestToken ?? Symbol("update request"),
+        updateRequestOutcome: null,
+        updateAdmissionFailure: null,
+        ...(!hasSharedHistory ? { updateStatusBanner: null } : {}),
         updateStatusCheckBanner: null,
-        recordedUpdateAttempt: null,
       };
       publish();
-      const isCurrent = () => generation === updateRunGeneration && isCurrentClient(client);
+      const isCurrent = () => generation === state.updateRunGeneration && isCurrentClient(client);
       try {
         // The published interlock suspends new config writes; drain existing writes before admission.
         await hooks.drainConfigWrites?.();
-        if (!isCurrent() || snapshot.updateSchedule?.campaign?.state === "applying") {
+        if (!isCurrent()) {
+          return;
+        }
+        if (
+          isGatewayMethodAdvertised(gateway.snapshot, "update.run") !== true ||
+          snapshot.updateSchedule?.campaign?.state === "applying"
+        ) {
+          state.updateAttempt = null;
+          snapshot = {
+            ...snapshot,
+            updateRequestOutcome: { banner: { tone: "warn", text: t("updates.requestNotSent") } },
+          };
           return;
         }
         const response = await client.request<UpdateRunResponse>(
@@ -615,35 +540,86 @@ export function createApplicationUpdateOverlays(
         if (!isCurrent()) {
           return;
         }
+        state.updateAttempt = null;
         if (response.runId) {
-          runId = response.runId;
-          await refreshRun();
-        } else {
-          const result = projectUpdateSentinel(response.sentinel?.payload);
-          setCurrentFailure(result?.failure ?? null);
+          state.runId ??= response.runId;
+          const known = snapshot.updateRun;
           snapshot = {
             ...snapshot,
-            recordedUpdateAttempt: result?.attempt ?? null,
-            updateStatusBanner:
-              result?.banner ??
-              resolveUpdateStatusBanner({
-                status: response.result?.status ?? "error",
-                reason: response.result?.reason,
-              }),
+            updateRequestOutcome: {
+              runId: response.runId,
+              ...(known?.runId === response.runId ? { run: known } : {}),
+            },
+          };
+          publish();
+          await refreshRun(response.runId);
+        } else {
+          const result = projectUpdateSentinel(response.sentinel?.payload);
+          const banner =
+            result?.banner ??
+            resolveUpdateStatusBanner({
+              status: response.result?.status ?? "error",
+              reason: response.result?.reason,
+            });
+          if (!snapshot.updateRun) {
+            setCurrentFailure(result?.failure ?? null);
+          }
+          snapshot = {
+            ...snapshot,
+            updateRequestOutcome: { banner },
+            ...(!snapshot.updateRun
+              ? { recordedUpdateAttempt: result?.attempt ?? null, updateStatusBanner: banner }
+              : {}),
           };
         }
       } catch (error) {
         if (isCurrent()) {
-          publishError(error);
+          const refused = isGatewayProtocolResponseError(error);
+          if (error instanceof GatewayProtocolRequestTimeoutError && !error.requestSent) {
+            attempt.requestSent = false;
+          }
+          if (refused || !attempt.requestSent) {
+            attempt.requestSent = false;
+            state.updateAttempt = null;
+          }
+          const owner =
+            refused && error instanceof GatewayRequestError && error.explicitlyNonRetryable
+              ? readRefusingInstallOwner(error)
+              : null;
+          if (owner) {
+            snapshot = { ...snapshot, updateInstallOwner: owner };
+            publish();
+          } else if (refused) {
+            publishError(error, "admission");
+          } else {
+            const detail = formatUiError(error);
+            const banner = {
+              tone: "danger" as const,
+              text: attempt.requestSent
+                ? `${resolveUnknownUpdateOutcomeBanner().text} ${detail}`
+                : t("updates.error", { error: detail }),
+            };
+            snapshot = {
+              ...snapshot,
+              updateRequestOutcome: {
+                banner,
+                ...(attempt.requestSent ? { deliveryUnknown: "unchecked" as const } : {}),
+              },
+              ...(!snapshot.updateRun && !snapshot.recordedUpdateAttempt
+                ? { updateStatusBanner: banner }
+                : {}),
+            };
+            publish();
+          }
           // A correlated rejection is the outcome of this request. Only transport
           // loss after send needs discovery; retained history cannot replace a refusal.
-          if (attempt.requestSent && !(error instanceof GatewayRequestError)) {
+          if (attempt.requestSent && !refused) {
             await refreshUpdateStatus("completion");
           }
         }
       } finally {
         if (isCurrent()) {
-          updateRequestRunning = false;
+          state.updateRequestRunning = false;
           publish(true);
         }
       }
@@ -656,7 +632,7 @@ export function createApplicationUpdateOverlays(
       if (
         !client ||
         gateway.snapshot.phase !== "connected" ||
-        disposed ||
+        state.disposed ||
         busy ||
         !campaign ||
         campaign.state === "applying" ||
@@ -665,8 +641,8 @@ export function createApplicationUpdateOverlays(
       ) {
         return false;
       }
-      const generation = updateRunGeneration;
-      const isCurrent = () => generation === updateRunGeneration && isCurrentClient(client);
+      const generation = state.updateRunGeneration;
+      const isCurrent = () => generation === state.updateRunGeneration && isCurrentClient(client);
       const canPublish = () =>
         isCurrent() && snapshot.updateSchedule?.campaign?.state !== "applying";
       updateHoldInFlight = true;
@@ -703,9 +679,9 @@ export function createApplicationUpdateOverlays(
     },
     reportUpdateFailure: updateFailureReporter.report,
     dispose() {
-      disposed = true;
+      state.disposed = true;
       updateFailureReporter.invalidate();
-      updateRunGeneration++;
+      state.updateRunGeneration++;
       updateCampaignPoller.stop();
     },
   };
