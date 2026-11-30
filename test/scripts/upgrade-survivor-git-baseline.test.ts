@@ -45,8 +45,8 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
         git(remote, "commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", version),
       );
     }
-    const [, baseline, remoteCandidate] = commits;
-    if (!baseline || !remoteCandidate) {
+    const [ancestor, baseline, remoteCandidate] = commits;
+    if (!ancestor || !baseline || !remoteCandidate) {
       throw new Error("Git survivor fixture did not produce baseline and candidate commits");
     }
     git(remote, "update-ref", "refs/heads/main", remoteCandidate);
@@ -130,6 +130,12 @@ git -C "$git_upstream" update-ref refs/heads/main "$CANDIDATE_SPEC"`,
     expect(
       git(checkout, "ls-remote", path.join(root, "upstream.git"), "refs/tags/v2026.11.5"),
     ).toBe(`${baseline}\trefs/tags/v2026.11.5`);
+    const ancestorBlob = git(remote, "rev-parse", `${ancestor}:package.json`);
+    expect(
+      spawnSync("git", ["-C", checkout, "cat-file", "-e", ancestorBlob], {
+        env: { ...env, GIT_NO_LAZY_FETCH: "1" },
+      }).status,
+    ).toBe(0);
   },
 );
 

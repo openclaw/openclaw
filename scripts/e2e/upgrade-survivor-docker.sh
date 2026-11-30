@@ -451,7 +451,15 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     fi
     # The container shares this repository's objects read-only. A partial clone lacks
     # blobs it never checked out, which the container cannot fetch; fetch them here.
-    for git_tree in "$baseline_sha" "$CANDIDATE_SPEC"; do
+    # src/infra/update-runner-git-preflight.ts:49 bounds legacy preflight to 10 commits.
+    git_preflight_max_commits=10
+    git_hydration_commits="$(
+      {
+        printf '%s\n' "$baseline_sha" "$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
+        git -C "$ROOT_DIR" rev-list --max-count="$git_preflight_max_commits" "$CANDIDATE_SPEC"
+      } | sort -u
+    )"
+    while IFS= read -r git_tree; do
       git_missing="$(git -C "$ROOT_DIR" ls-tree -r "$git_tree" | awk '$2 == "blob" { print $3 }' |
         GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check | awk '$2 == "missing" { print $1 }')"
       if [ -n "$git_missing" ]; then
@@ -459,7 +467,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
         git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
           --recurse-submodules=no --filter=blob:none origin $git_missing
       fi
-    done
+    done <<<"$git_hydration_commits"
     git_package_spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
     # `current` installs this checkout's packed package, so its own updater runs the switch.
     if [ "$git_package_spec" = current ]; then
