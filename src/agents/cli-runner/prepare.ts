@@ -555,7 +555,8 @@ async function prepareCliRunContextWithinReadFence(
   if (callerToolAuthority.hasReplyOperation) {
     params = { ...params, toolAuthorityFingerprint: questionFingerprint };
   }
-  const modelDisplay = `${params.provider}/${modelId}`;
+  const selectedModel = params.requesterModel ?? { provider: modelProvider, model: modelId };
+  const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   let openClawHistoryMessages: unknown[] | undefined;
   const loadOpenClawHistoryMessages = async () => {
     openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params);
