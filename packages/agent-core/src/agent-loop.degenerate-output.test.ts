@@ -39,7 +39,7 @@ function recordTool(calls: unknown[]): AgentTool {
 // The stream owner ends a tool-call argument stream that only grows whitespace, for every
 // provider. Real HTTP and the Chat Completions transport; only the wire frames are scripted.
 describe("degenerate tool-call arguments through Chat Completions", () => {
-  it("stops a whitespace runaway after 256 chars instead of streaming to the output cap", async () => {
+  it("stops a tool call whose arguments grow 2 KiB of whitespace", async () => {
     let whitespaceSent = 0;
     let requests = 0;
     const closed = Promise.withResolvers<void>();
@@ -48,18 +48,30 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
     await withServer(
       (_req, res) => {
         requests += 1;
-        res.on("close", () => closed.resolve());
         startSse(res);
+        if (requests > 1) {
+          // Only reached when the runaway was not stopped and its tool ran.
+          writeSse(res, makeCompletionsChunk({ role: "assistant", content: "done" }));
+          writeSse(res, makeCompletionsChunk({}, "stop"));
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        res.on("close", () => closed.resolve());
         writeSse(res, callStart);
         writeSse(res, argumentChunk('{"code":"return 1;"'));
-        // The captured runaway: newline and indent forever, ~66 tokens/s until max_output_tokens.
+        // The captured runaway shape: newline and indent. After 2 KiB the server closes the
+        // object and ends the call normally, so without a stop the tool runs.
         streaming = (async () => {
-          for (let index = 0; index < 20_000 && !res.destroyed; index += 1) {
+          for (let index = 0; whitespaceSent < 2 * 1024 && !res.destroyed; index += 1) {
             writeSse(res, argumentChunk(index % 2 ? "     " : "\n"));
             whitespaceSent += index % 2 ? 5 : 1;
             await setImmediate();
           }
-          res.end();
+          if (!res.destroyed) {
+            writeSse(res, argumentChunk("}"));
+            writeSse(res, makeCompletionsChunk({}, "tool_calls"));
+          }
+          res.end("data: [DONE]\n\n");
         })();
       },
       async (baseUrl) => {
@@ -90,12 +102,9 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
     );
     expect(calls).toEqual([]);
     expect(requests).toBe(1);
-    // 256 chars plus what was in flight when the abort reached the socket; main sent 4 KiB+.
-    expect(whitespaceSent).toBeGreaterThanOrEqual(256);
-    expect(whitespaceSent).toBeLessThan(4 * 1024);
   });
 
-  it("runs legitimate arguments: indented heredoc, base64 with escaped newlines, padded line", async () => {
+  it("runs legitimate arguments: indented heredoc, base64 with escaped newlines, padded lines", async () => {
     const heredoc = [
       "cat <<'EOF' > script.py",
       "def main():",
@@ -106,7 +115,10 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
     const base64 = Array.from({ length: 40 }, (_, line) =>
       Buffer.alloc(57, line).toString("base64"),
     ).join("\n");
-    const code = [heredoc, base64, `name${" ".repeat(200)}|`].join("\n");
+    // One literal-space run just below the limit must still run.
+    const code = [heredoc, base64, `name${" ".repeat(200)}|`, `wide${" ".repeat(1023)}|`].join(
+      "\n",
+    );
     const args = JSON.stringify({ code });
     const calls: unknown[] = [];
     await withServer(
@@ -117,7 +129,7 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
           writeSse(res, makeCompletionsChunk({}, "stop"));
         } else {
           writeSse(res, callStart);
-          // Small deltas split the 200-space run, so its count carries across deltas.
+          // Small deltas split the padded runs, so their counts carry across deltas.
           for (let offset = 0; offset < args.length; offset += 16) {
             writeSse(res, argumentChunk(args.slice(offset, offset + 16)));
           }

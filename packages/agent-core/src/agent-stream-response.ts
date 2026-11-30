@@ -61,11 +61,10 @@ export type ExecutedToolCallBatch = {
   fatal?: { error: unknown };
 };
 
-// Argument JSON escapes newlines and tabs, so legitimate whitespace runs stay short: in
-// one production week of 349,549 completed calls the longest run had p99.9 24 chars and
-// p99.99 42, and every run above 128 sat in a malformed argument object. Runaways stream
-// whitespace for many seconds before a 4 KiB limit; 256 chars ends them early.
-const DEGENERATE_WHITESPACE_RUN_CHARS = 256;
+// Argument JSON escapes newlines and tabs, so a legitimate argument carries only short runs of
+// literal spaces. The limit sits well above any run a completed call has needed, and low
+// enough that a runaway stops within seconds.
+const DEGENERATE_WHITESPACE_RUN_CHARS = 1024;
 const DEGENERATE_OUTPUT_ERROR_MESSAGE =
   "Tool-call argument stream exceeded the consecutive whitespace limit";
 
