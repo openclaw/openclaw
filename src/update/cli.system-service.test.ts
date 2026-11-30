@@ -211,6 +211,36 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "refuses a root update before state work for an unrecognized other-account launcher (custom=%s)",
+  async (custom) => {
+    const mismatch = serviceAccountMismatch();
+    mismatch.mismatch.programArguments = ["/bin/bash", "/opt/gateway/start.sh"];
+    if (custom) {
+      mismatch.mismatch.unitName = "company-gateway.service";
+      native.scope.mockImplementation(async (_env, options) => {
+        options.onAccountMismatch(mismatch.mismatch);
+        return null;
+      });
+    } else {
+      native.command.mockRejectedValue(mismatch);
+    }
+    const before = await fs.readFile(path.join(native.root, "package.json"), "utf8");
+    await expect(updateCommand({ yes: true, tag: "2026.12.1-beta.2" })).rejects.toThrow(
+      `sudo systemctl stop ${mismatch.mismatch.unitName} && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home.home, "prefix")} openclaw@2026.12.1-beta.2 --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed ${mismatch.mismatch.unitName} || true) && sudo systemctl start ${mismatch.mismatch.unitName}`,
+    );
+    expect(native.target).not.toHaveBeenCalled();
+    expect(native.probe).not.toHaveBeenCalled();
+    expect(native.install).not.toHaveBeenCalled();
+    expect(native.restart).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(native.root, "package.json"), "utf8")).toBe(before);
+    expect(await fs.readFile(path.join(serviceState, "openclaw.json"), "utf8")).toBe(
+      "not valid JSON; root must not read it",
+    );
+    expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+  },
+);
+
 it.each(["inactive", "restart-failed"])(
   "does not report a %s boot as a successful update",
   async (failure) => {
