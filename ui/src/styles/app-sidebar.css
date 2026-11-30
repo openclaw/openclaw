@@ -25,7 +25,8 @@
     display: none;
   }
 
-  .session-action--touch-menu {
+  .session-action--touch-menu,
+  [data-catalog-session-menu] {
     display: inline-flex;
     width: var(--sidebar-session-menu-size);
     height: var(--sidebar-session-row-floor);
