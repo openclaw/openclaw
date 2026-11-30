@@ -507,8 +507,6 @@ export function createChatComposerContext(
     props.onTypingChange?.(false);
   };
   const devicePicker = voice.picker;
-  const talkModelKey = devicePicker.apiKeyProviders.talk;
-  const talkKey = talkModelKey ?? devicePicker.apiKeyProviders.speech;
   const toggleRealtimeTalk = () => {
     if (props.realtimeTalkActive) {
       props.onToggleRealtimeTalk?.();
@@ -596,14 +594,6 @@ export function createChatComposerContext(
     onToggleVoice: props.onToggleRealtimeTalk ? toggleRealtimeTalk : undefined,
     onToggleCamera: props.onToggleRealtimeCamera,
     microphonePicker,
-    talkApiKeyNotice:
-      devicePicker.talkApiKeyNotice && talkKey
-        ? {
-            provider: talkKey,
-            onConfigure: () => voice.configureApiKey?.(talkModelKey),
-            onDismiss: () => devicePicker.setTalkApiKeyNotice(false),
-          }
-        : undefined,
     readDictation: dictation ? () => dictation : undefined,
     talkReady: devicePicker.realtimeStatus === "ready",
     onDirectDictationStart: handleDictationStart,

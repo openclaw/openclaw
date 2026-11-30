@@ -75,8 +75,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
   dictationStatus: ComposerTalkCapabilityStatus = "unknown";
   apiKeyProviders: VoiceApiKeyProviders = {};
   splitTalkMissing: SplitTalkMissing | undefined;
-  /** Tapping Talk without its key explains why instead of opening the picker. */
-  talkApiKeyNotice = false;
   // Terminal login changes credentials without replacing the Gateway connection.
   private readonly refreshOnFocus = (): void => void this.loadCatalog();
 
@@ -113,7 +111,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
     this.apiKeyProviders = {};
     this.splitTalkMissing = undefined;
-    this.talkApiKeyNotice = false;
     if (!client || !catalogConnected) {
       return;
     }
@@ -139,13 +136,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.open = false;
     this.dispatchEvent(new Event("change"));
   };
-
-  setTalkApiKeyNotice(open: boolean): void {
-    if (this.talkApiKeyNotice !== open) {
-      this.talkApiKeyNotice = open;
-      this.dispatchEvent(new Event("change"));
-    }
-  }
 
   /** Drops the devicechange subscription so a closed picker stops refreshing. */
   release(): void {
@@ -263,7 +253,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     } finally {
       if (request === this.catalogRequest) {
-        this.talkApiKeyNotice &&= Boolean(this.apiKeyProviders.talk ?? this.apiKeyProviders.speech);
         this.dispatchEvent(new Event("change"));
       }
     }
