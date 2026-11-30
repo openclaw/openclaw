@@ -93,26 +93,18 @@ function isMessageOnlyErrorIdentity(node: { type?: unknown }): node is MessageOn
   return typeof node.type === "string" && Object.hasOwn(MESSAGE_ONLY_ERRORS, node.type);
 }
 
-export type ErrorIdentity =
+type ErrorVariant =
   | MessageOnlyErrorIdentity
-  | {
-      type:
-        | "aggregate"
-        | "error"
-        | "mcp-oauth-corruption"
-        | "sandbox-state-owner-required"
-        | "state-maintenance-scope"
-        | "session-worktree-owner-mismatch";
-    }
-  | {
-      type: "auth-profile-store-unreadable" | "state-owner-contention" | "ownership-metadata";
-      databasePath: string;
-    }
-  | {
-      type: "state-admission-pending" | "state-offline-maintenance";
-      databasePath: string;
-      holderPid: number | undefined;
-    }
+  | { type: "aggregate" | "error" }
+  | { type: "mcp-oauth-corruption" }
+  | { type: "sandbox-state-owner-required" }
+  | { type: "state-maintenance-scope" }
+  | { type: "session-worktree-owner-mismatch" }
+  | { type: "auth-profile-store-unreadable"; databasePath: string }
+  | { type: "state-owner-contention"; databasePath: string }
+  | { type: "ownership-metadata"; databasePath: string }
+  | { type: "state-admission-pending"; databasePath: string; holderPid: number | undefined }
+  | { type: "state-offline-maintenance"; databasePath: string; holderPid: number | undefined }
   | { type: "external-ownership"; databasePath: string; managerId: string }
   | {
       type: "worktree-removal-contention";
@@ -127,14 +119,18 @@ export type ErrorIdentity =
       path: string | undefined;
       owner: { pid: number; threadId: number; version: string };
     }
-  | { type: "skill-library"; libraryCode: SkillLibraryErrorCode; currentRevision?: string }
+  | {
+      type: "skill-library";
+      libraryCode: SkillLibraryErrorCode;
+      currentRevision?: string | undefined;
+    }
   | { type: "secret-store-validation"; secretCode: SecretStoreValidationError["code"] }
   | { type: "worker-session-already-attached"; sessionId: string; environmentId: string }
   | {
       type: "plugin-blob";
       blobCode: PluginBlobStoreErrorCode;
       operation: PluginBlobStoreOperation;
-      path?: string;
+      path?: string | undefined;
     }
   | {
       type: "workspace-alias-repointed";
@@ -144,7 +140,10 @@ export type ErrorIdentity =
     }
   | { type: "session-goal-operation"; goalCode: SessionGoalOperationErrorCode }
   | { type: "session-lifecycle-upsert-conflict"; sessionKey: string }
-  | { type: "session-transcript-writer-claim-rebound"; refusal?: TranscriptAppendRefusal }
+  | {
+      type: "session-transcript-writer-claim-rebound";
+      refusal?: TranscriptAppendRefusal | undefined;
+    }
   | { type: "session-mutation-conflict"; operationLabel: string }
   | { type: "session-transcript-mutation-conflict"; sessionId: string }
   | {
@@ -164,6 +163,15 @@ export type ErrorIdentity =
     }
   | { type: "agent-media-migration"; pathname: string; schemaVersion: number }
   | { type: "maintenance"; kind: StartupMaintenanceRequiredError["kind"] };
+
+// The SDK exposes this union through SessionManager. Preserve the inferred union's
+// readable absent fields without emitting every optional field on every variant.
+type UnionKeys<T> = T extends unknown ? keyof T : never;
+type WithAbsentFields<T, Keys extends PropertyKey = UnionKeys<T>> = T extends unknown
+  ? T & { [K in Exclude<Keys, keyof T>]?: undefined }
+  : never;
+
+export type ErrorIdentity = WithAbsentFields<ErrorVariant>;
 
 export function identifyError(error: Error): ErrorIdentity {
   if (error instanceof SandboxStateOwnerRequiredError) {
