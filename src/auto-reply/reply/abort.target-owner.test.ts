@@ -800,10 +800,18 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
             ));
         expect.soft(operation.abortSignal.aborted).toBe(ownsActiveRun);
         expect.soft(getExistingFollowupQueue(globalKey)?.items).toEqual([followups[1]]);
+        // The Stop withdraws this agent's queued follow-up whether or not it owns the active run.
         expect(result).toMatchObject(
           pathKind === "fast"
-            ? { handled: true, aborted: ownsActiveRun }
-            : { shouldContinue: false, reply: { text: "⚙️ Agent was aborted." } },
+            ? { handled: true, aborted: ownsActiveRun, queuedCancelled: 1 }
+            : {
+                shouldContinue: false,
+                reply: {
+                  text: ownsActiveRun
+                    ? "⚙️ Agent was aborted. Cancelled 1 queued message."
+                    : "⚙️ Cancelled 1 queued message.",
+                },
+              },
         );
         expect(loadSessionEntry(scope)).toMatchObject({
           sessionId: state.entry.sessionId,
