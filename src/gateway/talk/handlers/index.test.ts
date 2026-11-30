@@ -156,6 +156,7 @@ vi.mock("../../../agents/agent-scope.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: these talk cases supply preview fixtures and must not open session transcript state.
 vi.mock("../../session-transcript-preview.js", () => ({
   // Fixtures stay arrays; the mocked owner boundary owns the result shape.
   readSessionPreviewItemsFromTranscriptAsync: (
