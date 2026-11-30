@@ -25,7 +25,7 @@ import {
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 import type { CronJobPolicyContext, CronServiceState, DeferredCronNotifications } from "./state.js";
-import { MIN_REFIRE_GAP_MS } from "./timer-constants.js";
+import { cronTimerWakeAtMs, MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
 /** A new timer receipt owns continuation; never reopen the interrupted occurrence. */
@@ -649,8 +649,9 @@ function earlierUserWindowRetry(
     deferred.retryAtMs - 1,
     userTimezone ?? undefined,
   );
-  // An already-due wake uses the refire guard. Keep a future retry that will fire sooner.
-  return opening === now && deferred.retryAtMs <= now + MIN_REFIRE_GAP_MS ? undefined : opening;
+  return opening !== undefined && cronTimerWakeAtMs(opening, now) < deferred.retryAtMs
+    ? opening
+    : undefined;
 }
 
 /** Avoid acquiring the writer when the persisted schedules need no repair. */

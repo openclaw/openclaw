@@ -20,6 +20,7 @@ import {
 } from "../service/jobs-scheduling.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import {
+  cronTimerWakeAtMs,
   DEFAULT_MAX_MISSED_JOBS_PER_RESTART,
   DEFAULT_MISSED_JOB_STAGGER_MS,
   DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
@@ -239,23 +240,20 @@ function armActor(
       !waitsForStartupBatch(actor, job) &&
       hasScheduledNextRunAtMs(job.state.nextRunAtMs)
     ) {
-      nextWakeAtMs = Math.min(
-        nextWakeAtMs ?? Infinity,
-        Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0),
-      );
+      const dueAtMs = Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0);
+      // Compare actual wake times so a guarded refire cannot postpone another job.
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
   if (!enabled) {
     return undefined;
   }
-  const delay =
-    nextWakeAtMs === undefined ? MAX_CRON_TIMER_DELAY_MS : Math.max(0, nextWakeAtMs - nowMs);
-  const wakeAtMs = nowMs + (delay === 0 ? MIN_REFIRE_GAP_MS : delay);
+  const wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;
   actor.wakeAtMs = wakeAtMs;
   // Observe wall-clock changes without reloading SQL every minute. Native timers
   // alone cannot notice a clock step or suspend on every supported platform.
   scheduleWake(storeKey, actor, Math.min(wakeAtMs - nowMs, MAX_CRON_TIMER_DELAY_MS), wakeAtMs);
-  return nextWakeAtMs ?? wakeAtMs;
+  return wakeAtMs;
 }
 
 function isAgentWork(job: CronJob): boolean {

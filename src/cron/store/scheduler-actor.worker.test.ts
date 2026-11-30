@@ -242,38 +242,55 @@ function observeWakes(channelName: string) {
   };
 }
 
-it("keeps an in-window retry when a timezone change lands just before closing", async () => {
-  const due = now + 29_000;
-  const retry = due + 30_000;
-  const changedAt = retry - 500;
-  const scheduler = singleJobScheduler("near-close", due, {
-    schedule: { kind: "at", at: new Date(due).toISOString() },
-    activeHours: { start: "12:00", end: "12:01", timezone: "user" },
-    state: {
-      nextRunAtMs: due,
-      admissionDeferred: {
-        reason: "Outside this automation's active hours",
-        sinceMs: due,
-        attempts: 1,
-        retryAtMs: retry,
-      },
-    },
-  });
-  using wakes = observeWakes(scheduler.channelName);
-  vi.setSystemTime(due);
-  scheduler.start(due, {
-    snapshot: { config: { ...snapshot.config, userTimezone: "America/New_York" } },
-  });
-  await vi.advanceTimersByTimeAsync(changedAt - due);
-  scheduler.refresh({
-    nowMs: changedAt,
-    monotonicMs: changedAt - due,
-    snapshot: { config: { ...snapshot.config, userTimezone: "UTC" } },
-  });
-  await vi.advanceTimersByTimeAsync(retry - changedAt);
-  expect(wakes.posted).toHaveBeenCalledOnce();
-  expect(jobIds(scheduler.tick(Date.now(), retry - due).launches)).toEqual(["near-close"]);
-});
+it.each(["same reminder", "fixed-UTC sibling"] as const)(
+  "keeps the earlier wake for the %s when the user timezone changes just before closing",
+  async (earlier) => {
+    const wake = now + 59_000;
+    const changedAt = wake - 500;
+    const due = now + (earlier === "same reminder" ? 29_000 : 35_000);
+    const window = { start: "12:00", end: "12:01" };
+    const jobs = [
+      job("user", due, {
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        activeHours: { ...window, timezone: "user" },
+        state: {
+          nextRunAtMs: due,
+          admissionDeferred: {
+            reason: "Outside this automation's active hours",
+            sinceMs: due,
+            attempts: 1,
+            retryAtMs: due + 30_000,
+          },
+        },
+      }),
+    ];
+    if (earlier === "fixed-UTC sibling") {
+      jobs.push(
+        job("fixed", wake, {
+          schedule: { kind: "at", at: new Date(wake).toISOString() },
+          activeHours: { ...window, timezone: "UTC" },
+        }),
+      );
+    }
+    const scheduler = storedScheduler(earlier, jobs);
+    using wakes = observeWakes(scheduler.channelName);
+    vi.setSystemTime(due);
+    scheduler.start(due, {
+      snapshot: { config: { ...snapshot.config, userTimezone: "America/New_York" } },
+    });
+    await vi.advanceTimersByTimeAsync(changedAt - due);
+    scheduler.refresh({
+      nowMs: changedAt,
+      monotonicMs: changedAt - due,
+      snapshot: { config: { ...snapshot.config, userTimezone: "UTC" } },
+    });
+    await vi.advanceTimersByTimeAsync(wake - changedAt);
+    expect(wakes.posted).toHaveBeenCalledOnce();
+    expect(jobIds(scheduler.tick(Date.now(), wake - due).launches).toSorted()).toEqual(
+      jobs.map((entry) => entry.id).toSorted(),
+    );
+  },
+);
 
 it.each([
   { label: "backward-clock catch-up", skip: false, runOffset: 1_000 },
@@ -601,8 +618,8 @@ it("keeps scheduling for an active subscriber and resumes after every subscriber
 
   expect(
     scheduler.refresh({ paused: false, nowMs: deadline, monotonicMs: minute }).nextWakeAtMs,
-  ).toBe(deadline);
-  expect(jobIds(scheduler.tick(deadline, minute).accepted)).toEqual(["shared"]);
+  ).toBe(deadline + 2_000);
+  expect(jobIds(scheduler.tick(deadline + 2_000, minute + 2_000).accepted)).toEqual(["shared"]);
   expect(scheduler.receipts()).toHaveLength(1);
 });
 it("parks empty and disabled actors until an explicit row/config refresh", async () => {
