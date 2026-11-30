@@ -555,6 +555,9 @@ export async function prepareAgentRunDispatch(
     agentId: params.activeSessionAgentId,
     status: "accepted" as const,
     acceptedAt: Date.now(),
+    ...(params.isOneShotModelRun && activeRunAbort.entry?.adapter.timing
+      ? { modelRunDeadlineManaged: true }
+      : {}),
     ...(pluginSubagent ? { runtime: resolvedRuntime } : {}),
     ...(parentResume ? { taskRunId: parentResume.taskRunId } : {}),
   };

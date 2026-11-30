@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { callGateway as CallGateway, formatGatewayTransportErrorJson } from "./call.js";
+import type { GatewayClientRequestOptions } from "./client.js";
 import { isGatewayTransportError } from "./transport-error.js";
 
 // Reuse the call owner fixture without growing its oversized test file or duplicating mocks.
@@ -8,12 +9,53 @@ export function registerGatewayCallDeadlineTests(
   setup: () => {
     call: typeof CallGateway;
     formatError: typeof formatGatewayTransportErrorJson;
-    setRequest: (request: () => Promise<unknown>) => void;
+    setRequest: (
+      request: (
+        method: string,
+        params: unknown,
+        opts?: GatewayClientRequestOptions,
+      ) => Promise<unknown>,
+    ) => void;
     setStop: (stop: () => Promise<void>) => void;
     startCalls: () => number;
     hello: () => void;
   },
 ): void {
+  it.each(["not accepted", "legacy acceptance", "managed deadline"] as const)(
+    "bounds the model run wait until the Gateway owns the deadline: %s",
+    async (mode) => {
+      vi.useFakeTimers();
+      const harness = setup();
+      const final = createDeferred<string>();
+      harness.setRequest(async (_method, _params, options) => {
+        if (mode !== "not accepted") {
+          options?.onAccepted?.({
+            status: "accepted",
+            ...(mode === "managed deadline" ? { modelRunDeadlineManaged: true } : {}),
+          });
+        }
+        return await final.promise;
+      });
+      const outcome = harness
+        .call({
+          method: "agent",
+          params: { modelRun: true },
+          expectFinal: true,
+          timeoutMs: null,
+        })
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(harness.startCalls()).toBe(1));
+      harness.hello();
+      await vi.advanceTimersByTimeAsync(120_001);
+      final.resolve("model reply");
+      if (mode === "managed deadline") {
+        await expect(outcome).resolves.toBe("model reply");
+      } else {
+        await expect(outcome).resolves.toMatchObject({ kind: "timeout", timeoutMs: 120_000 });
+      }
+    },
+  );
+
   it.each(["silent", "delayed-hello"] as const)(
     "preserves the original deadline, cleanup, and timeout details (%s)",
     async (mode) => {

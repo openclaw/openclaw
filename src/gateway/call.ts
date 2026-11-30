@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
-import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
@@ -23,11 +23,9 @@ import { resolveConfigPath, resolveGatewayPort, resolveStateDir } from "../confi
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
-import { isVitestRuntimeEnv } from "../infra/env.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
-import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { VERSION } from "../version.js";
 import {
   GatewayCredentialsRequiredError,
@@ -44,6 +42,7 @@ import type {
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
 import { fitScopesToStoredDeviceGrant, resolveCliScopeRetry } from "./call-scopes.js";
+import { resolveGatewayCallTimeout } from "./call-timeout.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
 import {
   ensureExplicitGatewayAuth,
@@ -341,29 +340,6 @@ export type GatewayTargetClassificationOptions = Pick<
   "config" | "url" | "localPortOverride" | "ignoreEnvUrlOverride"
 >;
 
-function resolveGatewayCallTimeout(timeoutValue: unknown): {
-  timeoutMs: number | null;
-  startupTimeoutMs: number;
-  safeTimerTimeoutMs: number;
-} {
-  const hasEnvHandshakeTimeout =
-    Boolean(process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS) ||
-    Boolean(isVitestRuntimeEnv() && process.env.OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS);
-  const resolvedHandshakeTimeoutMs = hasEnvHandshakeTimeout
-    ? resolvePreauthHandshakeTimeoutMs()
-    : undefined;
-  const defaultTimeoutMs =
-    typeof resolvedHandshakeTimeoutMs === "number" && resolvedHandshakeTimeoutMs > 10_000
-      ? resolvedHandshakeTimeoutMs
-      : 10_000;
-  const explicitTimeoutMs =
-    typeof timeoutValue === "number" && Number.isFinite(timeoutValue) ? timeoutValue : undefined;
-  const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
-  const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
-  const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
-  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
-}
-
 async function resolveGatewayCallContext(
   opts: CallGatewayBaseOptions,
 ): Promise<ResolvedGatewayCallContext> {
@@ -506,9 +482,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   { localCliAbort = false, explicitScopes = false } = {},
 ): Promise<T> {
   const context = await resolveGatewayCallContext(input);
-  const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
-    input.timeoutMs,
-  );
+  const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs, waitForModelRunDeadline } =
+    resolveGatewayCallTimeout(input);
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,
     env: process.env,
@@ -790,7 +765,14 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
               expectFinal: opts.expectFinal,
               timeoutMs: opts.timeoutMs,
               signal: opts.signal,
-              onAccepted: opts.onAccepted,
+              onAccepted: waitForModelRunDeadline
+                ? (payload) => {
+                    if (asOptionalRecord(payload)?.modelRunDeadlineManaged === true) {
+                      clearTimeout(timer);
+                    }
+                    opts.onAccepted?.(payload);
+                  }
+                : opts.onAccepted,
             });
             if (opts.onResponse) {
               const onResponse = opts.onResponse;
