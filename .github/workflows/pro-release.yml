@@ -1,7 +1,10 @@
 # OpenClaw Pro release pipeline.
 #
-# Purpose: on every merge to `pro/main`, cut a GitHub Release and publish the
-# runtime image to GHCR; also rebuild and republish the `latest` image weekly.
+# Purpose: on every merge to `pro/main`, cut a GitHub Release, publish the
+# runtime image to GHCR and point `latest` at that image (a retag, no second
+# build; only while the merge is still the tip of `pro/main`, so `latest` never
+# falls back to an older release). The `latest` image is also rebuilt and
+# republished weekly, to pick up base image and dependency updates.
 # Pull requests that touch this file run the same pipeline in `proof` mode,
 # which performs a full dry Docker build (no push) so the pipeline is exercised
 # before merge; publishing only starts after the merge.
@@ -60,6 +63,7 @@ jobs:
       timestamp: ${{ steps.base.outputs.timestamp }}
       pr_number: ${{ steps.pr.outputs.pr_number }}
       pr_title: ${{ steps.pr.outputs.pr_title }}
+      is_tip: ${{ steps.tip.outputs.is_tip }}
       tag: ${{ steps.final.outputs.tag }}
       primary_tag: ${{ steps.final.outputs.primary_tag }}
       label_version: ${{ steps.final.outputs.label_version }}
@@ -220,6 +224,34 @@ jobs:
             echo "pr_title=$(jq -r '.title | gsub("[\\r\\n]"; " ")' <<< "${selected}")"
           } >> "${GITHUB_OUTPUT}"
 
+      - name: Check whether the release is the tip of pro/main (release mode only)
+        id: tip
+        if: steps.base.outputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+
+          # Only a release of the current tip may move `latest`. A release built
+          # for an older SHA (a dispatched re-release of an earlier commit) must
+          # not even queue for the `latest` job, so it cannot displace a pending
+          # move for a newer release. The `latest` job checks again right before
+          # it retags, because another merge can land while the image builds.
+          tip="$(gh api "repos/${REPOSITORY}/git/ref/heads/pro/main" --jq .object.sha)"
+          if ! [[ "${tip}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not resolve the tip of pro/main: '${tip}'"
+            exit 1
+          fi
+          if [ "${tip}" = "${SHA}" ]; then
+            is_tip="true"
+          else
+            is_tip="false"
+            echo "::notice::${SHA} is not the tip of pro/main (${tip}); this release will not move latest"
+          fi
+          echo "is_tip=${is_tip}" >> "${GITHUB_OUTPUT}"
+
       - name: Finalize tags and concurrency key
         id: final
         env:
@@ -296,6 +328,7 @@ jobs:
           TAG: ${{ steps.final.outputs.tag }}
           IMAGE_TAGS: ${{ steps.final.outputs.image_tags }}
           PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          IS_TIP: ${{ steps.tip.outputs.is_tip }}
         run: |
           set -euo pipefail
           {
@@ -316,6 +349,13 @@ jobs:
               echo "- Image tags: ${IMAGE_TAGS}"
             else
               echo "- Image tags: none (proof build)"
+            fi
+            if [ "${MODE}" = "release" ]; then
+              if [ "${IS_TIP}" = "true" ] && [ "${PUBLISH}" = "true" ]; then
+                echo "- latest: moves to this release after it is published (if still the tip of pro/main)"
+              else
+                echo "- latest: unchanged (not the tip of pro/main, or not publishing)"
+              fi
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -677,3 +717,109 @@ jobs:
               echo "- Digest: ${DIGEST}"
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
+
+  latest:
+    name: move latest to the release
+    needs: [plan, build, release]
+    if: needs.plan.outputs.mode == 'release' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.is_tip == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    # Shares the group of the weekly `latest` rebuild, so the two writers of
+    # `:latest` take turns instead of racing. With cancel-in-progress off, this
+    # job waits for a running weekly build instead of cancelling it. The weekly
+    # build ("newest wins") may cancel this job, which is harmless: it rebuilds
+    # the then-current tip of `pro/main`, i.e. this release or a newer one.
+    concurrency:
+      group: pro-release-latest
+      cancel-in-progress: false
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Point latest at the release image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          IMAGE: ${{ needs.plan.outputs.image }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          latest_ref="${IMAGE}:latest"
+          err_file="$(mktemp)"
+
+          revision_of() {
+            docker buildx imagetools inspect --format '{{json .Image}}' "$1" \
+              | jq -r '(."linux/amd64" // .).config.Labels."org.opencontainers.image.revision" // empty'
+          }
+
+          summary() {
+            {
+              echo "## pro-release latest"
+              echo "- ${1}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          }
+
+          # A newer merge may have landed while this release was built; its own
+          # run moves `latest`, so stepping in now would only move it backwards.
+          tip="$(gh api "repos/${REPOSITORY}/git/ref/heads/pro/main" --jq .object.sha)"
+          if ! [[ "${tip}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not resolve the tip of pro/main: '${tip}'"
+            exit 1
+          fi
+          if [ "${tip}" != "${SHA}" ]; then
+            echo "::notice::pro/main moved on to ${tip}; leaving ${latest_ref} to that release or the weekly refresh"
+            summary "Unchanged: pro/main moved on to ${tip}"
+            exit 0
+          fi
+
+          # Keep `latest` when it already carries this revision (a re-run, or the
+          # weekly rebuild of the same commit got there first and is fresher).
+          if docker buildx imagetools inspect "${latest_ref}" >/dev/null 2>"${err_file}"; then
+            current="$(revision_of "${latest_ref}")"
+            if [ "${current}" = "${SHA}" ]; then
+              echo "::notice::${latest_ref} already carries revision ${SHA}; nothing to do"
+              summary "Unchanged: ${latest_ref} already carries ${SHA}"
+              exit 0
+            fi
+            echo "${latest_ref} carries revision '${current:-unknown}'; moving it to ${SHA}"
+          elif grep -qi "not found" "${err_file}"; then
+            echo "${latest_ref} does not exist yet; creating it"
+          else
+            echo "::error::could not inspect ${latest_ref} on the registry:"
+            cat "${err_file}"
+            exit 1
+          fi
+
+          # Retag, do not rebuild: `latest` becomes the very image the release
+          # names. Prefer the digest the build reported so the source cannot drift.
+          if [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            source_ref="${IMAGE}@${DIGEST}"
+          else
+            source_ref="${IMAGE}:${TAG}"
+          fi
+          source_revision="$(revision_of "${source_ref}")"
+          if [ "${source_revision}" != "${SHA}" ]; then
+            echo "::error::${source_ref} carries revision '${source_revision}', expected ${SHA}; refusing to move latest"
+            exit 1
+          fi
+          docker buildx imagetools create --tag "${latest_ref}" "${source_ref}"
+
+          moved="$(revision_of "${latest_ref}")"
+          if [ "${moved}" != "${SHA}" ]; then
+            echo "::error::${latest_ref} carries revision '${moved}' after the retag, expected ${SHA}"
+            exit 1
+          fi
+          echo "::notice::${latest_ref} now points at ${source_ref} (revision ${SHA})"
+          summary "Moved ${latest_ref} to ${TAG} (${source_ref}, revision ${SHA})"
