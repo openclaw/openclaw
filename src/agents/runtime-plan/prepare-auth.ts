@@ -637,15 +637,13 @@ export function prepareAgentRuntimeAuth(
     if (fenceError) {
       return fenceError;
     }
-    // Signing in again cannot fix a credential class the route does not accept; keep the
-    // selector's guidance. Required-profile text names the profile, so it stays diagnostic.
-    if (decision.authModeIncompatible && decision.reason !== "required-profile") {
+    if (decision.userMessage) {
       return new FailoverError(decision.message, {
         reason: "auth",
         status: resolveFailoverStatus("auth"),
         provider: params.provider,
         model: params.modelId,
-        userMessage: decision.message,
+        userMessage: decision.userMessage,
       });
     }
     return new Error(decision.message);

@@ -96,6 +96,9 @@ final class IOSChatViewModelOwner {
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
             transcriptCache: offlineStore,
+            loadCachedSessions: { [weak appModel] agentID in
+                await appModel?.loadCachedChatSessions(gatewayID: offlineStore?.gatewayID, agentID: agentID) ?? []
+            },
             outbox: appModel.isScreenshotFixtureModeEnabled ? ScreenshotFixtureMode.queueMenuOutbox : offlineStore,
             onSessionChanged: { [weak appModel] sessionKey in
                 appModel?.focusChatSession(sessionKey)
