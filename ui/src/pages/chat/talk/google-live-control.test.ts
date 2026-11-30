@@ -126,7 +126,7 @@ describe("GoogleLiveRealtimeTalkTransport control results", () => {
     const { client, transport, ws } = await startActiveControlFixture({
       mode: "cancel",
       aborted: true,
-      message: "The user stopped this task. Do not retry unless the user asks again.",
+      message: "Cancelled the active OpenClaw run.",
     });
 
     await sendControl({ client, ws }, "cancel that");

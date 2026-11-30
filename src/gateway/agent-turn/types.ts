@@ -62,7 +62,6 @@ export type AgentTurnContext = Pick<
 >;
 
 export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> & {
-  userInitiated?: true;
   yielded?: boolean;
   pendingError?: boolean;
   terminalDelivery?: AgentRunTerminalDeliverySnapshot;

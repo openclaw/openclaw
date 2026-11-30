@@ -18,7 +18,6 @@ import {
   stubMicrophone,
   startWebRtcTransport,
   userMessage,
-  toolOutput,
 } from "./webrtc.test-support.ts";
 
 let stopInputTrack: ReturnType<typeof vi.fn>;
@@ -152,48 +151,6 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     FakePeerConnection.instances = [];
     ({ stopInputTrack } = stubMicrophone());
     vi.stubGlobal("RTCPeerConnection", FakePeerConnection as unknown as typeof RTCPeerConnection);
-  });
-
-  it.each([
-    [
-      "user Stop",
-      { stopReason: "rpc", userInitiated: true },
-      {
-        status: "cancelled_by_user",
-        message: "The user stopped this task. Do not retry unless the user asks again.",
-      },
-    ],
-    [
-      "unclassified RPC abort",
-      { stopReason: "rpc" },
-      {
-        status: "cancelled",
-        message: "Cancelled the active OpenClaw run.",
-      },
-    ],
-    [
-      "supersession",
-      { stopReason: "superseded" },
-      {
-        status: "cancelled",
-        message: "Cancelled the active OpenClaw run.",
-      },
-    ],
-  ])("settles a Gateway-aborted consult after %s", async (_label, abort, result) => {
-    const addEventListener = vi.fn((_listener: (event: unknown) => void) => () => undefined);
-    const { transport, peer, sent } = await startWebRtcTransport(
-      { addEventListener, request: createControlRequest() },
-      {},
-      { offerResponseMaxBytes: 256 * 1024 },
-    );
-    dispatchConsultToolCall(peer);
-    await waitForFast(() => expect(addEventListener).toHaveBeenCalled());
-    addEventListener.mock.calls[0]?.[0]({
-      event: "chat",
-      payload: { runId: consultRun.runId, state: "aborted", ...abort },
-    });
-    await waitForFast(() => expect(sent()).toContainEqual(toolOutput("call-1", result)));
-    transport.stop();
   });
 
   it("reclaims the input meter when its first level update stops the transport", async () => {

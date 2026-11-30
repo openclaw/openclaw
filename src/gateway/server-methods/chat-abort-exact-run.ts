@@ -109,7 +109,6 @@ export async function stopExactClientRun(params: {
           cancel,
           assertCurrent,
           stopReason: params.stopReason ?? "rpc",
-          userInitiated: params.userInitiated,
           // An exact chat.abort is a deliberate cancellation of the pending input,
           // independently of the caller's userInitiated presentation flag.
           pendingInputEndCause:

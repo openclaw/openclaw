@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RealtimeVoiceAgentRunActivity } from "./agent-run-control-shared.js";
 import {
-  buildRealtimeVoiceAgentErrorProviderResult,
   classifyRealtimeVoiceAgentControlText as classify,
   controlRealtimeVoiceAgentRun,
   parseRealtimeVoiceAgentControlToolArgs as parseArgs,
@@ -284,13 +283,6 @@ describe("controlRealtimeVoiceAgentRun", () => {
     expect(deps.queueEmbeddedAgentMessageWithOutcomeAsync).not.toHaveBeenCalled();
   });
 
-  it("reports a generic host abort as a neutral cancellation", () => {
-    expect(buildRealtimeVoiceAgentErrorProviderResult(AbortSignal.abort().reason)).toEqual({
-      status: "cancelled",
-      message: "Cancelled the active OpenClaw run.",
-    });
-  });
-
   it("cancels the active run without queueing a steering message", async () => {
     const deps = createDeps({ activeSessionId: "session-active" });
     await expect(control({ text: "stop", mode: "cancel" }, deps)).resolves.toMatchObject({
@@ -299,8 +291,8 @@ describe("controlRealtimeVoiceAgentRun", () => {
       sessionId: "session-active",
       aborted: true,
       providerResult: {
-        status: "cancelled_by_user",
-        message: "The user stopped this task. Do not retry unless the user asks again.",
+        status: "cancelled",
+        message: "Cancelled the active OpenClaw run.",
       },
     });
     expect(deps.abortEmbeddedAgentRun).toHaveBeenCalledWith("session-active");

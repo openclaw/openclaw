@@ -195,10 +195,7 @@ describe("RealtimeTalkSession consult handoff", () => {
         agentId: "voice",
         runId: "run-1",
       });
-      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", {
-        status: "cancelled_by_user",
-        message: "The user stopped this task. Do not retry unless the user asks again.",
-      });
+      expect(submit).toHaveBeenCalledOnce();
     },
   );
 
@@ -407,7 +404,7 @@ describe("RealtimeTalkSession consult handoff", () => {
       sessionKey: "agent:main:main",
       active: true,
       aborted: true,
-      message: "The user stopped this task. Do not retry unless the user asks again.",
+      message: "Cancelled the active OpenClaw run.",
       speak: true,
       show: true,
       suppress: false,

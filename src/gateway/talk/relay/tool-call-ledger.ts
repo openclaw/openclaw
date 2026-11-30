@@ -8,7 +8,7 @@ export const MAX_RELAY_TOOL_CALL_IDENTITY_BYTES = 1024 * 1024;
 type RelayToolCallEntry = {
   agentCompleted?: true;
   providerCompleted?: true;
-  cancellation?: { turnId: string; userStopped: boolean };
+  cancelledTurnId?: string;
 };
 
 export class RelayToolCallLedger {
@@ -78,7 +78,7 @@ export class RelayToolCallLedger {
       // Completion is terminal for the owner-facing call. Do not let stale
       // cancellation metadata route a later result through cancellation again.
       entry.agentCompleted = true;
-      delete entry.cancellation;
+      delete entry.cancelledTurnId;
     });
   }
 
@@ -103,40 +103,36 @@ export class RelayToolCallLedger {
   }
 
   hasCancelled(callId: string): boolean {
-    return this.entries.get(callId)?.cancellation !== undefined;
+    return this.entries.get(callId)?.cancelledTurnId !== undefined;
   }
 
   cancelledTurnId(callId: string): string | undefined {
-    return this.entries.get(callId)?.cancellation?.turnId;
+    return this.entries.get(callId)?.cancelledTurnId;
   }
 
-  wasStoppedByUser(callId: string): boolean {
-    return this.entries.get(callId)?.cancellation?.userStopped === true;
-  }
-
-  markCancelled(callIds: Iterable<string>, turnId: string, userStopped = false): boolean {
+  markCancelled(callIds: Iterable<string>, turnId: string): boolean {
     return this.mark(callIds, (entry) => {
       // The first cancel owns the original turn until completion. Retries and
       // late cancellation events must not replace or revive that lifecycle fact.
-      if (!entry.agentCompleted && entry.cancellation === undefined) {
-        entry.cancellation = { turnId, userStopped };
+      if (!entry.agentCompleted && entry.cancelledTurnId === undefined) {
+        entry.cancelledTurnId = turnId;
       }
     });
   }
 
   deleteCancelled(callId: string): void {
-    delete this.entries.get(callId)?.cancellation;
+    delete this.entries.get(callId)?.cancelledTurnId;
   }
 
   cancelledCallIds(): string[] {
     return [...this.entries]
-      .filter(([, entry]) => entry.cancellation !== undefined)
+      .filter(([, entry]) => entry.cancelledTurnId !== undefined)
       .map(([callId]) => callId);
   }
 
   clearCancelled(): void {
     for (const entry of this.entries.values()) {
-      delete entry.cancellation;
+      delete entry.cancelledTurnId;
     }
   }
 }

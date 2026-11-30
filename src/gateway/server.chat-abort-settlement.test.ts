@@ -309,15 +309,12 @@ describe("gateway WebSocket chat abort settlement", () => {
         expect(aborted.ok).toBe(true);
         expect(aborted.payload).toMatchObject({ ok: true, aborted: true, runIds: [runId] });
         await expect(withinTest(abortedFrame, signal)).resolves.toMatchObject({
-          payload: { runId, state: "aborted", stopReason: "rpc", userInitiated: true },
+          payload: { runId, state: "aborted" },
         });
         const outcome = {
           runId,
           status: "error",
           stopReason: "rpc",
-          // Queued chat sends publish their own pre-dispatch receipt, not the
-          // terminal lifecycle observation consumed by direct Talk consults.
-          ...(!settlement.startsWith("queued-") ? { userInitiated: true } : {}),
           endedAt: expect.any(Number),
         };
         if (settlement.startsWith("queued-")) {

@@ -4,7 +4,6 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
-  isUserInitiatedAgentRunAbortReason,
   resolveAgentRunAbortLifecycleFields,
 } from "../agents/run-termination.js";
 import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js";
@@ -171,7 +170,6 @@ export function registerChatAbortController(params: {
   /** Raw source work includes preparation and source-specific terminal publication. */
   sourceWork?: Promise<unknown>;
   onCancel?: (stopReason: string) => void;
-  talkConsult?: true;
   sourceInput?: SessionControllerInput;
 }): RegisteredChatAbortController {
   // Sessionless RPCs retain prepared authority without a fabricated session owner.
@@ -235,30 +233,8 @@ export function registerChatAbortController(params: {
     trackSessionControllerSourceWork(input, params.sourceWork);
   }
   const entry: RpcSourceRef = { input, adapter };
-  let talkStopReceipt: Promise<void> | undefined;
-  adapter.cancellationAcknowledgment = async () => {
-    await waitForChatAbortTerminalPersistence(entry);
-    await talkStopReceipt;
-  };
-  adapter.cancel = (reason) => {
-    if (
-      params.talkConsult &&
-      isUserInitiatedAgentRunAbortReason(reason) &&
-      isUserInitiatedAgentRunAbortReason(input.abortSignal.reason)
-    ) {
-      const identity = getRpcSourceIdentity(entry);
-      talkStopReceipt ??= import("./talk/consult-stop-transcript.js").then(
-        ({ appendTalkConsultStopTranscript }) =>
-          appendTalkConsultStopTranscript({
-            ...identity,
-            storePath: target.storeScope,
-            runId: params.runId,
-          }),
-      );
-      // The Stop acknowledgment owns reporting; do not leave an unhandled rejection
-      // when a caller cancels through the forwarding controller instead.
-      void talkStopReceipt.catch(() => {});
-    }
+  adapter.cancellationAcknowledgment = () => waitForChatAbortTerminalPersistence(entry);
+  adapter.cancel = () => {
     adapter.abortStopReason ??= resolveChatAbortStopReason(input.abortSignal);
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
     params.onCancel?.(adapter.abortStopReason);
@@ -399,8 +375,6 @@ export function abortChatRunById(
     sessionKey: string;
     stopReason?: string;
     diagnosticReason?: ChatAbortDiagnosticReason;
-    /** Presentation only; true for an explicit user Stop. */
-    userInitiated?: boolean;
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
     expectedEntry?: RpcSourceRef;
@@ -491,7 +465,7 @@ export function abortChatRunById(
       ? params.cancel()
       : requestRpcSourceCancellation(
           active,
-          createChatAbortSignalReason(stopReason, params.userInitiated),
+          createChatAbortSignalReason(stopReason),
           params.assertCurrent,
         );
   } catch (error) {
@@ -553,7 +527,6 @@ export function abortChatRunById(
       seq: (ops.agentRunSeq.get(runId) ?? 0) + 1,
       state: "aborted" as const,
       stopReason,
-      ...(params.userInitiated ? { userInitiated: true as const } : {}),
       ...(localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
       ...(errorMessage ? { errorMessage } : {}),
       message: message ? { ...message, timestamp: Date.now() } : undefined,
@@ -577,7 +550,6 @@ export function abortChatRunById(
       status: "cancelled",
       aborted: true,
       stopReason,
-      ...(params.userInitiated ? { userInitiated: true } : {}),
       ...(active.adapter.toolErrorSummary
         ? { toolErrorSummary: active.adapter.toolErrorSummary }
         : {}),

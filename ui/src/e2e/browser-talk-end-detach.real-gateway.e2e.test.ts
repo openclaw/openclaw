@@ -1,9 +1,10 @@
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import { expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
+import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -37,86 +38,6 @@ type RealtimeConnection = {
   emitConsult: (callId: string, question: string) => void;
 };
 
-function writeStreamedOpenAiText(
-  response: ServerResponse,
-  params: { text: string; messageId: string; responseId: string },
-) {
-  const message = {
-    type: "message",
-    id: params.messageId,
-    role: "assistant",
-    status: "completed",
-    content: [{ type: "output_text", text: params.text, annotations: [] }],
-  };
-  const events = [
-    {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: { ...message, status: "in_progress", content: [] },
-    },
-    {
-      type: "response.output_text.delta",
-      item_id: message.id,
-      output_index: 0,
-      content_index: 0,
-      delta: params.text,
-    },
-    {
-      type: "response.output_text.done",
-      item_id: message.id,
-      output_index: 0,
-      content_index: 0,
-      text: params.text,
-    },
-    { type: "response.output_item.done", output_index: 0, item: message },
-    {
-      type: "response.completed",
-      response: {
-        id: params.responseId,
-        status: "completed",
-        output: [message],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ];
-  response.end(
-    `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`,
-  );
-}
-
-const toolOnlyMarker = "TOOL_ONLY_CONSULT_206321";
-
-function writeToolCallOnly(response: ServerResponse) {
-  const item = {
-    type: "function_call",
-    id: "fc_tool_only",
-    call_id: "call_tool_only",
-    name: "session_status",
-    arguments: "{}",
-    status: "completed",
-  };
-  const events = [
-    {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: { ...item, status: "in_progress", arguments: "" },
-    },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: "talk_resp_tool_only",
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ];
-  response.end(
-    `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`,
-  );
-}
-
 /** Only the model and voice provider endpoints are scripted; Gateway, Talk relay, chat persistence, and Control UI are real. */
 async function startTalkFixtureServer() {
   const turns: ModelTurn[] = [];
@@ -136,26 +57,8 @@ async function startTalkFixtureServer() {
             response.writeHead(404).end();
             return;
           }
-          const chunks: Buffer[] = [];
-          request.on("data", (chunk: Buffer) => chunks.push(chunk));
+          request.resume();
           await once(request, "end");
-          const requestBody = Buffer.concat(chunks).toString("utf8");
-          response.writeHead(200, {
-            "content-type": "text/event-stream",
-            "cache-control": "no-store",
-            connection: "keep-alive",
-          });
-          response.flushHeaders();
-          // A tool-only first step streams no text, like a run that is still working
-          // with tools when the call ends. Only the follow-up request becomes a held turn.
-          if (
-            requestBody.includes(toolOnlyMarker) &&
-            !requestBody.includes("function_call_output")
-          ) {
-            writeToolCallOnly(response);
-            return;
-          }
-
           const index = ++turnIndex;
           const releaseDeferred = createDeferred<string>();
           const abortedDeferred = createDeferred();
@@ -183,7 +86,7 @@ async function startTalkFixtureServer() {
             abortedDeferred.promise.then(() => null),
           ]);
           if (text !== null && !aborted && !response.writableEnded) {
-            writeStreamedOpenAiText(response, {
+            writeOpenAiResponsesText(response, {
               text,
               messageId: `talk_msg_${index}`,
               responseId: `talk_resp_${index}`,
@@ -291,7 +194,7 @@ let instance: OpenClawTestInstance;
 let fixture: Awaited<ReturnType<typeof startTalkFixtureServer>>;
 
 const suite = createControlUiE2eSuite({
-  name: "Control UI Talk End Talk detaches while Stop response cancels through a real Gateway",
+  name: "Control UI End Talk detaches accepted work while Stop response cancels it",
   startServerBeforeBrowser: true,
   browserLaunchOptions: {
     args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
@@ -363,7 +266,7 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it(
-    "preserves an accepted Talk run after End Talk and cancels a second run on Stop response",
+    "keeps an accepted Talk run after End Talk and cancels a detached run on Stop response",
     (test) =>
       suite.runScenario(test, {
         retainedState: () => instance.stateDir,
@@ -401,14 +304,15 @@ suite.define(() => {
 
               firstRelay.emitConsult("call_detach_1", "Check the detached report.");
               const firstTurn = await fixture.waitForTurn(0, signal);
-              await expect.poll(() => stop.isVisible()).toBe(true);
               await expect.poll(() => stopVoice.isVisible()).toBe(true);
 
               await stopVoice.click();
               await withinTest(firstRelay.closed, signal);
               await expect.poll(() => stopVoice.count()).toBe(0);
               expect(firstTurn.isAborted()).toBe(false);
+              // The run outlives the call: Stop response and a way back into Talk remain.
               await expect.poll(() => stop.isVisible()).toBe(true);
+              await expect.poll(() => startVoice.first().isEnabled()).toBe(true);
 
               const bubbleCount = (text: string) =>
                 pane.locator(".chat-bubble").filter({ hasText: text }).count();
@@ -426,28 +330,21 @@ suite.define(() => {
               await expect.poll(() => bubbleCount(detachedAnswer)).toBe(1);
               expect(await persistedOccurrences(detachedAnswer)).toBe(1);
 
-              // 2. Accept a second consult during Talk, click Stop response, and verify cancellation.
-              await startVoice.click();
+              // 2. End Talk on a second consult, then cancel the detached run with Stop response.
+              await startVoice.first().click();
               const secondRelay = await fixture.waitForConnection(1, signal);
               await withinTest(secondRelay.ready, signal);
-              await expect
-                .poll(() =>
-                  pane.locator('.agent-chat__voice-activity[data-status="listening"]').count(),
-                )
-                .toBe(1);
-
               secondRelay.emitConsult("call_abort_2", "Start a run that I will cancel.");
               const secondTurn = await fixture.waitForTurn(1, signal);
-              await expect.poll(() => stop.isVisible()).toBe(true);
+              await expect.poll(() => stopVoice.isVisible()).toBe(true);
+              await stopVoice.click();
+              await withinTest(secondRelay.closed, signal);
+              expect(secondTurn.isAborted()).toBe(false);
 
               await stop.click();
               await withinTest(secondTurn.aborted, signal);
-              expect(secondTurn.isAborted()).toBe(true);
               secondTurn.release(cancelledAnswer);
               await stop.waitFor({ state: "hidden" });
-
-              await stopVoice.click();
-              await withinTest(secondRelay.closed, signal);
 
               await page.reload();
               await waitForControlUiGatewayReady(page);
@@ -455,91 +352,6 @@ suite.define(() => {
               expect(await bubbleCount(cancelledAnswer)).toBe(0);
               expect(await persistedOccurrences(detachedAnswer)).toBe(1);
               expect(await persistedOccurrences(cancelledAnswer)).toBe(0);
-            },
-          ),
-      }),
-    180_000,
-  );
-
-  it(
-    "shows Stop response beside End Talk while a Talk run is in progress at phone and desktop widths",
-    (test) =>
-      suite.runScenario(test, {
-        retainedState: () => instance.stateDir,
-        run: (signal) =>
-          suite.withPage(
-            { ...createControlUiE2eContextOptions(), permissions: ["microphone"] },
-            async ({ page }) => {
-              const widthKey = "agent:main:talk-stop-widths";
-              await callGateway(instance, "sessions.create", {
-                key: widthKey,
-                agentId: "main",
-                label: "Talk stop widths",
-              });
-              await pairFixture(page, instance);
-              await installTalkBrowserFixtures(page);
-              const shotDir = process.env.TALK_STOP_SHOT_DIR;
-              const widths = [
-                { width: 390, height: 844 },
-                { width: 1440, height: 900 },
-              ];
-              let connectionIndex = 2;
-              for (const [index, size] of widths.entries()) {
-                await page.setViewportSize(size);
-                await page.goto(controlUiSessionUrl(suite.server.baseUrl, widthKey));
-                await waitForControlUiGatewayReady(page);
-                const { pane, composer, stop } = chatControls(page);
-                await composer.waitFor();
-                const startVoice = pane.getByRole("button", {
-                  name: /^(?:Start voice input|Tap to talk)$/,
-                });
-                const stopVoice = pane.getByRole("button", { name: "Stop voice input" });
-                await startVoice.click();
-                const relay = await fixture.waitForConnection(connectionIndex, signal);
-                await withinTest(relay.ready, signal);
-                relay.emitConsult(
-                  `call_widths_${index}`,
-                  `Run something I can stop. ${toolOnlyMarker}`,
-                );
-                const turn = await fixture.waitForTurn(2 + index, signal);
-                await expect.poll(() => stopVoice.isVisible()).toBe(true);
-                await expect.poll(() => stop.isVisible()).toBe(true);
-                if (shotDir) {
-                  await page.screenshot({
-                    path: `${shotDir}/composer-talk-run-${size.width}.png`,
-                  });
-                }
-
-                // End Talk drops the call only; Stop response and a way back into Talk remain.
-                await stopVoice.click();
-                await withinTest(relay.closed, signal);
-                await expect.poll(() => stopVoice.count()).toBe(0);
-                expect(turn.isAborted()).toBe(false);
-                await expect.poll(() => stop.isVisible()).toBe(true);
-                await expect.poll(() => startVoice.first().isEnabled()).toBe(true);
-                if (shotDir) {
-                  await page.screenshot({
-                    path: `${shotDir}/composer-after-end-talk-${size.width}.png`,
-                  });
-                }
-
-                // Rejoining Talk keeps the same run going in the same chat.
-                await startVoice.first().click();
-                const rejoined = await fixture.waitForConnection(connectionIndex + 1, signal);
-                await withinTest(rejoined.ready, signal);
-                await expect.poll(() => stopVoice.isVisible()).toBe(true);
-                expect(turn.isAborted()).toBe(false);
-                await expect.poll(() => stop.isVisible()).toBe(true);
-                await stopVoice.click();
-                await withinTest(rejoined.closed, signal);
-                connectionIndex += 2;
-
-                await stop.click();
-                await withinTest(turn.aborted, signal);
-                expect(turn.isAborted()).toBe(true);
-                turn.release(cancelledAnswer);
-                await stop.waitFor({ state: "hidden" });
-              }
             },
           ),
       }),

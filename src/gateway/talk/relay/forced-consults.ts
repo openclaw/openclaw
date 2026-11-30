@@ -319,8 +319,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   }
   if (cancelled) {
     const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
-      undefined,
-      session.toolCalls.wasStoppedByUser(callId),
+      "OpenClaw cancelled this consult before completion. Do not restart it.",
     );
     const existing = session.forcedTerminalProviderResults.get(forcedConsult.id);
     const terminal: ForcedTerminalProviderResult =

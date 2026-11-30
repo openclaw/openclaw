@@ -580,7 +580,6 @@ export const ChatFinalEventSchema = closedObject({
 export const ChatAbortedEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("aborted"),
-  userInitiated: Type.Optional(Type.Literal(true)),
   // Captured before abort clears the local provider wait; not backend-release evidence.
   localModelMayStillBeFinishing: Type.Optional(Type.Literal(true)),
   message: Type.Optional(Type.Unknown()),

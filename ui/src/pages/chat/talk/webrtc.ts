@@ -52,10 +52,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly completedToolCallIds = new Set<string>();
   private readonly offerExchange = new RealtimeTalkWebRtcOfferExchange();
   private readonly camera: RealtimeTalkCameraOwner;
-  private readonly consultControllers = new Set<{
-    abort: AbortController;
-    detach: AbortController;
-  }>();
+  private readonly consultAbortControllers = new Set<AbortController>();
+  private readonly consultDetachController = new AbortController();
   private readonly controlAbortController = new AbortController();
   private starting = false;
   private startupError: Error | null = null;
@@ -231,14 +229,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.inputMeter = null;
       this.audio?.remove();
       this.audio = null;
-      for (const controller of this.consultControllers) {
-        if (disposition === "abort") {
-          controller.abort.abort();
-        } else {
-          controller.detach.abort();
+      if (disposition === "abort") {
+        for (const controller of this.consultAbortControllers) {
+          controller.abort();
         }
+      } else {
+        this.consultDetachController.abort();
       }
-      this.consultControllers.clear();
+      this.consultAbortControllers.clear();
       this.completedToolCallIds.clear();
       this.responseOutcomes.reset();
       this.responseState = "idle";
@@ -333,7 +331,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             return;
           }
           if (
-            this.consultControllers.size > 0 &&
+            this.consultAbortControllers.size > 0 &&
             shouldAutoControlRealtimeVoiceAgentText(event.transcript)
           ) {
             void steerRealtimeTalkActiveConsult({
@@ -520,22 +518,19 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
       return;
     }
-    const controllers = {
-      abort: new AbortController(),
-      detach: new AbortController(),
-    };
-    this.consultControllers.add(controllers);
+    const abortController = new AbortController();
+    this.consultAbortControllers.add(abortController);
     try {
       await submitRealtimeTalkConsult({
         ctx: this.ctx,
         callId,
         args,
-        signal: controllers.abort.signal,
-        detachSignal: controllers.detach.signal,
+        signal: abortController.signal,
+        detachSignal: this.consultDetachController.signal,
         submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
       });
     } finally {
-      this.consultControllers.delete(controllers);
+      this.consultAbortControllers.delete(abortController);
     }
   }
 

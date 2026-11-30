@@ -450,8 +450,6 @@ export type SessionTranscriptTurnMessageAppend = TranscriptMessageAppendOptions<
 export type SessionTranscriptTurnWriteContext = Partial<SessionTranscriptRuntimeTarget>;
 
 export type SessionTranscriptTurnPersistOptions = {
-  /** Commit only to the transcript named by the write scope. */
-  requireScopeIdentity?: true;
   /** Retained caller authority, with no same-database reads inside worker grants. */
   assertCurrent?: () => void;
   acceptedResultGuard?: { expectedWriterRunId: string | null; errorMessage: string };

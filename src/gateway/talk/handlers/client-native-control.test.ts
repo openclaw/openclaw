@@ -459,7 +459,7 @@ describe("native Talk through the public OpenAI plugin registration", () => {
             await socket.waitForSent((frame) =>
               frame.includes(
                 control === "cancel"
-                  ? "The user stopped this task. Do not retry unless the user asks again."
+                  ? "Cancelled the active OpenClaw run."
                   : "OpenClaw is waiting on the model.",
               ),
             );

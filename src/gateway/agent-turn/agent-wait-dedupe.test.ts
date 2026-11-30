@@ -91,29 +91,6 @@ function lifecycle(runId: string, data: Record<string, unknown>) {
   emitAgentEvent({ runId, stream: "lifecycle", data });
 }
 
-it("preserves explicit Stop for a lifecycle-only consult wait", async () => {
-  const context = createGatewayRequestContext(makeContextParams());
-  const runId = "explicit-consult-stop";
-  const waiting = invokeWait(context, runId, 60_000);
-  lifecycle(runId, { phase: "start" });
-  lifecycle(runId, {
-    phase: "end",
-    aborted: true,
-    ...userCancellation,
-    status: "cancelled",
-    userInitiated: true,
-  });
-  await waiting.promise;
-  expect(waiting.respond).toHaveBeenCalledWith(
-    true,
-    expect.objectContaining({
-      runId,
-      ...userCancellation,
-      userInitiated: true,
-    }),
-  );
-});
-
 type DedupeWrite = Parameters<typeof setGatewayDedupeEntry>[0];
 function writeObservation(
   dedupe: DedupeWrite["dedupe"],

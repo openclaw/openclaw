@@ -62,7 +62,6 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   storePath: string | undefined;
   sessionId: string;
   expectedSessionId?: string;
-  requireScopeIdentity?: true;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
   sessionKey: string;
   agentId?: string;
@@ -199,7 +198,6 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
       expectedLifecycleRevision: params.expectedLifecycleRevision,
-      requireScopeIdentity: params.requireScopeIdentity,
       updateMode: "inline",
       onMessageCommitted: params.onMessageCommitted,
       ...(params.abortMeta ? { runId: params.abortMeta.runId } : {}),

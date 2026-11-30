@@ -102,13 +102,8 @@ export type NormalizedChatSendRequest = {
 function shouldNormalizeTalkThinking(
   request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
 ): boolean {
-  return request.p.thinking !== undefined && isTalkConsultChatSend(request);
-}
-
-export function isTalkConsultChatSend(
-  request: Pick<NormalizedChatSendRequest, "systemInputProvenance">,
-): boolean {
   return (
+    request.p.thinking !== undefined &&
     request.systemInputProvenance?.kind === "internal_system" &&
     request.systemInputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
   );

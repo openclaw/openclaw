@@ -1,4 +1,4 @@
-# The browser proof needs a real Gateway, fake microphone, and a deterministic local
-# model/realtime server to distinguish detach from Stop without provider credentials.
-# Focused transport and receipt tests separately cover races and repeat delivery.
-588
+# The browser proof needs a real Gateway, fake microphone, and scripted model and realtime
+# endpoints to show End Talk leaves an accepted run alive while Stop response cancels it,
+# without provider credentials. Transport and relay close paths are covered by unit tests.
+151

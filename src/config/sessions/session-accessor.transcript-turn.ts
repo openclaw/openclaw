@@ -175,9 +175,7 @@ export async function persistSessionTranscriptTurn(
     assertCurrent: () => options.assertCurrent?.(),
     authorize: () => options.assertCurrent?.(),
   });
-  const expectedSessionId =
-    options.expectedSessionId ??
-    (options.requireScopeIdentity || memory ? scope.sessionId : undefined);
+  const expectedSessionId = options.expectedSessionId ?? (memory ? scope.sessionId : undefined);
   if (expectedSessionId) {
     return await persistExpectedSessionTranscriptTurn(scope, { ...options, expectedSessionId });
   }

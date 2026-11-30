@@ -299,7 +299,7 @@ export async function controlTalkAgentRun(
             ? await params.cancelRun(target.runId)
             : preparedOwner.exactOwner?.abort() === true);
     const message = aborted
-      ? "The user stopped this task. Do not retry unless the user asks again."
+      ? "Cancelled the active OpenClaw run."
       : "OpenClaw could not cancel the active run.";
     return {
       ok: aborted,
@@ -310,9 +310,7 @@ export async function controlTalkAgentRun(
       ...(aborted ? {} : { reason: "abort_rejected" }),
       message,
       ...controlResultPresentation,
-      ...(aborted
-        ? { providerResult: buildRealtimeVoiceAgentCancelProviderResult(message, true) }
-        : {}),
+      ...(aborted ? { providerResult: buildRealtimeVoiceAgentCancelProviderResult(message) } : {}),
     };
   }
 

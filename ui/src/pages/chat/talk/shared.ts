@@ -102,17 +102,7 @@ type ChatPayload = {
   state?: string;
   errorMessage?: string;
   message?: unknown;
-  userInitiated?: boolean;
 };
-
-class ChatRunAbortError extends DOMException {
-  constructor(
-    message: string,
-    readonly userInitiated: boolean,
-  ) {
-    super(message, "AbortError");
-  }
-}
 
 type AgentWaitResult = Omit<Partial<GatewayAgentWaitResult>, "status" | "timeoutPhase"> & {
   status?: string;
@@ -258,10 +248,7 @@ export function waitForChatResult(params: {
         waitForEmptyFinalFallback();
       } else if (payload.state === "aborted") {
         settle(
-          new ChatRunAbortError(
-            payload.errorMessage ?? "OpenClaw tool call aborted",
-            payload.userInitiated === true,
-          ),
+          new DOMException(payload.errorMessage ?? "OpenClaw tool call aborted", "AbortError"),
         );
       } else if (payload.state === "error") {
         settle(new Error(payload.errorMessage ?? "OpenClaw tool call failed"));
@@ -367,10 +354,8 @@ export async function submitRealtimeTalkConsult(params: {
   ctx.callbacks.onStatus?.("thinking");
   let run: TalkClientToolCallResult | undefined;
   let aborted = false;
-  let detached = false;
   let submitted = false;
   let submissionCompleted = false;
-  const waitController = new AbortController();
   const submitOnce = async (result: unknown): Promise<void> => {
     if (submitted) {
       return;
@@ -379,14 +364,13 @@ export async function submitRealtimeTalkConsult(params: {
     await submit(callId, result);
     submissionCompleted = true;
   };
-  const submitAbortResult = async (userStopped: boolean): Promise<void> => {
+  const submitAbortResult = async (): Promise<void> => {
     if (params.submitAbortResult !== false) {
-      await submitOnce(buildRealtimeVoiceAgentCancelProviderResult(undefined, userStopped));
+      await submitOnce(buildRealtimeVoiceAgentCancelProviderResult());
     }
   };
   const abortRun = () => {
     aborted = true;
-    waitController.abort();
     // Relay lifetimes belong to the Gateway; aborting this browser wait must not cancel them.
     if (run && !params.relaySessionId) {
       void ctx.client
@@ -398,26 +382,20 @@ export async function submitRealtimeTalkConsult(params: {
         .catch(() => undefined);
     }
   };
-  const detachWait = () => {
-    detached = true;
-    waitController.abort();
-  };
   if (params.signal?.aborted) {
-    await submitAbortResult(true);
+    await submitAbortResult();
     return;
   }
   if (params.detachSignal?.aborted) {
     return;
   }
   const disposeAbort = params.signal && listen(params.signal, "abort", abortRun, { once: true });
-  const disposeDetach =
-    params.detachSignal && listen(params.detachSignal, "abort", detachWait, { once: true });
   try {
     const args =
       typeof params.args === "string" ? JSON.parse(params.args || "{}") : (params.args ?? {});
     await ctx.flushTranscriptWrites?.();
     if (params.signal?.aborted) {
-      await submitAbortResult(true);
+      await submitAbortResult();
       return;
     }
     if (params.detachSignal?.aborted) {
@@ -437,19 +415,20 @@ export async function submitRealtimeTalkConsult(params: {
     ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
       abortRun();
-      await submitAbortResult(true);
+      await submitAbortResult();
       return;
     }
     if (params.detachSignal?.aborted) {
       return;
     }
+    const signals = [params.signal, params.detachSignal].filter((signal) => signal !== undefined);
     const result = await waitForChatResult({
       client: ctx.client,
       runId: run.runId,
       timeoutMs: 120_000,
-      signal: waitController.signal,
+      signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
     });
-    if (detached || params.detachSignal?.aborted) {
+    if (params.detachSignal?.aborted) {
       return;
     }
     await submitOnce({ result });
@@ -457,15 +436,11 @@ export async function submitRealtimeTalkConsult(params: {
     if (submitted) {
       throw error;
     }
-    if (aborted || params.signal?.aborted) {
-      await submitAbortResult(true);
+    if (params.detachSignal?.aborted) {
       return;
     }
-    if (detached || params.detachSignal?.aborted) {
-      return;
-    }
-    if (isAbortError(error)) {
-      await submitAbortResult(error instanceof ChatRunAbortError && error.userInitiated);
+    if (aborted || params.signal?.aborted || isAbortError(error)) {
+      await submitAbortResult();
       return;
     }
     await submitOnce({
@@ -473,11 +448,9 @@ export async function submitRealtimeTalkConsult(params: {
     });
   } finally {
     disposeAbort?.();
-    disposeDetach?.();
     if (
       submissionCompleted &&
       !aborted &&
-      !detached &&
       !params.signal?.aborted &&
       !params.detachSignal?.aborted
     ) {
