@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import { startProviderOAuthLoopbackCallbackServer } from "openclaw/plugin-sdk/provider-auth-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const COMMAND = "google.oauth.loopback";
 
@@ -10,11 +11,11 @@ export function registerGooglePlanNodeRelay(api: OpenClawPluginApi) {
     // The listener lives only inside one invocation, which the node host already tracks.
     hasActiveWork: () => false,
     handle: async (paramsJSON, _io, context) => {
-      const params: unknown = paramsJSON ? JSON.parse(paramsJSON) : undefined;
-      if (typeof params !== "object" || params === null) {
+      const params = asOptionalRecord(paramsJSON ? JSON.parse(paramsJSON) : undefined);
+      if (!params) {
         throw new Error("Missing sign-in parameters");
       }
-      const { state, port, timeoutMs } = params as Record<string, unknown>;
+      const { state, port, timeoutMs } = params;
       if (typeof state !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(state)) {
         throw new Error("Invalid sign-in state");
       }
@@ -73,17 +74,19 @@ export async function relayGooglePlanCode(params: {
         const name = node.displayName ?? node.nodeId;
         params.progress(`Waiting for Google sign-in on ${name} (127.0.0.1:${params.port}).`);
         try {
-          const result = (await params.nodes.invoke({
-            nodeId: node.nodeId,
-            command: COMMAND,
-            params: { state: params.state, port: params.port, timeoutMs: params.timeoutMs },
-            timeoutMs: params.timeoutMs + 10_000,
-            signal,
-          })) as { payload?: unknown; payloadJSON?: string };
+          const result = asOptionalRecord(
+            await params.nodes.invoke({
+              nodeId: node.nodeId,
+              command: COMMAND,
+              params: { state: params.state, port: params.port, timeoutMs: params.timeoutMs },
+              timeoutMs: params.timeoutMs + 10_000,
+              signal,
+            }),
+          );
           const reply: unknown =
-            typeof result.payloadJSON === "string"
+            typeof result?.payloadJSON === "string"
               ? JSON.parse(result.payloadJSON)
-              : result.payload;
+              : result?.payload;
           if (
             typeof reply !== "object" ||
             reply === null ||

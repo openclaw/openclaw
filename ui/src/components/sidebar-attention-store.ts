@@ -470,16 +470,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                   )
                 ) {
                   // Optional notices must never delay credential status or its deadlines.
-                  void import("./sidebar-attention-auth-deadline.ts").then(
-                    (runtime) => {
-                      if (current()) {
-                        this.#authDeadline = runtime;
-                        this.#reconcileDismissals(agentId);
-                        this.onChange();
-                      }
-                    },
-                    () => undefined,
-                  );
+                  void (async () => {
+                    const { items } = await import("./sidebar-attention-auth-deadline.ts");
+                    if (current()) {
+                      this.#authDeadline = { items };
+                      this.#reconcileDismissals(agentId);
+                      this.onChange();
+                    }
+                  })().catch(() => undefined);
                 }
               }
             }

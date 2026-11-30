@@ -1,3 +1,4 @@
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { parseOAuthAuthorizationInput } from "openclaw/plugin-sdk/provider-oauth-runtime";
@@ -19,8 +20,11 @@ type Registry = {
 // Provider activation and Gateway hooks may load separate module instances.
 const KEY = Symbol.for("openclaw.google.planChatPaste");
 function registry(): Registry {
-  const holder = globalThis as { [KEY]?: Registry };
-  return (holder[KEY] ??= { waiters: new Map(), captured: new Map(), delivered: new Map() });
+  return resolveGlobalSingleton<Registry>(KEY, () => ({
+    waiters: new Map(),
+    captured: new Map(),
+    delivered: new Map(),
+  }));
 }
 function callbackState(callback: string) {
   const state = URL.parse(callback, "http://127.0.0.1")?.searchParams.get("state");
