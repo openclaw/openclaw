@@ -103,8 +103,7 @@ export async function prepareModelsListResult({
   preparationAuthority,
   ...params
 }: BuildModelsListResultParams): Promise<PreparedModelsListResult> {
-  const { source } = params;
-  const scope = params.readScope;
+  const { source, readScope: scope } = params;
   const publicationScope = params.publicationScope ?? scope;
   const draft = scope?.draftAccountSelection;
   const authority =
@@ -178,8 +177,7 @@ export async function prepareModelsListResult({
     resolveAgentWorkspaceDir(cfg, agentId) ??
     resolveDefaultAgentWorkspaceDir();
   const preparedProjectionOwner = sourceOwner ?? params.catalogProjector;
-  const metadataSnapshot = preparedProjectionOwner?.metadataSnapshot;
-  const preparedAuthStore = preparedProjectionOwner?.authStore;
+  const { metadataSnapshot, authStore: preparedAuthStore } = preparedProjectionOwner ?? {};
   const preparedPluginRegistry = preparedProjectionOwner?.pluginRegistry;
   // A prepared owner's registry can differ from the caller's (standalone CLI, workspace
   // generations); preparation resolves plugin facts from the owner. Reads stay pure
@@ -244,6 +242,9 @@ export async function prepareModelsListResult({
         },
         get refreshFailed() {
           return snapshot.refreshFailed;
+        },
+        get refreshFailures() {
+          return snapshot.refreshFailures;
         },
       },
       // A complete catalog and its synthetic-auth probes cross the worker boundary together.
@@ -384,7 +385,6 @@ export async function prepareModelsListResult({
       decisions: ReturnType<typeof createModelCatalogDecisions>,
       modelCatalog: ModelCatalogEntry[],
     ) => {
-      const projectionSnapshot = decisions.snapshot;
       const accountCatalog = preparedProjectionOwner?.accountCatalog;
       const includeDetails = params.params.includeDetails;
       const preserveUnknownAvailability = view === "provider-config" || includeDetails;
@@ -493,7 +493,7 @@ export async function prepareModelsListResult({
           config: cfg,
           agentId,
           pluginRegistry: preparedPluginRegistry,
-          snapshot: projectionSnapshot,
+          snapshot: decisions.snapshot,
           entry,
           evaluation,
           runtimeId,
@@ -529,7 +529,7 @@ export async function prepareModelsListResult({
             : projectModelCatalogAccessPrograms({
                 config: cfg,
                 agentId,
-                snapshot: projectionSnapshot,
+                snapshot: decisions.snapshot,
                 entry,
                 evaluation,
                 runtimeId,
