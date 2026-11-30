@@ -527,38 +527,77 @@ it("deletes a session on the first call while its reply is streaming", async ({ 
   );
 });
 
-it("never runs a message accepted just before a downgrade with the old access", async ({
-  signal,
-}) => {
+it("refuses a queued message when access is downgraded before its turn", async ({ signal }) => {
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
-      holdReplies(fixture);
-      const sessionKey = await sharedSession(fixture, signal, "Race");
-      // Accepted, not yet executing: its start is admitted again and refused. A turn already
-      // executing is stopped instead (first test).
-      await startHeld(fixture, signal, "invited", sessionKey, "hold-race");
-      await fixture.sender.request(
-        "session.members.setAccess",
-        { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
-        { signal },
-      );
-      await until(
-        () =>
-          chatEvents(fixture, "hold-race").some((event) =>
-            ["aborted", "error", "final"].includes(event.state ?? ""),
-          ),
-        "race outcome",
-      );
-      const states = chatEvents(fixture, "hold-race").map((event) => event.state);
-      expect(states).not.toContain("final");
-      await expect(
-        fixture.invited.request(
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Queued downgrade");
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+      try {
+        await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+        await fixture.invited.request(
           "chat.send",
-          { agentId: "main", sessionKey, message: "as reader", idempotencyKey: "as-reader" },
+          {
+            agentId: "main",
+            sessionKey,
+            message: "Reply to hold-queued",
+            idempotencyKey: "hold-queued",
+            queueMode: "followup",
+          },
           { signal },
-        ),
-      ).rejects.toThrow();
+        );
+        // An ACK alone does not prove queuing; observe the admitted input before the write.
+        await expect(
+          fixture.sender.request(
+            "agent.wait",
+            { runId: "hold-queued", timeoutMs: 10_000 },
+            { signal },
+          ),
+        ).resolves.toMatchObject({
+          status: "pending",
+          timeoutPhase: "queue",
+          providerStarted: false,
+        });
+        await fixture.sender.request(
+          "session.members.setAccess",
+          { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
+          { signal },
+        );
+        replies.release("hold-predecessor");
+        await until(
+          () =>
+            chatEvents(fixture, "hold-queued").some((event) =>
+              ["aborted", "error", "final"].includes(event.state ?? ""),
+            ),
+          "queued message refused",
+        );
+        expect(
+          chatEvents(fixture, "hold-queued").find((event) => event.state === "error"),
+        ).toMatchObject({
+          errorMessage: `Session "${sessionKey}" was not found.`,
+        });
+        expect(chatEvents(fixture, "hold-queued").map((event) => event.state)).not.toContain(
+          "final",
+        );
+        expect(
+          fixture.providerRequests.some(
+            (body) =>
+              !body.includes("Generate a concise session title") &&
+              body.includes("Reply to hold-queued"),
+          ),
+        ).toBe(false);
+        await expect(
+          fixture.invited.request(
+            "chat.send",
+            { agentId: "main", sessionKey, message: "as reader", idempotencyKey: "as-reader" },
+            { signal },
+          ),
+        ).rejects.toThrow();
+      } finally {
+        replies.release("hold-predecessor");
+        replies.release("hold-queued");
+      }
     },
     { maxInvitedAccess: "send" },
   );
