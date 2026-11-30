@@ -54,7 +54,10 @@ vi.mock("../../infra/deferred-plugin-migrations.js", async (importOriginal) => (
 vi.mock("../../config/config.js", () => ({
   readSourceConfigBestEffort: async () => ({ gateway: { mode: "remote" } }),
 }));
-vi.mock("../../infra/update-run-status.js", () => ({ readUpdateRunStatus: async () => ({}) }));
+vi.mock("../../infra/update-run-status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-status.js")>()),
+  readUpdateRunStatusWithOwedSteps: async () => ({}),
+}));
 vi.mock("../../runtime.js", () => ({ defaultRuntime: mocks }));
 vi.mock("../../gateway/call.js", () => ({ callGateway: async () => ({}) }));
 vi.mock("../../infra/channels-status-issues.js", () => ({ collectChannelStatusIssues: () => [] }));
