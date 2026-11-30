@@ -4,9 +4,23 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import type { SessionStopOutcome } from "../../sessions/session-controller.stop.js";
 import { isAbortRequestText } from "./abort-primitives.js";
 import type { AbortReplyOutcome, FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
 import { stripMentions } from "./mentions.js";
+
+/** The one reading of a Stop outcome that every Stop reply path formats. */
+export function resolveAbortReplyOutcome(outcome: SessionStopOutcome): AbortReplyOutcome {
+  const aborted = outcome.aborted || outcome.childCommandsCancelled;
+  return {
+    aborted,
+    ...(outcome.alreadyFinalizing && !aborted ? { rejectionReason: "finalizing" as const } : {}),
+    ...(outcome.localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
+    queuedCancelled: outcome.queuedCancelled,
+    stoppedSubagents: outcome.childrenStopped,
+    failedSubagents: outcome.childFailures,
+  };
+}
 
 export function formatAbortReplyText(outcome: AbortReplyOutcome): string {
   const {

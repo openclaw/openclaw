@@ -12,7 +12,7 @@ import {
 } from "./abort-operation.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
 import { isAbortTrigger } from "./abort-trigger-text.js";
-import { formatAbortReplyText } from "./abort.js";
+import { formatAbortReplyText, resolveAbortReplyOutcome } from "./abort.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import {
   persistAbortTargetEntry,
@@ -138,17 +138,7 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       }),
   });
   return await completeAbortRetirements(async () => {
-    const outcome = await stop.completed;
-    return commandReply(
-      formatAbortReplyText({
-        aborted: outcome.aborted,
-        ...(outcome.alreadyFinalizing ? { rejectionReason: "finalizing" as const } : {}),
-        localModelMayStillBeFinishing: outcome.localModelMayStillBeFinishing,
-        queuedCancelled: outcome.queuedCancelled,
-        stoppedSubagents: outcome.childrenStopped,
-        failedSubagents: outcome.childFailures,
-      }),
-    );
+    return commandReply(formatAbortReplyText(resolveAbortReplyOutcome(await stop.completed)));
   }, retirements);
 }
 

@@ -57,8 +57,12 @@ vi.mock("./abort-trigger-text.js", () => ({ isAbortTrigger: vi.fn(() => false) }
 // mock-isolation: Do not mutate the process-global abort-memory registry.
 vi.mock("./abort-primitives.js", () => ({ setAbortMemory: vi.fn() }));
 
-// mock-isolation: Reply formatting is fixed so the test isolates target selection and effects.
-vi.mock("./abort.js", () => ({ formatAbortReplyText: formatReply }));
+// Reply wording is fixed so the test isolates target selection and effects; the outcome
+// reading stays real.
+vi.mock(import("./abort.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  formatAbortReplyText: formatReply,
+}));
 
 // mock-isolation: Observe persistence calls without reading or writing operator session state.
 vi.mock("./commands-session-store.js", () => ({

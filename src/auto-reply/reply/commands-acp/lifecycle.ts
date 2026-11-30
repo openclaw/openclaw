@@ -34,7 +34,7 @@ import {
   stopSession,
 } from "../../../sessions/session-controller.stop.js";
 import { stopSubagentsForRequester } from "../abort-operation.js";
-import { formatAbortReplyText } from "../abort.js";
+import { formatAbortReplyText, resolveAbortReplyOutcome } from "../abort.js";
 import { prepareChannelRunAdmission } from "../channel-run-admission.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandlerResult, HandleCommandsParams } from "../commands-types.js";
@@ -329,13 +329,7 @@ export async function handleAcpCancelAction(
               });
               const outcome = await stop.completed;
               if (outcome.alreadyFinalizing && !outcome.aborted) {
-                return commandReply(
-                  formatAbortReplyText({
-                    aborted: false,
-                    rejectionReason: "finalizing",
-                    stoppedSubagents: outcome.childrenStopped,
-                  }),
-                );
+                return commandReply(formatAbortReplyText(resolveAbortReplyOutcome(outcome)));
               }
               if (!outcome.aborted && outcome.queuedCancelled === 0) {
                 await acpManager.cancelSession({
