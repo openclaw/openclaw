@@ -1,11 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {
-  isHardlinkFallbackError,
-  publishFileExclusive,
-  sha256File,
-} from "@openclaw/fs-safe/durability";
+import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
+import { sha256File } from "openclaw/plugin-sdk/file-access-runtime";
 import { hasNodeErrorCode, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import pLimit from "p-limit";
