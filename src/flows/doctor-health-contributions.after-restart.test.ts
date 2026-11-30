@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { CORE_HEALTH_CHECKS } from "./doctor-core-checks.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 import {
   createDoctorHealthContribution,
@@ -8,6 +10,7 @@ import { runDoctorAfterRestartContributions } from "./doctor-health-contribution
 import {
   createDoctorHealthFlowContext,
   createDoctorPrompterFixture,
+  resolveDoctorHealthContributions,
   runDoctorHealthContributionList,
 } from "./doctor-health-contributions.test-support.js";
 
@@ -81,6 +84,74 @@ it("runs placed diagnostics in place without Doctor's own stop", async () => {
 
   expect(calls).toEqual(["diagnostic", "repair"]);
 });
+
+it.each([false, true])(
+  "joins the physical scan and reports projections in order (cancel=%s)",
+  async (cancel) => {
+    const ctx = stoppedContext();
+    const work = new AsyncWorkScope();
+    const reason = new DOMException("Doctor cancelled", "AbortError");
+    const database = Promise.withResolvers<void>();
+    const selected = resolveDoctorHealthContributions().filter((entry) =>
+      [
+        "doctor:database-engine",
+        "doctor:provider-catalog-projection",
+        "doctor:runtime-tool-schemas",
+      ].includes(entry.id),
+    );
+    const [engine, catalog, tools] = selected;
+    assert(engine && catalog && tools, "expected the three registered diagnostics");
+    using scan = vi.spyOn(engine, "run").mockImplementation(async () => {
+      await database.promise;
+      renderStructuredHealthFindings(ctx, [
+        { checkId: engine.id, message: "database", severity: "warning" },
+      ]);
+    });
+    using project = vi
+      .spyOn(
+        CORE_HEALTH_CHECKS.find((check) => check.id === catalog.healthCheckIds[0])!,
+        "detect",
+      )
+      .mockImplementation(async () => {
+        if (cancel) {
+          work.beginClose(reason);
+        }
+        throw new Error("bad catalog");
+      });
+    using schemas = vi
+      .spyOn(
+        CORE_HEALTH_CHECKS.find((check) => check.id === tools.healthCheckIds[0])!,
+        "detect",
+      )
+      .mockResolvedValue([{ checkId: tools.id, message: "tools", severity: "warning" }]);
+    await runDoctorHealthContributionList(ctx, selected);
+    expect(project).not.toHaveBeenCalled();
+    const run = work.track(() => runDoctorAfterRestartContributions(ctx));
+    try {
+      await vi.waitFor(() => expect(cancel ? project : schemas).toHaveBeenCalledOnce());
+      expect(ctx.healthFindings ?? []).toEqual([]);
+    } finally {
+      database.resolve();
+      if (cancel) {
+        await expect(run).rejects.toBe(reason);
+      } else {
+        await run;
+      }
+    }
+    expect(scan).toHaveBeenCalledOnce();
+    if (cancel) {
+      expect(schemas).not.toHaveBeenCalled();
+      return;
+    }
+    expect(project).toHaveBeenCalledOnce();
+    expect(ctx.healthFindings?.map((finding) => finding.message)).toEqual([
+      "database",
+      "Doctor could not complete Provider catalog projection: bad catalog",
+      "tools",
+    ]);
+    expect(ctx.healthOk).toBe(false);
+  },
+);
 
 it("defers only the diagnostics a refused pass reached, and runs them without refusal handling", async () => {
   const calls: string[] = [];

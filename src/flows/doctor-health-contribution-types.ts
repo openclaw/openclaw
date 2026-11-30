@@ -135,6 +135,11 @@ export type DoctorHealthContribution = {
    * contribution whose results no later repair reads may declare it.
    */
   placement?: "after-restart";
+  /** Read-only collection, without printing or changing the flow; its report runs in list order. */
+  backgroundReport?: {
+    during: "doctor:database-engine" | "doctor:db-bloat";
+    prepare: (ctx: DoctorHealthFlowContext) => Promise<() => void | Promise<void>>;
+  };
   run: (ctx: DoctorHealthFlowContext) => Promise<void>;
 };
 
