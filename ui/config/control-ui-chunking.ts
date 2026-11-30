@@ -210,7 +210,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/templates/creator-publication.ts":
     case "src/shared/plugin-inline-view.ts":
     case "src/agents/core-tool-facts.ts":
-    case "src/agents/tools/automations-tool-name.ts":
     case "ui/src/components/terminal/terminal-controller-lifecycle.ts":
     case "ui/src/components/terminal/terminal-pending-actions.ts":
     case "ui/src/components/terminal/terminal-session-storage.ts":
