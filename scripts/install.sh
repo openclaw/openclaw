@@ -3023,7 +3023,7 @@ install_openclaw_from_git() {
     if ! run_quiet_step "Building UI" run_pnpm -C "$repo_dir" ui:build; then
         ui_warn "UI build failed; continuing (CLI may still work)"
     fi
-    run_quiet_step "Building OpenClaw" run_pnpm -C "$repo_dir" build
+    OPENCLAW_UPDATE_IN_PROGRESS=1 run_quiet_step "Building OpenClaw" run_pnpm -C "$repo_dir" build
 
     ensure_user_local_bin_on_path
 

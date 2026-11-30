@@ -17,7 +17,7 @@ import type { RecoveryPlan } from "./update-early-release-recovery-record.js";
 export type CommandResult = { code: number | null; output: string };
 export type RunCommand = (
   argv: string[],
-  options?: { cwd?: string; stream?: boolean; timeoutMs?: number },
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv; stream?: boolean; timeoutMs?: number },
 ) => Promise<CommandResult>;
 
 const ok = (result: CommandResult) => result.code === 0;

@@ -9,7 +9,10 @@ import {
   WorktreeRemovalContentionError,
   WorktreeRemovalLockError,
 } from "../agents/worktrees/errors.js";
-import { SessionGoalOperationError } from "../config/sessions/goals-operations.types.js";
+import {
+  SessionGoalOperationError,
+  type SessionGoalOperationErrorCode,
+} from "../config/sessions/goals-operations.types.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
 import {
   SessionEntryLifecycleUpsertConflictError,
@@ -20,6 +23,7 @@ import { SessionPendingInputCustodyError } from "../config/sessions/session-pend
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import {
   parseTranscriptAppendRefusal,
+  type TranscriptAppendRefusal,
   SessionTranscriptWriterClaimReboundError,
 } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { ModelAccountConnectAuthorityError } from "../gateway/model-account-connect-errors.js";
@@ -40,18 +44,31 @@ import {
 } from "../infra/sqlite-lifecycle-errors.js";
 import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
-import { PluginBlobStoreError } from "../plugin-state/plugin-blob-store.types.js";
-import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
+import {
+  PluginBlobStoreError,
+  type PluginBlobStoreErrorCode,
+  type PluginBlobStoreOperation,
+} from "../plugin-state/plugin-blob-store.types.js";
+import {
+  PluginStateStoreError,
+  type PluginStateStoreErrorCode,
+  type PluginStateStoreOperation,
+} from "../plugin-state/plugin-state-error.js";
 import { SecretStoreValidationError } from "../secrets/store/secret-store-validation-error.js";
 import { ModelSelectionLockedError } from "../sessions/model-selection-error.js";
 import { SkillUploadRequestError } from "../skills/lifecycle/upload-store-error.js";
-import { SkillLibraryError } from "../skills/skill-library-error.js";
+import { SkillLibraryError, type SkillLibraryErrorCode } from "../skills/skill-library-error.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "./openclaw-state-db-schema-migration-required.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
 import { SessionMetadataUnavailableError } from "./session-metadata-unavailable-error.js";
 
-const MESSAGE_ONLY_ERRORS = {
+// Keep constructor implementations out of the worker wire declaration.
+function messageOnlyErrors<K extends string>(errors: Record<K, new (message: string) => Error>) {
+  return errors;
+}
+
+const MESSAGE_ONLY_ERRORS = messageOnlyErrors({
   "worktree-source-changed": SessionWorktreeSourceChangedError,
   "model-account-authority": ModelAccountConnectAuthorityError,
   "duplicate-agent": DuplicateAgentError,
@@ -68,7 +85,7 @@ const MESSAGE_ONLY_ERRORS = {
   "range-error": RangeError,
   "syntax-error": SyntaxError,
   "type-error": TypeError,
-};
+});
 
 type MessageOnlyErrorIdentity = { type: keyof typeof MESSAGE_ONLY_ERRORS };
 
@@ -76,21 +93,91 @@ function isMessageOnlyErrorIdentity(node: { type?: unknown }): node is MessageOn
   return typeof node.type === "string" && Object.hasOwn(MESSAGE_ONLY_ERRORS, node.type);
 }
 
-export type ErrorIdentity = ReturnType<typeof identifyError>;
+export type ErrorIdentity =
+  | MessageOnlyErrorIdentity
+  | {
+      type:
+        | "aggregate"
+        | "error"
+        | "mcp-oauth-corruption"
+        | "sandbox-state-owner-required"
+        | "state-maintenance-scope"
+        | "session-worktree-owner-mismatch";
+    }
+  | {
+      type: "auth-profile-store-unreadable" | "state-owner-contention" | "ownership-metadata";
+      databasePath: string;
+    }
+  | {
+      type: "state-admission-pending" | "state-offline-maintenance";
+      databasePath: string;
+      holderPid: number | undefined;
+    }
+  | { type: "external-ownership"; databasePath: string; managerId: string }
+  | {
+      type: "worktree-removal-contention";
+      kind: WorktreeRemovalContentionError["kind"];
+      blockedByRun?: WorktreeRemovalContentionError["blockedByRun"];
+    }
+  | { type: "worktree-removal-lock"; kind: WorktreeRemovalLockError["kind"] }
+  | {
+      type: "plugin-state";
+      stateCode: PluginStateStoreErrorCode;
+      operation: PluginStateStoreOperation;
+      path: string | undefined;
+      owner: { pid: number; threadId: number; version: string };
+    }
+  | { type: "skill-library"; libraryCode: SkillLibraryErrorCode; currentRevision?: string }
+  | { type: "secret-store-validation"; secretCode: SecretStoreValidationError["code"] }
+  | { type: "worker-session-already-attached"; sessionId: string; environmentId: string }
+  | {
+      type: "plugin-blob";
+      blobCode: PluginBlobStoreErrorCode;
+      operation: PluginBlobStoreOperation;
+      path?: string;
+    }
+  | {
+      type: "workspace-alias-repointed";
+      aliasPath: string;
+      storedWorkspacePath: string;
+      currentWorkspacePath: string;
+    }
+  | { type: "session-goal-operation"; goalCode: SessionGoalOperationErrorCode }
+  | { type: "session-lifecycle-upsert-conflict"; sessionKey: string }
+  | { type: "session-transcript-writer-claim-rebound"; refusal?: TranscriptAppendRefusal }
+  | { type: "session-mutation-conflict"; operationLabel: string }
+  | { type: "session-transcript-mutation-conflict"; sessionId: string }
+  | {
+      type: "session-metadata";
+      reason: SessionMetadataUnavailableError["reason"];
+      missingTables: string[];
+    }
+  | {
+      type: "state-lease";
+      leaseCode: OpenClawStateLeaseError["code"];
+      leaseLoss: OpenClawStateLeaseError["loss"];
+    }
+  | {
+      type: "state-migration";
+      kind: OpenClawStateDatabaseSchemaMigrationRequiredError["kind"];
+      pathname: string;
+    }
+  | { type: "agent-media-migration"; pathname: string; schemaVersion: number }
+  | { type: "maintenance"; kind: StartupMaintenanceRequiredError["kind"] };
 
-export function identifyError(error: Error) {
+export function identifyError(error: Error): ErrorIdentity {
   if (error instanceof SandboxStateOwnerRequiredError) {
-    return { type: "sandbox-state-owner-required" as const };
+    return { type: "sandbox-state-owner-required" };
   }
   if (error instanceof AuthProfileStoreUnreadableError) {
-    return { type: "auth-profile-store-unreadable" as const, databasePath: error.databasePath };
+    return { type: "auth-profile-store-unreadable", databasePath: error.databasePath };
   }
   if (error instanceof SessionWorktreeLifecycleError && error.reason === "owner-mismatch") {
-    return { type: "session-worktree-owner-mismatch" as const };
+    return { type: "session-worktree-owner-mismatch" };
   }
   if (error instanceof WorktreeRemovalContentionError) {
     return {
-      type: "worktree-removal-contention" as const,
+      type: "worktree-removal-contention",
       kind: error.kind,
       ...(error.blockedByRun
         ? {
@@ -103,11 +190,11 @@ export function identifyError(error: Error) {
     };
   }
   if (error instanceof WorktreeRemovalLockError) {
-    return { type: "worktree-removal-lock" as const, kind: error.kind };
+    return { type: "worktree-removal-lock", kind: error.kind };
   }
   if (error instanceof PluginStateStoreError) {
     return {
-      type: "plugin-state" as const,
+      type: "plugin-state",
       stateCode: error.code,
       operation: error.operation,
       path: error.path,
@@ -116,24 +203,24 @@ export function identifyError(error: Error) {
   }
   if (error instanceof SkillLibraryError) {
     return {
-      type: "skill-library" as const,
+      type: "skill-library",
       libraryCode: error.code,
       ...(error.currentRevision === undefined ? {} : { currentRevision: error.currentRevision }),
     };
   }
   if (error instanceof SecretStoreValidationError) {
-    return { type: "secret-store-validation" as const, secretCode: error.code };
+    return { type: "secret-store-validation", secretCode: error.code };
   }
   if (error instanceof WorkerSessionAlreadyAttachedError) {
     return {
-      type: "worker-session-already-attached" as const,
+      type: "worker-session-already-attached",
       sessionId: error.sessionId,
       environmentId: error.environmentId,
     };
   }
   if (error instanceof PluginBlobStoreError) {
     return {
-      type: "plugin-blob" as const,
+      type: "plugin-blob",
       blobCode: error.code,
       operation: error.operation,
       ...(error.path === undefined ? {} : { path: error.path }),
@@ -141,80 +228,80 @@ export function identifyError(error: Error) {
   }
   if (error instanceof WorkspaceAliasRepointedError) {
     return {
-      type: "workspace-alias-repointed" as const,
+      type: "workspace-alias-repointed",
       aliasPath: error.aliasPath,
       storedWorkspacePath: error.storedWorkspacePath,
       currentWorkspacePath: error.currentWorkspacePath,
     };
   }
   if (error instanceof McpOAuthStoreCorruptionError) {
-    return { type: "mcp-oauth-corruption" as const };
+    return { type: "mcp-oauth-corruption" };
   }
   if (error instanceof SessionGoalOperationError) {
-    return { type: "session-goal-operation" as const, goalCode: error.code };
+    return { type: "session-goal-operation", goalCode: error.code };
   }
   if (error instanceof SessionEntryLifecycleUpsertConflictError) {
-    return { type: "session-lifecycle-upsert-conflict" as const, sessionKey: error.sessionKey };
+    return { type: "session-lifecycle-upsert-conflict", sessionKey: error.sessionKey };
   }
   if (error instanceof SessionTranscriptWriterClaimReboundError) {
     const refusal = parseTranscriptAppendRefusal(error.cause);
     return {
-      type: "session-transcript-writer-claim-rebound" as const,
+      type: "session-transcript-writer-claim-rebound",
       ...(refusal ? { refusal } : {}),
     };
   }
   if (error instanceof SqliteSessionMutationConflictError) {
-    return { type: "session-mutation-conflict" as const, operationLabel: error.operationLabel };
+    return { type: "session-mutation-conflict", operationLabel: error.operationLabel };
   }
   if (error instanceof SqliteTranscriptMutationConflictError) {
-    return { type: "session-transcript-mutation-conflict" as const, sessionId: error.sessionId };
+    return { type: "session-transcript-mutation-conflict", sessionId: error.sessionId };
   }
   if (error instanceof SessionMetadataUnavailableError) {
     return {
-      type: "session-metadata" as const,
+      type: "session-metadata",
       reason: error.reason,
       missingTables: [...error.missingTables],
     };
   }
   if (error instanceof GatewayStateOwnerContentionError) {
-    return { type: "state-owner-contention" as const, databasePath: error.databasePath };
+    return { type: "state-owner-contention", databasePath: error.databasePath };
   }
   if (error instanceof StateDatabaseAdmissionPendingError) {
     return {
-      type: "state-admission-pending" as const,
+      type: "state-admission-pending",
       databasePath: error.databasePath,
       holderPid: error.holderPid,
     };
   }
   if (error instanceof StateDatabaseOfflineMaintenanceError) {
     return {
-      type: "state-offline-maintenance" as const,
+      type: "state-offline-maintenance",
       databasePath: error.databasePath,
       holderPid: error.holderPid,
     };
   }
   if (error instanceof StateDatabaseMaintenanceScopeError) {
-    return { type: "state-maintenance-scope" as const };
+    return { type: "state-maintenance-scope" };
   }
   if (error instanceof OpenClawStateLeaseError) {
-    return { type: "state-lease" as const, leaseCode: error.code, leaseLoss: error.loss };
+    return { type: "state-lease", leaseCode: error.code, leaseLoss: error.loss };
   }
   if (error instanceof OpenClawStateOwnershipMetadataError) {
-    return { type: "ownership-metadata" as const, databasePath: error.databasePath };
+    return { type: "ownership-metadata", databasePath: error.databasePath };
   }
   if (error instanceof OpenClawStateExternalOwnershipError) {
     return {
-      type: "external-ownership" as const,
+      type: "external-ownership",
       databasePath: error.databasePath,
       managerId: error.managerId,
     };
   }
   if (error instanceof OpenClawStateDatabaseSchemaMigrationRequiredError) {
-    return { type: "state-migration" as const, kind: error.kind, pathname: error.pathname };
+    return { type: "state-migration", kind: error.kind, pathname: error.pathname };
   }
   if (error instanceof OpenClawAgentDatabaseMediaMigrationRequiredError) {
     return {
-      type: "agent-media-migration" as const,
+      type: "agent-media-migration",
       pathname: error.pathname,
       schemaVersion: error.schemaVersion,
     };
@@ -231,9 +318,9 @@ export function identifyError(error: Error) {
     }
   }
   if (error instanceof StartupMaintenanceRequiredError) {
-    return { type: "maintenance" as const, kind: error.kind };
+    return { type: "maintenance", kind: error.kind };
   }
-  return { type: error instanceof AggregateError ? ("aggregate" as const) : ("error" as const) };
+  return { type: error instanceof AggregateError ? "aggregate" : "error" };
 }
 export function createError(node: ErrorIdentity & { message: string }): Error {
   if (isMessageOnlyErrorIdentity(node)) {
