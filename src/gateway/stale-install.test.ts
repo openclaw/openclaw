@@ -13,7 +13,7 @@ import type * as GatewayTrial from "../update/gateway-trial.js";
 
 const fixture = vi.hoisted(() => ({ root: "", buildId: "build-before" as string | null }));
 const readiness = vi.hoisted(() => ({
-  announce: vi.fn<() => Promise<boolean>>(),
+  announce: vi.fn<typeof GatewayTrial.announceReady>(),
   plugins: vi.fn(),
 }));
 vi.mock("../update/gateway-trial.js", async (importOriginal) => ({
@@ -77,7 +77,7 @@ async function registerRunHandoff(
 
 beforeEach(async () => {
   resetGatewayWorkAdmission();
-  readiness.announce.mockReset().mockResolvedValue(false);
+  readiness.announce.mockReset().mockResolvedValue(undefined);
   readiness.plugins.mockReset();
   fixture.root = directories.make("openclaw-replaced-install-");
   fixture.buildId = "build-before";
@@ -95,17 +95,18 @@ afterEach(() => {
 });
 
 describe("running installation replacement", () => {
-  it("schedules plugins even when result notice preparation fails, then retries readiness", async () => {
+  it("retries readiness failures without starting maintenance before readiness", async () => {
     // Resolve this boot's lazy module after resetModules, surfacing import failures.
     await import("../update/gateway-trial.js");
-    readiness.announce.mockRejectedValueOnce(new Error("notice preparation failed"));
+    readiness.announce.mockRejectedValueOnce(new Error("readiness preparation failed"));
     registerReplacement();
     await owner.checkGatewayInstallationReplacement();
     await vi.dynamicImportSettled();
-    expect(readiness.plugins).toHaveBeenCalledOnce();
+    expect(readiness.plugins).not.toHaveBeenCalled();
     await owner.checkGatewayInstallationReplacement();
     await vi.dynamicImportSettled();
     expect(readiness.announce).toHaveBeenCalledTimes(2);
+    expect(readiness.plugins).toHaveBeenCalledOnce();
     await owner.checkGatewayInstallationReplacement();
     await vi.dynamicImportSettled();
     expect(readiness.announce).toHaveBeenCalledTimes(2);

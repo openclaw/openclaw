@@ -1,4 +1,5 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { formatUpdatePluginRetryLine } from "../shared/update-plugin-retry-line.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 export type UpdateRunNoticeKind = "ack" | "parking" | "activating" | "verifying" | "finished";
@@ -50,8 +51,29 @@ const FAILED_PHASE_DESCRIPTIONS = new Map<string, string>([
   ["verifying", "while checking Gateway readiness"],
 ]);
 const UNKNOWN_FAILED_PHASE = "before completion";
+const PLUGIN_FAILURE_DETAILS_GUIDANCE =
+  "A plugin step failed; run `openclaw update status` for details.";
+const PLUGIN_RETRY_COMMAND_PATTERN =
+  /`(openclaw plugins (?:update|reload) (?:--all|[A-Za-z0-9@][A-Za-z0-9@/._-]*(?: [A-Za-z0-9@][A-Za-z0-9@/._-]*)*))`/u;
 
-/** Chat shows the outcome; the update views keep diagnostics and recovery instructions. */
+function canonicalPluginRetryLine(detail: string | undefined): string | undefined {
+  if (!detail) {
+    return undefined;
+  }
+  const line = detail.slice(detail.lastIndexOf("\n") + 1);
+  const nextAction = PLUGIN_RETRY_COMMAND_PATTERN.exec(line)?.[1];
+  if (!nextAction) {
+    return undefined;
+  }
+  const retry = formatUpdatePluginRetryLine(nextAction);
+  if (line === retry) {
+    return retry;
+  }
+  const activation = formatUpdatePluginRetryLine(nextAction, true);
+  return line === activation ? activation : undefined;
+}
+
+/** Chat shows outcomes and canonical recovery; update views keep diagnostics. */
 export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
@@ -103,16 +125,16 @@ export function renderUpdateRunSummary(
         : nextStep,
     ].join("\n");
   }
-  if (
-    run.status === "succeeded" &&
-    run.steps?.findLast((step) => step.step === "plugins")?.status === "failed"
-  ) {
+  const pluginStep = run.steps?.findLast((step) => step.step === "plugins");
+  if (run.status === "succeeded" && pluginStep?.status === "failed") {
     return [
       headline,
       "Failed step: plugins.",
       run.origin?.nextAction && !options.manualCommand
         ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
-        : nextStep,
+        : options.manualCommand
+          ? nextStep
+          : (canonicalPluginRetryLine(pluginStep.detail) ?? PLUGIN_FAILURE_DETAILS_GUIDANCE),
     ].join("\n");
   }
   return `${headline}\n${nextStep}`;
@@ -142,7 +164,9 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
     lines[1] === "Failed step: plugins." &&
     lines.length === 3 &&
     (lines[2]?.startsWith("Next: ") ||
-      lines[2] === renderUpdateRunSummary({ status: "succeeded", reason: null }).split("\n")[1])
+      lines[2] === renderUpdateRunSummary({ status: "succeeded", reason: null }).split("\n")[1] ||
+      lines[2] === PLUGIN_FAILURE_DETAILS_GUIDANCE ||
+      canonicalPluginRetryLine(lines[2]) !== undefined)
   ) {
     return true;
   }
