@@ -113,13 +113,6 @@ describe("hashDiagnosticValue", () => {
     expect(digest.startsWith("p")).toBe(true);
   });
 
-  it("never returns an empty digest when no secret can be stored", async () => {
-    useUnusableStateDir();
-    const { hashDiagnosticValue } = await loadDigestKeyModule();
-    // An empty digest would be silently dropped by the logging boundary.
-    expect(hashDiagnosticValue("rejected buffer")).not.toBe("");
-  });
-
   it("keeps the digest inside the base-36 shape the logging boundary accepts", async () => {
     useTempStateDir();
     const { hashDiagnosticValue } = await loadDigestKeyModule();
@@ -129,6 +122,7 @@ describe("hashDiagnosticValue", () => {
   it("keeps the digest inside the base-36 shape when the install secret cannot be stored", async () => {
     useUnusableStateDir();
     const { hashDiagnosticValue } = await loadDigestKeyModule();
+    // The shape also rules out an empty digest, which the logging boundary drops.
     expect(hashDiagnosticValue("rejected buffer")).toMatch(/^[0-9a-z]{1,14}$/u);
   });
 });
