@@ -953,7 +953,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           !JSON.stringify(status.lastRun ?? {}).includes("packageRelease"),
           "Public run history exposed the release record",
         );
-        const firstRelease = releaseOf(build.version);
+        // An unstamped main candidate can share the published driver's version.
+        // Keep the exact release selected after the first update, not the first version match.
+        const firstRelease = selectedPackageRelease?.id ?? releaseOf(build.version);
         assert(firstRelease, "The first candidate is not retained as a release");
         // The service must name the package path; a release path would pin it. In "rebind" a
         // published updater wrote a release path, and the candidate's restart rebinds it.
