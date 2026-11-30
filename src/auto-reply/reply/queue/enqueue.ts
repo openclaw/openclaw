@@ -562,7 +562,7 @@ export function reserveSteerCandidate(
         throw error;
       }
     },
-    accepted: injection.accepted,
+    accepted: (accepted, steerNow) => injection.accepted(accepted, steerNow),
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),
   };
