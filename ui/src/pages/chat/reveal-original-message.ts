@@ -1,8 +1,4 @@
 import { t } from "../../i18n/index.ts";
-import {
-  SESSION_MESSAGE_PARAM,
-  SESSION_TRANSCRIPT_PARAM,
-} from "../../lib/sessions/route-navigation.ts";
 import type { ChatPaneReplyNavigation } from "./chat-pane-reply-navigation.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { persistedMessageEntryId } from "./chat-thread-items.ts";
@@ -24,7 +20,7 @@ export async function revealOriginalMessage(
         pane.presented &&
         pane.routeMessageId === messageId &&
         window.location.href === route.href));
-  if (!current() || (route && route.searchParams.get(SESSION_MESSAGE_PARAM) !== messageId)) {
+  if (!current() || (route && route.searchParams.get("message") !== messageId)) {
     return;
   }
   try {
@@ -33,7 +29,7 @@ export async function revealOriginalMessage(
       if (search.snapshot.open) {
         search.close();
       }
-      const transcript = route.searchParams.get(SESSION_TRANSCRIPT_PARAM);
+      const transcript = route.searchParams.get("transcript");
       if (transcript && transcript !== state.currentSessionId) {
         state.lastError = t("chat.messages.originalUnavailable");
         return;
@@ -61,8 +57,8 @@ export async function revealOriginalMessage(
     }
   } finally {
     if (route && current()) {
-      route.searchParams.delete(SESSION_MESSAGE_PARAM);
-      route.searchParams.delete(SESSION_TRANSCRIPT_PARAM);
+      route.searchParams.delete("message");
+      route.searchParams.delete("transcript");
       pane.context.replace("chat", route);
     }
   }

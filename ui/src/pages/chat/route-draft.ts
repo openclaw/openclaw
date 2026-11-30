@@ -2,7 +2,6 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import {
   SESSION_COMPOSER_FOCUS_PARAM,
   SESSION_DASHBOARD_EXPANDED_PARAM,
-  SESSION_MESSAGE_PARAM,
 } from "../../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 
@@ -12,7 +11,7 @@ export function sessionRouteHints(location: RouteLocation) {
   const search = new URLSearchParams(location.search);
   return {
     draft: search.get("draft") || undefined,
-    messageId: search.get(SESSION_MESSAGE_PARAM) || undefined,
+    messageId: search.get("message") || undefined,
     ...(search.get(SESSION_COMPOSER_FOCUS_PARAM) === "1" ? { focusComposer: true as const } : {}),
     ...(search.get(SESSION_DASHBOARD_EXPANDED_PARAM) === "expanded"
       ? { dashboardExpanded: true as const }

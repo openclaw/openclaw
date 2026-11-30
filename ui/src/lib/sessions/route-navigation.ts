@@ -19,8 +19,6 @@ import {
 export const SESSION_FACE_PREFERENCE_PARAM = "__openclawSessionFacePreference";
 export const SESSION_NAVIGATION_KEY_PARAM = "__openclawSessionKey";
 export const SESSION_COMPOSER_FOCUS_PARAM = "__openclawComposerFocus";
-export const SESSION_MESSAGE_PARAM = "message";
-export const SESSION_TRANSCRIPT_PARAM = "transcript";
 export const SESSION_DASHBOARD_EXPANDED_PARAM = "dashboard";
 
 type SessionNavigationTargetOptions = {
