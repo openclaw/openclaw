@@ -419,7 +419,7 @@ export function readShellView(host: ShellViewHost) {
     sessionRoute,
     workbenchRoute:
       !host.routeState.routeFailed &&
-      !host.routeState.sessionRouteNotice &&
+      host.routeState.renderedSessionKey !== null &&
       isSessionRouteId(host.routeState.routeId),
     reloadRequired,
     nativeEmbed,

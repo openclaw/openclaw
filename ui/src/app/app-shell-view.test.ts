@@ -938,7 +938,10 @@ it("restores the delegated shell after a pending update and can select another w
 it("does not discover a fallback Home while the route shows a session recovery notice", async () => {
   const { owner } = await mountShell();
   owner.activeSessionKey = "agent:main:main";
-  owner.routeState = { routeId: "chat", sessionRouteNotice: true };
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).workbenchRoute).toBe(true);
+  owner.routeState = { routeId: "chat", renderedSessionKey: null };
+  expect(readShellView(owner).workbenchRoute).toBe(false);
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("");
   owner.routeState = { routeId: "chat", renderedSessionKey: "agent:main:peer" };
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:peer");
