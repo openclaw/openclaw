@@ -20,11 +20,7 @@ import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { chatGoalCreationObjective } from "../chat-goals.ts";
-import {
-  hasTerminalRunStatus,
-  isChatRunWorking,
-  isCurrentSessionSubmittedProgress,
-} from "../chat-run-working.ts";
+import { hasTerminalRunStatus, type readComposerRunProgress } from "../chat-run-working.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import { normalizeChatComposerDraft } from "../composer-draft.ts";
 import type {
@@ -82,6 +78,7 @@ export function createChatComposerContext(
   prediction: ComposerPrediction | undefined,
   questionPanelProps: QuestionPanelProps | null,
   streaming: boolean,
+  progress: ReturnType<typeof readComposerRunProgress>,
 ) {
   const state = getChatComposerState(props.paneId);
   state.slashCommandDispatchConnected = props.connected;
@@ -89,19 +86,7 @@ export function createChatComposerContext(
   const isBusy = props.sending || streaming;
   const canAbort = Boolean(props.canAbort);
   const showAbortableUi = canAbort && !hasTerminalRunStatus(props.runStatus);
-  const submittedProgress = props.queue.find((item) =>
-    isCurrentSessionSubmittedProgress(item, props.sessionKey, props.runStatus),
-  );
-  const hasSubmittedProgress = props.queue.some(
-    (item) =>
-      !item.pendingRunId &&
-      (item.sendState === "submitting" ||
-        item.sendState === "sending" ||
-        item.sendState === "waiting-model"),
-  );
-  const sendingForCurrentSession =
-    props.sending && (!hasSubmittedProgress || submittedProgress !== undefined);
-  const runWorking = isChatRunWorking(props);
+  const { submittedProgress, sendingForCurrentSession, runWorking } = progress;
   const composerRunStatus = isSessionRunVisuallyActive(
     sendingForCurrentSession || runWorking,
     props.startupStatus?.phase,
@@ -573,6 +558,7 @@ export function createChatComposerContext(
     connected: props.connected,
     draft: visibleDraft,
     hasAttachments: !props.suggestionComposer && Boolean(props.attachments?.length),
+    videoPreparationStatus: props.attachmentReads?.videoPreparationStatus,
     preparingAttachments:
       (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) > 0,
     isBusy,

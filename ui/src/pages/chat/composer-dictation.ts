@@ -155,20 +155,6 @@ export class ComposerDictationOwner extends EventTarget {
     this.cancel();
   };
 
-  // Leaving the window interrupts capture but keeps dictated text in the draft.
-  // The browser's microphone permission prompt (Safari, Chrome) blurs the window
-  // while the microphone is still opening, so a blur waits until listening: Allow
-  // then starts listening and a denial reports its error. A hidden page still ends
-  // dictation at any point.
-  private readonly handleWindowLeave = (event: Event): void => {
-    if (
-      event.type === "visibilitychange" ? document.visibilityState !== "hidden" : this.connecting
-    ) {
-      return;
-    }
-    void this.finishActive();
-  };
-
   private canStart(): boolean {
     return (
       this.options.enabled &&
@@ -189,7 +175,7 @@ export class ComposerDictationOwner extends EventTarget {
       this.options.onDictationUnavailable?.();
       return;
     }
-    // Escape/visibility/blur guard the live capture lifecycle.
+    // Recording does not depend on window focus or page visibility; explicit controls stop it.
     const captureStart = {};
     this.captureStart = captureStart;
     this.setPhase("connecting");
@@ -330,8 +316,6 @@ export class ComposerDictationOwner extends EventTarget {
       this.cancellationListeners = new AbortController();
       const options = { signal: this.cancellationListeners.signal };
       listen(document, "keydown", this.handleDocumentKeyDown, options);
-      listen(document, "visibilitychange", this.handleWindowLeave, options);
-      listen(window, "blur", this.handleWindowLeave, options);
     } else {
       this.cancellationListeners?.abort();
       this.cancellationListeners = null;

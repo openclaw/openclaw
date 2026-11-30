@@ -115,8 +115,8 @@ function captureAudio() {
   });
 }
 
-function click(target: HTMLElement) {
-  target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+function click(target: HTMLElement, detail = 1) {
+  target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
 }
 
 type ControllerOptions = ConstructorParameters<typeof ComposerDictationOwner>[0];
@@ -607,6 +607,8 @@ describe("ComposerDictationOwner", () => {
 
       // The permission prompt blurs the page while the microphone is still opening.
       window.dispatchEvent(new Event("blur"));
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
       expect(controller.connecting).toBe(true);
 
       if (answer === "allow") {
@@ -616,7 +618,7 @@ describe("ComposerDictationOwner", () => {
         );
         expect(onError).not.toHaveBeenCalled();
         window.dispatchEvent(new Event("blur"));
-        expect(controller.active).toBe(false);
+        expect(controller.active).toBe(true);
       } else {
         permission.reject(new DOMException("denied", "NotAllowedError"));
         await waitForFast(() =>
@@ -630,7 +632,7 @@ describe("ComposerDictationOwner", () => {
     },
   );
 
-  it.each(["blur", "visibilitychange"])("commits once after latched %s", async (type) => {
+  it("keeps dictation capturing in the background until Stop", async () => {
     const order = recordRequests();
     const stopTrack = vi.fn();
     getUserMedia.mockImplementation(async () => {
@@ -641,7 +643,7 @@ describe("ComposerDictationOwner", () => {
       sessionKey: "agent:researcher:conversation",
     });
 
-    await startHold(target);
+    await startDirect(controller);
     expect(request).toHaveBeenCalledWith("talk.session.create", {
       sessionKey: "agent:researcher:conversation",
       mode: "transcription",
@@ -658,10 +660,20 @@ describe("ComposerDictationOwner", () => {
     expect(controller.transcript).toBe("hello wor");
     transcript("hello world");
     emit({ type: "partial", text: "next wor" });
-    await settle();
-    // A tab switch fires blur then visibilitychange; the second interruption keeps the commit.
+    window.dispatchEvent(new Event("blur"));
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-    (type === "blur" ? window : document).dispatchEvent(new Event(type));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(controller).toMatchObject({ active: true, transcribing: false });
+    expect(stopTrack).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+    request.mockClear();
+    captureAudio();
+    await waitForFast(() => expectAppended());
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("talk.session.close");
+
+    click(target);
+    // Further focus/visibility events must not discard or duplicate the stopped result.
+    window.dispatchEvent(new Event("blur"));
     document.dispatchEvent(new Event("visibilitychange"));
     expect(controller).toMatchObject({ finalizing: false, locksComposer: false });
     expect(stopTrack).toHaveBeenCalledOnce();

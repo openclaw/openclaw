@@ -16,6 +16,7 @@ vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runFixtures from "../../agents/admitted-run-context.test-support.js";
+import { splitExtraSystemPrompt } from "../../agents/internal-runtime-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import {
   getGatewayToolCallerIdentity,
@@ -544,7 +545,6 @@ describe("runPreparedReply media-only handling", () => {
                     return grant
                       ? withCronManagementGrant(grant, identity, method, async () => {
                           getCronManagementAuthority(identity)!();
-                          expect(queuedCapability?.requesterOwner?.senderId).toBe("owner-1");
                           expect(getCronManagementChannelRequester(identity)).toEqual(
                             channel === "discord" || channel === "telegram"
                               ? {
@@ -586,8 +586,7 @@ describe("runPreparedReply media-only handling", () => {
           }
           if (kind === "owner-overflow") {
             expect(getExistingFollowupQueue(key)?.items).toHaveLength(1);
-            expect(getExistingFollowupQueue(key)?.summaryEntries).toHaveLength(1);
-            expect(getExistingFollowupQueue(key)?.summaryElisions[0]?.entries).toHaveLength(1);
+            expect(getExistingFollowupQueue(key)?.summarySources).toHaveLength(2);
           }
           if (kind === "revoked-before-drain") {
             current = false;
@@ -635,7 +634,7 @@ describe("runPreparedReply media-only handling", () => {
           }
           if (kind === "owner-overflow") {
             expect(executedPrompts).toEqual([
-              "[Queue overflow] Dropped 2 messages due to cap.\nSummary:\n- list all automations",
+              "[Queued messages while agent was busy]\n\n---\nQueued #1 (from owner-1)\nlist all automations\n\n---\nQueued #2 (from owner-1)\nlist all automations",
               "list all automations",
             ]);
             expect(scopes).toEqual(["gateway", "gateway"]);
@@ -817,18 +816,39 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
-  it("includes current exec overrides in the queued runner prompt", async () => {
-    await runPrepared({
-      execOverrides: { host: "gateway", security: "full", ask: "always", node: "worker-1" },
-      resolvedElevatedLevel: "off",
+  it("carries exec state with the current turn and keeps the persistent prompt stable", async () => {
+    const directTurn = turn("hello", {
+      ...createProviderSurface("discord"),
+      ChatType: "direct",
+      GroupSystemPrompt: "Persistent policy.",
     });
+    await runPrepared({
+      ...directTurn,
+      execOverrides: { host: "gateway", security: "full", ask: "always", node: "worker-1" },
+      resolvedElevatedLevel: "on",
+      elevatedEnabled: true,
+      elevatedAllowed: true,
+    });
+    await runPrepared({ ...directTurn, resolvedElevatedLevel: "off" });
 
-    const prompt = requireRunReplyAgentCall().followupRun.run.extraSystemPromptStatic;
-    expect(prompt).toContain(
+    const execRun = requireRunReplyAgentCall(0).followupRun.run;
+    const plainRun = requireRunReplyAgentCall(1).followupRun.run;
+    const execPrompt = splitExtraSystemPrompt(execRun);
+    const hint = [
+      "## Current Exec Session State",
       "Current session exec defaults: host=gateway security=full ask=always node=worker-1.",
+      "Current elevated level: on.",
+      "If the user asks to run a command, use the current exec state above. Do not assume a prior denial still applies after `/exec` or `/elevated` changed.",
+    ].join("\n");
+    expect(execPrompt.turn).toBe(hint);
+    expect(execPrompt.persistent).toBe("Persistent policy.");
+    expect(splitExtraSystemPrompt(plainRun)).toEqual({
+      persistent: "Persistent policy.",
+      turn: undefined,
+    });
+    expect(execRun.cliSessionBindingFacts?.extraSystemPromptStatic).toBe(
+      `Persistent policy.\n\n${hint}`,
     );
-    expect(prompt).toContain("Current elevated level: off.");
-    expect(prompt).toContain("Do not assume a prior denial still applies");
   });
 
   it.each(["explicit", "stored"] as const)(

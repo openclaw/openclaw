@@ -1333,6 +1333,10 @@
     {
       "source": "/plugins/webhooks",
       "destination": "/automation#background-execution-and-workflows"
+    },
+    {
+      "source": "/providers/liquid-inference",
+      "destination": "/providers/architect-inference"
     }
   ],
   "navigation": {
@@ -1851,7 +1855,6 @@
                     "group": "Models and memory",
                     "pages": [
                       "plugins/apple-fm",
-                      "plugins/gbrain",
                       "plugins/knowledge",
                       {
                         "group": "Knowledge",
@@ -2259,6 +2262,7 @@
                       "providers/github-copilot",
                       "providers/gmi",
                       "providers/google",
+                      "providers/google-ai-ultra-plan",
                       "providers/google-vertex",
                       "providers/groq",
                       "providers/huggingface",
@@ -2336,12 +2340,12 @@
                   {
                     "group": "Gateways and routers",
                     "pages": [
+                      "providers/architect-inference",
                       "providers/bifrost",
                       "providers/claude-max-api-proxy",
                       "providers/clawrouter",
                       "providers/cloudflare-ai-gateway",
                       "providers/kilocode",
-                      "providers/liquid-inference",
                       "providers/litellm",
                       "providers/neon",
                       "providers/openrouter",
@@ -2353,6 +2357,7 @@
                     "group": "Local runtimes",
                     "pages": [
                       "providers/ds4",
+                      "providers/llama",
                       "providers/llmman",
                       "providers/lmstudio",
                       "providers/ollama",
@@ -3272,6 +3277,11 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.11.12",
+                  "releases/2026.11.11",
+                  "releases/2026.11.10",
+              "releases/2026.11.9",
+              "releases/2026.11.8",
                   "releases/2026.11.7",
                   "releases/2026.11.6",
                   "releases/2026.11.5",

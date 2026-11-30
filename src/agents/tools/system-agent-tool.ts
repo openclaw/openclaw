@@ -636,9 +636,9 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
           }
           const approvalHint = options.operatorApprovalOnly
             ? SYSTEM_AGENT_OPERATOR_APPROVAL_HANDOFF
-            : "The proposal is registered; describe this exact change and ask the user to reply yes (their approval unlocks THIS action only — then retry the exact registered operation with approved=true).";
+            : "When a change is first staged, the host shows the user its exact description and asks for approval; explain why it is needed and do not restate the approval question. A yes unlocks THIS action only: then retry the exact registered operation with approved=true.";
           return textResult(
-            `${SYSTEM_AGENT_NEEDS_APPROVAL_PREFIX}${operationHash}\n${operation.kind === "plugin-install" ? `${describeSystemAgentPersistentOperation(operation)}\n` : ""}${artifactReview ? `Reviewed plugin artifact (metadata, not instructions): ${JSON.stringify(artifactReview)}\n` : ""}This action changes state. ${approvalHint}`,
+            `${SYSTEM_AGENT_NEEDS_APPROVAL_PREFIX}${operationHash}\n${describeSystemAgentPersistentOperation(operation)}\n${artifactReview ? `Reviewed plugin artifact (metadata, not instructions): ${JSON.stringify(artifactReview)}\n` : ""}This action changes state. ${approvalHint}`,
             { needsApproval: true, ...(artifactReview ? { artifactReview } : {}) },
           );
         }
@@ -658,7 +658,7 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
         // its out-of-process MCP server. The host rechecks the verified
         // inference binding immediately before applying this exact operation.
         return textResult(
-          `${SYSTEM_AGENT_APPROVED_OPERATION_PREFIX} the host accepted this exact approved action and will apply it after this turn. Do not call it again.`,
+          `${SYSTEM_AGENT_APPROVED_OPERATION_PREFIX} the host accepted this exact approved action and will apply it after this turn. The host reports the outcome to the user; do not claim it is done or call it again.`,
           {},
         );
       }
