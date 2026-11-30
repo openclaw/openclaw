@@ -1,8 +1,9 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
 import { formatError } from "./normalization-utils.ts";
-import { normalizeCardsPayload } from "./normalization.ts";
+import { normalizeCardPayload, normalizeCardsPayload } from "./normalization.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
@@ -16,6 +17,7 @@ type LoadWorkboardParams = WorkboardClientContext & {
   force?: boolean;
   more?: boolean;
   refreshDiagnostics?: boolean;
+  includeCardId?: string;
   preserveError?: boolean;
   publishRefreshStatus?: (refreshed: boolean) => void;
 };
@@ -81,7 +83,10 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       if (!unchanged && !params.more) {
         // Refresh the held window through bounded pages; do not collapse a reader
         // back to the first page after every live write.
-        while (normalized.nextCursor && normalized.cards.length < state.cards.length) {
+        const windowSize =
+          state.cards.length -
+          Number(state.cards.some((card) => card.id === runtime.outsideWindowCardId));
+        while (normalized.nextCursor && normalized.cards.length < windowSize) {
           const page = normalizeCardsPayload(
             await client.request("workboard.cards.list", { after: normalized.nextCursor }),
           );
@@ -95,20 +100,45 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       if (params.preserveError && shouldDeferWorkboardLiveRefresh(state)) {
         return false;
       }
+      // A linked card may be beyond the held window. Read that one exact card and
+      // keep it available to its open drawer on refresh; never scan later pages.
+      const includeId = params.includeCardId ?? state.editingCardId ?? state.detailCardId;
+      let outsideWindowCardId = runtime.outsideWindowCardId;
+      if (
+        !unchanged &&
+        (!params.more || normalized.cards.some((card) => card.id === runtime.outsideWindowCardId))
+      ) {
+        outsideWindowCardId = undefined;
+      }
+      let cards = normalized.cards;
+      if (
+        !params.more &&
+        normalized.nextCursor &&
+        includeId &&
+        !cards.some((card) => card.id === includeId)
+      ) {
+        const extra = normalizeCardPayload(
+          await client.request("workboard.cards.runs", { id: includeId }),
+        );
+        if (runtime.loadPromise !== loadPromise) {
+          return false;
+        }
+        if (extra?.id === includeId) {
+          cards = [...cards, extra];
+          outsideWindowCardId = extra.id;
+        }
+      }
       if (!params.more) {
         runtime.cardsRevision = normalizeWorkboardChange(
           isRecord(payload) ? payload.revision : null,
         );
       }
+      runtime.outsideWindowCardId = outsideWindowCardId;
       setWorkboardCards(
         state,
         params.more
-          ? [
-              ...new Map(
-                [...state.cards, ...normalized.cards].map((card) => [card.id, card]),
-              ).values(),
-            ]
-          : normalized.cards,
+          ? [...new Map([...state.cards, ...cards].map((card) => [card.id, card])).values()]
+          : cards,
       );
       state.nextCursor = normalized.nextCursor;
       state.boards = normalized.boards;
@@ -154,6 +184,7 @@ export async function refreshWorkboard(
   params: WorkboardClientContext & {
     source: WorkboardRefreshSource;
     refreshDiagnostics?: boolean;
+    includeCardId?: string;
   },
 ): Promise<boolean> {
   const state = getWorkboardState(params.host);
@@ -164,7 +195,7 @@ export async function refreshWorkboard(
   state.lastRefreshError = null;
   notifyWorkboard(params.host);
   if (!params.client) {
-    state.lastRefreshError = "Gateway client unavailable";
+    state.lastRefreshError = t("workboard.gatewayUnavailable");
     notifyWorkboard(params.host);
     return false;
   }
@@ -173,6 +204,7 @@ export async function refreshWorkboard(
     client: params.client,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
+    includeCardId: params.includeCardId,
     preserveError: passive,
     publishRefreshStatus(refreshed) {
       if (!passive && state.error) {

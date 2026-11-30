@@ -123,77 +123,98 @@ const scenarios: Scenario[] = [
 // Only the model's decisions and Discord responses are synthetic. This child reads
 // the real CLI-generated MCP config and credentials; it creates no authority.
 const PROTOCOL_CHILD = String.raw`
-import assert from "node:assert/strict";
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const argument = (name) => process.argv[process.argv.indexOf(name) + 1];
 const configPath = argument("--mcp-config");
-assert(process.argv.includes("--mcp-config") && configPath, "Missing generated MCP config");
+if (!process.argv.includes("--mcp-config") || !configPath) {
+  throw new Error("The real CLI runner did not generate an MCP config.");
+}
 const server = JSON.parse(readFileSync(configPath, "utf8")).mcpServers.openclaw;
 const url = new URL(server.url);
-assert(url.hostname === "127.0.0.1" && url.protocol === "http:" && url.pathname === "/mcp",
-  "Expected the task-owned loopback MCP endpoint");
-const credential = (_, key) => {
-  assert(process.env[key], "Missing generated MCP credential");
-  return process.env[key];
-};
-const headers = Object.fromEntries(Object.entries(server.headers).map(([name, value]) =>
-  [name, value.replace(/\$\{([^}]+)\}/g, credential)]));
+if (url.hostname !== "127.0.0.1" || url.protocol !== "http:" || url.pathname !== "/mcp") {
+  throw new Error("Expected the task-owned loopback MCP endpoint.");
+}
+const headers = Object.fromEntries(Object.entries(server.headers).map(([name, value]) => [
+  name,
+  value.replace(/\$\{([^}]+)\}/g, (_, key) => {
+    if (!process.env[key]) throw new Error("Missing generated MCP credential: " + key);
+    return process.env[key];
+  }),
+]));
 let sequence = 0;
-createInterface({ input: process.stdin }).on("line", async (line) => {
-  let phase = "input";
-  try {
-    const message = JSON.parse(line);
-    if (message.type === "control_request") {
-      const response = { subtype: "success", request_id: message.request_id, response: {} };
-      return send({ type: "control_response", response });
-    }
-    if (message.type !== "user") return;
-    const sessionId = message.session_id || argument("--session-id");
-    send({ type: "system", subtype: "init", session_id: sessionId, tools: [] });
-    const rpc = async (method, params) => {
-      phase = method;
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: ++sequence, method, params }),
-        signal: AbortSignal.timeout(30000),
+const rpc = async (method, params) => {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++sequence, method, params }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error("MCP HTTP status " + response.status);
+  return await response.json();
+};
+const input = createInterface({ input: process.stdin });
+let preToolUse;
+const callTool = async (name, args) => {
+  const id = "pre-tool-" + ++sequence;
+  const response = once(input, "line");
+  send({ type: "control_request", request_id: id, request: {
+    subtype: "hook_callback", callback_id: preToolUse, tool_use_id: "tool-" + sequence,
+    input: { hook_event_name: "PreToolUse", tool_name: "mcp__openclaw__" + name, tool_input: args },
+  } });
+  const [line] = await response;
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_response" || frame.response?.request_id !== id ||
+      frame.response.subtype !== "success" || frame.response.response?.continue !== true) {
+    throw new Error("Claude PreToolUse did not allow the MCP tool call.");
+  }
+  return rpc("tools/call", { name, arguments: args });
+};
+input.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.type === "control_request" && message.request.subtype === "initialize") {
+    preToolUse = message.request.hooks.PreToolUse[0].hookCallbackIds[0];
+    send({ type: "control_response", response: {
+      subtype: "success", request_id: message.request_id, response: {},
+    } });
+  } else if (message.type === "user") {
+    void (async () => {
+      const sessionId = message.session_id || argument("--session-id");
+      const createJob = process.env.OPENCLAW_SCHEDULED_CREATE_JOB;
+      if (!createJob) {
+        const gap = await fetch(process.env.OPENCLAW_SCHEDULED_READ_CLOCK_URL, { method: "POST" });
+        if (!gap.ok) throw new Error("Could not advance the scheduled-read fixture clock.");
+      }
+      const listed = await rpc("tools/list");
+      send({ type: "system", subtype: "init", session_id: sessionId, tools: [],
+        mcp_servers: [{ name: "openclaw", status: "connected" }],
       });
-      if (!response.ok) throw response;
-      return await response.json();
-    };
-    const createJob = process.env.OPENCLAW_SCHEDULED_CREATE_JOB;
-    if (!createJob) {
-      phase = "clock";
-      const gap = await fetch(process.env.OPENCLAW_SCHEDULED_READ_CLOCK_URL, { method: "POST" });
-      if (!gap.ok) throw gap;
-    }
-    const listed = await rpc("tools/list");
-    const callTool = (raw) => {
-      phase = "tool arguments";
-      const args = JSON.parse(raw);
-      return rpc("tools/call", createJob ? { name: "${AUTOMATIONS_TOOL_NAME}", arguments: { action: "add", job: args } }
-        : { name: "message", arguments: args });
-    };
-    const reply = await callTool(createJob || process.env.OPENCLAW_SCHEDULED_READ_ARGUMENTS);
-    const followup = !createJob && process.env.OPENCLAW_SCHEDULED_MESSAGE_FOLLOWUP_ARGUMENTS;
-    const followupReply = followup ? await callTool(followup) : undefined;
-    phase = "write result";
-    const resultFile = new URL(createJob ? "./created-job.json" : "./mcp-result.json", import.meta.url);
-    writeFileSync(resultFile, JSON.stringify({ listed, reply, followupReply }));
-    send({ type: "result", subtype: "success", is_error: false,
-      result: JSON.stringify(reply), session_id: sessionId,
-      duration_ms: 1, duration_api_ms: 1, num_turns: 1, total_cost_usd: 0,
-      usage: {}, modelUsage: {}, permission_denials: [],
+      const reply = await callTool(createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
+        createJob
+          ? { action: "add", job: JSON.parse(createJob) }
+          : JSON.parse(process.env.OPENCLAW_SCHEDULED_READ_ARGUMENTS),
+      );
+      const followupArguments = createJob
+        ? undefined
+        : process.env.OPENCLAW_SCHEDULED_MESSAGE_FOLLOWUP_ARGUMENTS;
+      const followupReply = followupArguments
+        ? await callTool("message", JSON.parse(followupArguments))
+        : undefined;
+      const resultFile = createJob ? "./created-job.json" : "./mcp-result.json";
+      writeFileSync(new URL(resultFile, import.meta.url), JSON.stringify({ listed, reply, followupReply }));
+      send({ type: "result", subtype: "success", is_error: false,
+        result: JSON.stringify(reply), session_id: sessionId,
+        duration_ms: 1, duration_api_ms: 1, num_turns: 1, total_cost_usd: 0,
+        usage: {}, modelUsage: {}, permission_denials: [],
+      });
+      if (createJob) process.stdin.destroy();
+    })().catch((error) => {
+      process.stderr.write(String(error) + "\n");
+      process.exitCode = 1;
+      process.stdin.destroy();
     });
-    if (createJob) process.stdin.destroy();
-  } catch (error) {
-    const reason = error instanceof Response ? "HTTP " + error.status : error instanceof SyntaxError ? "invalid JSON" :
-      error?.name === "TimeoutError" ? "timeout" : "I/O failure";
-    writeFileSync(new URL("./cli-error.txt", import.meta.url), "Scheduled CLI fixture " + phase + ": " + reason);
-    process.exitCode = 1;
-    process.stdin.destroy();
   }
 });
 `;
@@ -287,8 +308,6 @@ describe("scheduled message actions", () => {
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "openclaw.json");
     const childPath = path.join(root, "claude.mjs");
-    const cliError = () =>
-      readFile(path.join(root, "cli-error.txt"), "utf8").catch(() => undefined);
     const cleanup: Array<() => void | Promise<void>> = [];
     const requests: Array<{ method: string; path: string; authorizationMatches: boolean }> = [];
     const edits: unknown[] = [];
@@ -709,7 +728,6 @@ describe("scheduled message actions", () => {
             { OPENCLAW_SCHEDULED_CREATE_JOB: JSON.stringify(params) },
             () => getReplyFromConfig(creatorContext, { runId: "native-cron-creator" }),
           );
-          expect(await cliError()).toBeUndefined();
           for (const payload of Array.isArray(producerReply) ? producerReply : [producerReply]) {
             expect(payload?.isError).not.toBe(true);
           }
@@ -794,12 +812,14 @@ describe("scheduled message actions", () => {
         ).toMatchObject({ ok: true, enqueued: true });
         if (heldPatch) {
           try {
-            const early = await waitFor(
-              Promise.race([heldPatch.entered.promise, finished.promise]),
+            await waitFor(
+              Promise.race([
+                heldPatch.entered.promise,
+                finished.promise.then((completion) => {
+                  throw new Error(`Completed before PATCH: ${JSON.stringify(completion)}`);
+                }),
+              ]),
             );
-            if (early) {
-              throw new Error(`Completed before PATCH: ${(await cliError()) ?? "cause unknown"}`);
-            }
             expect(edits).toEqual([{ topic: providerTopic }]);
             await gateway.client.request("cron.update", {
               id: job.id,
@@ -837,9 +857,9 @@ describe("scheduled message actions", () => {
             heldPatch.release.resolve();
           }
         }
-        const { status } = await waitFor(finished.promise);
+        const completion = await waitFor(finished.promise);
         if (!disableBeforeResponse) {
-          expect(status, status === "ok" ? undefined : await cliError()).toBe("ok");
+          expect(completion, JSON.stringify(completion)).toMatchObject({ status: "ok" });
         }
         let text: string | undefined;
         if (runtime === "claude-cli") {

@@ -23,7 +23,10 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
-import { backfillSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
+import {
+  backfillSessionRowTranscriptFields,
+  readVisibleSessionActivityAt,
+} from "./session-row-transcript-backfill.js";
 import { backfillSessionRowTranscriptFieldsInDatabase } from "./session-row-transcript-backfill.worker.js";
 
 const generateConversationLabelWithFallback = vi.hoisted(() => vi.fn());
@@ -111,6 +114,46 @@ async function withSession(
 }
 
 describe("session row transcript backfill", () => {
+  const activityCases = [100, 2_147_483_648, 1_795_914_508_633].flatMap((whole) =>
+    [0, 0.25, 0.75].flatMap((fraction) =>
+      ["single", "mixed"].map((layout) => ({ whole, fraction, layout })),
+    ),
+  );
+
+  it.each(activityCases)(
+    "keeps visible activity at $whole for fraction $fraction in a $layout transcript",
+    async ({ whole, fraction, layout }) => {
+      const timestamp = whole + fraction;
+      const messages: Array<Record<string, unknown>> = [
+        { ...terminalAssistantMessage("I am checking.", "realtime-voice"), timestamp },
+      ];
+      if (layout === "mixed") {
+        messages.unshift({
+          ...terminalAssistantMessage("Earlier reply.", "realtime-voice"),
+          timestamp: whole + 60_000,
+        });
+        messages.push(
+          { role: "user", content: "Follow-up.", timestamp: whole + 120_000 },
+          {
+            ...terminalAssistantMessage("Hidden reply.", "realtime-voice"),
+            display: false,
+            timestamp: whole + 180_000,
+          },
+        );
+      }
+      await withSession(async (params) => {
+        const verify = async () => {
+          await expect(backfillSessionRowTranscriptFields(params)).resolves.toMatchObject({
+            lastAssistantMessage: { text: "I am checking.", timestamp },
+          });
+          await expect(readVisibleSessionActivityAt(params)).resolves.toBe(whole);
+        };
+        await verify();
+        await withColdStore(params, verify);
+      }, messages);
+    },
+  );
+
   it("rebuilds cached heartbeat acknowledgements and retains the conversational assistant reply", async () => {
     await withSession(
       async (params) => {

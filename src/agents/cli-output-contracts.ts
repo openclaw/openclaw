@@ -64,8 +64,8 @@ export type CliOutput = {
    */
   rawFinalText?: string;
   sessionId?: string;
-  /** Backend-owned assistant boundary that can safely anchor a later resumed fork. */
-  resumeCheckpointId?: string;
+  /** Safe native fork checkpoint. A control operation can explicitly invalidate it with null. */
+  resumeCheckpointId?: string | null;
   usage?: CliUsage;
   /**
    * Terminal cumulative turn usage for persisted transcript accounting and turn diagnostics;
@@ -76,6 +76,7 @@ export type CliOutput = {
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {
     compactionCount: number;
+    compactionSkipReason?: string;
     compactionTokensBefore?: number;
     compactionTokensAfter?: number;
   };
@@ -164,6 +165,7 @@ export type CliJsonlStreamingParserOptions = {
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
@@ -182,6 +184,7 @@ export type CliJsonlStreamingParserOptions = {
   onNativeTools?: (tools: unknown) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
+  onContextTokens?: (tokens: number) => void;
   /** Semantic subagent work for an active parent Agent call. Not a parent-lane event. */
   onAttributedSubagentProgress?: (parentToolUseId: string) => void;
 };

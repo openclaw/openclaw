@@ -22,7 +22,15 @@ export async function readClaudeCliSessionMessagesAsync(
   const messages: Record<string, unknown>[] = [];
   if (source) {
     const [file, , bytes] = source;
-    await visitClaudeCliSessionMessages(file, params, (message) => messages.push(message), bytes);
+    const complete = await visitClaudeCliSessionMessages(
+      file,
+      params,
+      (message) => messages.push(message),
+      bytes,
+    );
+    if (!complete) {
+      return [];
+    }
   }
   return messages;
 }

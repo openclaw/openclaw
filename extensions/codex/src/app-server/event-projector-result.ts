@@ -110,6 +110,8 @@ export abstract class CodexTurnProjection {
   protected readonly usageProjection = new CodexUsageProjection();
   protected completedCompactionCount = 0;
 
+  readonly rawToolName = (callId: string) => this.toolTranscriptProjection.rawToolName(callId);
+
   /** Materialize terminal native-tool gaps while the durable checkpoint is still open. */
   prepareTerminalToolResultCheckpoint(
     toolTelemetry: CodexAppServerToolTelemetry,

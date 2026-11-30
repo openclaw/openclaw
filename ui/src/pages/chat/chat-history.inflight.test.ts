@@ -610,6 +610,71 @@ it("preserves independent unkeyed preamble occurrences through steer then histor
 });
 
 it.each([
+  { seq: 6, eventSeq: 30, visible: 1 },
+  { seq: 8, eventSeq: 32, visible: 2 },
+  { seq: 1, eventSeq: 32, visible: 2 },
+])(
+  "retires only live text covered by history (source $seq, connection $eventSeq)",
+  async ({ seq, eventSeq, visible }) => {
+    const runId = "active-run";
+    const saved = message("assistant", "Same answer.", { id: "saved", seq: 2, runId });
+    const result = activeSnapshot(runId, "", [saved]);
+    result.inFlightRun!.textThroughEventSeq = 31;
+    const { state, response, request } = delayed(result);
+    request
+      .mockReturnValueOnce(response.promise)
+      .mockRejectedValue(new Error("History is offline"));
+    state.chatRunId = runId;
+    const loading = loadChatHistory(state);
+    emit(
+      state,
+      runId,
+      { state: "delta", seq, replace: true, message: message("assistant", "Same answer.") },
+      eventSeq,
+    );
+    response.resolve(result);
+    await loading;
+    expect(state.chatMessages).toEqual([saved]);
+    expect(renderedText(state)).toEqual(Array.from({ length: visible }, () => "Same answer."));
+    assistant(state, runId, "New reply.", { seq: 9, replace: true });
+    expect(renderedText(state)).toEqual(["Same answer.", "New reply."]);
+  },
+);
+
+it("preserves a replacement execution whose first delta arrives after history returns", async () => {
+  const runId = "reused-source";
+  const text = "Same answer.";
+  const result = activeSnapshot(runId, "", [
+    message("assistant", text, { id: "saved", seq: 2, runId }),
+  ]);
+  result.inFlightRun!.textThroughEventSeq = 31;
+  const { state, response } = delayed(result);
+  state.chatRunId = runId;
+  const preparing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const progress = await import("./chat-history-progress.ts");
+  const restore = progress.prepareHistoryStream;
+  using held = vi.spyOn(progress, "prepareHistoryStream");
+  held.mockImplementationOnce(async (...args) => {
+    preparing.resolve();
+    await resume.promise;
+    return restore(...args);
+  });
+  const pending = loadChatHistory(state);
+  response.resolve(result);
+  await preparing.promise;
+  emit(
+    state,
+    runId,
+    { state: "delta", seq: 1, replace: true, message: message("assistant", text) },
+    32,
+  );
+  resume.resolve();
+  await pending;
+  expect(renderedText(state)).toEqual([text, text]);
+});
+
+it.each([
   ["missed replacement", "", "Saved.", "New.", true],
   ["shorter replacement", "Same.\n\nSame.", "Same.\n\nSame.", "Same.", true],
   ["ordered live baseline", "Buffered. And live.", undefined, "Buffered.", false],

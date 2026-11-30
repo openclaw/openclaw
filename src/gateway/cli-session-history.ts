@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 // Claude's native transcript augments display history, never canonical model context.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -21,16 +21,13 @@ import {
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
-import {
-  localCliHistoryToolJoinBytes,
-  materializeCliHistoryRow,
-  type CliHistoryIndex,
-} from "./cli-session-history-index-policy.js";
+import type { CliHistoryIndex } from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   resolveClaudeCliHistorySource,
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
+import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -86,8 +83,8 @@ export async function prepareCliSessionHistoryReader(
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
-  const binding = getCliSessionBinding(params.entry, "claude-cli");
-  if (!binding?.sessionId || !params.sessionId || !params.storePath) {
+  const binding = resolveClaudeCliHistoryBinding(params.entry);
+  if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }
   const readRevision = readers.readHistoryRevision;
@@ -119,10 +116,9 @@ export async function prepareCliSessionHistoryReader(
     }
   }
   const native = {
-    cliSessionId: binding.sessionId,
+    ...binding,
     projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
-    reseedReceipt: binding.reseedReceipt,
   };
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
@@ -158,13 +154,13 @@ export async function prepareCliSessionHistoryReader(
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
     try {
-      await visitClaudeCliSessionMessages(
+      const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
         (message) => index.appendImported(message),
         source[2],
       );
-      if (!index.importedCount) {
+      if (!complete || !index.importedCount) {
         index.close();
         return undefined;
       }
@@ -329,15 +325,16 @@ export async function prepareCliSessionHistoryReader(
     }
     const messages: unknown[] = [];
     for (const row of window) {
-      const message = materializeCliHistoryRow(
-        index,
-        row,
-        row.local_seq === null ? undefined : localMessages.get(row.local_seq),
-      );
-      if (!message) {
+      const message =
+        row.local_seq === null ? index.message(row.id) : localMessages.get(row.local_seq);
+      const record = asOptionalRecord(message);
+      if (!record) {
         throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
       }
-      messages.push(message);
+      messages.push({
+        ...record,
+        ...(row.metadata ? { __openclaw: JSON.parse(row.metadata) } : {}),
+      });
     }
     await assertCurrent();
     return messages;
@@ -354,34 +351,14 @@ export async function prepareCliSessionHistoryReader(
       readWindow: { source: key, latestResetRawSeq: null },
     };
   };
-  const readIndexedMessage = async (
-    local: ReadSessionMessageByIdResult,
-    ...[readScope, messageId, options]: Parameters<Readers["readSessionMessageByIdAsync"]>
-  ): Promise<ReadSessionMessageByIdResult> => {
+  const readIndexedMessage: Readers["readSessionMessageByIdAsync"] = async (
+    readScope,
+    messageId,
+    options,
+  ) => {
     const ordinal = index.ordinal(messageId);
     if (ordinal === undefined) {
-      return local;
-    }
-    if (local.found) {
-      // Canonical archive hits and visibility still win; enrich only this indexed local row.
-      const row = index.rows(ordinal, ordinal + 1)[0];
-      if (
-        !row ||
-        row.local_seq === null ||
-        row.import_ref === null ||
-        row.local_seq !== local.seq
-      ) {
-        return local;
-      }
-      const maxBytes = options?.maxBytes;
-      if (maxBytes !== undefined && row.bytes > maxBytes) {
-        return { found: true, oversized: true, seq: local.seq };
-      }
-      return {
-        ...local,
-        message: materializeCliHistoryRow(index, row, local.message),
-        serializedBytes: row.bytes,
-      };
+      return { found: false, oversized: false };
     }
     const [message] = await readRange(ordinal, ordinal + 1, options?.maxBytes);
     const precedingMessage =
@@ -465,20 +442,17 @@ export async function prepareCliSessionHistoryReader(
     },
   };
   prepared.readers.readSessionMessageByIdAsync = (...args) =>
-    readCanonicalOrImportedMessage(readers, args, (local) => readIndexedMessage(local, ...args));
+    readCanonicalOrImportedMessage(readers, args, () => readIndexedMessage(...args));
   return prepared;
 }
 
 async function readCanonicalOrImportedMessage(
   readers: Readers,
   args: Parameters<Readers["readSessionMessageByIdAsync"]>,
-  readImported: (local: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
+  readImported: (missing: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
 ): Promise<ReadSessionMessageByIdResult> {
   const local = await readers.readSessionMessageByIdAsync(...args);
-  return local.historyHidden ||
-    (local.found && (local.oversized || localCliHistoryToolJoinBytes(local.message) === null))
-    ? local
-    : readImported(local);
+  return local.found || local.historyHidden ? local : readImported(local);
 }
 
 /** Canonical IDs retain archive access; imported-only IDs use the page owner's admitted index. */
@@ -500,10 +474,10 @@ export async function readChatHistoryMessageFromReaders(
   return readCanonicalOrImportedMessage(
     readers,
     [scope, params.messageId, options],
-    async (local) => {
+    async (missing) => {
       const cli = await prepareCliSessionHistoryReader(params, readers);
       try {
-        return cli ? await cli.readIndexedMessage(local, scope, params.messageId, options) : local;
+        return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : missing;
       } finally {
         cli?.dispose();
       }

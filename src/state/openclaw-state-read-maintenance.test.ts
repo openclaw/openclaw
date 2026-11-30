@@ -2,6 +2,8 @@ import { once } from "node:events";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { errorShapeFromError } from "../gateway/error-shape.js";
+import { formatForLog, formatRequestHandlerErrorForLog } from "../gateway/ws-log.js";
 import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
@@ -27,7 +29,7 @@ it.each([
 ] as const)(
   "preserves %s maintenance contention from the real read worker",
   async (kind, ErrorType) => {
-    const root = directories.make("state-read-maintenance-");
+    const root = directories.make(`state-read-maintenance-${"long-path-".repeat(22)}`);
     const databasePath = path.join(root, "state", "openclaw.sqlite");
     const options = { path: databasePath, env: { ...process.env, OPENCLAW_STATE_DIR: root } };
     openOpenClawStateDatabase(options);
@@ -46,7 +48,8 @@ it.each([
     try {
       const holder = once(owner.port, "message");
       owner.port.postMessage("pid", []);
-      expect((await holder)[0]).not.toBe(process.pid);
+      const [pid] = await holder;
+      expect(pid).not.toBe(process.pid);
       const outcome = await transport.startRead(
         { context, location: databasePath, checkFreshAdmission: false },
         { signal: new AbortController().signal, assertCurrent: context.admission.assertCurrent },
@@ -57,6 +60,22 @@ it.each([
       }
       expect(outcome.error).toBeInstanceOf(ErrorType);
       expect(outcome.error).toMatchObject({ databasePath });
+      const diagnostic = formatRequestHandlerErrorForLog(outcome.error);
+      expect(diagnostic).toContain(
+        kind === "schema"
+          ? "StateDatabaseAdmissionPendingError:"
+          : "StateDatabaseOfflineMaintenanceError:",
+      );
+      expect(diagnostic).toContain(kind === "schema" ? "schema lock" : "offline maintenance");
+      expect(diagnostic).toContain(`sqlite-maintenance process ${pid}`);
+      expect(diagnostic).toContain(databasePath);
+      expect(diagnostic).toContain("last renewed");
+      expect(
+        errorShapeFromError("UNAVAILABLE", outcome.error, { message: formatForLog(outcome.error) }),
+      ).toMatchObject({
+        code: "UNAVAILABLE",
+        message: `StateDatabaseAccessError: ${kind === "schema" ? "Schema lock" : "Offline maintenance"} (holder PID ${pid}). Wait for it to finish before trying again.`,
+      });
       expect(isStateDatabaseMaintenanceContention(outcome.error)).toBe(true);
     } finally {
       await owner.close();
