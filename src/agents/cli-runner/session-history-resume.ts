@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveCliTranscriptResumeStart } from "../../config/sessions/cli-session-binding.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { isExcludedFromModelReplay } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -28,47 +29,24 @@ export function selectCliResumeEntries(
   lastOrdinaryReply: number | undefined,
   eligible: ReadonlySet<SessionEntry>,
 ): SessionEntry[] {
-  if (!binding?.forkNextResume) {
-    const cursor = binding?.transcriptCursor;
-    const since = cursor
-      ? cursor.entryId === null
-        ? -1
-        : entries.findIndex((entry) => entry.id === cursor.entryId)
-      : lastOrdinaryReply;
-    // A reset, fork or truncated-away anchor cannot authorize older conversation text.
-    if (
-      since === undefined ||
-      since < resolveResetWindowStart(entries) - 1 ||
-      (cursor &&
-        (cursor.localSessionId !== localSessionId || (cursor.entryId !== null && since < 0)))
-    ) {
-      return [];
-    }
-    return entries.slice(since + 1);
-  }
-  const checkpoint = entries.findLastIndex((entry) => {
-    if (
-      entry.type !== "message" ||
-      entry.message.role !== "assistant" ||
-      entry.message.provider !== "claude-cli"
-    ) {
-      return false;
-    }
-    const meta = readTranscriptRunMetadata(entry.message);
-    return Boolean(
-      binding.resumeCheckpointId &&
-      meta?.importedFrom === "claude-cli" &&
-      meta.cliSessionId === binding.sessionId &&
-      meta.externalId === binding.resumeCheckpointId,
-    );
+  const start = resolveCliTranscriptResumeStart({
+    entries,
+    binding,
+    localSessionId,
+    lastOrdinaryReply,
+    windowStart: resolveResetWindowStart(entries),
   });
-  if (checkpoint < resolveResetWindowStart(entries)) {
+  if (start === undefined) {
     return [];
   }
+  if (!binding?.forkNextResume) {
+    return entries.slice(start);
+  }
+
   const stoppedInputs = new Set<string>();
   const turns: SessionEntry[] = [];
   // A stopped partial identifies its own prompt, not a queued neighbor.
-  for (let i = entries.length - 1; i > checkpoint; i--) {
+  for (let i = entries.length - 1; i >= start; i--) {
     const entry = entries[i]!;
     if (entry.type !== "message" || !eligible.has(entry)) {
       continue;
