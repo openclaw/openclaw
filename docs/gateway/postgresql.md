@@ -61,7 +61,7 @@ manual qualification can run all three majors. See the
 | Native Windows package update with PG state       | Qualification pending                   | 2026.11.5 supports PostgreSQL state and agent stores. A published-package upgrade on Windows still needs qualification. [Evidence](#native-windows-qualification).                                                             |
 | Native Windows database port                      | Not supported yet                       | Use fresh PostgreSQL state on Windows, or run the port on Linux/macOS; [details](#native-windows-qualification).                                                                                                               |
 | macOS app                                         | Experimental: pending signed-app proof  | Credentials stay local, runtime pins stay local, and exec approvals use the shared owner. Combined signed-app acceptance is pending.                                                                                           |
-| iOS/iPad app                                      | Not supported without real-device proof | Simulator evidence is insufficient; real-device authentication and approval flows remain unqualified.                                                                                                                          |
+| iOS/iPad app                                      | Not supported without real-device proof | Pairing, reconnect and approvals passed on iPhone and iPad simulators. Physical-device authentication and approvals remain unqualified.                                                                                        |
 
 Anchors, client credentials, daemon runtime pins, quarantine, managed-update and
 package-activation journals remain **local by design**, not missing PostgreSQL
@@ -87,7 +87,12 @@ These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.
   Control UI **Devices** page.
 - Android 2026.11.110 paired from an `openclaw qr` setup code on an Android 16
   emulator. It connected as both node and operator, opened Overview, and
-  answered `device.info` with the same node ID after app relaunch.
+  answered `device.info` with the same node ID after app relaunch. The app also
+  denied a pending approval and the requester received the decision.
+- On iPhone 17 and iPad Air simulators running 27.2, the app paired from a setup
+  code and registered as both node and operator. Each answered `device.info`
+  with the same node ID after app relaunch. The requester received **Allow once**
+  from the iPhone and **Deny** from the iPad.
 - The signed macOS bundle's CLI completed its credential and runtime-pin
   startup check with the database secret unavailable after initial setup. Its
   native approval command saved and reread a policy through the running Gateway.
