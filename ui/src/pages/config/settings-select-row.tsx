@@ -43,6 +43,7 @@ export function SettingsPickerRow(
     onChange: (value: string) => void;
     description?: JSX.Element;
     disabled?: boolean;
+    action?: JSX.Element;
   },
 ) {
   return (
@@ -52,17 +53,20 @@ export function SettingsPickerRow(
       title={props.title}
       description={props.description}
       control={
-        <Picker
-          params={{
-            label: props.title,
-            value: props.value,
-            options: props.options,
-            disabled: props.disabled,
-            groupBy: (option) =>
-              option.group ? { id: option.group, label: option.group } : undefined,
-            onChange: props.onChange,
-          }}
-        />
+        <>
+          <Picker
+            params={{
+              label: props.title,
+              value: props.value,
+              options: props.options,
+              disabled: props.disabled,
+              groupBy: (option) =>
+                option.group ? { id: option.group, label: option.group } : undefined,
+              onChange: props.onChange,
+            }}
+          />
+          {props.action}
+        </>
       }
     />
   );

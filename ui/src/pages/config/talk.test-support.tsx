@@ -180,6 +180,7 @@ export async function mountTalkSettingsRoutes(initialContext: ApplicationContext
 
 /** Mounted Talk page with a scripted Gateway client and a stubbed runtime config. */
 export type TalkMutationHarnessOptions = {
+  plugins?: ApplicationContext["plugins"];
   configSaving?: boolean;
   speakerVoice?: string | null;
   schema?: unknown;
@@ -324,6 +325,7 @@ export function createTalkMutationHarness(options: TalkMutationHarnessOptions = 
     },
   };
   const context = {
+    plugins: options.plugins,
     nativeDeviceSettings: options.nativeDeviceSettings ?? null,
     gateway,
     runtimeConfig,

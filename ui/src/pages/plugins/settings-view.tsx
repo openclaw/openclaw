@@ -20,7 +20,9 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginDiscoveryDetailResult, PluginsInspectResult } from "../../lib/plugins/index.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { renderPluginReadme } from "./catalog-detail.tsx";
 import { renderPluginDetailShell as PluginDetailShell } from "./detail-shell.tsx";
 import "./custom-elements.ts";
@@ -312,6 +314,18 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
   );
 }
 function PluginOverview(props: DetailProps): JSX.Element {
+  const context = useOptionalApplication();
+  const plugins = context?.plugins && projectOwner(context.plugins, (source) => source.revision);
+  const page = createMemo(() => {
+    plugins?.read();
+    return context?.plugins
+      .registrations("pages")
+      .find((entry) => entry.pluginId === props.pluginId);
+  });
+  const pageHref = () => {
+    const current = page();
+    return current?.host.navigation.pageHref({ id: current.value.id });
+  };
   const plugin = createMemo(() =>
     props.result!.plugins.find((entry) => entry.id === props.pluginId)!,
   );
@@ -490,6 +504,17 @@ function PluginOverview(props: DetailProps): JSX.Element {
             fallback={
               <PluginLifecycle
                 {...props}
+                openPageHref={pageHref()}
+                onOpenPage={
+                  page()
+                    ? () => {
+                        const current = page();
+                        if (current) {
+                          current.host.navigation.openPage({ id: current.value.id });
+                        }
+                      }
+                    : undefined
+                }
                 signInServer={signInServer()}
                 settingsHref={props.settingsHref ?? "#configuration"}
                 onSettings={() => props.onTabChange("configuration")}

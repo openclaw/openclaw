@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
+import type { ApplicationContext } from "../../app/context.ts";
 import type { SelectPicker } from "../../components/select-picker.ts";
 import { t } from "../../i18n/index.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
@@ -18,6 +19,64 @@ afterEach(() => {
 function useSplitMode(page: { configObject: Record<string, unknown> }) {
   page.configObject = { ...page.configObject, talk: { realtime: { mode: "stt-tts" } } };
 }
+
+it.each([
+  { pluginId: "parakeet", providerWritable: false },
+  { pluginId: "openclaw-parakeet", providerWritable: true },
+  { pluginId: "parakeet-local", providerWritable: true },
+])(
+  "opens $pluginId from both Talk and Voice notes (editable: $providerWritable)",
+  async ({ pluginId, providerWritable }) => {
+    const openPage = vi.fn();
+    const plugins = {
+      registrations: () => [
+        { pluginId, value: { id: "setup" }, host: { navigation: { openPage } } },
+      ],
+      subscribe: () => () => {},
+      revision: 1,
+    } as unknown as ApplicationContext["plugins"];
+    const { page } = createTalkMutationHarness({
+      plugins,
+      schema: providerWritable
+        ? {
+            properties: {
+              talk: { properties: { transcription: { properties: { provider: {} } } } },
+            },
+          }
+        : undefined,
+      navigate: vi.fn(),
+      catalogRequest: (_index, catalog) => ({
+        ...catalog,
+        transcription: {
+          source: "streaming",
+          ready: false,
+          activeProvider: "parakeet",
+          providers: [{ id: "parakeet", label: "Parakeet", configured: false }],
+          mediaProviders: [{ id: "parakeet", label: "Parakeet", configured: false }],
+        },
+      }),
+    });
+    page.configObject = {
+      talk: { realtime: { mode: "stt-tts" } },
+      tools: {
+        media: {
+          models: [{ provider: "parakeet", model: "local", capabilities: ["audio"] }],
+          audio: { preferredModel: "parakeet/local" },
+        },
+      },
+    };
+    const buttons = await waitForSolid(() => {
+      const found = [...page.querySelectorAll("button")].filter(
+        (button) => button.textContent === t("talkPage.transcription.setUp"),
+      );
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    buttons.forEach((button) => button.click());
+    expect(openPage).toHaveBeenCalledTimes(2);
+    expect(openPage).toHaveBeenCalledWith({ id: "setup" });
+  },
+);
 
 it("reports the chosen speech-to-text provider as not ready and links to Models", async () => {
   const navigate = vi.fn();

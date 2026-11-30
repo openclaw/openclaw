@@ -16,6 +16,8 @@ type PluginLifecycleProps = {
   onSetEnabled: (pluginId: string, enabled: boolean, rowKey: string) => void;
   onSettings: () => void;
   settingsHref: string;
+  openPageHref?: string;
+  onOpenPage?: () => void;
   onUninstall: (pluginId: string, rowKey: string) => void;
   onAskPlugin?: () => void;
   /** First account the operator can still sign in to; it owns the primary action. */
@@ -60,7 +62,13 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
     props.mutationBlockedReason ??
     (props.plugin.state === "needs-setup" ? t("pluginsPage.setupRequiredNotice") : null);
   const canToggle = () => props.canMutate && props.plugin.state !== "needs-setup";
-  const leading = () => Boolean(props.signInServer || props.onAskPlugin || props.plugin.removable);
+  const leading = () =>
+    Boolean(
+      props.signInServer ||
+      (props.enabled && props.onOpenPage) ||
+      props.onAskPlugin ||
+      props.plugin.removable,
+    );
   return (
     <>
       {/* After installation, sign-in takes the slot the Install action used. */}
@@ -76,6 +84,15 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
             {t("pluginsPage.auth.connect")}
           </button>
         )}
+      </Show>
+      <Show when={!props.signInServer && props.enabled && props.onOpenPage}>
+        <a
+          class="btn primary oc-action plugin-catalog-detail__open-page"
+          href={props.openPageHref}
+          onClick={(event: MouseEvent) => handleNavigationClick(event, () => props.onOpenPage?.())}
+        >
+          {t("configView.open")}
+        </a>
       </Show>
       {renderPluginAskAction(props.onAskPlugin, false)}
       {props.plugin.removable ? (

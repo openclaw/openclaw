@@ -12,12 +12,37 @@ import {
   createPluginSettingsDetailProps,
   createResult,
 } from "./plugins-page.test-support.ts";
+import { PluginLifecycle } from "./settings-lifecycle.tsx";
 import {
   renderPluginSettingsDetail as PluginSettingsDetail,
   type DetailProps,
 } from "./settings-view.tsx";
 
 beforeEach(() => i18n.setLocale("en"));
+
+it.each([
+  { enabled: false, signInServer: undefined },
+  { enabled: true, signInServer: "workspace" },
+])("hides Open when disabled or sign-in has priority: %o", ({ enabled, signInServer }) => {
+  const { container } = mountSolid(() => (
+    <PluginLifecycle
+      plugin={createPlugin({ enabled })}
+      enabled={enabled}
+      signInServer={signInServer}
+      mutationBlockedReason={null}
+      canMutate={true}
+      busy={{}}
+      onSetEnabled={vi.fn()}
+      onSettings={vi.fn()}
+      settingsHref="/settings"
+      onUninstall={vi.fn()}
+      openPageHref="/plugin"
+      onOpenPage={vi.fn()}
+    />
+  ));
+  flush();
+  expect(container.querySelector(".plugin-catalog-detail__open-page")).toBeNull();
+});
 
 function objectSchema(properties: Record<string, JsonSchema>): JsonSchema {
   return { type: "object", additionalProperties: false, properties };

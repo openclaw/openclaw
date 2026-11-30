@@ -4,7 +4,7 @@
 // config (`tools.media.models` + `tools.media.audio.preferredModel`), the same
 // keys the AI Agents → Tools schema editor exposes; Talk also uses that model
 // when nothing else chooses Talk's provider. Provider keys stay on
-// Settings → Models; a provider that is not ready links there.
+// Settings → Models, unless an enabled plugin supplies its own setup page.
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
@@ -22,6 +22,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { SettingsPickerRow } from "./settings-select-row.tsx";
 import { TalkInput, TalkSpeechLocale } from "./talk-curated-fields.tsx";
@@ -106,6 +107,20 @@ function TalkProviderPicker(props: {
       ? (catalog.streamingProviders ?? [])
       : (catalog?.providers ?? []);
   };
+  const plugins = context.plugins && projectOwner(context.plugins, (source) => source.revision);
+  const providerId = () => {
+    const catalog = loaded();
+    return (
+      value() ||
+      (catalog?.source === "streaming" || catalog?.source === "talk"
+        ? catalog.activeProvider
+        : undefined)
+    );
+  };
+  const pluginPage = createMemo(() => {
+    plugins?.read();
+    return findTranscriptionPluginPage(context, providerId());
+  });
   const options = createMemo(() => {
     const known = new Set([MEDIA_UNDERSTANDING, ...streaming().map(({ id }) => id)]);
     return [
@@ -154,6 +169,23 @@ function TalkProviderPicker(props: {
         value={value()}
         options={options()}
         disabled={props.disabled}
+        action={
+          <Show when={pluginPage()}>
+            {(page) => (
+              <button
+                type="button"
+                class="btn"
+                onClick={() => page().host.navigation.openPage({ id: page().value.id })}
+              >
+                {t(
+                  streaming().find((provider) => provider.id === providerId())?.configured
+                    ? "talkPage.transcription.change"
+                    : "talkPage.transcription.setUp",
+                )}
+              </button>
+            )}
+          </Show>
+        }
         onChange={(next) => {
           if (next) {
             context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
@@ -212,10 +244,33 @@ function loadedCatalog(catalog: CatalogState) {
   return typeof catalog === "object" && !("failed" in catalog) ? catalog : undefined;
 }
 
-// Every streaming transcription provider reads its key from the Voice Call
-// streaming config; only some also accept a Models key, so Talk's setup and
-// change links go there rather than to Models.
+// Streaming providers without a native plugin page are configured in Voice Call.
 type TalkLink = "voice-call" | "voice-model";
+
+function findTranscriptionPluginPage(
+  context: ReturnType<typeof useApplication>,
+  providerId: string | undefined,
+) {
+  if (!providerId || providerId === MEDIA_UNDERSTANDING) {
+    return undefined;
+  }
+  const id = providerId.replace(/-local$/, "");
+  // The registry publishes pages from active, enabled plugin owners only.
+  const pages = context.plugins?.registrations("pages") ?? [];
+  for (const candidate of [
+    providerId,
+    id,
+    `openclaw-${id}`,
+    `${id}-local`,
+    `openclaw-${id}-local`,
+  ]) {
+    const page = pages.find((entry) => entry.pluginId === candidate);
+    if (page) {
+      return page;
+    }
+  }
+  return undefined;
+}
 
 /**
  * How Talk listens, in user terms, plus the one place a user changes it.
@@ -306,9 +361,20 @@ function talkRowState(
 
 function TalkRow(props: { catalog: CatalogState; preferredProviderId: string | undefined }) {
   const context = useApplication();
+  const plugins = context.plugins && projectOwner(context.plugins, (source) => source.revision);
+  const activeProvider = () => loadedCatalog(props.catalog)?.activeProvider;
+  const pluginPage = createMemo(() => {
+    plugins?.read();
+    return findTranscriptionPluginPage(context, activeProvider());
+  });
   const state = createMemo(() => talkRowState(props.catalog, props.preferredProviderId));
   const open = (link: TalkLink) => {
     if (link === "voice-call") {
+      const page = pluginPage();
+      if (page) {
+        page.host.navigation.openPage({ id: page.value.id });
+        return;
+      }
       context.navigate("plugin-settings", {
         pathname: pathForPluginSettings("voice-call", context.basePath),
         search: "",
@@ -322,7 +388,13 @@ function TalkRow(props: { catalog: CatalogState; preferredProviderId: string | u
     <SettingsRow
       setting="talkPage.talkTranscription"
       title={t("talkPage.provider.title")}
-      description={state().description}
+      description={
+        pluginPage() && state().link === "voice-call"
+          ? t("talkPage.transcription.talkUses", {
+              provider: providerDisplayLabel(activeProvider() ?? ""),
+            })
+          : state().description
+      }
       control={
         <>
           <SettingsStatus kind={state().kind} label={state().label} />
@@ -364,11 +436,16 @@ function preferredProviderEntry(catalog: CatalogState, preferredModel: string | 
 
 export function TalkTranscriptionSection(props: TranscriptionProps) {
   const context = useApplication();
+  const plugins = context.plugins && projectOwner(context.plugins, (source) => source.revision);
   const [rejectedModel, setRejectedModel] = createSignal<string | null>(null);
   const selection = createMemo(() => resolveTalkTranscriptionSelection(props.configObject));
   const preferredProvider = createMemo(() =>
     preferredProviderEntry(props.catalog, selection().preferredModel),
   );
+  const pluginPage = createMemo(() => {
+    plugins?.read();
+    return findTranscriptionPluginPage(context, preferredProvider()?.id);
+  });
   // Media-only providers keep their key in the Gateway's environment or
   // config, which Models cannot edit, so only listed providers link there.
   const keyInModels = () => {
@@ -380,7 +457,7 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
   };
   const voiceNotesDescription = () => {
     const provider = preferredProvider();
-    if (!provider || provider.configured) {
+    if (!provider || provider.configured || pluginPage()) {
       return undefined;
     }
     return t(
@@ -470,9 +547,24 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
                   )
                 }
               />
+              <Show when={preferredProvider()?.configured === false && pluginPage()}>
+                <button
+                  type="button"
+                  class="btn"
+                  onClick={() => {
+                    const current = pluginPage();
+                    current?.host.navigation.openPage({ id: current.value.id });
+                  }}
+                >
+                  {t("talkPage.transcription.setUp")}
+                </button>
+              </Show>
               <Show
                 when={
-                  preferredProvider()?.configured === false && keyInModels() && preferredProvider()
+                  preferredProvider()?.configured === false &&
+                  !pluginPage() &&
+                  keyInModels() &&
+                  preferredProvider()
                 }
               >
                 {(provider) => (
