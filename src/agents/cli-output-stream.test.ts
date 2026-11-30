@@ -80,7 +80,7 @@ it.each(
         cacheRead: 100 * scale * index,
         output: scale * index,
       };
-      const message = {
+      const parentMessage = {
         id: `parent-${index}`,
         usage: {
           input_tokens: current.input,
@@ -88,10 +88,10 @@ it.each(
           output_tokens: current.output,
         },
       };
-      feed(claudeStreamEvent({ type: "message_start", message }));
+      feed(claudeStreamEvent({ type: "message_start", message: parentMessage }));
       expect(parser.hasTerminalResult()).toBe(false);
       expect(parser.getOutput()?.usage).toMatchObject(current);
-      feed({ type: "assistant", message: { ...message, content: [] } }, messageStop);
+      feed({ type: "assistant", message: { ...parentMessage, content: [] } }, messageStop);
     }
     if (childPlacement === "after") {
       feed(child);
