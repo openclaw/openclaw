@@ -18,7 +18,6 @@ import {
   admitSqliteMemoryTextSearch,
   backfillMemoryPathFtsRows,
   dropDisabledMemoryFts,
-  dropMemoryChunkFtsTriggers,
   dropMemoryPathFtsTriggers,
   ensureMemoryPathFtsTriggers,
   MEMORY_INDEX_CHUNKS_TABLE,
@@ -426,6 +425,14 @@ export function migrateMemoryIndexSourcesIdentity(db: DatabaseSync): void {
   }
 }
 
+function memoryFtsFailure(db: DatabaseSync, hadTransaction: boolean, error: unknown) {
+  // SQLite can roll back the caller's transaction on a full disk.
+  if (hadTransaction && !db.isTransaction) {
+    throw error;
+  }
+  return { ftsAvailable: false, ftsError: formatErrorMessage(error) };
+}
+
 /** Ensure canonical memory index tables and the optional FTS table exist. */
 export function ensureMemoryIndexSchema(params: {
   db: DatabaseSync;
@@ -445,6 +452,7 @@ export function ensureMemoryIndexSchema(params: {
   const embeddingCacheTable = params.embeddingCacheTable ?? MEMORY_EMBEDDING_CACHE_TABLE;
   const ftsTable = params.ftsTable ?? MEMORY_INDEX_FTS_TABLE;
   const tokenizer = params.ftsTokenizer ?? "unicode61";
+  const inTransaction = params.db.isTransaction;
   const admissionKey = memoryIndexSchemaAdmissionKey(params);
   memoryIndexSchemaAdmissionKeys.set(sqlPublicationAnchor(params.db), admissionKey);
   const admitted = getSqliteDatabaseAdmission(params.db, admissionKey);
@@ -458,17 +466,13 @@ export function ensureMemoryIndexSchema(params: {
             backfillMemoryPathFtsRows(params.db);
           }
         };
-        if (params.db.isTransaction) {
+        if (inTransaction) {
           reconcile();
         } else {
           runSqliteImmediateTransactionSync(params.db, reconcile);
         }
       } catch (err) {
-        if (ftsTable === MEMORY_INDEX_FTS_TABLE) {
-          dropMemoryChunkFtsTriggers(params.db);
-          dropMemoryPathFtsTriggers(params.db);
-        }
-        return { ftsAvailable: false, ftsError: formatErrorMessage(err) };
+        return memoryFtsFailure(params.db, inTransaction, err);
       }
     }
     return { ftsAvailable: admitted.ftsAvailable };
@@ -533,8 +537,6 @@ export function ensureMemoryIndexSchema(params: {
       "idx_memory_index_sources_source",
       "idx_memory_index_chunks_path_source",
       "idx_memory_index_chunks_source",
-      "idx_memory_index_chunks_updated_at",
-      "idx_memory_index_chunks_hash",
     ].every((index) => indexes?.has(index))
   ) {
     params.db.exec(`
@@ -544,6 +546,13 @@ export function ensureMemoryIndexSchema(params: {
         ON ${MEMORY_INDEX_CHUNKS_TABLE}(path, source);
       CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_source
         ON ${MEMORY_INDEX_CHUNKS_TABLE}(source);
+    `);
+  }
+  if (
+    !indexes?.has("idx_memory_index_chunks_updated_at") ||
+    !indexes.has("idx_memory_index_chunks_hash")
+  ) {
+    params.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_updated_at
         ON ${MEMORY_INDEX_CHUNKS_TABLE}(updated_at);
       CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_hash
@@ -592,8 +601,6 @@ export function ensureMemoryIndexSchema(params: {
     );
   }
 
-  let ftsAvailable = false;
-  let ftsError: string | undefined;
   if (params.ftsEnabled) {
     try {
       const search = memoryTextSearchSchema(tokenizer);
@@ -603,18 +610,12 @@ export function ensureMemoryIndexSchema(params: {
         search.text = { body: { ...search.text!.body!, table: ftsTable } };
       }
       admitSqliteMemoryTextSearch(params.db, search, { fresh: params.fresh });
-      ftsAvailable = true;
     } catch (err) {
-      if (ftsTable === MEMORY_INDEX_FTS_TABLE) {
-        dropMemoryChunkFtsTriggers(params.db);
-        dropMemoryPathFtsTriggers(params.db);
-      }
-      ftsError = formatErrorMessage(err);
+      return memoryFtsFailure(params.db, inTransaction, err);
     }
   }
 
-  if (!params.ftsEnabled || ftsAvailable) {
-    publishSqliteDatabaseAdmission(params.db, admissionKey, { ftsAvailable });
-  }
-  return { ftsAvailable, ...(ftsError ? { ftsError } : {}) };
+  const ftsAvailable = params.ftsEnabled;
+  publishSqliteDatabaseAdmission(params.db, admissionKey, { ftsAvailable });
+  return { ftsAvailable };
 }

@@ -903,12 +903,6 @@ CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_path_source
 CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_source
   ON memory_index_chunks(source);
 
-CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_updated_at
-  ON memory_index_chunks(updated_at);
-
-CREATE INDEX IF NOT EXISTS idx_memory_index_chunks_hash
-  ON memory_index_chunks(hash);
-
 -- Accepted input stays outside the active transcript until its exact turn owns execution.
 CREATE TABLE IF NOT EXISTS session_pending_inputs (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,

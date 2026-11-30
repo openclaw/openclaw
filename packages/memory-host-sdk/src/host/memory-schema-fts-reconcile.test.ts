@@ -1,21 +1,26 @@
 // Memory FTS reconciliation keeps derived schemas aligned with canonical data.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { ensureMemoryIndexSchema } from "./memory-schema.js";
+import {
+  dropMemoryChunkFtsTriggers,
+  dropMemoryPathFtsTriggers,
+  ensureMemoryIndexSchema,
+} from "./memory-schema.js";
 
 describe("memory FTS schema reconciliation", () => {
-  it("rebuilds pre-trigger FTS rowids even when the row count matches", () => {
+  it("rebuilds pre-trigger body and path FTS rowids even when the row counts match", () => {
     const db = new DatabaseSync(":memory:");
     try {
-      ensureMemoryIndexSchema({ db, cacheEnabled: false, ftsEnabled: false });
+      ensureMemoryIndexSchema({ db, cacheEnabled: false, ftsEnabled: true });
+      dropMemoryChunkFtsTriggers(db);
+      dropMemoryPathFtsTriggers(db);
       db.exec(`
+        INSERT INTO memory_index_sources(id, path, source, hash, mtime, size)
+        VALUES (23, 'memory/kept.md', 'memory', 'source-hash', 1, 1);
+        INSERT INTO memory_index_paths_fts(rowid, path, source) VALUES (7, 'stale.md', 'memory');
         INSERT INTO memory_index_chunks
           (chunk_rowid, id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
         VALUES (41, 'kept', 'memory/kept.md', 'memory', 1, 1, 'hash', 'model', 'kept body', X'', 1);
-        CREATE VIRTUAL TABLE memory_index_chunks_fts USING fts5(
-          text, id UNINDEXED, path UNINDEXED, source UNINDEXED, model UNINDEXED,
-          start_line UNINDEXED, end_line UNINDEXED
-        );
         INSERT INTO memory_index_chunks_fts
           (rowid, text, id, path, source, model, start_line, end_line)
         VALUES (7, 'kept body', 'kept', 'memory/kept.md', 'memory', 'model', 1, 1);
@@ -26,6 +31,9 @@ describe("memory FTS schema reconciliation", () => {
       ).toBe(true);
       expect(db.prepare("SELECT rowid, id FROM memory_index_chunks_fts").all()).toEqual([
         { rowid: 41, id: "kept" },
+      ]);
+      expect(db.prepare("SELECT rowid, path FROM memory_index_paths_fts").all()).toEqual([
+        { rowid: 23, path: "memory/kept.md" },
       ]);
       db.exec("DELETE FROM memory_index_chunks WHERE id = 'kept'");
       expect(

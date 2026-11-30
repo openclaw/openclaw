@@ -103,9 +103,9 @@ preserve the preview store, and restore a verified pre-preview backup with its m
 
 Nonunique indexes on `memory_index_chunks(updated_at)` and `memory_index_chunks(hash)`
 let embedding cache eviction avoid scanning published chunks while it holds the
-writer. Stored rows, constraints, eviction order, and schema markers are unchanged.
-Fresh databases declare both indexes, and existing stores add them through memory
-schema admission. The first admission on a large store takes longer while they build.
+writer. The SQLite memory publication worker builds both indexes on the first
+writable memory use. On a large store, other writers can wait for that build.
+The indexes use the existing eviction order and require no schema version change.
 
 ### Session deletion indexes (same-version additive index, lead-approved 2026-10-31)
 

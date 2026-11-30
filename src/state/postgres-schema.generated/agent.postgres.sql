@@ -736,13 +736,9 @@ CREATE INDEX "idx_agent_conversations_updated" ON "conversations" (("updated_at"
 
 CREATE INDEX "idx_memory_embedding_cache_updated_at" ON "memory_embedding_cache" (("updated_at") ASC);
 
-CREATE INDEX "idx_memory_index_chunks_hash" ON "memory_index_chunks" (("hash") ASC);
-
 CREATE INDEX "idx_memory_index_chunks_path_source" ON "memory_index_chunks" (("path") ASC, ("source") ASC);
 
 CREATE INDEX "idx_memory_index_chunks_source" ON "memory_index_chunks" (("source") ASC);
-
-CREATE INDEX "idx_memory_index_chunks_updated_at" ON "memory_index_chunks" (("updated_at") ASC);
 
 CREATE INDEX "idx_memory_index_sources_source" ON "memory_index_sources" (("source") ASC);
 
