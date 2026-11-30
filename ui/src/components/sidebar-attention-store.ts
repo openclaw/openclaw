@@ -491,9 +491,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       !this.#disposed &&
       generation === this.#openClawIdReadGeneration &&
       (enabled ||
-        !!this.#modelAuthStatus?.providers.some((provider) =>
+        this.#modelAuthStatus?.providers.some((provider) =>
           provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
-        )) &&
+        ) === true) &&
       this.sources.gateway.snapshot.phase === "connected" &&
       this.sources.gateway.snapshot.client === client &&
       this.sources.gateway.connectionRevision === revision &&
