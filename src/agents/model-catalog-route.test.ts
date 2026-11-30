@@ -117,6 +117,43 @@ it.each([
   }
 });
 
+it.each(["api-key", "subscription"] as const)(
+  "retains Google route capabilities when only the %s auth class differs",
+  (authRequirement) => {
+    vi.mocked(openAIModelCatalogRoutePolicy.resolveIdentity).mockRestore();
+    vi.mocked(openAIModelCatalogRoutePolicy.matchesRoute).mockRestore();
+    const route = {
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      authRequirement,
+      requestTransportOverrides: "none",
+    } as const;
+    const source: ModelCatalogEntry = {
+      provider: "google",
+      id: "gemini-3.5-flash-lite",
+      name: "Gemini Flash Lite",
+      api: route.api,
+      baseUrl: route.baseUrl,
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+      compat: { supportsTools: true },
+    };
+    const { entry, runtimeEntry } = projectModelCatalogEntryForRoute({
+      entry: source,
+      projection: { kind: "selected", route },
+    });
+    expect(entry).toMatchObject({
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+    });
+    expect(entry).not.toHaveProperty("authRequirement");
+    expect(entry).not.toHaveProperty("compat");
+    expect(runtimeEntry.compat).toEqual({ supportsTools: true });
+  },
+);
+
 it("selects logical overrides from a legacy fallback", () => {
   const legacy = model("openai/gpt-5.5", "Legacy row", {
     contextWindow: 900_000,

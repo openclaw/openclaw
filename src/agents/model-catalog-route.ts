@@ -20,6 +20,7 @@ import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
+import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js";
 
 export type ModelCatalogRouteProjection =
   | { kind: "unmanaged" }
@@ -153,9 +154,12 @@ export function projectModelCatalogEntryForRoute(params: {
     return { entry, runtimeEntry: entry };
   }
 
+  const policy =
+    normalizeProviderId(params.entry.provider) === "openai"
+      ? openAIModelCatalogRoutePolicy
+      : createProviderModelCatalogRoutePolicy(params.entry.provider);
   const id =
-    openAIModelCatalogRoutePolicy.resolveIdentity(params.entry)?.id ??
-    splitTrailingAuthProfile(params.entry.id).model;
+    policy.resolveIdentity(params.entry)?.id ?? splitTrailingAuthProfile(params.entry.id).model;
   if (params.projection.kind === "unresolved") {
     const entry = applyLogicalOverrides(
       logicalIdentity(params.entry, id, params.entry.name),
@@ -165,7 +169,6 @@ export function projectModelCatalogEntryForRoute(params: {
   }
 
   const { route } = params.projection;
-  const policy = openAIModelCatalogRoutePolicy;
   const identity = policy.resolveIdentity(params.entry);
   const donor: (ModelCatalogEntry & ThinkingCatalogPolicyCarrier) | undefined =
     (identity
