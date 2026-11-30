@@ -14,6 +14,7 @@ import {
   ModelSelectionLockedError,
   isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
+import { isCompletionReportInputProvenance } from "../../sessions/input-provenance.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
@@ -566,8 +567,11 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     } catch (caught) {
       let err = caught;
       if (
-        err instanceof PreparedModelRuntimeInitialRunAdmissionError &&
-        candidateAttempts === 1 &&
+        !executionStarted &&
+        !(err instanceof LiveSessionModelSwitchError) &&
+        !(err instanceof AggregateError) &&
+        ((err instanceof PreparedModelRuntimeInitialRunAdmissionError && candidateAttempts === 1) ||
+          isCompletionReportInputProvenance(params.opts.inputProvenance)) &&
         params.opts.deliver === true &&
         !params.suppressVisibleSessionEffects
       ) {
@@ -576,7 +580,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           deferredLifecycle.signal.throwIfAborted();
           // Keep the execution failed, but give normal finalization custody of its
           // visible failure notice and receipt before the recovery claim is retired.
-          attemptLifecycleState.lifecycleError = err.message;
+          const message = err instanceof Error ? err.message : "Agent run failed";
+          attemptLifecycleState.lifecycleError = message;
           result = {
             payloads: [
               buildTerminalAgentRunFailureReplyPayload({
@@ -594,7 +599,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             result,
             outcome: buildAgentRunTerminalOutcomeFromLifecycleEvent({
               phase: "error",
-              data: { ...result.meta, error: err.message },
+              data: { ...result.meta, error: message },
             }),
             behavior: {
               kind: "command-rpc",

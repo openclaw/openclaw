@@ -199,6 +199,18 @@ it("delivers an admitted continuation without a failure notice", async () => {
   expect(result.payloads?.some((payload) => payload.isError)).toBe(false);
 });
 
+it("delivers one notice when a completion turn fails before provider start", async () => {
+  const { opts } = await fixture();
+  state.runAgentAttemptMock.mockRejectedValueOnce(new Error("No model available"));
+  platformSend.mockResolvedValueOnce([{ channel: "discord", messageId: "notice-1" }]);
+  const result = await agentCommandFromGatewayIngress(opts, ...GATEWAY_INGRESS_ARGS);
+  expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+  expect(sendMock).toHaveBeenCalledOnce();
+  expect(sendMock.mock.calls[0]?.[0].payloads).toEqual([
+    expect.objectContaining({ text: expect.stringContaining("couldn't") }),
+  ]);
+});
+
 it.each([
   "private",
   "internal",
@@ -244,6 +256,9 @@ it.each([
     agentCommandFromGatewayIngress(
       {
         ...opts,
+        ...(["unqualified refusal", "missing owner", "ordinary error", "earlier candidate"].includes(scenario)
+          ? { inputProvenance: undefined }
+          : {}),
         deliver: scenario !== "private",
         ...(scenario === "internal" ? { sessionEffects: "internal" as const } : {}),
         abortSignal: controller.signal,
