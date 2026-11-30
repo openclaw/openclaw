@@ -148,6 +148,56 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
 
 ## Advanced configuration
 
+### Realtime Talk with vLLM-Omni
+
+Use a named Talk provider entry for a vLLM-Omni Realtime duplex endpoint.
+The entry name (here `haru`) is yours; the protocol selects the WebSocket adapter,
+independently of the model. This is separate from the vLLM chat provider.
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "haru", // Change to "openai" to switch providers.
+      transport: "gateway-relay",
+      providers: {
+        openai: { model: "gpt-realtime-2.1" },
+        haru: {
+          protocol: "vllm-omni-duplex",
+          model: "higurashi-ai/Haru-4B",
+          baseUrl: "ws://localhost:8000/v1/realtime",
+          turnDetection: "none",
+          audio: {
+            input: { encoding: "pcm_f32le", primeSilenceSamples: 3200 },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+Keep the models on their respective entries: a top-level `talk.realtime.model`
+would override both. `baseUrl` is the full WebSocket endpoint; the adapter sets
+`duplex=1` and `autostart=0` to send the session settings before starting audio.
+If the server requires a bearer token, set `providers.haru.apiKey` for that
+endpoint. OpenClaw does not reuse OpenAI credentials for it.
+
+| Setting under the provider entry  | Supported values                                                                    |
+| --------------------------------- | ----------------------------------------------------------------------------------- |
+| `protocol`                        | `vllm-omni-duplex`                                                                  |
+| `turnDetection`                   | `none` (default) for model-managed turns, or `server-vad` for servers supporting it |
+| `audio.input.encoding`            | `pcm16` (default) or `pcm_f32le`                                                    |
+| `audio.input.sampleRateHz`        | 8,000–48,000 Hz; default 24,000                                                     |
+| `audio.input.primeSilenceSamples` | One initial silence chunk, at the input sample rate; default 0                      |
+| `audio.output.encoding`           | `pcm16` (default) or `g711_ulaw`                                                    |
+| `audio.output.sampleRateHz`       | 8,000–48,000 Hz for PCM16 (default 24,000); 8,000 Hz for μ-law                      |
+
+The adapter sends ordinary microphone chunks after the silence primer and
+leaves model framing to vLLM-Omni. Use a build that accepts variable-size
+appends. This supports direct spoken conversation, not agent tools or forced
+agent consults. Existing OpenAI provider settings and defaults are unchanged.
+
 ### Prioritize interactive requests
 
 When interactive and background work share one vLLM engine, enable native

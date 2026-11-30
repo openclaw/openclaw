@@ -360,12 +360,12 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               initialItems,
               voiceSelectionVoices: voices,
               instructions:
-                (controlSource === "delegation"
+                (controlSource === "delegation" || capabilities?.supportsToolCalls === false
                   ? (providerInstructions ?? "")
                   : buildRealtimeInstructions(providerInstructions)) +
                 buildTalkRealtimeHistoryInstructions(initialItems),
               tools:
-                controlSource === "delegation"
+                controlSource === "delegation" || capabilities?.supportsToolCalls === false
                   ? []
                   : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
               model: launchOptions.model,
