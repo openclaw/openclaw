@@ -143,7 +143,16 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
       const { x, y, width, height, bottom, right } = element.getBoundingClientRect();
       return { x, y, width, height, bottom, right };
     };
+    const divider = document.querySelector(".sidebar-column__divider")!;
+    const line = getComputedStyle(divider, "::after");
+    const offset = new DOMMatrixReadOnly(line.transform === "none" ? undefined : line.transform);
+    const track = divider.getBoundingClientRect();
+    const x = track.x + Number.parseFloat(line.left) + offset.m41;
     return {
+      lineLeft: x,
+      lineRight: x + Number.parseFloat(line.width),
+      lineBottom:
+        track.y + Number.parseFloat(line.top) + offset.m42 + Number.parseFloat(line.height),
       toolbarFrame: bounds(".sidebar-region__header"),
       toolbar: bounds(".chat-pane__header"),
       tabs: bounds('[data-region-header="side"]'),
@@ -184,10 +193,16 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
   }
   if (dock === "bottom") {
     expect(boxes.tabs.y).toBeGreaterThanOrEqual(boxes.main.bottom);
+    expect(boxes.lineBottom).toBeCloseTo(boxes.tabs.y, 0);
   } else {
     expect(boxes.toolbar.y).toBeCloseTo(boxes.tabs.y, 0);
     expect(boxes.side.y).toBe(boxes.main.y);
     expect(boxes.side.x < boxes.main.x).toBe(dock === "left");
+    if (dock === "left") {
+      expect(boxes.lineLeft).toBeCloseTo(boxes.side.right, 0);
+    } else {
+      expect(boxes.lineRight).toBeCloseTo(boxes.side.x, 0);
+    }
   }
 }
 

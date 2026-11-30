@@ -29,7 +29,7 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -209,7 +209,8 @@ async function runSubagentAnnounceFlowBound(
       }
     }
     const failedTerminalOutcome = outcome.status === "error";
-    const killed = params.endedReason === SUBAGENT_ENDED_REASON_KILLED;
+    const workerStatus = subagentWorkerOutcomeStatus(params.endedReason, outcome);
+    const killed = workerStatus === "killed";
     const allowFailedOutputCapture =
       !killed && (!failedTerminalOutcome || (!params.roundOneReply && !params.fallbackReply));
     if (failedTerminalOutcome && !params.terminalReply) {
@@ -346,15 +347,13 @@ async function runSubagentAnnounceFlowBound(
     const taskLabel = params.label || params.task || "task";
     const statusLabel = killed
       ? describeChildrenEndedWithoutResult([taskLabel])
-      : outcome.status === "ok"
-        ? "completed; ready for parent review"
-        : outcome.status === "timeout"
-          ? outcome.error
-            ? `timed out: ${outcome.error}`
-            : "timed out"
-          : outcome.status === "error"
-            ? `failed: ${outcome.error || "unknown error"}`
-            : "finished with unknown status";
+      : {
+          ok: "completed; ready for parent review",
+          timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
+          error: `failed: ${outcome.error || "unknown error"}`,
+          unknown: outcome.error || "worker outcome unknown",
+          interrupted: outcome.error || "worker outcome unknown",
+        }[workerStatus];
 
     const announceSessionId =
       childSessionCurrent && childSessionEffectsAllowed() ? childSessionId || "unknown" : "unknown";
@@ -477,7 +476,13 @@ async function runSubagentAnnounceFlowBound(
             childSessionKey: params.childSessionKey,
             childSessionId: announceSessionId,
             taskLabel,
-            status: outcome.status,
+            // The internal event contract has no killed or interrupted status: keep the
+            // recorded producer status for a stop, unknown for a restart, as before.
+            status: killed
+              ? outcome.status
+              : workerStatus === "interrupted"
+                ? "unknown"
+                : workerStatus,
             statusLabel,
             result: findings,
             ...(childResultText ? {} : { noVisibleResult: true }),
@@ -498,8 +503,7 @@ async function runSubagentAnnounceFlowBound(
           subagentCompletions: [
             subagentCompletionForOutcome(
               { runId: params.childRunId, sessionKey: params.childSessionKey, label: params.label },
-              outcome.status,
-              killed,
+              workerStatus,
             ),
           ].filter((completion) => completion !== undefined),
           requesterSessionOrigin: targetRequesterOrigin,
@@ -533,13 +537,11 @@ async function runSubagentAnnounceFlowBound(
       throw err;
     }
     defaultRuntime.error(`Subagent announce failed: ${String(err)}`);
-    if (!obligation.reported) {
-      await reportDeliveryResult({
-        delivered: false,
-        path: "none",
-        error: summarizeDeliveryError(err),
-      });
-    }
+    await reportDeliveryResult({
+      delivered: false,
+      path: "none",
+      error: summarizeDeliveryError(err),
+    });
   } finally {
     if (params.controllerInput && !params.controllerInput.custody.rpcAdopted) {
       retireSessionControllerInput(params.controllerInput);

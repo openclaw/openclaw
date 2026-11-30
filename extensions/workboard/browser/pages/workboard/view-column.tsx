@@ -5,7 +5,10 @@ import { icons } from "../../components/icons.tsx";
 import { workboardLocale } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
-import { isActiveWorkboardCard } from "../../lib/workboard/card-state.ts";
+import {
+  isActiveWorkboardCard,
+  matchesWorkboardArchiveFilter,
+} from "../../lib/workboard/card-state.ts";
 import { moveWorkboardCard } from "../../lib/workboard/mutations.ts";
 import type { WorkboardCard, WorkboardStatus } from "../../lib/workboard/types.ts";
 import { matchesAgentScope } from "./agent-filter.ts";
@@ -63,6 +66,7 @@ export function WorkboardColumn(input: {
   workboard: WorkboardProps;
   status: WorkboardStatus;
   cards: WorkboardCard[];
+  unfilteredCards: WorkboardCard[];
   cardRefs?: ReturnType<typeof createElementRefs<HTMLElement>>;
   menuCardId?: string;
   options?: {
@@ -101,10 +105,10 @@ export function WorkboardColumn(input: {
   const hasHiddenCards = createMemo(
     () =>
       input.cards.length === 0 &&
-      state().cards.some(
+      input.unfilteredCards.some(
         (card) =>
           card.status === input.status &&
-          (state().showArchived || isActiveWorkboardCard(card)) &&
+          matchesWorkboardArchiveFilter(state(), card) &&
           matchesBoardFilter(card, input.options?.boardFilter ?? state().boardFilter) &&
           matchesAgentScope(
             card,
@@ -282,6 +286,7 @@ export function WorkboardColumn(input: {
         void moveWorkboardCard({
           ...workboardMutationContext(input.workboard),
           cardId: card.id,
+          expectedUpdatedAt: card.updatedAt,
           status: input.status,
           beforeCardId,
           boardFilter: input.options?.boardFilter ?? state().boardFilter,
@@ -453,7 +458,7 @@ export function WorkboardColumn(input: {
                           >
                             <WorkboardCardView
                               workboard={input.workboard}
-                              card={card()}
+                              card={state().inlinePreviews.get(card()) ?? card()}
                               cardRefs={input.cardRefs}
                               surface={surface()}
                             />

@@ -11,6 +11,7 @@ export type BrowserPanelState = {
   activeTargetId: string | null;
   view: BrowserPanelView | null;
   loading: boolean;
+  passkeyPending: boolean;
   errorText: string | null;
   errorRetry: (() => Promise<unknown>) | null;
   noticeText: string | null;
@@ -36,3 +37,30 @@ export type BrowserPanelStateWriter<Keys extends keyof BrowserPanelState> = Pick
 > & {
   setState<Key extends Keys>(key: Key, value: BrowserPanelState[Key]): void;
 };
+
+export function initialBrowserPanelState(): BrowserPanelState {
+  return {
+    running: null,
+    canAutoResizeViewport: false,
+    tabs: [],
+    activeTargetId: null,
+    view: null,
+    loading: false,
+    passkeyPending: false,
+    errorText: null,
+    errorRetry: null,
+    noticeText: null,
+    mode: "interact",
+    strokes: [],
+    inspected: null,
+    inspectPointer: null,
+    evaluateUnavailable: false,
+    screenshotUnavailable: false,
+    controlling: false,
+    controlAvailable: false,
+    urlDraft: "",
+    pendingNewTab: false,
+    urlDraftEditing: false,
+    addressInput: undefined,
+  };
+}

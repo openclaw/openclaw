@@ -25,7 +25,7 @@ export const AUTH_PROFILE_FAILURE_REASONS: ReadonlySet<AuthProfileFailureReason>
 
 const [blockedFields, cooldownFields, disabledFields] = [
   ["blockedUntil", "blockedReason", "blockedSource", "blockedModel", "blockedScope"],
-  ["cooldownUntil", "cooldownReason", "cooldownClassification", "cooldownModel"],
+  ["cooldownUntil", "cooldownReason", "cooldownClassification", "cooldownModel", "rateLimitReset"],
   ["disabledUntil", "disabledReason"],
 ] as const;
 const expiryWindows = [cooldownFields, blockedFields, disabledFields];
@@ -52,6 +52,7 @@ export function resetAuthProfileFailureState(
           cooldownReason: existing.cooldownReason,
           cooldownClassification: existing.cooldownClassification,
           cooldownModel: existing.cooldownModel,
+          rateLimitReset: existing.rateLimitReset,
           errorCount: existing.errorCount,
           failureCounts: existing.failureCounts,
           lastRateLimitAt: existing.lastRateLimitAt,
@@ -96,6 +97,7 @@ export function readAuthProfileUsageStats(
     cooldownReason: undefined,
     cooldownClassification: undefined,
     cooldownModel: undefined,
+    rateLimitReset: undefined,
   };
 }
 
@@ -265,6 +267,38 @@ export function getSoonestCooldownExpiry(
     return soonest;
   }
   return Math.min(soonest, latestMatchingModelCooldown);
+}
+
+/** Returns the next usable deadline only when its account recorded a rate limit for this model. */
+export function getStoredRateLimitResetAt(
+  store: AuthProfileStore,
+  profileIds: string[],
+  model: string,
+): number | undefined {
+  const now = Date.now();
+  const resetAt = getSoonestCooldownExpiry(store, profileIds, { now, forModel: model });
+  if (resetAt === null || resetAt <= now) {
+    return undefined;
+  }
+  for (const id of profileIds) {
+    const stats = readAuthProfileUsageStats(store, id);
+    if (!stats || resolveProfileUnusableUntil(stats, model) !== resetAt) {
+      continue;
+    }
+    if (
+      (stats.blockedUntil === resetAt &&
+        stats.blockedReason === "subscription_limit" &&
+        isBlockedWindowActiveForModel(stats, now, model)) ||
+      (stats.cooldownUntil === resetAt &&
+        stats.cooldownReason === "rate_limit" &&
+        stats.rateLimitReset?.at === resetAt &&
+        (!stats.rateLimitReset.model || stats.rateLimitReset.model === model) &&
+        !isCooldownScopedToDifferentModel(stats, model))
+    ) {
+      return resetAt;
+    }
+  }
+  return undefined;
 }
 
 /** Clear each expired window in memory; the next store write persists it. */
