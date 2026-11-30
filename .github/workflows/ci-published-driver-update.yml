@@ -53,7 +53,7 @@ permissions:
 jobs:
   regression:
     name: Wrapper focused red-green proof
-    if: inputs.candidate_run_id == '46480989932'
+    if: inputs.candidate_run_id == '46485897809'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

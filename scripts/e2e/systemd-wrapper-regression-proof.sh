@@ -16,10 +16,10 @@ for pair in "main-base:$main_base" "release-base:$release_base" "release-fixed:$
   mkdir "$scratch/$name"
   git archive "$sha" | tar -x -C "$scratch/$name"
 done
-# Source snapshots do not need builds; each line keeps its own frozen dependencies.
-(cd "$scratch/release-fixed" && pnpm install --frozen-lockfile)
-ln -s "$repo/node_modules" "$scratch/main-base/node_modules"
-ln -s "$scratch/release-fixed/node_modules" "$scratch/release-base/node_modules"
+# Install each snapshot's complete workspace links, including the UI config imports.
+for snapshot in main-base release-base release-fixed; do
+  (cd "$scratch/$snapshot" && pnpm install --frozen-lockfile)
+done
 cp src/update/cli.system-service.test.ts "$scratch/main-base/src/update/cli.system-service.test.ts"
 cp "$scratch/release-fixed/src/update/cli.system-service.test.ts" "$scratch/release-base/src/update/cli.system-service.test.ts"
 cp "$scratch/release-fixed/src/update/prepare-failure.test.ts" "$scratch/release-base/src/update/prepare-failure.test.ts"
