@@ -314,7 +314,7 @@ export function bindChatGoalActions(
   };
 }
 
-export function currentChatGoalSession(host: ChatHost) {
+function currentChatGoalSession(host: ChatHost) {
   return host.sessionsResult?.sessions.find(
     (row) =>
       row.sessionId === host.currentSessionId &&

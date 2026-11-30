@@ -154,7 +154,7 @@ function hasUnmatchableLegacySelectors(waiver) {
   );
 }
 
-export function validateAuthoredReleaseWaivers(previous, proposed) {
+function validateAuthoredReleaseWaivers(previous, proposed) {
   // Frozen rows retain their original meaning. Check only entries introduced by this edit.
   const historical = previous.filter(hasUnmatchableLegacySelectors);
   for (const waiver of proposed.filter(hasUnmatchableLegacySelectors)) {
