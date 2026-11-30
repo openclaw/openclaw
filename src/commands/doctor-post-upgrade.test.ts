@@ -283,6 +283,16 @@ describe("runPostUpgradeProbes — plugin.version_drift", () => {
     },
   );
 
+  it("ignores a retained npm version when the selected plugin is bundled", async () => {
+    await writePluginFixture({
+      id: "brave",
+      record: { origin: "bundled" },
+      installRecord: { source: "npm", spec: "@openclaw/brave-plugin", resolvedVersion: "2026.9.6" },
+    });
+
+    expect((await runPostUpgradeProbes()).findings).toEqual([]);
+  });
+
   it("checks an outdated official install against the upgraded core", async () => {
     const id = "whatsapp";
     const version = "2026.7.1";

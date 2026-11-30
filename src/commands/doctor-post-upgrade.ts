@@ -74,7 +74,8 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
     Object.entries(installs.installRecords).filter(([id]) =>
       enabledPlugins.some(
         (record) =>
-          record.pluginId === id || resolveInstalledPluginIndexInstallOwner(record) === id,
+          record.origin !== "bundled" &&
+          (resolveInstalledPluginIndexInstallOwner(record) ?? record.pluginId) === id,
       ),
     ),
   );
