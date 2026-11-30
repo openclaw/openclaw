@@ -256,7 +256,12 @@ it.each([
     agentCommandFromGatewayIngress(
       {
         ...opts,
-        ...(["unqualified refusal", "missing owner", "ordinary error", "earlier candidate"].includes(scenario)
+        ...([
+          "unqualified refusal",
+          "missing owner",
+          "ordinary error",
+          "earlier candidate",
+        ].includes(scenario)
           ? { inputProvenance: undefined }
           : {}),
         deliver: scenario !== "private",

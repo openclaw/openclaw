@@ -88,7 +88,10 @@ export function hashModelConfig(config: OpenClawConfig, sourceConfig: OpenClawCo
     const { lastTouchedVersion: _lastTouchedVersion, ...modelMeta } = meta ?? {};
     return {
       config: { ...rest, meta: modelMeta },
-      facts: serializeConfigResolutionFacts(value, (path) => !isConversationPresentationConfigPath(path)),
+      facts: serializeConfigResolutionFacts(
+        value,
+        (path) => !isConversationPresentationConfigPath(path),
+      ),
     };
   };
   return sha256Base64Url(

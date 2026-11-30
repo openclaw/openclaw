@@ -490,7 +490,9 @@ describe("X event transport", () => {
       try {
         await firstConnected.promise;
         streams[0]!.enqueue(encoder.encode(`${streamEvent(post("49"), "post.create")}\n`));
-        streams[0]!.enqueue(encoder.encode(`${streamEvent({ ...post("50"), entities: undefined })}\n`));
+        streams[0]!.enqueue(
+          encoder.encode(`${streamEvent({ ...post("50"), entities: undefined })}\n`),
+        );
         const message = streamEvent({ ...post("20"), entities });
         streams[0]!.enqueue(encoder.encode(`\n${message.slice(0, 15)}`));
         streams[0]!.enqueue(encoder.encode(`${message.slice(15)}\n\n`));
@@ -630,7 +632,9 @@ describe("X event transport", () => {
             if (reads === events) {
               controller.close();
             } else {
-              controller.enqueue(encoder.encode(`${streamEvent({ ...post(String(++reads)), text })}\n`));
+              controller.enqueue(
+                encoder.encode(`${streamEvent({ ...post(String(++reads)), text })}\n`),
+              );
             }
           },
         },

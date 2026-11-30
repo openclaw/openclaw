@@ -74,7 +74,10 @@ export function runtimeSessionChangeScope(
     !previous ||
     previous === next ||
     !isDeepStrictEqual(
-      serializeConfigResolutionFacts(previous, (path) => !isConversationPresentationConfigPath(path)),
+      serializeConfigResolutionFacts(
+        previous,
+        (path) => !isConversationPresentationConfigPath(path),
+      ),
       serializeConfigResolutionFacts(next, (path) => !isConversationPresentationConfigPath(path)),
     )
   ) {

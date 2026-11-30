@@ -485,7 +485,9 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           ? resolveChannelMessageActionFacts(asOptionalRecord(req.params)?.action)
           : undefined;
       const ownsWriteOutcome =
-        req.method === "agent" || req.method === "send" || (messageAction && !messageAction.readOnly);
+        req.method === "agent" ||
+        req.method === "send" ||
+        (messageAction && !messageAction.readOnly);
       const respondWithAuthority: typeof respond = (ok, payload, error, meta) => {
         try {
           // The handler owns accepted writes. The router still fences starts and

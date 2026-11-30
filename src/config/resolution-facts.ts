@@ -120,7 +120,9 @@ export function serializeConfigResolutionFacts(
   return facts === null
     ? null
     : {
-        unresolvedPaths: [...facts].filter((path) => !includesPath || includesPath(path)).toSorted(),
+        unresolvedPaths: [...facts]
+          .filter((path) => !includesPath || includesPath(path))
+          .toSorted(),
         envSecretRefs: [...(envSecretRefsByFacts.get(facts) ?? [])]
           .filter(([path]) => !includesPath || includesPath(path))
           .toSorted(([left], [right]) => left.localeCompare(right)),
