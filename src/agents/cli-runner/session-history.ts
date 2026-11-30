@@ -683,7 +683,7 @@ export async function loadCliSessionPromptContext(
           .join(", ");
         const readHint =
           historyToolAvailable && params.sessionKey
-            ? ` Before answering a question that may depend on these messages, call mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey: params.sessionKey, limit: 100 })}) to read them; page older messages with offset if needed.`
+            ? ` If your answer depends on these messages, read mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey: params.sessionKey, limit: 100 })}); continue with olderCursor or nextOffset.`
             : "";
         const description = freshSession
           ? "earlier messages in this chat"
