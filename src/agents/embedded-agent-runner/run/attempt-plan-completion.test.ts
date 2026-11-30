@@ -2,6 +2,8 @@ import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProgressCardPutResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { Context, Model } from "../../../llm/types.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
@@ -11,9 +13,11 @@ import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
+  testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import * as gatewayTool from "../../tools/in-process-gateway.js";
+import { createProgressCardTool } from "../../tools/progress-card-tool.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../runs.test-support.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
@@ -188,6 +192,41 @@ it.each([
     }
   },
 );
+
+// A plugin's explicit finalization ends the turn for good: no plan follow-up is requested.
+it("does not report an unfinished plan after a plugin finalizes the turn", async () => {
+  const completionCheck = { unfinishedPlan: false };
+  const plan = [{ step: "Remaining repair", status: "pending" as const }];
+  vi.spyOn(gatewayTool, "callInProcessGatewayTool").mockResolvedValue(cardWith(plan));
+  const onFinalize = vi.fn(async () => ({ action: "finalize" as const }));
+  const hookRunner = createHookRunner(
+    createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: onFinalize }]),
+  );
+  const progress = createProgressCardTool({
+    agentSessionKey: "agent:main:main",
+    onPlanSaved: (unfinished) => {
+      completionCheck.unfinishedPlan = unfinished;
+    },
+  });
+  const { session } = await createTestSession({ customTools: [progress] });
+  const prepared = prepare({
+    activeSession: session,
+    hookRunner,
+    attempt: {
+      completionCheck,
+      provider: testModel.provider,
+      modelId: testModel.id,
+      model: testModel,
+    },
+  });
+  mockTurns([toolCall("save", "progress_card", { plan })], "The plugin stopped this work.");
+
+  await session.prompt("Repair the remaining failure.");
+  await prepared.subscription.waitForPendingEvents();
+
+  expect(onFinalize).toHaveBeenCalledOnce();
+  expect(completionCheck.unfinishedPlan).toBe(false);
+});
 
 // A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
 // and answered is finished: that answer is delivered once, with no hidden follow-up turn
