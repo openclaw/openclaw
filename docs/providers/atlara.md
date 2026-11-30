@@ -9,14 +9,14 @@ read_when:
 [Atlara](https://atlara.ai) serves open-weight models through an OpenAI-compatible
 Chat Completions API, with streaming and tool calling.
 
-| Property                     | Value                       |
-| ---------------------------- | --------------------------- |
-| Provider                     | `atlara`                    |
-| Plugin                       | `@openclaw/atlara-provider` |
-| API key environment variable | `ATLARA_API_KEY`            |
-| Base URL                     | `https://api.atlara.ai/v1`  |
-| API                          | `openai-completions`        |
-| Default model                | `atlara/GLM-5.3`            |
+| Property                     | Value                        |
+| ---------------------------- | ---------------------------- |
+| Provider                     | `atlara`                     |
+| Plugin                       | `@openclaw/atlara-provider`  |
+| API key environment variable | `ATLARA_API_KEY`             |
+| Base URL                     | `https://api.atlara.ai/v1`   |
+| API                          | `openai-completions`         |
+| Default model                | `atlara/DeepSeek-V4.1-Flash` |
 
 ## Setup
 
@@ -49,7 +49,7 @@ Verify configuration and select a model:
 
 ```bash
 openclaw models list --provider atlara
-openclaw models set atlara/GLM-5.3
+openclaw models set atlara/DeepSeek-V4.1-Flash
 ```
 
 ## Models
@@ -60,8 +60,8 @@ prices for these open models with tool calling (USD per million tokens):
 
 | Model ID                            | Input       | Context   | Input price | Output price |
 | ----------------------------------- | ----------- | --------- | ----------- | ------------ |
-| `GLM-5.3` (default)                 | text        | 1,000,000 | $0.624      | $2.60        |
-| `DeepSeek-V4.1-Flash`               | text, image | 1,000,000 | $0.156      | $0.468       |
+| `GLM-5.3`                           | text        | 1,000,000 | $0.624      | $2.60        |
+| `DeepSeek-V4.1-Flash` (default)     | text, image | 1,000,000 | $0.156      | $0.468       |
 | `deepseek/deepseek-v4-pro`          | text        | 1,048,576 | $0.4576     | $0.9048      |
 | `NVIDIA-Nemotron-3-Ultra-550B-A55B` | text        | 256,000   | $0.52       | $2.288       |
 | `qwen3.5:122b`                      | text, image | 262,144   | $0.312      | $1.248       |

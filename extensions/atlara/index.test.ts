@@ -57,7 +57,9 @@ it("onboards an existing API-key profile without losing other provider configura
     flagName: "--atlara-api-key",
     envVar: "ATLARA_API_KEY",
   });
-  expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe("atlara/GLM-5.3");
+  expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+    "atlara/DeepSeek-V4.1-Flash",
+  );
   expect(result?.models?.mode).toBe("replace");
   expect(result?.models?.providers?.existing).toEqual(config.models.providers.existing);
   expect(result?.models?.providers?.atlara).toMatchObject({

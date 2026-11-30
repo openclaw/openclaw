@@ -52,7 +52,7 @@
       "atlara": {
         "baseUrl": "https://api.atlara.ai/v1",
         "api": "openai-completions",
-        "defaultModel": "GLM-5.3",
+        "defaultModel": "DeepSeek-V4.1-Flash",
         "models": [
           {
             "id": "GLM-5.3",

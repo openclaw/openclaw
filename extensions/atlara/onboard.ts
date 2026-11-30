@@ -19,7 +19,7 @@ export const { applyConfig: applyAtlaraConfig } = createProviderConnectionPreset
       api: "openai-completions",
       baseUrl: provider.baseUrl,
       catalogModels: () => provider.models,
-      aliases: [{ modelRef: defaultModelRef, alias: "GLM 5.3" }],
+      aliases: [{ modelRef: defaultModelRef, alias: "DeepSeek V4.1 Flash" }],
     };
   },
 });
