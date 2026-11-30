@@ -18,12 +18,16 @@ function holdReplies(fixture: Fixture) {
   const turns = new Map<string, number>();
   const closed = new Set<string>();
   const goalTurn = new Map<string, boolean>();
+  // A goal turn's own prompt is its latest user message; earlier ones stay in its history.
+  const isGoalTurn = (body: string) =>
+    JSON.stringify(
+      JSON.parse(body).input.findLast((item: { role?: string }) => item.role === "user"),
+    ).includes("Advance the active goal");
   const hold = (id: string, body: string, response: ServerResponse) => {
     open.set(id, response);
     closed.delete(id);
     turns.set(id, (turns.get(id) ?? 0) + 1);
-    goalTurn.set(id, body.includes("Advance the active goal"));
-    // The Gateway aborts the request when it stops the turn.
+    goalTurn.set(id, isGoalTurn(body));
     response.on("close", () => open.get(id) === response && open.delete(id) && closed.add(id));
   };
   fixture.providerReplies.reply = (body, response) => {
@@ -32,7 +36,7 @@ function holdReplies(fixture: Fixture) {
       text(response, "Done.");
     } else if (!body.includes(WAKE)) {
       return id ? hold(id, body, response) : text(response, "Done.");
-    } else if (body.includes("Advance the active goal")) {
+    } else if (isGoalTurn(body)) {
       // The goal spawns a child, yields, and its next goal turn holds after the child's result.
       hold("hold-wake", body, response);
     } else if (!body.includes("function_call_output")) {
@@ -119,7 +123,6 @@ async function scheduled({ fixture, stream, key }: Ctx, id: string) {
   return id;
 }
 
-// Each row: the held work, who is refused, and who then stops it.
 const ROWS: ReadonlyArray<{
   name: string;
   start: (ctx: Ctx) => Promise<string>;
@@ -220,8 +223,7 @@ it.for(ROWS)("who can stop $name", async (row, { signal }) => {
     },
     {
       cronEnabled: true,
-      // An uncapped non-admin writer, so a member's goal turn may spawn a child.
-      carolRole: "creator",
+      carolRole: "creator", // uncapped non-admin writers, so a member's goal turn may spawn a child
       tools: {
         allow: ["sessions_spawn", "sessions_yield"],
         toolSearch: false,
