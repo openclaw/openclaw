@@ -49,7 +49,6 @@ import {
 } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
-  nestedWorkspacePaths,
   orderOpenShellWorkspaceRoots,
   resolveOpenShellWorkspaceRoot,
   resolveRemoteMaterializedSkillsWorkspaceDir,
