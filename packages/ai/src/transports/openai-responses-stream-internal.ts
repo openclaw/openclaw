@@ -699,7 +699,7 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.failed") {
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
-        throw new ResponsesStreamFailure(failure, event.response);
+        throw new ResponsesStreamFailure(failure, event.response, options?.getResponseHeaders?.());
       }
     }
     // openai-node turns an aborted SSE iterator into normal completion; preserve

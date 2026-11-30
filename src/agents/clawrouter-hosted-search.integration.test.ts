@@ -103,6 +103,8 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
     | "citation-title"
     | "failed-search"
     | "json-failed"
+    | "limited-with-search"
+    | "limited-without-tools"
     | "json-invalid" = "sse";
   let held = createDeferred<ServerResponse>();
   let closed = createDeferred();
@@ -227,6 +229,16 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
                 },
                 400,
               );
+              return;
+            }
+            if (mode === "limited-with-search" || mode === "limited-without-tools") {
+              reply.setHeader("Retry-After", "90");
+              respondJson(reply, {
+                ...response,
+                status: "failed",
+                output: mode === "limited-with-search" ? [search] : [],
+                error: { code: "rate_limit_exceeded", message: "Fixture capacity exhausted" },
+              });
               return;
             }
             if (mode === "failed-search" || mode === "json-failed") {
@@ -910,6 +922,36 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
         sessionId: failure,
         fileHash: createHash("sha256").update(bytes).digest("hex"),
       });
+    },
+  );
+  it.each(["limited-without-tools", "limited-with-search"] as const)(
+    "keeps the unary retry floor without losing provenance: %s",
+    async (failure) => {
+      mode = failure;
+      const withSearch = failure === "limited-with-search";
+      const prepared = prepare(
+        withSearch ? {} : { tools: { web: { search: { enabled: false } } } },
+      );
+      const turn = createAgentTurnTaintState();
+      const before = requests.length;
+      const request = { ...prepared, assembled: [] };
+      const options = {
+        headers: { "OpenAI-Organization": failure },
+        onProviderToolResult: turn.observe,
+      };
+      const { result } = await call(request, options);
+      expect(requests).toHaveLength(before + 1);
+      expect(requests.at(-1)?.body.tools ?? []).toEqual(withSearch ? [{ type: "web_search" }] : []);
+      expect(result).toMatchObject({
+        stopReason: "error",
+        errorCode: "rate_limit_exceeded",
+        retryAfterMs: 90_000,
+      });
+      expect(turn.isTainted()).toBe(withSearch);
+      const retry = await call(request, { ...options, maxRetryDelayMs: 100 });
+      expect(retry.result.stopReason).toBe("error");
+      expect(retry.result.errorMessage).toContain("Shared model rate limit");
+      expect(requests).toHaveLength(before + 1);
     },
   );
   it.each(["reject", "stream-error", "json-failed", "json-invalid"] as const)(

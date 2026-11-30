@@ -360,6 +360,7 @@ function createResponsesTransportExecutor(config: {
         let continuationBaseline: ResponsesContinuationRequest | undefined;
         let dispatchedPreviousResponseId: string | undefined;
         let requestedTier: unknown;
+        let responseHeaders: Headers | undefined;
         const createSseStream = async (
           initialRequest = (continuationClaim?.request ?? params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
@@ -382,6 +383,7 @@ function createResponsesTransportExecutor(config: {
             canRetryStream: () => output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
             async wrapStream({ stream: rawResponseStream, response, attempt }) {
+              responseHeaders = response.headers;
               requestedTier = attempt.request.service_tier;
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
               continuationBaseline = attempt.request.previous_response_id
@@ -548,6 +550,7 @@ function createResponsesTransportExecutor(config: {
                 sessionId: options?.sessionId,
               }),
               asyncToolExecution: asyncTools,
+              getResponseHeaders: () => responseHeaders,
               onProviderToolResult: options?.onProviderToolResult,
               ...responseModelTracker.terminalOptions,
             },
