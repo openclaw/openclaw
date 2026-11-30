@@ -411,8 +411,9 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
     `openclaw gateway install --force`, which activates the replacement service,
     and then checks gateway health best-effort. After conversion to the resident
     launcher, the installed CLI must identify the selected release and the
-    conversion must identify this prefix's private npm package as the previous
-    installation. The location of the launcher or a pinned Node does not prove
+    conversion must identify the previous installation: this prefix's private npm
+    package, or the selected Git checkout with this prefix's private Node. The
+    location of the launcher or a pinned Node alone does not prove
     ownership. If a later update now names another resident release as its
     previous installation, or an older CLI cannot identify the release, the
     installer leaves the service alone.
