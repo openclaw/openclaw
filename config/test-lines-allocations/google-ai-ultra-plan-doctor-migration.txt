@@ -1,0 +1,4 @@
+# Doctor migration of Google AI Ultra plan pilot state: one owner-boundary regression each for
+# packed DPoP refresh unpacking, colliding account ids, deferred sign-ins keeping refs and the
+# plugin, foreign order entries, cron/session pins and the persisted install record.
+60

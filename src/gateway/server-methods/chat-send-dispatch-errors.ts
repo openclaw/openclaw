@@ -521,6 +521,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const persistLifecycleError = async (dispatchError: PendingDispatchLifecycleError) => {
     try {
+      let failureNoticeRecorded = false;
       // A yielded source can still hold its own controller claim. The
       // exact writer gate permits its failure without ending a successor.
       await persistGatewaySessionLifecycleEvent({
@@ -536,6 +537,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
           if (!isSourceCurrent()) {
             throw new Error("Chat input was replaced before its failure could be persisted");
           }
+        },
+        onFailureNoticeRecorded: () => {
+          failureNoticeRecorded = true;
         },
         event: {
           runId: clientRunId,
@@ -556,7 +560,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           },
         },
       });
-      if (!hidden && !dispatchError.terminationFields.aborted) {
+      if (!failureNoticeRecorded && !hidden && !dispatchError.terminationFields.aborted) {
         await admission.recordFailureNotice?.({
           runId: clientRunId,
           error: dispatchError.error,

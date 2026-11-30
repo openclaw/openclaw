@@ -37,6 +37,27 @@ export class GatewayRequestError extends GatewayProtocolRequestError {
   }
 }
 
+export function createPairingResolutionError(
+  decision: "rejected" | "expired",
+  pendingPairing: { requestId: string; deviceId: string },
+): GatewayRequestError {
+  return new GatewayRequestError({
+    code: "NOT_PAIRED",
+    message:
+      decision === "rejected"
+        ? "This browser’s access request was declined."
+        : "This browser’s access request expired.",
+    details: {
+      code:
+        decision === "rejected"
+          ? ConnectErrorDetailCodes.PAIRING_REJECTED
+          : ConnectErrorDetailCodes.PAIRING_EXPIRED,
+      ...pendingPairing,
+      pauseReconnect: true,
+    },
+  });
+}
+
 export function toGatewayErrorInfo(error: GatewayRequestError): ErrorShape {
   const { gatewayCode: code, message, details, retryable, retryAfterMs } = error;
   return { code, message, details, retryable, retryAfterMs };

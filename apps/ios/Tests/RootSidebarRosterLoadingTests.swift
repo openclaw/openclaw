@@ -12,7 +12,7 @@ struct RootSidebarRosterLoadingTests {
             let offset: Int
             let limit: Int
             let agentId: String
-            let archived: Bool
+            let archived: Bool?
         }
 
         let id: String
@@ -22,6 +22,20 @@ struct RootSidebarRosterLoadingTests {
 
     private actor Requests {
         var values: [Request] = []
+        var methods: [String] = []
+        var cronReplies: [String]
+
+        init(cronReplies: [String]) {
+            self.cronReplies = cronReplies
+        }
+
+        func recordMethod(_ method: String) {
+            self.methods.append(method)
+        }
+
+        func nextCronReply() -> String {
+            self.cronReplies.isEmpty ? "[]" : self.cronReplies.removeFirst()
+        }
 
         func record(_ message: URLSessionWebSocketTask.Message) throws -> Request {
             let data: Data = switch message {
@@ -32,6 +46,45 @@ struct RootSidebarRosterLoadingTests {
             let request = try JSONDecoder().decode(Request.self, from: data)
             self.values.append(request)
             return request
+        }
+    }
+
+    @Test func `sidebar refresh keeps cron attention without requesting the retired overview`() async throws {
+        let cron = #"""
+        {"jobs":[{
+          "id":"briefing","name":"Briefing","enabled":true,"deleteAfterRun":false,
+          "createdAtMs":1,"updatedAtMs":1,"configRevision":"test-revision",
+          "schedule":{"kind":"every","everyMs":60000},"sessionTarget":"isolated","wakeMode":"now",
+          "payload":{"kind":"agentTurn","message":"Briefing"},"state":{},
+          "lastRunStatus":"error","nextRunAtMs":1
+        }],"hasMore":false}
+        """#
+        try await self.withGateway(
+            reply: { Self.page(offset: $0, total: 1, archived: false) },
+            cronReplies: [cron, "[]"])
+        {
+            appModel, requests in
+            let model = RootSidebarModel()
+            await model.refresh(appModel: appModel)
+
+            #expect(model.sessionErrorText == nil)
+            #expect(model.sessions.map(\.key) == ["agent:alpha:session-0"])
+            #expect(model.cronJobs.map(\.id) == ["briefing"])
+            #expect(model.failedCronJobCount == 1)
+            #expect(model.overdueCronJobCount == 1)
+            #expect(await requests.methods.filter { $0 == "cron.list" }.count == 1)
+            #expect(await !requests.methods.contains("usage.cost"))
+
+            // An unavailable cron response keeps the last known attention state.
+            await model.refresh(appModel: appModel)
+            #expect(model.cronJobs.map(\.id) == ["briefing"])
+            #expect(model.failedCronJobCount == 1)
+            #expect(await requests.methods.filter { $0 == "cron.list" }.count == 2)
+
+            appModel.apply(.dropped, to: .operator, route: nil)
+            await model.refresh(appModel: appModel)
+            #expect(model.cronJobs.map(\.id) == ["briefing"])
+            #expect(await requests.methods.filter { $0 == "cron.list" }.count == 2)
         }
     }
 
@@ -49,7 +102,7 @@ struct RootSidebarRosterLoadingTests {
             #expect(captured.map(\.params.offset) == [0, 200, 400])
             #expect(captured.allSatisfy {
                 $0.method == "sessions.list" && $0.params.limit == 200 &&
-                    $0.params.agentId == "alpha" && $0.params.archived
+                    $0.params.agentId == "alpha" && $0.params.archived == true
             })
         }
     }
@@ -82,7 +135,9 @@ struct RootSidebarRosterLoadingTests {
     }
 
     @Test(arguments: Interruption.allCases)
-    private func `retired or cancelled roster cannot publish a partial success`(interruption: Interruption) async throws {
+    private func `retired or cancelled roster cannot publish a partial success`(
+        interruption: Interruption) async throws
+    {
         let secondPageRequested = AsyncTestGate()
         let releaseSecondPage = AsyncTestGate()
         try await self.withGateway(reply: { offset in
@@ -113,27 +168,36 @@ struct RootSidebarRosterLoadingTests {
         }
     }
 
-    private nonisolated static func page(offset: Int, total: Int) -> String {
+    private nonisolated static func page(offset: Int, total: Int, archived: Bool = true) -> String {
         let end = min(offset + 200, total)
         let rows = (offset..<end).map {
-            #"{"key":"agent:alpha:session-\#($0)","agentId":"alpha","label":"Session \#($0)","archived":true}"#
+            #"{"key":"agent:alpha:session-\#($0)","agentId":"alpha","label":"Session \#($0)","archived":\#(archived)}"#
         }.joined(separator: ",")
         return #"{"sessions":[\#(rows)],"totalCount":\#(total),"nextOffset":\#(end),"hasMore":\#(end < total)}"#
     }
 
     private func withGateway(
         reply: @escaping @Sendable (Int) async -> String,
+        cronReplies: [String] = [],
         run: @MainActor (NodeAppModel, Requests) async throws -> Void) async throws
     {
-        let requests = Requests()
+        let requests = Requests(cronReplies: cronReplies)
         let socketSession = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
                 guard sendIndex > 0 else { return }
-                guard GatewayWebSocketTestSupport.requestMethod(from: message) == "sessions.list" else {
+                let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
+                await requests.recordMethod(method)
+                guard method == "sessions.list" else {
                     let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
-                    socket.emitReceiveSuccess(.data(try JSONSerialization.data(withJSONObject: [
-                        "type": "res", "id": id, "ok": true, "payload": [],
-                    ])))
+                    let payload = if method == "cron.list" {
+                        await requests.nextCronReply()
+                    } else if method == "usage.cost" {
+                        #"{"daily":[],"totals":{"totalCost":1}}"#
+                    } else {
+                        "[]"
+                    }
+                    socket.emitReceiveSuccess(.data(Data(
+                        #"{"type":"res","id":"\#(id)","ok":true,"payload":\#(payload)}"#.utf8)))
                     return
                 }
                 let request = try await requests.record(message)

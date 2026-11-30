@@ -30,6 +30,11 @@ compute replay reduced the archive from 2.24 GB to
 957 MB and median extraction plus offline installation from 31.5 to 12.2 seconds.
 This does not measure WAN transfer, PR completion time, or billed savings.
 
+With Boat selected, the dependency publisher also seeds Blacksmith's pnpm store
+for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromium,
+and code warming. It uses the existing 2-class runner and 20-minute deadline;
+Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
+
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained
 module graphs exhaust a 16 GB runner on Bun. The CI shard keeps its original file

@@ -109,6 +109,7 @@ public actor GatewayNodeSession {
     private var serverCapabilities: Set<GatewayServerCapability>?
     private var operatorScopes: Set<String>?
     private var authRecoveryScope: String?
+    private var multipleSessionSharingIdentities: Bool?
     var reactionAccess: GatewayReactionAccessFacts?
     private var attachmentLimits: GatewayAttachmentLimits?
     private var mainSessionKey: String?
@@ -630,6 +631,10 @@ public actor GatewayNodeSession {
             .contains(method)
     }
 
+    public func hasMultipleSessionSharingIdentities(ifCurrentRoute route: GatewayNodeSessionRoute) -> Bool? {
+        self.currentRouteValue(self.multipleSessionSharingIdentities, ifCurrentRoute: route)
+    }
+
     public func currentOperatorScopes(ifCurrentRoute route: GatewayNodeSessionRoute) -> Set<String>? {
         self.currentRouteValue(self.operatorScopes, ifCurrentRoute: route)
     }
@@ -854,6 +859,8 @@ extension GatewayNodeSession {
             GatewayServerCapability.allCases.filter { snapshot.supportsServerCapability($0) })
         self.operatorScopes = snapshot.advertisedOperatorScopes()
         self.authRecoveryScope = snapshot.auth["recoveryScope"]?.stringValue
+        self.multipleSessionSharingIdentities =
+            snapshot.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool
         self.reactionAccess = GatewayReactionAccessFacts(hello: snapshot)
         self.attachmentLimits = snapshot.advertisedAttachmentLimits()
         self.mainSessionKey = snapshot.snapshot.sessiondefaults?["mainSessionKey"]?.stringValue?.trimmedNonEmpty
@@ -896,6 +903,7 @@ extension GatewayNodeSession {
         self.serverCapabilities = nil
         self.operatorScopes = nil
         self.authRecoveryScope = nil
+        self.multipleSessionSharingIdentities = nil
         self.reactionAccess = nil
         self.attachmentLimits = nil
         self.mainSessionKey = nil

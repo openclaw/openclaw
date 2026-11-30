@@ -26,6 +26,7 @@ import { generateUUID } from "../lib/uuid.ts";
 import { createBrowserGatewaySocket, probeGatewayReachability } from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
 import {
+  createPairingResolutionError,
   GatewayRequestError,
   isTrustedRetryEndpoint,
   notifyBrowserWebSocketError,
@@ -482,6 +483,14 @@ export class GatewayBrowserClient {
         token: hello.auth.deviceToken,
         scopes,
       });
+      if (hello.auth.method === "bootstrap-token") {
+        // The handoff pairs the device; publish readiness only on its durable connection.
+        this.opts.token = undefined;
+        this.opts.password = undefined;
+        this.stop();
+        this.start();
+        return;
+      }
     }
     this.nativeHelloAdmission.complete();
     void this.resolveRecoveryScope(hello, plan);
@@ -676,21 +685,7 @@ export class GatewayBrowserClient {
       return;
     }
     if (decision === "rejected" || decision === "expired") {
-      this.pairingFailure = new GatewayRequestError({
-        code: "NOT_PAIRED",
-        message:
-          decision === "rejected"
-            ? "This browser’s access request was declined."
-            : "This browser’s access request expired.",
-        details: {
-          code:
-            decision === "rejected"
-              ? ConnectErrorDetailCodes.PAIRING_REJECTED
-              : ConnectErrorDetailCodes.PAIRING_EXPIRED,
-          ...this.pendingPairing,
-          pauseReconnect: true,
-        },
-      });
+      this.pairingFailure = createPairingResolutionError(decision, this.pendingPairing);
     }
     this.client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${decision}`);
   }

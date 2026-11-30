@@ -2,10 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as withdrawal from "../../config/sessions/session-pending-input-withdrawal.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import {
-  isRpcSourceQueued,
-  updateRpcSourceSessionId,
-} from "../../sessions/session-controller.rpc-sources.js";
+import { isRpcSourceQueued } from "../../sessions/session-controller.rpc-sources.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createRpcSourceForTest, claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
@@ -55,7 +52,7 @@ function withdraw(
 }
 
 describe("chat.abort exact controller input withdrawal", () => {
-  it("retains captured identity when duplicate admission is refused during withdrawal", async () => {
+  it("withdraws its own input when a duplicate admission is refused during withdrawal", async () => {
     const runId = "withdrawal-collision";
     const { source, context } = queuedRun(runId);
     let foreign: ReturnType<typeof registerChatAbortController> | undefined;
@@ -77,14 +74,14 @@ describe("chat.abort exact controller input withdrawal", () => {
           runId,
         });
         expect(foreign.registered).toBe(false);
-        updateRpcSourceSessionId(source, "rebound-session");
         assertCurrent();
         return true;
       });
     try {
-      await expect(withdraw(context, runId)).rejects.toThrow("Run changed before input removal");
+      const respond = await withdraw(context, runId);
+      expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
       expect(discard).toHaveBeenCalledOnce();
-      expect(source.input).toMatchObject({ abortSignal: { aborted: false }, withdrawalHolds: 0 });
+      expect(source.input).toMatchObject({ abortSignal: { aborted: true }, withdrawalHolds: 0 });
       expect(foreign).toMatchObject({ controller: { signal: { aborted: false } } });
     } finally {
       discard.mockRestore();

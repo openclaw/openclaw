@@ -598,7 +598,11 @@ public actor GatewayChannelActor {
             "maxProtocol": ProtoAnyCodable(protocols.upperBound),
             "client": ProtoAnyCodable(client),
             // The channel reconstructs rosters before delivery to macOS/iOS subscribers.
-            "caps": ProtoAnyCodable(options.caps + (role == "operator" ? ["presence-deltas", "health-summary"] : [])),
+            "caps": ProtoAnyCodable(options.caps + (role == "operator" ? [
+                "presence-deltas",
+                "health-summary",
+                "question-form-message",
+            ] : [])),
             "locale": ProtoAnyCodable(primaryLocale),
             "userAgent": ProtoAnyCodable(ProcessInfo.processInfo.operatingSystemVersionString),
             "role": ProtoAnyCodable(role),
