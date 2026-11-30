@@ -11,6 +11,7 @@ import {
   readEffectiveMemoryLimit,
   readHostFreeMemoryBytes,
   readProcessAvailableMemoryBytes,
+  readReclaimableCgroupFileCacheBytes,
 } from "./host-memory.js";
 import { resolveUpdateHashWorkerCount } from "./worker-pool-sizing.js";
 
@@ -524,3 +525,28 @@ it.each([
     }
   },
 );
+
+it("reads reclaimable inactive file cache from the process leaf", () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  const mountinfo = "30 1 0:27 /pod /sys/fs/cgroup rw - cgroup2 cgroup rw";
+  // membership /pod/service maps through the /pod mount root to /sys/fs/cgroup/service.
+  const base = new Map([
+    ["/proc/self/cgroup", "0::/pod/service"],
+    ["/proc/self/mountinfo", mountinfo],
+    ["/sys/fs/cgroup/service/memory.current", "950"],
+  ]);
+  mockCgroupFiles(base);
+  // No memory.stat means nothing is proven reclaimable; the raw charge must stand.
+  expect(readReclaimableCgroupFileCacheBytes()).toBeUndefined();
+
+  base.set("/sys/fs/cgroup/service/memory.stat", "anon 2000\nfile 980000\ninactive_file 945");
+  mockCgroupFiles(base);
+  expect(readReclaimableCgroupFileCacheBytes()).toBe(945);
+
+  // A moved leaf with no memory.stat of its own must not inherit the previous leaf's cache.
+  base.set("/proc/self/cgroup", "0::/pod/other");
+  base.set("/sys/fs/cgroup/other/memory.current", "950");
+  mockCgroupFiles(base);
+  expect(readReclaimableCgroupFileCacheBytes()).toBeUndefined();
+});

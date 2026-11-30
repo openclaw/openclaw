@@ -10,7 +10,10 @@ import {
 import { freezeOwnedDiagnosticSnapshot } from "../infra/diagnostic-value-snapshot.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { getOldGenerationAfterGcBytes } from "../infra/gc-observer.js";
-import { captureDelegatedMemoryPressureReader } from "../infra/host-memory.js";
+import {
+  captureDelegatedMemoryPressureReader,
+  readReclaimableCgroupFileCacheBytes,
+} from "../infra/host-memory.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { getWorkerMessageMetrics } from "../infra/worker-message-metrics.js";
 import { createSubsystemLogger } from "./subsystem.js";
@@ -370,12 +373,30 @@ export function emitDiagnosticMemorySample(
         ? delegated.availableBytes
         : process.availableMemory()
       : undefined;
-  const processMemory =
+  const rawUsedBytes =
     availableMemoryBytes !== undefined &&
     Number.isFinite(availableMemoryBytes) &&
     availableMemoryBytes >= 0 &&
     availableMemoryBytes <= processLimitBytes
-      ? { usedBytes: processLimitBytes - availableMemoryBytes, limitBytes: processLimitBytes }
+      ? processLimitBytes - availableMemoryBytes
+      : undefined;
+  // Reclaimable file cache fills memory.current without consuming working memory. Subtract it
+  // only once the raw charge reaches warning, so warm cache never raises process pressure
+  // while steady-state sampling keeps its single cgroup read. The scheduler's availability
+  // reader stays raw, so only this diagnostic classification moves.
+  const reclaimableFileCacheBytes =
+    rawUsedBytes !== undefined &&
+    !isBun &&
+    process.platform === "linux" &&
+    rawUsedBytes >= processLimitBytes * WARNING_RATIO
+      ? readReclaimableCgroupFileCacheBytes()
+      : undefined;
+  const processMemory =
+    rawUsedBytes !== undefined
+      ? {
+          usedBytes: Math.max(0, rawUsedBytes - (reclaimableFileCacheBytes ?? 0)),
+          limitBytes: processLimitBytes,
+        }
       : undefined;
   const rssLimitBytes = memoryLimits.length ? Math.min(...memoryLimits) : undefined;
   const shouldEmitSample = collectDiagnostics && options?.emitSample !== false;

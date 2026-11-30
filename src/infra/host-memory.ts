@@ -388,15 +388,38 @@ function isCgroupV2AncestorPressured(view: ReturnType<typeof readCgroupV2View>):
   });
 }
 
+function cgroupV2InactiveFileBytes(directory: string, overmounts?: ReadonlySet<string>): number {
+  // Without memory.stat, no cache is reclaimable by this reading.
+  const stat = readCgroupV2File(directory, "memory.stat", overmounts);
+  const inactiveFile = Number(stat?.match(/^inactive_file (\d+)$/mu)?.[1] ?? 0);
+  return Number.isFinite(inactiveFile) ? inactiveFile : 0;
+}
+
 function cgroupV2WorkingSetBytes(
   directory: string,
   current: number,
   overmounts?: ReadonlySet<string>,
 ): number {
   // Without memory.stat, the whole charge counts as working set.
-  const stat = readCgroupV2File(directory, "memory.stat", overmounts);
-  const inactiveFile = Number(stat?.match(/^inactive_file (\d+)$/mu)?.[1] ?? 0);
-  return Math.max(0, current - inactiveFile);
+  return Math.max(0, current - cgroupV2InactiveFileBytes(directory, overmounts));
+}
+
+/**
+ * Reclaimable file cache charged to the process's own cgroup leaf. The kernel drops these
+ * pages on demand, so subtracting them keeps warm page cache out of process pressure
+ * signals. Undefined when the verified leaf or its memory.stat is unavailable, which
+ * preserves the raw-charge fallback.
+ */
+export function readReclaimableCgroupFileCacheBytes(): number | undefined {
+  const view = readCgroupV2View();
+  if (!view?.verified || !view.leaf || !view.directories.includes(view.leaf)) {
+    return undefined;
+  }
+  const leaf = view.leaf;
+  if (!readCgroupV2File(leaf, "memory.stat", view.overmounts)) {
+    return undefined;
+  }
+  return cgroupV2InactiveFileBytes(leaf, view.overmounts);
 }
 
 /** Hard memory allowance, not free memory or the cgroup's reclaim threshold. */

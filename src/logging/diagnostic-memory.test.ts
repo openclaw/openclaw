@@ -9,6 +9,7 @@ import {
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as workerMemory from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -44,6 +45,9 @@ function memoryUsage(overrides: Partial<NodeJS.MemoryUsage>): NodeJS.MemoryUsage
     ...overrides,
   };
 }
+
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
 
 const workerLifecycle: ReturnType<
   typeof workerMemory.sampleTrackedWorkerMemory
@@ -83,6 +87,9 @@ describe("diagnostic memory", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(process, "availableMemory").mockReturnValue(Number.MAX_SAFE_INTEGER);
+    // A cgroup-v2 CI runner has a real memory.stat; keep these cases on raw accounting
+    // unless a case opts into reclaimable cache.
+    vi.spyOn(hostMemory, "readReclaimableCgroupFileCacheBytes").mockReturnValue(undefined);
     vi.setSystemTime(new Date("2026-04-22T12:00:00.000Z"));
     resetDiagnosticEventsForTest();
     events = [];
@@ -655,5 +662,78 @@ describe("diagnostic memory", () => {
     expect(records.at(-1)?.message).toContain(
       "nextStep=run openclaw gateway status --deep and openclaw gateway diagnostics export; restart gateway if pressure persists",
     );
+  });
+
+  it("excludes reclaimable file cache from process pressure so warm cache never signals critical", () => {
+    mockProcessPlatform("linux");
+    vi.spyOn(process, "availableMemory").mockReturnValue(0);
+    // 1 GiB cgroup, fully charged: 20 MiB anonymous, the rest reclaimable inactive cache.
+    const limit = GIB;
+    const reclaimable = limit - 20 * MIB;
+    vi.mocked(hostMemory.readReclaimableCgroupFileCacheBytes).mockReturnValue(reclaimable);
+    const retire = vi.fn();
+    const pressure = channel("openclaw.memory.critical");
+    pressure.subscribe(retire);
+    try {
+      emitDiagnosticMemorySample({
+        now: 0,
+        emitSample: false,
+        isBunRuntime: false,
+        processMemoryLimitBytes: limit,
+        physicalMemoryBytes: 16 * GIB,
+        heapSizeLimitBytes: 8 * GIB,
+        memoryUsage: memoryUsage({ rss: 20 * MIB, heapUsed: 4 * MIB }),
+      });
+      // Without the reclaimable subtraction this is 100% used and would publish critical.
+      expect(events).toEqual([]);
+      expect(retire).not.toHaveBeenCalled();
+    } finally {
+      pressure.unsubscribe(retire);
+    }
+  });
+
+  it("keeps genuine anonymous pressure after excluding reclaimable file cache", () => {
+    mockProcessPlatform("linux");
+    vi.spyOn(process, "availableMemory").mockReturnValue(0);
+    const limit = GIB;
+    vi.mocked(hostMemory.readReclaimableCgroupFileCacheBytes).mockReturnValue(100 * MIB);
+    emitDiagnosticMemorySample({
+      now: 0,
+      emitSample: false,
+      isBunRuntime: false,
+      processMemoryLimitBytes: limit,
+      physicalMemoryBytes: 16 * GIB,
+      heapSizeLimitBytes: 8 * GIB,
+      // Keep RSS and heap well below their own thresholds so only process pressure can fire.
+      memoryUsage: memoryUsage({ rss: 20 * MIB, heapUsed: 4 * MIB }),
+    });
+    // 1 GiB charged, 100 MiB reclaimable -> 924 MiB working set, still critical (>90%).
+    expect(events).toEqual([
+      expect.objectContaining({
+        level: "critical",
+        reason: "process_memory_threshold",
+        usedBytes: limit - 100 * MIB,
+        limitBytes: limit,
+      }),
+    ]);
+  });
+
+  it("skips the reclaimable-cache read while raw usage stays below warning", () => {
+    mockProcessPlatform("linux");
+    // 50% charged: below the 80% warning gate, so steady-state sampling must not read cache.
+    vi.spyOn(process, "availableMemory").mockReturnValue(GIB / 2);
+    const readCache = vi.mocked(hostMemory.readReclaimableCgroupFileCacheBytes);
+    readCache.mockClear();
+    emitDiagnosticMemorySample({
+      now: 0,
+      emitSample: false,
+      isBunRuntime: false,
+      processMemoryLimitBytes: GIB,
+      physicalMemoryBytes: 16 * GIB,
+      heapSizeLimitBytes: 8 * GIB,
+      memoryUsage: memoryUsage({ rss: 20 * MIB, heapUsed: 4 * MIB }),
+    });
+    expect(readCache).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
   });
 });
