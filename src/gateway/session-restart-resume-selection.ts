@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
   hasAgentRunContextExecutionOwner,
+  isCronOwnedRestartRun,
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -175,7 +176,7 @@ export async function selectLiveRestartResumeSessions(
     if (findSessionControllerOperationByRunId(runId)) {
       continue;
     }
-    if (run?.sessionKey && (!run.cronRunsByJobId?.size || run.acceptedUserReply)) {
+    if (run?.sessionKey && !isCronOwnedRestartRun(run)) {
       add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
