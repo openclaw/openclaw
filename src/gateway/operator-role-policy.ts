@@ -52,7 +52,6 @@ type OperatorRolePolicyChange =
   | { kind: "assignment"; profileId: string; roleOnly: boolean }
   | { kind: "config"; context: object };
 const policyListeners = new Set<(change: OperatorRolePolicyChange) => void>();
-let assignmentRevision = 0;
 const deniedOperatorRole: GatewayOperatorRoleDefinition = {
   sessions: { others: "none" },
   agents: [],
@@ -148,7 +147,6 @@ export function invalidateOperatorRolePolicy(
   profileId: string,
   opts?: { roleOnly?: boolean },
 ): void {
-  assignmentRevision += 1;
   bumpGatewayAccessRevision();
   for (const reported of reportedUnknownAssignments) {
     if (reported.startsWith(`${profileId}:`)) {
@@ -173,10 +171,6 @@ export function publishOperatorRoleConfigChange(context: object | undefined): vo
   if (context) {
     notifyListeners([...policyListeners], { kind: "config", context });
   }
-}
-
-export function readOperatorRolePolicyRevision(): number {
-  return assignmentRevision;
 }
 
 /** Resolve names once for both authorization and the administrative profile projection. */

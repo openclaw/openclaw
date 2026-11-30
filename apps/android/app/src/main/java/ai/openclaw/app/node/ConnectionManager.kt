@@ -152,6 +152,7 @@ class ConnectionManager internal constructor(
           // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
           add("presence-deltas")
           add("health-summary")
+          add("question-form-message")
           add(PERSONAL_SESSION_PINS_CAPABILITY)
         },
       commands = emptyList(),

@@ -278,9 +278,29 @@ matching rules. It is not a certificate that no related information remains.
 Root `MEMORY.md`, `USER.md`, and personal `users/<profile-id>/USER.md` keep
 one trust record per file with the file hash, origin class, time, and session
 of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
-`apply_patch` tools, dreaming promotion, and `memory forget` rewrites. A tool
-write records `untrusted` when the turn is not an owner turn or when the turn
-is tainted by network-sourced tool results.
+`apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
+
+| Source                                                         | When a tracked agent write records `untrusted`                                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                               |
+| `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                        |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After any tool result, including one from a local server.                                                          |
+| Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an external catalog entry. |
+| [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                   |
+| [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |
+
+A Code Mode cell marks its result when it reads an external tool description
+or returns an external tool handle. Reading an MCP declaration with `API.read`
+or listing one with `API.list` also marks the result. An unused search handle
+adds no marker.
+
+Network-marked execution errors count too. OpenClaw's own preflight refusals
+and the caller's cancellation reason add no marker. A local file read adds none
+either. For provider-native search, coverage depends on what the integration reports.
+
+A user message that starts a new run clears the previous run's marker.
+Retrying or steering an active run keeps its marker for later writes.
+Existing file trust records still apply.
 
 A record applies only to the exact content it hashed. A Control UI save, a
 shell command, an editor, git, or a sync client changes the file without a

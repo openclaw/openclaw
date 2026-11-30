@@ -2,7 +2,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { stripCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { withSessionPendingInputRelocation } from "../../config/sessions/session-accessor.js";
 import type {
   TranscriptRewriteReplacement,
   TranscriptRewriteResult,
@@ -74,7 +73,7 @@ async function appendBranchEntry(params: {
           ? stripStalePrefixReplay(entry.message)
           : params.replacement
       ) as Parameters<typeof sessionManager.appendMessage>[0];
-      return withSessionPendingInputRelocation(entry.id, message, () => appendMessage(message));
+      return appendMessage(message);
     }
     case "compaction": {
       const { __openclaw: identity } = entry;

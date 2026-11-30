@@ -60,6 +60,7 @@ import {
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
 import { resolveCodeModeWaitRun } from "./code-mode-wait-errors.js";
+import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
 import { resolveCatalog } from "./tool-search-catalog.js";
@@ -78,6 +79,7 @@ export async function runCodeModeExec(params: {
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
   onRuntime?: (runtime: ToolSearchRuntime) => void;
+  onCatalogOnlyCompletion?: (count: number) => void;
 }) {
   removeExpiredRuns();
   const { config } = params;
@@ -93,7 +95,7 @@ export async function runCodeModeExec(params: {
     callIdScope: codeModeReplayId.replace(/^cm_replay_/, ""),
   });
   params.onRuntime?.(runtime);
-  const bridgeDispatch: CodeModeBridgeDispatchState = { started: false };
+  const bridgeDispatch: CodeModeBridgeDispatchState = { started: false, catalogCalls: 0 };
   const budget: CodeModeCallBudget = { deadlineMs: performance.now() + config.timeoutMs };
   const entries = resolveCatalog(params.ctx).entries;
   const prepared = getPreparedCodeModeCatalog(entries);
@@ -117,6 +119,7 @@ export async function runCodeModeExec(params: {
     output,
     budget,
     parentToolCallId: params.toolCallId,
+    onCatalogOnlyCompletion: params.onCatalogOnlyCompletion,
     toolCallId: params.toolCallId,
     codeModeReplayId,
     ctx: params.ctx,
@@ -195,6 +198,7 @@ export async function runCodeModeExec(params: {
 }
 
 type CodeModeSettlementContext = {
+  onCatalogOnlyCompletion?: (count: number) => void;
   owner: CodeModeRunOwner;
   result: CodeModeWorkerResult;
   output: CodeModeOutputState;
@@ -300,6 +304,7 @@ function createInlineHost(
         return;
       }
       logCodeModeFailure(codeModeDiagnosticError(error), {
+        stoppedByOwner: failurePhase === "host" && isErrorFromAgentRunStop(error, params.signal),
         sessionId: params.ctx.sessionId,
         sessionKey: params.ctx.sessionKey,
         runId: params.ctx.runId,
@@ -599,9 +604,14 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
     ...(storeWarning ? { warnings: [storeWarning] } : {}),
   };
   const networkContent = params.runtime.hasNetworkContent();
-  return output.takeResult(metadata, channels, networkContent, (source) =>
-    params.owner.results.retain(source, networkContent),
-  );
+  const delivered = output.takeResult(metadata, channels, networkContent, (source) => {
+    params.bridgeDispatch.catalogCalls = undefined;
+    return params.owner.results.retain(source, networkContent);
+  });
+  if (result.status === "completed" && !pending.length && params.bridgeDispatch.catalogCalls) {
+    params.onCatalogOnlyCompletion?.(params.bridgeDispatch.catalogCalls);
+  }
+  return delivered;
 }
 
 export async function runWait(params: {
@@ -715,6 +725,7 @@ export async function runWait(params: {
     const code = aborted ? ("aborted" as const) : codeModeFailureCode(error);
     const failurePhase = code === "invalid_input" ? "input" : "host";
     logCodeModeFailure(error, {
+      stoppedByOwner: isErrorFromAgentRunStop(error, signal),
       sessionId: state.ctx.sessionId,
       sessionKey: state.ctx.sessionKey,
       runId: state.ctx.runId,

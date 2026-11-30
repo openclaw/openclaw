@@ -9,11 +9,10 @@ struct RootSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
-    @State private var searchText = ""
+    @State private var pullToSearch = RootSidebarPullTracker()
     @State private var collapsedParents: Set<String> = []
-    @State private var isSearchActive = false
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
-    @FocusState private var isSearchFocused: Bool
+    @State private var hasShownStartupSkeleton = false
     @AppStorage("sidebar.pinnedSessionsCollapsed") private var pinnedSessionsCollapsed = false
     @AppStorage("sidebar.sessionsCollapsed") private var sessionsCollapsed = false
     @AppStorage(RootTabs.pinnedSidebarPagesStorageKey) private var pinnedPagesStorage: String = ""
@@ -23,15 +22,11 @@ struct RootSidebar: View {
     let selectDestination: (RootTabs.SidebarDestination) -> Void
     let selectSession: (OpenClawChatSessionEntry) -> Void
     let openPagesEditor: () -> Void
+    let openSearch: () -> Void
     var drawerFooterBottomInset: CGFloat = 0
 
     var body: some View {
         let categories = self.sessionCategories
-        let sessionSections = self.visibleSessionSections(categories: categories)
-        let sessionLayout = Self.sessionLayout(sessionSections)
-        let sidebarSessionKeys = Set(Self.flattened(sessionSections.flatMap(\.nodes)).map(\.session.key))
-        let actualSessionKeys = Set(self.model.sessions.map(\.key))
-        let showsAllSessions = sidebarSessionKeys.intersection(actualSessionKeys).count >= 15
         let rowPass = SessionRowPass(
             selectedSessionKey: resolvedSelectedSessionKey,
             mainSessionKey: resolvedMainSessionKey,
@@ -42,45 +37,21 @@ struct RootSidebar: View {
             VStack(alignment: .leading, spacing: 16) {
                 self.pagesSection(approvals: rowPass.approvals)
                     .padding(.top, 2)
-                if !sessionLayout.pinnedNodes.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        self.sessionSectionHeader(
-                            String(localized: "Pinned"),
-                            isCollapsed: self.$pinnedSessionsCollapsed,
-                            id: "RootTabs.Sidebar.PinnedSection")
-                        if !self.pinnedSessionsCollapsed {
-                            ForEach(self.displayRows(sessionLayout.pinnedNodes)) { row in
-                                self.sessionTreeRow(row, rowPass: rowPass)
-                            }
-                        }
-                    }
-                }
-                self.sessionsSection(
-                    sections: sessionLayout.sections,
-                    hasPinnedSessions: !sessionLayout.pinnedNodes.isEmpty,
-                    showsAllSessions: showsAllSessions,
-                    rowPass: rowPass)
+                self.sessionArea(rowPass: rowPass)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 10)
-            .animation(self.reduceMotion ? nil : .easeInOut(duration: 0.2), value: sessionLayout.pinnedNodes.map(\.id))
             .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
+        .modifier(RootSidebarPullToSearchTracking(tracker: self.pullToSearch, openSearch: self.openSearch))
         .safeAreaBar(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                self.agentHeader
-                if self.isSearchActive {
-                    self.searchField
-                }
-            }
+            self.agentHeader
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            // Search owns the screen while it is open; the footer would otherwise ride up with the keyboard.
-            if !self.isSearchActive {
-                self.footer.padding(.bottom, self.drawerFooterBottomInset)
-            }
+            // Search opens full screen over the sidebar, so the footer never rides up with the keyboard.
+            self.footer.padding(.bottom, self.drawerFooterBottomInset)
         }
         .task(id: self.appModel.chatViewModelIdentityID) {
             await self.appModel.sessionGroups.refresh(appModel: self.appModel)
@@ -90,7 +61,6 @@ struct RootSidebar: View {
         .onChange(of: self.isSidebarVisible) { _, isVisible in
             if !isVisible {
                 self.presentedAttention = nil
-                self.isSearchFocused = false
             }
         }
     }
@@ -110,17 +80,10 @@ struct RootSidebar: View {
             Spacer(minLength: 0)
             self.headerIconButton(
                 systemName: "magnifyingglass",
-                label: String(localized: "Search sessions"))
-            {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    self.isSearchActive.toggle()
-                }
-                if self.isSearchActive {
-                    self.isSearchFocused = true
-                } else {
-                    self.searchText = ""
-                }
-            }
+                label: String(localized: "Search"),
+                action: self.openSearch)
+                .modifier(RootSidebarPullIndicator(tracker: self.pullToSearch))
+                .accessibilityIdentifier("RootTabs.Sidebar.Search")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -279,46 +242,71 @@ struct RootSidebar: View {
         return Image(uiImage: image)
     }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(OpenClawType.captionSemiBold)
-                .foregroundStyle(OpenClawSidebarPalette.muted)
-                .accessibilityHidden(true)
-            ZStack(alignment: .leading) {
-                if self.searchText.isEmpty {
-                    Text(String(localized: "Search sessions"))
-                        .font(OpenClawType.subhead)
-                        .foregroundStyle(OpenClawSidebarPalette.muted)
-                        .accessibilityHidden(true)
-                }
-                TextField("", text: self.$searchText)
-                    .font(OpenClawType.subhead)
-                    .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused(self.$isSearchFocused)
-                    .accessibilityLabel(String(localized: "Search sessions"))
+    private func sessionArea(rowPass: SessionRowPass) -> some View {
+        let preparing = self.model.isPreparingDrawerSessions(appModel: self.appModel)
+        let reserveRows = preparing || (self.hasShownStartupSkeleton && self.appModel.isOperatorGatewayConnected)
+        return ZStack(alignment: .topLeading) {
+            if reserveRows {
+                // Keep the loading footprint under the incoming list. Longer lists still scroll
+                // naturally; shorter ones don't pull the drawer up during the handoff.
+                RootSidebarSessionSkeleton(
+                    pinsCollapsed: self.pinnedSessionsCollapsed,
+                    sessionsCollapsed: self.sessionsCollapsed)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(String(localized: "Loading sessions")))
+                    .opacity(preparing ? 1 : 0)
+                    .accessibilityHidden(!preparing)
+                    .allowsHitTesting(false)
             }
-            if !self.searchText.isEmpty {
-                Button {
-                    self.searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(OpenClawType.subhead)
-                        .foregroundStyle(OpenClawSidebarPalette.muted)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "Clear session search"))
+            if !preparing {
+                self.drawerSessionSections(rowPass: rowPass)
+                    .transition(.opacity)
             }
         }
+        .animation(self.reduceMotion || preparing ? nil : .easeOut(duration: 0.16), value: preparing)
+        .onChange(of: preparing, initial: true) { _, loading in
+            if loading { self.hasShownStartupSkeleton = true }
+        }
+    }
+
+    private func drawerSessionSections(rowPass: SessionRowPass) -> some View {
+        let sessionSections = self.visibleSessionSections(categories: rowPass.categories)
+        let sessionLayout = Self.sessionLayout(sessionSections)
+        let sidebarSessionKeys = Set(Self.flattened(sessionSections.flatMap(\.nodes)).map(\.session.key))
+        let actualSessionKeys = Set(self.model.sessions.map(\.key))
+        let showsAllSessions = sidebarSessionKeys.intersection(actualSessionKeys).count >= 15
+        return VStack(alignment: .leading, spacing: 16) {
+            if !sessionLayout.pinnedNodes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    self.sessionSectionHeader(
+                        String(localized: "Pinned"),
+                        isCollapsed: self.$pinnedSessionsCollapsed,
+                        id: "RootTabs.Sidebar.PinnedSection")
+                    if !self.pinnedSessionsCollapsed {
+                        ForEach(self.displayRows(sessionLayout.pinnedNodes)) { row in
+                            self.sessionTreeRow(row, rowPass: rowPass)
+                        }
+                    }
+                }
+            }
+            self.sessionsSection(
+                sections: sessionLayout.sections,
+                hasPinnedSessions: !sessionLayout.pinnedNodes.isEmpty,
+                showsAllSessions: showsAllSessions,
+                rowPass: rowPass)
+        }
+        .animation(self.reduceMotion ? nil : .easeInOut(duration: 0.2), value: sessionLayout.pinnedNodes.map(\.id))
+    }
+
+    private var loadingSessionsRow: some View {
+        HStack(spacing: 9) {
+            ProgressView().controlSize(.small)
+            Text(String(localized: "Loading sessions"))
+                .font(OpenClawType.captionMedium)
+                .foregroundStyle(OpenClawSidebarPalette.muted)
+        }
         .frame(minHeight: 44)
-        .padding(.horizontal, 12)
-        .background(OpenClawSidebarPalette.elevated, in: RoundedRectangle(
-            cornerRadius: OpenClawProMetric.controlRadius,
-            style: .continuous))
         .padding(.horizontal, 10)
-        .padding(.bottom, 4)
     }
 
     private func sessionsSection(
@@ -327,7 +315,8 @@ struct RootSidebar: View {
         showsAllSessions: Bool,
         rowPass: SessionRowPass) -> some View
     {
-        VStack(alignment: .leading, spacing: 4) {
+        let pendingOwner = self.isSidebarVisible ? self.model.pendingRosterOwner(appModel: self.appModel) : nil
+        return VStack(alignment: .leading, spacing: 4) {
             if let failure = self.appModel.sessionGroups.failure {
                 Text(verbatim: failure).font(OpenClawType.captionMedium).foregroundStyle(OpenClawBrand.warn)
             }
@@ -358,21 +347,25 @@ struct RootSidebar: View {
                     String(localized: "Sessions"),
                     isCollapsed: self.$sessionsCollapsed,
                     id: "RootTabs.Sidebar.SessionsSection")
+                    .overlay(alignment: .trailing) {
+                        if self.model.showsRefreshIndicator(for: pendingOwner) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.secondary)
+                                .padding(.trailing, 10)
+                                .allowsHitTesting(false)
+                                .accessibilityIdentifier("RootTabs.Sidebar.SessionsRefreshProgress")
+                        }
+                    }
+                    .task(id: pendingOwner) { await self.model.delayRefreshIndicator(for: pendingOwner) }
                 self.attentionBadges(
                     for: Self.flattened(sections.flatMap(\.nodes)).map(\.session),
                     targetID: "section:recent")
             }
             if !self.sessionsCollapsed {
-                let rows = self.sessionRows(in: sections)
+                let rows = Self.sessionRows(in: sections, collapsedParents: self.collapsedParents)
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
-                    HStack(spacing: 9) {
-                        ProgressView().controlSize(.small)
-                        Text(String(localized: "Loading sessions"))
-                            .font(OpenClawType.captionMedium)
-                            .foregroundStyle(OpenClawSidebarPalette.muted)
-                    }
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 10)
+                    self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
                     Text(String(localized: "No sessions"))
                         .font(OpenClawType.captionMedium)
@@ -524,10 +517,12 @@ struct RootSidebar: View {
                     cornerRadius: OpenClawProMetric.controlRadius,
                     style: .continuous))
                 .accessibilityAddTraits(isGatewaySelected ? .isSelected : [])
+                .layoutPriority(1)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
 
                 self.newChatButton
+                    .frame(minWidth: 44)
             }
         }
         .padding(.horizontal, 10)
@@ -561,10 +556,10 @@ struct RootSidebar: View {
     private func visibleSessionSections(categories: [String]) -> [ChatSessionSidebarModel.Section] {
         RootSidebarModel.sections(
             sessions: self.model.sessions,
-            query: self.searchText,
+            query: "",
             currentSessionKey: self.appModel.chatSessionKey,
             mainSessionKey: self.appModel.mainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
+            activeAgentID: self.appModel.sidebarOwner?.agentID ?? self.appModel.chatAgentId,
             groups: categories.enumerated().map { offset, name in
                 OpenClawChatSessionGroup(name: name, position: offset)
             },
@@ -598,18 +593,16 @@ struct RootSidebar: View {
         nodes.flatMap { [$0] + self.flattened($0.children) }
     }
 
-    private func sessionRows(in sections: [ChatSessionSidebarModel.Section]) -> [ChatSessionSidebarModel.Row] {
-        let nodes = sections.flatMap(\.nodes)
-        guard let limit = Self.recentSessionCap(searchText: self.searchText) else {
-            return self.displayRows(nodes)
+    static func sessionRows(
+        in sections: [ChatSessionSidebarModel.Section], collapsedParents: Set<String>) -> [ChatSessionSidebarModel.Row]
+    {
+        let rows = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) {
+            !collapsedParents.contains($0.id)
         }
-        let recent = nodes.sorted { ($0.session.updatedAt ?? 0) > ($1.session.updatedAt ?? 0) }
-        return Array(self.displayRows(recent).prefix(limit))
+        return Array(rows.prefix(Self.recentSessionCap))
     }
 
-    static func recentSessionCap(searchText: String) -> Int? {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 15 : nil
-    }
+    static let recentSessionCap = 15
 
     /// Value inputs are shared within one render pass, never retained across a state change.
     private struct SessionRowPass {
@@ -621,7 +614,7 @@ struct RootSidebar: View {
 
     private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Row] {
         ChatSessionSidebarModel.rows(nodes) { node in
-            !self.searchText.isEmpty || !self.collapsedParents.contains(node.id)
+            !self.collapsedParents.contains(node.id)
         }
     }
 
@@ -807,7 +800,7 @@ struct RootSidebar: View {
                 }
                 await self.model.refreshSessions(appModel: self.appModel)
             } catch {
-                self.model.reportSessionError(error)
+                // The row's action already said what failed, in a toast with Try again.
             }
         }
     }
@@ -822,13 +815,16 @@ struct RootSidebar: View {
                 self.selectSidebarDestination(.chat)
                 await self.model.refreshSessions(appModel: self.appModel)
             } catch {
-                self.model.reportSessionError(error)
+                self.appModel.toasts.post(.failure(
+                    String(
+                        format: String(localized: "Couldn’t fork “%@”."),
+                        SessionPresentation.title(session)),
+                    retry: { self.forkSession(session) }))
             }
         }
     }
 
     private func selectSidebarDestination(_ destination: RootTabs.SidebarDestination) {
-        self.isSearchFocused = false
         self.selectDestination(destination)
     }
 }
