@@ -96,6 +96,7 @@ export class AcpTranslatorDisconnects {
     }
     for (const pending of this.pendingPrompts.values()) {
       pending.disconnectContext = disconnectContext;
+      pending.subscriptionError = undefined;
     }
     this.armDisconnectTimer(disconnectContext);
   }
@@ -175,7 +176,6 @@ export class AcpTranslatorDisconnects {
           if (this.disconnectGeneration !== observedDisconnectGeneration) {
             continue;
           }
-          // Losing live delivery says nothing about a run that finished while offline.
           subscriptionError = err instanceof Error ? err : new Error(String(err));
         }
       }
@@ -206,8 +206,19 @@ export class AcpTranslatorDisconnects {
         await this.settleRecoveredPrompt(sessionId, currentPending, result);
         continue;
       }
-      if (subscriptionError && this.disconnectGeneration === observedDisconnectGeneration) {
-        await this.rejectPendingPrompt(currentPending, subscriptionError, {
+      if (this.disconnectGeneration !== observedDisconnectGeneration) {
+        continue;
+      }
+      // Publish the failure only after this probe found no terminal result. If the
+      // deadline probe ran first, it already cleared the prompt's disconnect context.
+      if (subscriptionError) {
+        currentPending.subscriptionError = subscriptionError;
+      }
+      if (
+        currentPending.subscriptionError &&
+        (deadlineExpired || !currentPending.disconnectContext)
+      ) {
+        await this.rejectPendingPrompt(currentPending, currentPending.subscriptionError, {
           recordDisconnectNotice: true,
         });
         continue;

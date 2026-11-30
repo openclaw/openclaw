@@ -152,6 +152,25 @@ it("keeps accepted prompts pending when the deadline recheck times out", async (
   expect(prompt.settlement).not.toHaveBeenCalled();
 });
 
+it("keeps live delivery when resubscribe succeeds after the deadline probe", async () => {
+  const restored = createDeferred();
+  const subscribe = vi.fn().mockResolvedValueOnce({}).mockReturnValueOnce(restored.promise);
+  const wait = vi.fn(() => timeout);
+  const h = timedHarness({ send: () => ({}), subscribe, wait });
+  const prompt = h.agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
+  const result = expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+  await h.recorded;
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(wait).toHaveBeenCalledTimes(1);
+  restored.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(wait).toHaveBeenCalledTimes(2);
+  await h.chat(h.runIds[0], { message: { content: [{ type: "text", text: "late final" }] } });
+  await result;
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["late final"]);
+});
+
 it("preserves a newer disconnect deadline during reconciliation", async () => {
   const waiting = createDeferred();
   const reply = createDeferred<typeof timeout>();
@@ -351,26 +370,50 @@ it("recovers the full indented timeout reply once despite a racing final event",
   expect(h.chunks().filter((text) => text === suffix)).toHaveLength(1);
 });
 
-it("recovers the original reply once when the replacement subscription is busy", async () => {
-  const reply = "finished while disconnected";
-  const subscribe = vi
-    .fn()
-    .mockResolvedValueOnce({})
-    .mockRejectedValue(new Error("server is busy"));
-  const h = harness({
-    send: () => ({}),
-    subscribe,
-    wait: (params) => (params?.runId === h.runIds[0] ? visibleReply(reply) : timeout),
-    history: (): unknown => ({
-      messages: [{ role: "assistant", content: reply, __openclaw: { runId: h.runIds[0] } }],
-    }),
-  });
-  const prompt = h.agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
-  await h.recorded;
-  reconnect(h.agent);
-  await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
-  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([reply]);
-});
+it.each(["offline", "during grace", "still active"] as const)(
+  "checks the original run when the replacement subscription is busy: %s",
+  async (completion) => {
+    const reply = "stored answer for this run";
+    let completed = completion === "offline";
+    const subscribe = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockRejectedValue(new Error("server is busy"));
+    const wait = vi.fn((params?: Record<string, unknown>): AcpAgentWaitResult =>
+      completed && params?.runId === h.runIds[0] ? visibleReply(reply) : { status: "timeout" },
+    );
+    const h = timedHarness({
+      send: () => ({}),
+      subscribe,
+      wait,
+      history: (): unknown => ({
+        messages: [{ role: "assistant", content: reply, __openclaw: { runId: h.runIds[0] } }],
+      }),
+    });
+    const prompt = h.agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
+    const settled = vi.fn();
+    void prompt.then(settled, settled);
+    await h.recorded;
+    reconnect(h.agent);
+    if (!completed) {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(wait).toHaveBeenCalledTimes(1);
+      expect(settled).not.toHaveBeenCalled();
+      completed = completion === "during grace";
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    if (completed) {
+      await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([reply]);
+    } else {
+      await expect(prompt).rejects.toThrow("server is busy");
+      expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([
+        expect.stringContaining("final outcome is unknown"),
+      ]);
+    }
+    expect(wait).toHaveBeenCalledTimes(completion === "offline" ? 1 : 2);
+  },
+);
 
 it("reports missing authoritative history instead of settling with the terminal summary", async () => {
   const h = await recoveryHarness(visibleReply("summary"), null);
