@@ -68,6 +68,10 @@ export type TranscriptProjectionSource = {
   search: TranscriptSearchProjection;
 };
 
+export type TranscriptMessageTarget =
+  | string
+  | { messageKey: string; matchedKeys?: ReadonlySet<string> };
+
 export type ChatTranscriptSession = {
   readonly layout: Pick<TranscriptLayoutOwner, "viewportResizePending" | "configureRows" | "ready">;
   readonly entryAnimations: ChatMessageEntryAnimations;
@@ -95,7 +99,7 @@ export type ChatTranscriptSession = {
   ): void;
   /** Returns the sampled loaded message at or preceding the viewport midpoint. */
   activeMessageId(messageIds: readonly string[]): string | null;
-  revealMessage(messageId: string): boolean;
+  revealMessage(target: TranscriptMessageTarget): boolean;
   handleFocusIn(event: FocusEvent): void;
   handleFocusOut(event: FocusEvent): void;
 };
