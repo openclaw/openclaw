@@ -169,9 +169,7 @@ export class SessionMenuActions {
         return batch || !canToggleSessionPin(session);
       case "snooze":
       case "wake":
-        return (
-          !state.snoozeAllowed || this.actionExtraDisabled("toggle-pin") || !state.archiveAllowed
-        );
+        return batch || session.archived || !state.snoozeAllowed || !state.archiveAllowed;
       case "toggle-involving-me":
         return (
           !this.involvementAvailable ||
