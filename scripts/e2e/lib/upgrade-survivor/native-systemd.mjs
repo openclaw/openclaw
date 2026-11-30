@@ -585,6 +585,7 @@ try {
             "plugins",
             "install",
             `npm:${pluginId}@latest`,
+            "--force",
             "--accept-capabilities",
           ]);
           asUser("plugin-enable", "node", [
