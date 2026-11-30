@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -509,6 +510,8 @@ fi
         ensure_git() { :; }
         install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
         refresh_gateway_service_if_loaded() { printf '%s' "\${TMPDIR-<unset>}" > "$ROOT/refresh-temp"; }
+        has_controlling_tty() { return 0; }
+        controlling_tty_path() { printf '%s\\n' /dev/null; }
         main --onboard --prefix "$ROOT/prefix"
         printf '%s' "\${TMPDIR-<unset>}" > "$ROOT/caller-temp"
       `,
@@ -529,6 +532,124 @@ fi
       expect(existsSync(installTemp)).toBe(false);
     },
   );
+
+  it.each(["redirected", "json", "inherited"])(
+    "gives onboarding interactive input and output (%s)",
+    (mode) => {
+      const f = makeFixture("onboard-tty");
+      f.shell(
+        "cli",
+        `
+if [[ "$1" == --version ]]; then
+  echo 2026.9.12
+else
+  [[ "$1" == onboard && -t 0 && -t 1 ]] || exit 41
+  echo "wizard output"
+  touch "$ROOT/onboarded"
+fi
+`,
+      );
+      const launcher = f.shell(
+        "run-onboard",
+        `
+source "$INSTALLER"
+install_node() { :; }
+ensure_git() { :; }
+install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
+refresh_gateway_service_if_loaded() { :; }
+main ${mode === "json" ? "--json" : ""} --onboard --prefix "$ROOT/prefix"
+`,
+      );
+      const log = join(f.root, "output");
+      // A session can inherit terminal descriptors without owning a controlling terminal.
+      const result = spawnSync(
+        "python3",
+        [
+          "-c",
+          `
+import fcntl, os, pty, subprocess, sys, termios
+launcher, mode, log = sys.argv[1:]
+master, slave = pty.openpty()
+os.setsid()
+inherited = mode == "inherited"
+if not inherited:
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+with open(log, "wb") as output:
+    child = subprocess.run([launcher], stdin=slave if inherited else subprocess.DEVNULL,
+                           stdout=slave if inherited else output, timeout=15)
+sys.exit(child.returncode)
+`,
+          launcher,
+          mode,
+          log,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ROOT: f.root,
+            HOME: f.root,
+            INSTALLER: join(process.cwd(), SCRIPT_PATH),
+            OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
+            BASH_ENV: "",
+            ENV: "",
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(f.root, "onboarded"))).toBe(true);
+      const output = readFileSync(log, "utf8");
+      expect(output).not.toContain("wizard output");
+      if (mode === "json") {
+        const events = output
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(events.at(-1)).toEqual({ event: "done", ok: true, version: "2026.9.12" });
+      }
+    },
+  );
+
+  it("defers onboarding without a terminal and keeps exit status and JSON output clean", () => {
+    const f = makeFixture("onboard-no-tty");
+    f.shell(
+      "cli",
+      `
+printf '%s\\n' "$*" >> "$ROOT/commands"
+if [[ "$1" == --version ]]; then
+  printf '2026.9.12\\n'
+fi
+`,
+    );
+    const result = f.run(
+      `
+      install_node() { :; }
+      ensure_git() { :; }
+      install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
+      refresh_gateway_service_if_loaded() { :; }
+      has_controlling_tty() { return 1; }
+      main --json --onboard --prefix "$ROOT/prefix"
+    `,
+      { HOME: f.root },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readFileSync(join(f.root, "commands"), "utf8").trim().split("\n")).toEqual([
+      "--version",
+    ]);
+    const events = result.stdout
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events).toContainEqual({
+      event: "step",
+      name: "onboarding",
+      status: "skip",
+      reason: "no-terminal",
+    });
+    expect(events[events.length - 1]).toEqual({ event: "done", ok: true, version: "2026.9.12" });
+    expect(result.stderr).toContain("openclaw onboard");
+    expect(result.stderr).toContain("No terminal available");
+  });
 
   it("re-execs a streamed installer on Darwin Bash 5.3+ without leaving a temp file", (context) => {
     const bash = findDarwinReexecBash();
@@ -859,35 +980,126 @@ esac
     expect(result.stderr).not.toContain("unexpected mutation");
     expect(readFileSync(openclaw, "utf8")).toBe("existing-managed-cli\n");
   });
-
-  it("reports runtime replacement without leaking paths or restarting again", () => {
+  it.each([
+    ["prefix", "npm"],
+    ["prefix", "release"],
+    ["prefix", "resident"],
+    ["prefix-other", "resident"],
+    ["prefix", "resident-custom"],
+    ["prefix", "resident-pinned-elsewhere"],
+    ["prefix", "resident-foreign-release"],
+    ["prefix", "resident-to-resident"],
+    ["prefix-other", "npm"],
+    ["prefix", "unknown"],
+    ["prefix", "git"],
+    ["prefix-other", "git"],
+    ["prefix", "git-missing-node"],
+    ["prefix-other", "git-missing-node"],
+  ])("refreshes only its own loaded package (%s, %s)", (servicePrefix, layout) => {
     const f = makeFixture("refresh");
+    f.runtime("prefix/tools/node/bin");
+    const home = realpathSync(f.root);
+    const repo = join(home, "repo");
+    mkdirSync(repo);
+    const resident = layout.startsWith("resident");
+    const runtimePrefix =
+      layout === "resident-pinned-elsewhere" ? "prefix-other" : resident ? "prefix" : servicePrefix;
+    const runtime = join(runtimePrefix, "tools/node-v22.23.1");
+    const gitCheckout = layout.startsWith("git");
+    const runner =
+      layout === "git-missing-node"
+        ? join(home, runtime, "bin/node")
+        : f.write(join(runtime, "bin/node"), "");
+    let pkg = gitCheckout
+      ? repo
+      : join(
+          home,
+          runtime,
+          layout === "release" ? "releases/previous" : "",
+          "lib/node_modules/openclaw",
+        );
+    let serviceEntry = join(pkg, "dist/index.js");
+    let entrypoint = serviceEntry;
+    if (resident) {
+      const stateDir = layout === "resident-custom" ? "separate-state" : "prefix";
+      const state = join(home, stateDir, "git-install");
+      const slot = join(state, "openclaw");
+      const target = "releases/selected/openclaw";
+      pkg =
+        layout === "resident-foreign-release"
+          ? join(home, "prefix-other/git-install", target)
+          : join(state, target);
+      mkdirSync(dirname(slot), { recursive: true });
+      mkdirSync(pkg, { recursive: true });
+      symlinkSync(pkg, slot);
+      serviceEntry = join(state, "openclaw-launcher.mjs");
+      entrypoint = join(slot, "dist/index.js");
+      const previous =
+        layout === "resident-to-resident"
+          ? join(state, "releases/previous/openclaw")
+          : join(home, servicePrefix, "tools/node-v22.23.1/lib/node_modules/openclaw");
+      mkdirSync(previous, { recursive: true });
+      f.write(
+        join(stateDir, "git-install/releases/.trial"),
+        JSON.stringify({ v: 2, phase: "committed", target, previous }),
+      );
+    }
+    f.write(
+      "status.json",
+      JSON.stringify({
+        service: {
+          loaded: true,
+          layout:
+            layout === "unknown"
+              ? undefined
+              : { entrypoint, packageRootReal: pkg, entrypointSourceCheckout: gitCheckout },
+          command: {
+            programArguments: [
+              runner,
+              "--max-old-space-size=2048",
+              serviceEntry,
+              "--profile",
+              "dev",
+              "gateway",
+            ],
+          },
+        },
+      }),
+    );
     f.shell(
       "prefix/bin/openclaw",
       `
-      printf '%s\\n' "$*" >> "$ROOT/commands"
-      if [[ "$*" == "gateway install --force" ]]; then
-        printf '%s\\n' incidental-output-canary
-        printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
-      fi
-    `,
+        printf '%s\\n' "$*" >> "$ROOT/commands"
+        if [[ "$*" == "gateway status --json" ]]; then cat "$ROOT/status.json"; fi
+        if [[ "$*" == "gateway install --force" ]]; then
+          printf '%s\\n' incidental-output-canary
+          printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
+        fi
+      `,
     );
     const result = f.run(
-      `
-      PREFIX="$ROOT/prefix"
-      is_gateway_daemon_loaded() { return 0; }
-      refresh_gateway_service_if_loaded
-    `,
+      'PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/repo"; refresh_gateway_service_if_loaded',
     );
     expect(result.status).toBe(0);
+    const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
+    if (
+      servicePrefix !== "prefix" ||
+      layout === "unknown" ||
+      layout === "resident-foreign-release" ||
+      layout === "resident-to-resident"
+    ) {
+      expect(calls).toEqual(["gateway status --json"]);
+      return;
+    }
+    expect(calls).toEqual([
+      "gateway status --json",
+      "gateway install --force",
+      "gateway status --json",
+    ]);
     expect(result.stderr).toContain("Gateway service Node runtime replaced.");
     for (const privateValue of ["incidental-output-canary", "/old/node", "/new/node"]) {
       expect(result.stdout + result.stderr).not.toContain(privateValue);
     }
-    expect(readFileSync(join(f.root, "commands"), "utf8").trim().split("\n")).toEqual([
-      "gateway install --force",
-      "gateway status --probe --json",
-    ]);
   });
 
   it.each([
@@ -912,7 +1124,7 @@ esac
     const result = f.run(
       [
         "install_node() { :; }; ensure_git() { :; }; install_openclaw() { :; }",
-        "is_gateway_daemon_loaded() { return 0; }",
+        "gateway_service_refresh_scope() { echo owned; }",
         "set -x",
         `main ${args} --prefix "$ROOT/prefix"`,
       ].join("\n"),

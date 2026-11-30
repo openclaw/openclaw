@@ -12,15 +12,21 @@ type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 /** Own the message anchor across projection capture, measurement, and restoration. */
 export class TranscriptPrependAnchor {
   messageKeys: TranscriptMessageKeys = new Set();
-  committedMessageRows: ReadonlyMap<string, string> = new Map();
+  syncBeforeCapture: (() => void) | null = null;
+  private committedMessageRows: ReadonlyMap<string, string> = new Map();
   private searchProjection: TranscriptSearchProjection = null;
   private searchReturn: ChatTranscriptPrependAnchor | "end" | null = null;
   private searchPlacement: "reader" | "end" | null = null;
   private firstMessageKey: string | undefined;
+  private committedToolVisibility?: boolean;
   private source?: TranscriptProjectionSource;
   private firstSourceMessage: unknown;
   private pending:
-    | (ChatTranscriptPrependAnchor & { measured: boolean; prepended: boolean })
+    | (ChatTranscriptPrependAnchor & {
+        measured: boolean;
+        prepended: boolean;
+        movesWithReader: boolean;
+      })
     | null = null;
 
   constructor(
@@ -97,7 +103,8 @@ export class TranscriptPrependAnchor {
       if (position === "end") {
         this.searchPlacement = "end";
       } else if (position && this.messageKeys.has(position.messageKey)) {
-        this.pending = { ...position, measured: false, prepended: false };
+        // The saved target belongs to the restored projection, not the empty viewport.
+        this.pending = { ...position, measured: false, prepended: false, movesWithReader: false };
         this.searchPlacement = "reader";
       }
     }
@@ -112,6 +119,15 @@ export class TranscriptPrependAnchor {
         (this.firstSourceMessage !== undefined &&
           (this.source?.messages.indexOf(this.firstSourceMessage) ?? -1) > 0)),
     );
+  }
+
+  /** Tool visibility can move a message inside a run without changing any row keys. */
+  commitRows(rows: ReadonlyMap<string, string>): boolean {
+    this.committedMessageRows = rows;
+    const tools = this.source?.showToolCalls;
+    const previous = this.committedToolVisibility;
+    this.committedToolVisibility = tools;
+    return previous !== undefined && previous !== tools;
   }
 
   /** Retain a reader through committed history or row-projection changes. */
@@ -136,6 +152,10 @@ export class TranscriptPrependAnchor {
     // original reader target rather than recapturing an already shifted bubble.
     const retained =
       this.pending && this.messageKeys.has(this.pending.messageKey) ? this.pending : null;
+    if (!retained && element) {
+      // The DOM can include wheel travel that the offset observer has not delivered yet.
+      this.syncBeforeCapture?.();
+    }
     const anchor =
       retained ??
       captureTranscriptPrependAnchor(element, this.messageKeys, this.messageElements.values());
@@ -144,6 +164,7 @@ export class TranscriptPrependAnchor {
         ...anchor,
         measured: false,
         prepended: this.hasPrepend || retained?.prepended === true,
+        movesWithReader: retained?.movesWithReader ?? true,
       };
       return true;
     }
@@ -191,7 +212,7 @@ export class TranscriptPrependAnchor {
 
   /** Carry the viewport target with native reader movement, not layout growth. */
   moveWithReader(delta: number): void {
-    if (this.pending) {
+    if (this.pending?.movesWithReader) {
       this.pending.top -= delta;
     }
   }
@@ -208,6 +229,7 @@ export class TranscriptPrependAnchor {
     this.searchReturn = null;
     this.searchProjection = null;
     this.firstMessageKey = undefined;
+    this.committedToolVisibility = undefined;
     this.firstSourceMessage = undefined;
     this.source = undefined;
     this.messageKeys = new Set();
@@ -294,6 +316,9 @@ function restoreTranscriptPrependAnchor(
   // The scroll owner retires deferred row corrections represented by the DOM.
   // An ignored native write must not keep the measurement loop alive.
   virtualizer.scrollToOffset(offset, { behavior: "instant" });
+  // This anchor remeasures the bubble itself. A later exact-landing frame would replay
+  // the old offset if the reader scrolled before its native event was delivered.
+  virtualizer.cancelScroll();
   onLayoutCorrection(before, scrollElement.scrollTop);
   return scrollElement.scrollTop !== before;
 }

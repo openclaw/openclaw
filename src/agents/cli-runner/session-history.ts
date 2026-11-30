@@ -24,7 +24,7 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../sessions/input-provenance.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import { isExcludedFromModelReplay } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
@@ -541,7 +541,7 @@ function renderCliPreservedTurns(
     const metadata = readTranscriptRunMetadata(message);
     if (
       (message.role !== "user" && message.role !== "assistant") ||
-      isTranscriptOnlyOpenClawAssistantMessage(message) ||
+      isExcludedFromModelReplay(message) ||
       (cursor && (metadata?.runId === cursor.runId || metadata?.steerTargetRunId === cursor.runId))
     ) {
       return [];
@@ -690,7 +690,7 @@ export async function loadCliSessionPromptContext(
           .join(", ");
         const readHint =
           historyToolAvailable && params.sessionKey
-            ? ` Before answering a question that may depend on these messages, call mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey: params.sessionKey, limit: 100 })}) to read them; page older messages with offset if needed.`
+            ? ` If your answer depends on these messages, read mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey: params.sessionKey, limit: 100 })}); continue with olderCursor or nextOffset.`
             : "";
         const description = freshSession
           ? "earlier messages in this chat"

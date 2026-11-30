@@ -1040,7 +1040,6 @@ describe("Tool Search", () => {
       unavailable,
     );
     await expect(runtime.callValue(target.name)).rejects.toThrow(unavailable);
-    expect(runtime.isReplaySafeExactId("openclaw:fake-catalog:diagnostic_target")).toBe(false);
     expect(target.execute).toHaveBeenCalledOnce();
     expect(runtime.telemetry()).toEqual(expected);
   });

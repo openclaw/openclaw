@@ -21,7 +21,7 @@ import { shortenHomePath } from "../utils.js";
 import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-mapper.js";
 import { parseSessionMeta } from "./session-mapper.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
-import { AcpTranslatorDisconnects } from "./translator.disconnects.js";
+import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
 import type {
   AcpAgentWaitResult,
   AcpPendingApprovalRelay,
@@ -60,17 +60,12 @@ function isAdminScopeProvenanceRejection(err: unknown): boolean {
   );
 }
 
-function isGatewayCloseError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return message.startsWith("gateway closed (");
-}
-
 export class AcpTranslatorPromptStream {
   private readonly pendingPrompts = new Map<string, AcpPendingPrompt>();
   private readonly pendingPromptAdmissions = new Map<string, AcpPendingPromptAdmission>();
   private readonly settlingPromptKeys = new Set<string>();
   /** Session key each ACP session subscribed on the current Gateway connection. */
-  private readonly messageSubscriptions = new Map<string, string>();
+  private readonly messageSubscriptions = new Map<string, { key: string; ready: Promise<void> }>();
   private readonly agentEvents: AcpTranslatorAgentEvents;
   private readonly disconnects: AcpTranslatorDisconnects;
   private stopped = false;
@@ -158,6 +153,9 @@ export class AcpTranslatorPromptStream {
         return;
       }
 
+      if (runId && (state === "delta" || state === "final")) {
+        void pending.recordUserPrompt?.();
+      }
       const messageData =
         state === "delta"
           ? mergeChatStreamMessage(pending.streamMessage, payload)
@@ -315,16 +313,10 @@ export class AcpTranslatorPromptStream {
       }
 
       const deliver = readBool(params["_meta"], ["deliver"]);
-      if (deliver && this.messageSubscriptions.get(session.sessionId) !== session.sessionKey) {
-        // Runs that deliver to an external channel are hidden from operator
-        // broadcasts; the Gateway streams them only to session message
-        // subscribers. A run in flight across a reconnect still settles
-        // through disconnect recovery but loses its live text.
-        await this.gateway.request("sessions.messages.subscribe", {
-          key: session.sessionKey,
-          subscriptionId: `acp:${session.sessionId}`,
-        });
-        this.messageSubscriptions.set(session.sessionId, session.sessionKey);
+      const restoreSubscription = () =>
+        this.subscribeSessionMessages(session.sessionId, session.sessionKey);
+      if (deliver) {
+        await restoreSubscription();
         if (!this.ownsPromptAdmission(admission)) {
           return { stopReason: "cancelled" };
         }
@@ -344,66 +336,46 @@ export class AcpTranslatorPromptStream {
       };
 
       const submitted = new Promise<PromptResponse>((resolve, reject) => {
-        this.pendingPrompts.set(params.sessionId, {
+        const pending: AcpPendingPrompt = {
           sessionId: params.sessionId,
           sessionKey: session.sessionKey,
           ...(session.ledgerSessionId ? { ledgerSessionId: session.ledgerSessionId } : {}),
           idempotencyKey: runId,
+          recordUserPrompt: () => {
+            // The ACK and same-run output can both confirm acceptance. Queue the question once.
+            pending.recordUserPrompt = undefined;
+            return this.sessionUpdates.recordUserPrompt(pending, runId, params.prompt);
+          },
+          restoreSubscription: deliver ? restoreSubscription : undefined,
           disconnectContext: this.disconnects.activeContext ?? undefined,
           resolve,
           reject,
-        });
+        };
+        this.pendingPrompts.set(params.sessionId, pending);
         this.disconnects.armForActiveContext();
 
         const sendWithProvenanceFallback = async () => {
-          const markSendAccepted = (): boolean => {
-            const pending = this.getPendingPrompt(params.sessionId, runId);
-            if (!pending) {
-              return false;
-            }
-            pending.sendAccepted = true;
-            return true;
-          };
-          const applyTerminalAck = async (ack: ChatSendAck | undefined): Promise<boolean> => {
-            const status = normalizeTerminalChatSendAckStatus(ack?.status);
-            const pending = () => this.getPendingPrompt(params.sessionId, runId);
-            if (status === "timeout") {
-              const current = pending();
-              if (current) {
-                await this.finishPrompt(params.sessionId, current, "cancelled");
-              }
-              return true;
-            }
-            if (status === "error") {
-              const current = pending();
-              if (current) {
-                await this.rejectPendingPrompt(
-                  current,
-                  new Error("Chat failed before the run started; try again."),
-                );
-              }
-              return true;
-            }
-            if (status === "ok") {
-              if (!markSendAccepted()) {
-                return true;
-              }
-              await this.sessionUpdates.recordUserPrompt(session, runId, params.prompt);
-              const current = pending();
-              if (current) {
-                await this.finishPrompt(params.sessionId, current, "end_turn");
-              }
-              return true;
-            }
-            return false;
-          };
-
           const sendChat = async (payload: Record<string, unknown>): Promise<void> => {
             const ack = await this.gateway.request<ChatSendAck>("chat.send", payload, {
               timeoutMs: null,
             });
-            if (!(await applyTerminalAck(ack)) && markSendAccepted()) {
-              await this.sessionUpdates.recordUserPrompt(session, runId, params.prompt);
+            if (this.getPendingPrompt(params.sessionId, runId) !== pending) {
+              return;
+            }
+            const status = normalizeTerminalChatSendAckStatus(ack?.status);
+            if (status === "timeout") {
+              return this.finishPrompt(params.sessionId, pending, "cancelled");
+            }
+            if (status === "error") {
+              return this.rejectPendingPrompt(
+                pending,
+                new Error("Chat failed before the run started; try again."),
+              );
+            }
+            pending.sendAccepted = true;
+            await pending.recordUserPrompt?.();
+            if (status === "ok") {
+              await this.finishPrompt(params.sessionId, pending, "end_turn");
             }
           };
 
@@ -455,15 +427,33 @@ export class AcpTranslatorPromptStream {
     }
   }
 
+  private subscribeSessionMessages(sessionId: string, key: string): Promise<void> {
+    const current = this.messageSubscriptions.get(sessionId);
+    if (current?.key === key) {
+      return current.ready;
+    }
+    const ready: Promise<void> = this.gateway
+      .request<void>("sessions.messages.subscribe", { key, subscriptionId: `acp:${sessionId}` })
+      .catch((err: unknown) => {
+        if (this.messageSubscriptions.get(sessionId)?.ready === ready) {
+          this.messageSubscriptions.delete(sessionId);
+        }
+        throw err;
+      });
+    this.messageSubscriptions.set(sessionId, { key, ready });
+    return ready;
+  }
+
   async releaseSessionMessages(sessionId: string): Promise<void> {
-    const sessionKey = this.messageSubscriptions.get(sessionId);
-    if (sessionKey === undefined) {
+    const subscription = this.messageSubscriptions.get(sessionId);
+    if (!subscription) {
       return;
     }
     this.messageSubscriptions.delete(sessionId);
     try {
+      await subscription.ready;
       await this.gateway.request("sessions.messages.unsubscribe", {
-        key: sessionKey,
+        key: subscription.key,
         subscriptionId: `acp:${sessionId}`,
       });
     } catch (err) {
@@ -513,17 +503,7 @@ export class AcpTranslatorPromptStream {
       pending.resolve({ stopReason: "cancelled" });
     }
 
-    try {
-      const abortParams = {
-        sessionKey: session.sessionKey,
-        runId: scopedRunId,
-      };
-      await (abortTimeoutMs === undefined
-        ? this.gateway.request("chat.abort", abortParams)
-        : this.gateway.request("chat.abort", abortParams, { timeoutMs: abortTimeoutMs }));
-    } catch (err) {
-      this.log(`cancel error: ${String(err)}`);
-    }
+    await this.disconnects.abortGatewayRun(session.sessionKey, scopedRunId, abortTimeoutMs);
     await Promise.all(closingAdmissions);
   }
 
@@ -542,10 +522,7 @@ export class AcpTranslatorPromptStream {
 
   private getPendingPrompt(sessionId: string, runId: string): AcpPendingPrompt | undefined {
     const pending = this.pendingPrompts.get(sessionId);
-    if (pending?.idempotencyKey !== runId) {
-      return undefined;
-    }
-    return pending;
+    return pending?.idempotencyKey === runId ? pending : undefined;
   }
 
   private claimPendingPrompt(pending: AcpPendingPrompt): boolean {
@@ -658,13 +635,27 @@ export class AcpTranslatorPromptStream {
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
   ): Promise<void> {
+    const disposition = result.terminalReply?.disposition;
+    if (disposition) {
+      // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
+      void pending.recordUserPrompt?.();
+    }
+    if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
+      return this.finishPrompt(sessionId, pending, "cancelled", {
+        interruption: result.error?.trim() || "The run timed out before replying.",
+      });
+    }
     const reply = await this.readCommittedReply(pending, result);
     // A live final or cancellation can win while history is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;
     }
-    const sentText = pending.sentText ?? "";
     const outputText = reply.outputText;
+    if (outputText !== undefined) {
+      // Committed history can confirm a run that had no terminal reply metadata.
+      void pending.recordUserPrompt?.();
+    }
+    const sentText = pending.sentText ?? "";
     const unavailable =
       reply.unavailable ??
       (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);
@@ -680,20 +671,25 @@ export class AcpTranslatorPromptStream {
       return;
     }
     const recoveredText = outputText?.slice(sentText.length);
-    if (recoveredText) {
-      await this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false);
-    }
+    const recording = recoveredText
+      ? this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false)
+      : undefined;
     if (result.status !== "error") {
+      await recording;
       await this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
       return;
     }
     const message = result.error?.trim() || "run failed";
-    await this.emitPromptChunk(
-      pending,
-      "agent_message_chunk",
-      `[OpenClaw interruption] ${message}`,
-      false,
-    );
+    // Queue both chunks under this turn before waiting for either ledger write.
+    await Promise.all([
+      recording,
+      this.emitPromptChunk(
+        pending,
+        "agent_message_chunk",
+        `[OpenClaw interruption] ${message}`,
+        false,
+      ),
+    ]);
     if (result.stopReason === "length" || result.stopReason === "max_tokens") {
       await this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
       return;

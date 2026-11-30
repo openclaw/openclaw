@@ -181,9 +181,13 @@ export class SessionOrganizer {
     );
   }
 
-  startSessionDrag(session: SidebarRecentSession): void {
+  startSessionDrag(session: SidebarRecentSession, fromPinned = false): void {
     this.draggingSessionKey = session.key;
-    const shortcut = serializeSidebarEntry({ type: "session", key: session.key, rail: true });
+    const shortcut = serializeSidebarEntry({
+      type: "session",
+      key: session.key,
+      rail: fromPinned ? undefined : true,
+    });
     this.draggingSidebarEntry = this.deps.sidebarEntries.includes(shortcut) ? shortcut : null;
     this.sidebarZoneDragActive = session.pinnable;
     this.notify();
@@ -395,14 +399,18 @@ export class SessionOrganizer {
         targetSectionId,
         position,
         scope,
-        this.notify,
       ),
     );
   }
 
-  assignSessionCategory(session: SidebarRecentSession, category: string | null): Promise<void> {
+  assignSessionCategory(
+    session: SidebarRecentSession,
+    category: string | null,
+    unpinOnMove = false,
+  ): Promise<void> {
     return this.runOperation(
-      (operations, scope) => operations.assignSessionCategory(this.deps, session, category, scope),
+      (operations, scope) =>
+        operations.assignSessionCategory(this.deps, session, category, scope, { unpinOnMove }),
       true,
     );
   }
@@ -501,10 +509,14 @@ export class SessionOrganizer {
     if ((!sourceSectionId && !sessionKey) || (sourceSectionId && sectionId === "pinned")) {
       return;
     }
-    // Shared moves use loaded rows; personal pins can also resolve outside the roster.
+    const fromPinned = Boolean(
+      sessionKey &&
+      this.draggingSidebarEntry === serializeSidebarEntry({ type: "session", key: sessionKey }),
+    );
+    // A personal pin can have a live descriptor outside the current roster window.
     const session = sessionKey
       ? (this.deps.findSidebarMenuSessionByKey(sessionKey) ??
-        (sectionId === "pinned"
+        (sectionId === "pinned" || fromPinned
           ? this.deps.reconciledSidebarZone().sessionRows.get(sessionKey)
           : undefined))
       : undefined;
@@ -537,11 +549,8 @@ export class SessionOrganizer {
           this.setPersonalSessionPin(session.key, true);
         }
       }
-    } else if (session) {
-      const nextCategory = category ?? null;
-      if (session.category !== nextCategory || session.isChild) {
-        void this.assignSessionCategory(session, nextCategory);
-      }
+    } else if (session && !session.snapshot) {
+      void this.assignSessionCategory(session, category ?? null, fromPinned);
     }
     this.draggingSidebarSection = null;
     this.sessionDropTarget = null;
