@@ -18,16 +18,11 @@ function holdReplies(fixture: Fixture) {
   const turns = new Map<string, number>();
   const closed = new Set<string>();
   const goalTurn = new Map<string, boolean>();
-  // A goal turn's own prompt is its latest user message; earlier ones stay in its history.
-  const isGoalTurn = (body: string) =>
-    JSON.stringify(
-      JSON.parse(body).input.findLast((item: { role?: string }) => item.role === "user"),
-    ).includes("Advance the active goal");
   const hold = (id: string, body: string, response: ServerResponse) => {
     open.set(id, response);
     closed.delete(id);
     turns.set(id, (turns.get(id) ?? 0) + 1);
-    goalTurn.set(id, isGoalTurn(body));
+    goalTurn.set(id, body.includes("Advance the active goal"));
     response.on("close", () => open.get(id) === response && open.delete(id) && closed.add(id));
   };
   fixture.providerReplies.reply = (body, response) => {
@@ -36,7 +31,7 @@ function holdReplies(fixture: Fixture) {
       text(response, "Done.");
     } else if (!body.includes(WAKE)) {
       return id ? hold(id, body, response) : text(response, "Done.");
-    } else if (isGoalTurn(body)) {
+    } else if (body.includes("Advance the active goal")) {
       // The goal spawns a child, yields, and its next goal turn holds after the child's result.
       hold("hold-wake", body, response);
     } else if (!body.includes("function_call_output")) {
@@ -168,8 +163,11 @@ const ROWS: ReadonlyArray<{
       await ctx.fixture.restart();
       // The restart does not answer the old turn's model request; release it.
       ctx.stream.release("hold-restart");
+      // Her next message holds (its history names the goal), then the goal's next turn.
       await send(ctx.people.carol(), ctx.key, "Carry on");
-      await untilGoalTurn(ctx.stream, "hold-restart");
+      await until(() => ctx.stream.turns("hold-restart") === 3, "her message");
+      ctx.stream.release("hold-restart");
+      await until(() => ctx.stream.turns("hold-restart") === 4, "goal turn");
       return "hold-restart";
     },
     refused: ["carol chat.abort"],
