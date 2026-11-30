@@ -9,6 +9,8 @@ import ai.openclaw.app.ui.FoldAwarePrompt
 import ai.openclaw.app.ui.design.ClawTheme
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
@@ -94,16 +96,15 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
     )
   }
   val scope = rememberCoroutineScope()
-  val requestMicPermission = {
-    scope.launch {
-      if (!viewModel.requestRecordAudioPermission()) return@launch
-      if (currentTalkSetup.requiresSetup) {
-        showSetupMessage()
-      } else {
-        viewModel.setTalkModeEnabled(true)
+  val requestMicPermission =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+      // An empty result is a canceled prompt. Only an explicit denial can offer Settings.
+      when (result[Manifest.permission.RECORD_AUDIO]) {
+        true -> if (currentTalkSetup.requiresSetup) showSetupMessage() else viewModel.setTalkModeEnabled(true)
+        false -> scope.launch { viewModel.showSettingsForPermanentDenials(result) }
+        null -> Unit
       }
     }
-  }
 
   return {
     when (
@@ -112,7 +113,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
         requiresSetup = talkSetupReadiness.launch.requiresSetup,
       )
     ) {
-      ChatRealtimeTalkLaunch.RequestPermission -> requestMicPermission()
+      ChatRealtimeTalkLaunch.RequestPermission -> requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
       ChatRealtimeTalkLaunch.ShowSetupMessage -> showSetupMessage()
       ChatRealtimeTalkLaunch.StartTalk -> viewModel.setTalkModeEnabled(true)
     }

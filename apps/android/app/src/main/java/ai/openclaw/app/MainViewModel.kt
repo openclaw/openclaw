@@ -1208,6 +1208,10 @@ class MainViewModel internal constructor(
     }.getOrDefault(false)
   }
 
+  internal suspend fun showSettingsForPermanentDenials(grants: Map<String, Boolean>) {
+    permissionRequester?.showSettingsForPermanentDenials(grants)
+  }
+
   internal fun tryAcquireVoiceNoteMic(): Boolean = runtimeRef.value?.tryAcquireVoiceNoteMic() == true
 
   internal fun releaseVoiceNoteMic() {
