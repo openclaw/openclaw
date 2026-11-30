@@ -4,7 +4,10 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { generateSecureHex } from "../infra/secure-random.js";
 import { classifyAgentToolSource, getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  getAgentToolAvailabilityBinding,
+} from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
   isToolWrappedWithBeforeToolCallHook,
@@ -14,6 +17,7 @@ import {
 import {
   getBeforeToolCallDiagnosticOptions,
   getBeforeToolCallHookContext,
+  getBeforeToolCallSourceTool,
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
@@ -185,23 +189,10 @@ export function prepareToolSearchCatalogExecutionTool(
   return rewrapToolWithBeforeToolCallHook(tool, undefined, wrapperOptions);
 }
 
-function toCatalogEntry(
-  tool: CatalogTool,
-  sourceOverride?: CatalogSource,
-  hookContext?: HookContext,
-): ToolSearchCatalogEntry {
+function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): ToolSearchCatalogEntry {
   const classified = classifyAgentToolSource(tool);
   const source = sourceOverride ?? classified.source;
   const sourceName = sourceOverride === "client" ? "client" : classified.sourceName;
-  // SAFETY: source classification excludes client callbacks from the native hook wrapper.
-  const nativeTool = tool as AnyAgentTool;
-  const catalogTool =
-    source !== "client" && hookContext
-      ? rewrapToolWithBeforeToolCallHook(nativeTool, {
-          ...getBeforeToolCallHookContext(nativeTool),
-          ...hookContext,
-        })
-      : tool;
   return {
     id: `${source}:${sourceName?.trim() || "core"}:${tool.name}`,
     source,
@@ -215,7 +206,7 @@ function toCatalogEntry(
       ? { outputSchema: (tool as AnyAgentTool).outputSchema }
       : {}),
     ...(source === "openclaw" && isOnDemandCatalogTool(tool) ? { onDemand: true as const } : {}),
-    tool: catalogTool,
+    tool,
   };
 }
 
@@ -622,7 +613,9 @@ export function applyToolCatalogCompaction(
     params.toolHookContext?.config ?? params.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const hasGatewayPolicy = Boolean(config?.tools?.gatewayPolicy);
   const toolHookContext = params.toolHookContext
-    ? { ...params.toolHookContext, config }
+    ? params.toolHookContext.config === config
+      ? params.toolHookContext
+      : { ...params.toolHookContext, config }
     : hasGatewayPolicy
       ? { config }
       : undefined;
@@ -652,6 +645,7 @@ export function applyToolCatalogCompaction(
   const visible: AnyAgentTool[] = [];
   const directTools: AnyAgentTool[] = [];
   const catalog: ToolSearchCatalogEntry[] = [];
+  const hookFields = toolHookContext ? Object.entries(toolHookContext) : [];
   const selected = createToolSearchSelectionMatcher(params.selection);
   // An on-demand tool stays direct unless this runner can load it on its first direct call.
   const keepOnDemandDirect = (tool: AnyAgentTool) =>
@@ -682,7 +676,23 @@ export function applyToolCatalogCompaction(
     }
     if (catalogsTool(tool)) {
       const directVisible = isDirectVisible(tool);
-      catalog.push({ ...toCatalogEntry(tool, undefined, toolHookContext), directVisible });
+      const entry = toCatalogEntry(tool);
+      if (entry.source !== "client" && toolHookContext) {
+        const bound = getBeforeToolCallHookContext(tool);
+        // Availability owners can mutate the catalog view. Keep it independent
+        // of the already-published tool when the owner needs that projection.
+        if (
+          getAgentToolAvailabilityBinding(tool) ||
+          !getBeforeToolCallSourceTool(tool) ||
+          !bound ||
+          (bound !== toolHookContext &&
+            !hookFields.every(([key, value]) => Object.is(Reflect.get(bound, key), value)))
+        ) {
+          entry.tool = rewrapToolWithBeforeToolCallHook(tool, { ...bound, ...toolHookContext });
+        }
+      }
+      entry.directVisible = directVisible;
+      catalog.push(entry);
       if (!directVisible) {
         continue;
       }

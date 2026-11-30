@@ -1,19 +1,23 @@
 .workboard-session-tile {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  padding: 14px;
+  padding: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--panel);
   color: var(--text);
   font: inherit;
   text-align: start;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
 }
 
 .workboard-session-tile:hover,
 .workboard-session-tile:focus-within {
-  border-color: var(--workboard-column-accent);
+  border-color: var(--border-strong);
+  background: var(--card);
 }
 
 .workboard-session-tile--dragging {
@@ -45,13 +49,15 @@
   font: inherit;
   text-align: inherit;
   overflow-wrap: anywhere;
+  font-size: calc(13px * var(--control-ui-text-scale));
   font-weight: 600;
   line-height: 1.4;
 }
 
 .workboard-session-tile__headline {
   color: var(--muted);
-  line-height: 1.45;
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
@@ -63,7 +69,7 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 0.76rem;
+  font-size: var(--control-ui-text-xs);
 }
 
 .workboard-session-tile__meta {
@@ -71,8 +77,8 @@
 }
 
 .workboard-session-tile__agent > span {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 
 .workboard-session-pr {
@@ -97,7 +103,11 @@ a.workboard-session-pr:hover {
   height: 14px;
 }
 
-.workboard-session-tile__time,
+.workboard-session-tile__time {
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+}
+
 .workboard-sessions__empty,
 .workboard-sessions-editor__help {
   color: var(--muted);
@@ -135,44 +145,21 @@ a.workboard-session-pr:hover {
   padding: 0;
 }
 
-.workboard-board-kind legend,
-.workboard-sessions-editor legend {
+.workboard-board-kind legend {
   padding: 0 0 8px;
   font-weight: 600;
 }
 
 .workboard-sessions-editor {
   display: grid;
-  gap: 14px;
-  min-width: 0;
+  gap: var(--space-4);
   padding: 0;
+  margin: 0;
   border: 0;
+  min-width: 0;
 }
-
-.workboard-sessions-editor__column {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(100px, 0.5fr);
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.workboard-sessions-editor label {
-  display: grid;
-  gap: 6px;
-  font-size: 0.8rem;
-}
-
-.workboard-sessions-editor label:has(> input[type="radio"]) {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 44px;
-
-  > input {
-    margin: 0;
-  }
+.workboard-sessions-editor [role="alert"] {
+  color: var(--warn);
 }
 
 .workboard-sessions-scope__options {
@@ -195,16 +182,9 @@ a.workboard-session-pr:hover {
   width: 100%;
   min-width: 0;
 }
-
-.workboard-sessions-editor__description,
-.workboard-sessions-editor__actions {
-  grid-column: 1 / -1;
-}
-
-.workboard-sessions-editor__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.workboard-sessions-editor__help {
+  margin: 0;
+  line-height: 1.45;
 }
 
 button.workboard-heading__scope-name {

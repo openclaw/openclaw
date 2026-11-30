@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
+import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import {
   createGatewayReadyAnnouncer,
@@ -32,6 +33,7 @@ import {
   finishUpdateRunAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
+import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -194,6 +196,66 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
       );
     } else {
       expect(maintenanceWarning).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each(["timestamps", "gitCommit"] as const)(
+  "reloads a boot-maintained plugin only when its artifact changes (%s)",
+  async (change) => {
+    const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-boot-plugin-identity-"));
+    directories.push(state);
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    const previous = {
+      source: "git" as const,
+      spec: "git+https://example.com/example.git",
+      installPath: path.join(state, "plugins", "example"),
+      version: "1.0.0",
+      gitCommit: "a".repeat(40),
+      resolvedAt: "2026-11-27T00:00:00.000Z",
+      installedAt: "2026-11-27T00:00:00.000Z",
+      acceptedSurfaceAt: "2026-11-27T00:00:00.000Z",
+    };
+    const current = {
+      ...previous,
+      gitCommit: change === "gitCommit" ? "b".repeat(40) : previous.gitCommit,
+      resolvedAt: "2026-11-29T00:00:00.000Z",
+      installedAt: "2026-11-29T00:00:00.000Z",
+      acceptedSurfaceAt: "2026-11-29T00:00:00.000Z",
+    };
+    const reload = vi.fn(async () => ({
+      operationId: "plugin-maintenance-reload",
+      generation: 2,
+      pluginIds: ["example"],
+      restartRequired: false,
+    }));
+    vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "ok",
+          changed: true,
+          reloadTargets: collectPluginReloadTargets({ example: previous }, { example: current }),
+        }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+
+    await bootReady();
+    await Promise.all(backgroundWork);
+
+    expect(runCommandWithTimeout).toHaveBeenCalledOnce();
+    expect(maintenanceWarning).not.toHaveBeenCalled();
+    if (change === "gitCommit") {
+      expect(reload).toHaveBeenCalledExactlyOnceWith([
+        { pluginId: "example", installHash: hashStableJson(current) },
+      ]);
+    } else {
+      expect(reload).not.toHaveBeenCalled();
     }
   },
 );

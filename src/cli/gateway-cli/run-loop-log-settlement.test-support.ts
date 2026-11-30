@@ -31,7 +31,7 @@ export function registerGatewayLogSettlementTests({
   | "restartGatewayProcessWithFreshPid"
   | "withRunningGateway"
 >) {
-  it("includes retained blocker kinds and counts in the received restart log", async () => {
+  it("includes blocker kinds, counts and labels in the console-visible restart message", async () => {
     restartGatewayProcessWithFreshPid.mockReturnValueOnce({ mode: "supervised" });
     await withRunningGateway(async ({ captureSignal, exited }) => {
       const retained =
@@ -41,14 +41,16 @@ export function registerGatewayLogSettlementTests({
         captureSignal("SIGUSR2")();
         await waitForLoopCondition(
           () =>
-            gatewayLog.info.mock.calls.some(
-              ([message]) => message === "received SIGUSR2; restarting",
+            gatewayLog.info.mock.calls.some(([message]) =>
+              message.startsWith("received SIGUSR2; restarting"),
             ),
           "the received restart log was not emitted",
         );
-        expect(gatewayLog.info).toHaveBeenCalledWith("received SIGUSR2; restarting", {
-          blockers: expect.objectContaining({ rootRequests: 1 }),
-        });
+        expect(gatewayLog.info).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'blockers=[{"kind":"root-request","count":1,"message":"1 active gateway request(s): retained-work"}]',
+          ),
+        );
       } finally {
         retained?.release();
       }
