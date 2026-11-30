@@ -29,7 +29,7 @@ function normalizeExitCode(exitCode: number | string | null | undefined): number
  * presence — not the log's length — is what says the run reached an end.
  * The `FAILED` line stays last so a reader still ends on the failure text.
  */
-export function writeExitTrailer(
+function writeExitTrailer(
   tool: string,
   exitCode: number | string | null | undefined,
   log: (value: unknown) => void = console.error,
