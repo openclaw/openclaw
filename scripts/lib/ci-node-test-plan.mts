@@ -424,7 +424,7 @@ const MAX_BUNDLED_NODE_TEST_PATTERNS = 64;
 // Compact bundles trade a little serial work for fewer ephemeral runner registrations.
 // Keep runner classes and subprocess isolation intact while bounding each combined job.
 // Settle the original 360s placement before compacting only its parallel rows.
-// Serial jobs retain 200s/276s caps; expanded serial jobs retain 210s.
+// Default serial targets remain 200s/276s, or 210s for expanded serial jobs.
 const COMPACT_LARGE_NODE_TEST_JOB_SECONDS = 200;
 const COMPACT_SMALL_NODE_TEST_JOB_SECONDS = 276;
 const COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS = 360;
@@ -442,6 +442,9 @@ const COMPACT_HYBRID_RUNTIME_JOB_SECONDS =
 // Split groups above this hosted prediction before packing. Hybrid reuses the
 // hosted-derived splits so retries cannot reunite an oversized hosted group.
 const COMPACT_GITHUB_MAX_PREDICTED_SECONDS = 150;
+// Capacity retries keep the largest composite target below half the ordinary
+// 60-minute deadline: 210s * 8 = 28 minutes. Actual deadlines remain unchanged.
+const COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT = 8;
 // Hosted run 35477045216 timed out after an hour on a 203-file serial stripe;
 // its 196-file sibling took 2867s. Bound admission independently of stale costs.
 const COMPACT_HOSTED_STORAGE_STATE_MAX_FILES = 64;
@@ -3668,23 +3671,42 @@ function storageModuleWorkFloor(
   );
 }
 
+type CompactGroupSplitOptions = {
+  observedSeconds?: number;
+  runtimePartition?: ReturnType<typeof partitionRuntimeTestFiles>;
+  splitHostedToolingTails?: boolean;
+  hostedToolingTailBudgets?: ReadonlyMap<string, number>;
+  hostedToolingTailDonation?: HostedToolingTailDonation;
+  onHostedToolingTailDonation?: (donation: HostedToolingTailDonation) => void;
+  selectedToolingFiles?: ReadonlySet<string>;
+  hostedMain?: boolean;
+  fullInventory?: boolean;
+  hostedTimeScale?: number;
+};
+
 function splitOversizedCompactGroup(
   group: NodeTestShardGroup,
   runnerBackend: string | undefined,
-  observedSeconds = 0,
-  runtimePartition?: ReturnType<typeof partitionRuntimeTestFiles>,
-  splitHostedToolingTails = false,
-  hostedToolingTailBudgets?: ReadonlyMap<string, number>,
-  hostedToolingTailDonation?: HostedToolingTailDonation,
-  onHostedToolingTailDonation?: (donation: HostedToolingTailDonation) => void,
-  selectedToolingFiles?: ReadonlySet<string>,
-  hostedMain = false,
-  fullInventory = false,
+  {
+    observedSeconds = 0,
+    runtimePartition,
+    splitHostedToolingTails = false,
+    hostedToolingTailBudgets,
+    hostedToolingTailDonation,
+    onHostedToolingTailDonation,
+    selectedToolingFiles,
+    hostedMain = false,
+    fullInventory = false,
+    hostedTimeScale = 1,
+  }: CompactGroupSplitOptions = {},
 ): Array<{ group: NodeTestShardGroup; seconds: number }> {
   // Hybrid groups must fit both the first-attempt runner and hosted retries;
   // a faster retry estimate must not leave a slow first attempt unsplit.
   const isCliProcess = group.shard_name === "agentic-cli-process";
   const isTooling = isParallelToolingGroup(group);
+  const timeScale = runnerBackend === "github" && !isTooling ? hostedTimeScale : 1;
+  const splitTargetSeconds = COMPACT_GITHUB_MAX_PREDICTED_SECONDS * timeScale;
+  const childTargetSeconds = COMPACT_SERIAL_NODE_TEST_JOB_SECONDS * timeScale;
   const hostedFileLimit =
     // Full inventories retain the main file bounds. Gateway methods also keep
     // their incident-backed bound in ordinary hosted compact PR layouts.
@@ -3698,6 +3720,7 @@ function splitOversizedCompactGroup(
       : undefined);
   const exceedsHostedFileLimit =
     hostedFileLimit !== undefined && (group.includePatterns?.length ?? 0) > hostedFileLimit;
+  const needsExplicitHostedFiles = hostedFileLimit !== undefined && !group.includePatterns;
   const splitHostedUpdate =
     hostedMain &&
     (group.includePatterns?.length ?? 0) > 1 &&
@@ -3754,10 +3777,11 @@ function splitOversizedCompactGroup(
   if (
     !isCliProcess &&
     !exceedsHostedFileLimit &&
+    !needsExplicitHostedFiles &&
     !splitHostedUpdate &&
     !runtimePartition &&
     !hasSplitTimingHistory &&
-    Math.max(measuredProfileSeconds, measuredHostedSeconds) <= COMPACT_GITHUB_MAX_PREDICTED_SECONDS
+    Math.max(measuredProfileSeconds, measuredHostedSeconds) <= splitTargetSeconds
   ) {
     return [{ group, seconds: measuredProfileSeconds }];
   }
@@ -3795,7 +3819,12 @@ function splitOversizedCompactGroup(
     hostedProfileSeconds + Math.round(splitBuildSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE),
   );
   if (!includePatterns || includePatterns.length < 2 || totalWeight === 0) {
-    return [{ group, seconds: profileSeconds }];
+    return [
+      {
+        group: needsExplicitHostedFiles && includePatterns ? { ...group, includePatterns } : group,
+        seconds: profileSeconds,
+      },
+    ];
   }
 
   // The prerequisite is charged once per emitted job. Include it in placement
@@ -3915,7 +3944,7 @@ function splitOversizedCompactGroup(
             : files.length,
           Math.max(
             1,
-            Math.ceil(remainingSeconds / COMPACT_GITHUB_MAX_PREDICTED_SECONDS),
+            Math.ceil(remainingSeconds / splitTargetSeconds),
             hostedFileLimit ? Math.ceil(files.length / hostedFileLimit) : 1,
           ),
         ),
@@ -4019,19 +4048,18 @@ function splitOversizedCompactGroup(
   if (
     !runtimePartition &&
     !exceedsHostedFileLimit &&
+    !needsExplicitHostedFiles &&
     !splitHostedUpdate &&
     (!parallelGateway || completeMeasuredSeconds === 0) &&
-    Math.max(splitSeconds, completeMeasuredSeconds) <= COMPACT_GITHUB_MAX_PREDICTED_SECONDS
+    Math.max(splitSeconds, completeMeasuredSeconds) <= splitTargetSeconds
   ) {
     return [
       {
         group: measuredGroup,
-        seconds: parallelCommands
-          ? Math.max(
-              profileSeconds,
-              runnerBackend === "github" ? completeHostedSeconds : completeBlacksmithSeconds,
-            )
-          : profileSeconds,
+        seconds: Math.max(
+          profileSeconds,
+          runnerBackend === "github" ? completeHostedSeconds : completeBlacksmithSeconds,
+        ),
       },
     ];
   }
@@ -4138,7 +4166,7 @@ function splitOversizedCompactGroup(
     const childFloor = Math.max(measuredChild, fileWorkFloor);
     if (childFloor > 0) {
       if (
-        childFloor > COMPACT_SERIAL_NODE_TEST_JOB_SECONDS &&
+        childFloor > childTargetSeconds &&
         !child.requiresDist &&
         !child.pretestBuildMode &&
         patterns.length > 1 &&
@@ -4153,7 +4181,7 @@ function splitOversizedCompactGroup(
         return splitOversizedCompactGroup(
           { ...child, env: { ...child.env, ...PINNED_COMPACT_GROUP_ENV } },
           runnerBackend,
-          childFloor,
+          { observedSeconds: childFloor, hostedTimeScale },
         );
       }
       if (measuredChild > 0) {
@@ -4861,7 +4889,10 @@ function routeRunsOnJobs(
 
 function createCompactNodeTestShardBundles(
   sourceShards: readonly NodeTestShard[],
-  options: NodeTestPlanOptions & { groupSeconds?: Map<NodeTestShardGroup, number> },
+  options: NodeTestPlanOptions & {
+    groupSeconds?: Map<NodeTestShardGroup, number>;
+    hostedTimeScale?: number;
+  },
   compactMode: CompactNodeTestPlanMode,
   selectedToolingFiles?: ReadonlySet<string>,
   splitHostedToolingTails = false,
@@ -4889,6 +4920,8 @@ function createCompactNodeTestShardBundles(
     options.runnerBackend === "github"
       ? COMPACT_GITHUB_NODE_TEST_JOB_CAP
       : COMPACT_NODE_TEST_JOB_CAP;
+  const hostedTimeScale = options.runnerBackend === "github" ? (options.hostedTimeScale ?? 1) : 1;
+  const hostedSeconds = (seconds: number) => seconds * hostedTimeScale;
   const compactNodeJobCap = options.compactNodeJobCap ?? profileJobCap;
   if (!Number.isSafeInteger(compactNodeJobCap) || compactNodeJobCap < 1) {
     throw new Error("compact Node job cap must be a positive integer");
@@ -4928,7 +4961,7 @@ function createCompactNodeTestShardBundles(
       ),
   );
   const groupsByRunner = new Map<string, [NodeTestShardGroup, ...NodeTestShardGroup[]]>();
-  const synthesizedSplitSeconds = new Map<string, number>();
+  const plannedGroupSeconds = new Map<string, number>();
   const selectedToolingTimings =
     selectedToolingFiles && (isBlacksmithProfile || options.runnerBackend === "hybrid")
       ? readToolingFileTimings("blacksmith")
@@ -4973,20 +5006,19 @@ function createCompactNodeTestShardBundles(
       isParallelCommandsGroup(group) ||
       runtimePartition !== undefined ||
       (group.pretestBuildMode !== undefined && group.includePatterns === undefined)
-        ? splitOversizedCompactGroup(
-            group,
-            options.runnerBackend,
-            0,
+        ? splitOversizedCompactGroup(group, options.runnerBackend, {
             runtimePartition,
             splitHostedToolingTails,
             hostedToolingTailBudgets,
             hostedToolingTailDonation,
-            collectTailDonation,
+            onHostedToolingTailDonation: collectTailDonation,
             selectedToolingFiles,
-            options.runnerBackend === "github" &&
+            hostedMain:
+              options.runnerBackend === "github" &&
               (compactMode === "push" || options.mainValidation === true),
-            options.includeReleaseOnlyRuntimeTests === true,
-          )
+            fullInventory: options.includeReleaseOnlyRuntimeTests === true,
+            hostedTimeScale,
+          })
         : [{ group, seconds: estimateCompactGroupSeconds(group, options.runnerBackend) }];
     const reducedToolingTier =
       !includeTooling &&
@@ -5125,15 +5157,9 @@ function createCompactNodeTestShardBundles(
       } else {
         groupsByRunner.set(key, [planned.group]);
       }
-      // Exact child measurements replace parent projections. Changed membership
-      // keeps its parent floor until the new workload has an observation.
-      if (
-        selectedTooling ||
-        isParallelCommandsGroup(group) ||
-        planned.group.shard_name !== group.shard_name
-      ) {
-        synthesizedSplitSeconds.set(compactGroupTimingKey(planned.group), planned.seconds);
-      }
+      // A reunited owner can still carry a higher complete-generation floor.
+      // Preserve the split owner's price even when its shard name is unchanged.
+      plannedGroupSeconds.set(compactGroupTimingKey(planned.group), planned.seconds);
     }
   }
 
@@ -5147,7 +5173,7 @@ function createCompactNodeTestShardBundles(
     let facts = stripeFacts.get(group);
     if (!facts) {
       const seconds = Math.max(
-        synthesizedSplitSeconds.get(compactGroupTimingKey(group)) ?? 0,
+        plannedGroupSeconds.get(compactGroupTimingKey(group)) ?? 0,
         estimateCompactStripeSeconds(group, options.runnerBackend),
         storageModuleWorkFloor(group, options.runnerBackend),
       );
@@ -5218,8 +5244,8 @@ function createCompactNodeTestShardBundles(
     COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS,
     compactToolingTestSecondsLimit([], options.runnerBackend, options.mainValidation),
     COMPACT_HYBRID_SERIAL_CLI_JOB_SECONDS,
-    COMPACT_EXCLUSIVE_JOB_SECONDS,
-    COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS,
+    hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS),
+    hostedSeconds(COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS),
     COMPACT_LARGE_NODE_TEST_JOB_SECONDS,
     COMPACT_SMALL_NODE_TEST_JOB_SECONDS,
   );
@@ -5292,9 +5318,9 @@ function createCompactNodeTestShardBundles(
         : combined.every(isParallelToolingGroup)
           ? compactToolingTestSecondsLimit(combined, options.runnerBackend, options.mainValidation)
           : exclusive && !sharesHostedBuild
-            ? COMPACT_EXCLUSIVE_JOB_SECONDS
+            ? hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS)
             : usesExpandedRunnerProfile(options.runnerBackend)
-              ? COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS
+              ? hostedSeconds(COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS)
               : resolveCiNodeTestRunnerClass(group.runner).secondsCap;
       const parallel =
         usesBlacksmithRunner &&
@@ -5336,7 +5362,7 @@ function createCompactNodeTestShardBundles(
   const hostedBinBudget = (groups: NodeTestShardGroup[]) =>
     groups.every(isParallelToolingGroup)
       ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
-      : COMPACT_EXCLUSIVE_JOB_SECONDS;
+      : hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS);
   if (packsHostedTooling) {
     const anchors = packedBins;
     const hostedGroups = hostedToolingGroups.toSorted(
@@ -5446,7 +5472,7 @@ function createCompactNodeTestShardBundles(
   }
 
   const compactJobCap = effectiveJobCap(packedBins);
-  if (packsHostedTooling && compactJobs.length > compactJobCap) {
+  if (packsHostedTooling && compactJobs.length > compactJobCap && hostedTimeScale === 1) {
     if (!splitHostedToolingTails) {
       // Repartition once at the file owner so timing identities and build costs
       // describe the smaller tails before the same admission checks pack them.
@@ -5776,6 +5802,31 @@ function createCompactNodeTestShardBundles(
         true,
       );
     }
+    if (
+      options.runnerBackend === "github" &&
+      hostedTimeScale < COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT
+    ) {
+      // Fresh measured work can exceed the short targets without exceeding
+      // execution capacity. Rebuild its stripes and bins together; retain the
+      // settled tooling partitions and every resource/file admission rule.
+      const nextScale =
+        hostedTimeScale === 1
+          ? Math.min(
+              COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT,
+              Math.max(2, Math.ceil(measuredJobs.length / compactJobCap)),
+            )
+          : COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT;
+      return createCompactNodeTestShardBundles(
+        sourceShards,
+        { ...options, hostedTimeScale: nextScale },
+        compactMode,
+        selectedToolingFiles,
+        splitHostedToolingTails,
+        hostedToolingTailBudgets,
+        hostedToolingTailDonation,
+        prioritizeSerialGateway,
+      );
+    }
     if (options.runnerBackend === "hybrid") {
       measuredJobs = packCompactNodeTestJobsToCapacity(measuredJobs, {
         compactJobCap,
@@ -5799,6 +5850,16 @@ function createCompactNodeTestShardBundles(
       continue;
     }
     job.predictedTestSeconds = estimateParallelTestSeconds(job.groups, estimateStripeSeconds);
+  }
+  if (hostedTimeScale > 1) {
+    const overdue = measuredJobs.find(
+      (job) => job.predictedSeconds! > (job.timeoutMinutes ?? 60) * 60,
+    );
+    if (overdue) {
+      throw new Error(
+        `compact github node test plan exceeds the existing ${overdue.checkName} deadline`,
+      );
+    }
   }
   if (options.groupSeconds) {
     for (const job of measuredJobs) {
