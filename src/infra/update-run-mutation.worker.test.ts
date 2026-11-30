@@ -132,7 +132,7 @@ it.each(["missing", "replacement"] as const)(
     const context = captureOpenClawStateWorkerContext(options);
     renameSync(databasePath, `${databasePath}.retained`);
     if (state === "replacement") {
-      using replacement = new DatabaseSync(databasePath);
+      using _replacement = new DatabaseSync(databasePath);
     }
 
     await expect(
