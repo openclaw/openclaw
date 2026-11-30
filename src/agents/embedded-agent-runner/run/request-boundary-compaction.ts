@@ -148,18 +148,26 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
-    // Saved usage and preflight's margin can still request early maintenance.
-    const preflight = requestAnchor
-      ? undefined
-      : shouldPreemptivelyCompactBeforePrompt({
-          ...budget,
-          messages: context.messages,
-          systemPrompt: context.systemPrompt,
-          prompt: "",
-          toolSchemaTokens: fixedTokenPressure
-            ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-            : estimateToolSchemaTokenPressure(context.tools),
-        });
+    // After restoring a text checkpoint, price the current projection rather than
+    // adding today's system prompt to saved usage that already included a system prompt.
+    // Provider-owned checkpoints still need the replay estimator for their opaque prefix.
+    const priceTextReplay =
+      !requestAnchor &&
+      !native &&
+      params.session.messages[0]?.role === "compactionSummary" &&
+      outgoing.pressureSource === "transcript_estimate";
+    const preflight =
+      requestAnchor || priceTextReplay
+        ? undefined
+        : shouldPreemptivelyCompactBeforePrompt({
+            ...budget,
+            messages: context.messages,
+            systemPrompt: context.systemPrompt,
+            prompt: "",
+            toolSchemaTokens: fixedTokenPressure
+              ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
+              : estimateToolSchemaTokenPressure(context.tools),
+          });
     const maintenance = preflight ? (preflight.compactionReplay ?? preflight) : outgoing;
     // The boundary sends the complete window plus its summary request. It starts at
     // the client threshold ratio, capped by the reserve-based prompt budget, so every
@@ -175,10 +183,10 @@ export function createRequestBoundaryCompaction(params: {
         resolveCompactionThreshold({ contextWindowTokens: contextTokens, reserveTokensFloor: 0 }),
       ),
     );
-    if (
-      Math.max(outgoing.estimatedPromptTokens, maintenance.estimatedPromptTokens) <
-      softTriggerTokens
-    ) {
+    const maintenanceTokens = priceTextReplay
+      ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+      : maintenance.estimatedPromptTokens;
+    if (Math.max(outgoing.estimatedPromptTokens, maintenanceTokens) < softTriggerTokens) {
       return undefined;
     }
     const fallback = (reason: string) => {
