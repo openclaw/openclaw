@@ -159,12 +159,12 @@ suite.define(() => {
             await confirmation
               .getByRole("button", { name: `Switch to ${gatewayUrl.host}`, exact: true })
               .click();
-            const capture = async (name: string, selector: string) => {
+            const capture = async (name: string, selector: string, target = page) => {
               if (!process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
                 return;
               }
-              const surface = page.locator(selector);
-              const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
+              const surface = target.locator(selector);
+              const frame = await takeControlUiScreenshotFrame(target, surface, [surface], {
                 animations: "disabled",
                 scrollTo: surface,
               });
@@ -190,25 +190,92 @@ suite.define(() => {
             const draft = page.locator(".identity-name-control input");
             await draft.fill("Local draft");
             const editor = await page.context().newPage();
+            let holdSelf = false;
+            let selfRequestId: string | undefined;
+            let releaseSelf: (() => void) | undefined;
+            const avatarReplies = new Map<string, boolean | undefined>();
+            type RpcFrame = { type: string; method?: string; id?: string; ok?: boolean };
+            await editor.routeWebSocket(gatewayUrl.href, (socket) => {
+              const server = socket.connectToServer();
+              socket.onMessage((message) => {
+                const frame = JSON.parse(message.toString()) as RpcFrame;
+                if (frame.type === "req" && frame.id) {
+                  if (holdSelf && frame.method === "users.self") {
+                    holdSelf = false;
+                    selfRequestId = frame.id;
+                  } else if (frame.method === "users.setAvatar") {
+                    avatarReplies.set(frame.id, undefined);
+                  }
+                }
+                server.send(message);
+              });
+              server.onMessage((message) => {
+                const frame = JSON.parse(message.toString()) as RpcFrame;
+                if (frame.type === "res" && frame.id) {
+                  if (frame.id === selfRequestId) {
+                    expect(frame.ok).toBe(true);
+                    releaseSelf = () => {
+                      selfRequestId = undefined;
+                      socket.send(message);
+                    };
+                    return;
+                  }
+                  if (avatarReplies.has(frame.id)) {
+                    avatarReplies.set(frame.id, frame.ok);
+                  }
+                }
+                socket.send(message);
+              });
+            });
             await editor.goto(new URL("settings/profile", suite.server.baseUrl).href);
             const nameInput = editor.locator(".identity-name-control input");
             await expect.poll(() => nameInput.inputValue()).toBe("Test Person");
             await nameInput.fill("Remote Person");
             await nameInput.press("Enter");
             await text(".profile-hero__name").toBe("Remote Person");
-            // The sibling's profile event can arrive before this editor's save completes.
+            const avatarButton = editor.locator(".identity-avatar-control > button");
+            await expect.poll(() => avatarButton.isEnabled()).toBe(true);
             const [chooser] = await Promise.all([
               editor.waitForEvent("filechooser"),
               editor.getByRole("button", { name: "Choose image" }).click(),
             ]);
-            await chooser.setFiles({
+            const avatar = {
               name: "avatar.png",
               mimeType: "image/png",
               buffer: Buffer.from(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a6kAAAAASUVORK5CYII=",
                 "base64",
               ),
-            });
+            };
+            holdSelf = true;
+            await editor.locator(".profile-refresh").click();
+            await expect.poll(() => typeof releaseSelf).toBe("function");
+            const identitySection = "#settings-profile-identity";
+            const identity = editor.locator(identitySection);
+            try {
+              await expect.poll(() => avatarButton.isEnabled()).toBe(false);
+              await chooser.setFiles(avatar);
+              await expect
+                .poll(() => identity.locator("[role=alert]").allTextContents())
+                .toEqual([
+                  "Your profile is busy. Wait for it to finish, then choose the image again.",
+                ]);
+              expect(await avatarButton.textContent()).toBe("Loading…");
+              expect(avatarReplies.size).toBe(0);
+            } finally {
+              try {
+                await capture("avatar-refresh-real-gateway.png", identitySection, editor);
+              } finally {
+                releaseSelf?.();
+              }
+            }
+            await expect.poll(() => avatarButton.isEnabled()).toBe(true);
+            const [retry] = await Promise.all([
+              editor.waitForEvent("filechooser"),
+              editor.getByRole("button", { name: "Choose image" }).click(),
+            ]);
+            await retry.setFiles(avatar);
+            await expect.poll(() => [...avatarReplies.values()]).toEqual([true]);
             const image = editor.locator(".identity-avatar-control img");
             await expect
               .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
@@ -219,6 +286,7 @@ suite.define(() => {
             await expect
               .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
               .toBeGreaterThan(0);
+            await capture("avatar-retry-real-gateway.png", identitySection, editor);
             await nameInput.fill("");
             await nameInput.press("Enter");
             await text(".profile-hero__name").toBe(`Person ${guest.id.slice(0, 8)}`);

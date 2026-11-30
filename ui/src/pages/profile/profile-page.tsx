@@ -57,6 +57,7 @@ import { ModelAccounts } from "./model-accounts.tsx";
 import { OpenClawIdIdentity } from "./openclaw-id-identity.tsx";
 import { PersonalInstructions } from "./personal-instructions.tsx";
 import { ProfileAttribution } from "./profile-attribution.tsx";
+import { ProfileAvatarPicker } from "./profile-avatar-picker.tsx";
 import { userProfileAvatarUrl } from "./profile-avatar-url.ts";
 import { ProfileHero } from "./profile-hero.tsx";
 import { type IdentityChange, ProfileState } from "./profile-state.ts";
@@ -367,26 +368,14 @@ export function ProfilePage(route: { routeData?: string | null }) {
                         )}
                       </Show>
                       <Show when={canEditIdentity() && canUpload()}>
-                        <button
-                          type="button"
-                          class="btn btn--sm"
-                          disabled={busy() !== null}
-                          onClick={() => {
+                        <ProfileAvatarPicker
+                          busy={busy()}
+                          onChoose={() => {
                             if (canEditIdentity() && uploadsEnabled(context.config)) {
                               avatarInput?.click();
                             }
                           }}
-                        >
-                          {t(
-                            busy() === "avatar"
-                              ? "profilePage.identity.processingAvatar"
-                              : busy() === "loading"
-                                ? "common.loading"
-                                : busy()
-                                  ? "common.saving"
-                                  : "profilePage.identity.chooseAvatar",
-                          )}
-                        </button>
+                        />
                       </Show>
                     </span>
                   }
