@@ -8,7 +8,7 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
-- Clients advertising `session-search-match-lines` may receive optional `matchLines` on scoped `sessions.search` hits: zero-based locations in the indexed message text. Clients that do not opt in retain the previous response shape. The message remains a valid navigation target without line locations.
+- Clients advertising `session-search-match-lines` may receive optional `matchLines` on scoped `sessions.search` hits: zero-based locations in the indexed message text. For the same clients, saved commentary segments in `chat.history` and `chat.startup` can carry the corresponding half-open `startLine`/`endLine` range on `openclawStreamFallback`. Clients that do not opt in retain the previous search and history response shapes. The message remains a valid navigation target without line locations.
 
 - `agents.create` accepts an optional `locale` for its saved introduction and onboarding conversation. Additive; protocol stays v4.
 

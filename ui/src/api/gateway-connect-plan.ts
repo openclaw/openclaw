@@ -304,13 +304,9 @@ export async function buildBrowserGatewayConnectPlan({
           "session-scoped-events",
           "personal-session-pins",
           "presence-deltas",
+          "session-search-match-lines",
           ...(!nativeAuth
-            ? [
-                "session-search-match-lines",
-                "session-row-deltas",
-                "session-event-field-refs",
-                "roster-message-bodies-optional",
-              ]
+            ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
           "inline-widgets",
           "model-selection-policy",

@@ -1,4 +1,7 @@
-import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord as readObjectRecord,
+  asOptionalRecord as readRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import {
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
@@ -11,9 +14,31 @@ import {
   truncateChatHistoryText,
 } from "./chat-display-projection.helpers.js";
 
+export function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknown[] {
+  const hasExplicitPhasedText = content.some((block) => {
+    const entry = readObjectRecord(block);
+    return (
+      entry && isAssistantTextContentType(entry.type) && parseAssistantTextSignature(entry)?.phase
+    );
+  });
+  if (!hasExplicitPhasedText) {
+    return content;
+  }
+  const filtered = content.filter((block) => {
+    const entry = readObjectRecord(block);
+    return (
+      !entry ||
+      !isAssistantTextContentType(entry.type) ||
+      parseAssistantTextSignature(entry)?.phase === "final_answer"
+    );
+  });
+  return filtered.length === content.length ? content : filtered;
+}
+
 export function projectAssistantCommentaryFallbacks(
   message: unknown,
   maxChars: number,
+  includeLineRanges = false,
 ): { fallbacks: unknown[]; message: unknown } {
   const entry = readRecord(message);
   if (
@@ -68,9 +93,11 @@ export function projectAssistantCommentaryFallbacks(
     const text = typeof content.text === "string" ? content.text : "";
     const hasText = Boolean(text.trim());
     const startLine = nextLine;
-    if (hasText && transcriptId && commentaryBlocks.size) {
+    if (includeLineRanges && hasText && transcriptId && commentaryBlocks.size) {
       nextLine++;
-      for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) nextLine++;
+      for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
+        nextLine++;
+      }
     }
     const providerItemId = signature?.id?.trim();
     const itemId = providerItemId || transcriptId;
@@ -125,7 +152,7 @@ export function projectAssistantCommentaryFallbacks(
             replacementText: projected.text,
             source: "segment",
             itemId,
-            ...(transcriptId && endLine > startLine ? { startLine, endLine } : {}),
+            ...(endLine > startLine ? { startLine, endLine } : {}),
           },
           ...(projectedMeta ? { __openclaw: projectedMeta } : {}),
         },

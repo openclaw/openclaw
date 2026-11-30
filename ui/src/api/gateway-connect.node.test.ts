@@ -274,7 +274,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     },
   );
 
-  it("leaves the native-auth capability list unchanged", async () => {
+  it("requests search match lines but not browser roster deltas with native auth", async () => {
     client = createClient({
       url: "ws://127.0.0.1:18789",
       includeSessionMessageBodies: true,
@@ -286,6 +286,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       }),
     });
     const { connectFrame } = await startConnect(client);
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
     expect(connectFrame.params.caps).not.toContain(
