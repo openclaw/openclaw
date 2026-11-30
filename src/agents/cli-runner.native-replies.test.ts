@@ -107,3 +107,22 @@ it("keeps completed and cut-off text once when the run is stopped", async () => 
     { text: "The end was", stop: "aborted" },
   ]);
 });
+
+it("keeps a stopped partial snapshot once", async () => {
+  const abort = new AbortController();
+  const partial = reply("one", "Hello");
+  const history = await runFakeClaude(
+    "partial-stop",
+    async function* () {
+      yield { type: "system", subtype: "init", session_id: "native-session" };
+      // `--include-partial-messages` snapshots carry an explicit null stop reason.
+      yield { ...partial, message: { ...partial.message, stop_reason: null } };
+      abort.abort();
+      const aborted = Promise.withResolvers<void>();
+      setImmediate(aborted.resolve);
+      await aborted.promise;
+    },
+    abort,
+  );
+  expect(history).toEqual([{ text: "Hello", stop: "aborted" }]);
+});
