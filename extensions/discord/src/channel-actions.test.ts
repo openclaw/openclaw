@@ -183,6 +183,14 @@ describe("discordMessageActions", () => {
       visibility: "all-configured",
       properties: { categoryId: { type: "string" }, clearParent: { type: "boolean" } },
     });
+    const threadEdit = [defaults?.schema ?? []]
+      .flat()
+      .find((entry) => Object.hasOwn(entry.properties, "archived"));
+    expect(threadEdit).toMatchObject({
+      actions: ["channel-edit"],
+      visibility: "all-configured",
+      properties: { archived: { type: "boolean" } },
+    });
 
     const admin = discordMessageActions.describeMessageTool?.({
       cfg: discordCfg({ token: "Bot token-main", actions: { roles: true, moderation: true } }),
