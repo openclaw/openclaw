@@ -62,7 +62,10 @@ export type ReadRecentSessionConversationTextOptions = {
 
 export type ReadRecentSessionConversationTurnOptions = ReadRecentSessionConversationTextOptions & {
   includeTurnIdentity?: boolean;
-  /** Internal history candidates; stop at their newest occurrences within the bounded tail. */
+  /**
+   * Internal history candidates; stop at their newest occurrences within the bounded tail.
+   * With candidates, the first message older than `minTimestampMs` also ends the lookup.
+   */
   candidateMessageIds?: readonly string[];
 };
 
@@ -181,7 +184,7 @@ export function readRecentTranscriptConversationText(
   const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
-  for (
+  scan: for (
     let offset = 0;
     offset < maxMessages && (pending ? pending.size > 0 : recent.length < limit);
     offset += pageSize
@@ -197,6 +200,19 @@ export function readRecentTranscriptConversationText(
       ? page.events.slice(page.events.length - page.newestContiguousEventCount)
       : page.events;
     for (const event of events.toReversed()) {
+      // Candidates that never reached this session (other people's channel
+      // messages) would otherwise scan the whole bounded tail on every turn.
+      const timestamp = asFiniteNumber(
+        asOptionalRecord(asOptionalRecord(event.event)?.message)?.timestamp,
+      );
+      if (
+        pending &&
+        options.minTimestampMs !== undefined &&
+        timestamp !== undefined &&
+        timestamp < options.minTimestampMs
+      ) {
+        break scan;
+      }
       const extracted = extractRecentConversationText(event.event, options);
       if (
         extracted &&

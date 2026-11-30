@@ -125,3 +125,36 @@ it("shares the 64 MiB candidate budget across contiguous pages", () => {
   expect(requestedBytes).toEqual([64 * 1024 * 1024, 32 * 1024 * 1024]);
   expect(result).toEqual([]);
 });
+
+it("stops a missing-candidate lookup at the first message older than the window", () => {
+  // 1,000 rows, one per second; only the newest 100 are inside the window.
+  const source = Array.from({ length: 1_000 }, (_, index) => ({
+    type: "message",
+    id: `row-${index}`,
+    message: { role: "user", content: `row ${index}`, timestamp: index * 1_000 },
+  }));
+  let pages = 0;
+  const result = readRecentTranscriptConversationText(
+    ({ offset, maxMessages }) => {
+      pages += 1;
+      const end = source.length - offset;
+      const events = source.slice(Math.max(0, end - maxMessages), end).map((event, index) => ({
+        event,
+        eventSeq: index,
+        seq: index,
+      }));
+      return {
+        events,
+        totalMessages: source.length,
+        scannedMessages: events.length,
+        newestContiguousEventCount: events.length,
+        serializedBytes: 0,
+        snapshot: { indexedSeq: source.length },
+      };
+    },
+    { includeTurnIdentity: true, candidateMessageIds: ["missing"], minTimestampMs: 900_000 },
+  );
+  expect(pages).toBe(1);
+  expect(result).toHaveLength(100);
+  expect(result[0]?.text).toBe("row 900");
+});

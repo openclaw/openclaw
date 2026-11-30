@@ -566,7 +566,13 @@ it.each([false, true])(
       });
     const answer = (content: string) => append({ role: "assistant", content, stopReason: "stop" });
     const candidates = ["target", "newer-1", "newer-2", "newer-3", "newer-4", "newer-5"].map(
-      (messageId) => ({ messageId, sender: "User", body: `question ${messageId}` }),
+      // Platform timestamps precede persistence, so they bound the lookup without hiding answers.
+      (messageId) => ({
+        messageId,
+        sender: "User",
+        body: `question ${messageId}`,
+        timestamp: Date.now(),
+      }),
     );
     for (const [index, entry] of candidates.entries()) {
       await user(entry.messageId, entry.body);
