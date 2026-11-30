@@ -6,6 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
+import { withPreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
+import type {
+  PreparedModelRuntimePluginGeneration,
+  PreparedModelRuntimeSnapshot,
+} from "../prepared-model-runtime.types.js";
 import { prepareAgentPromptRepoRoot, withAgentPromptProjects } from "../prompt-projects.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { buildCliAgentSystemPrompt } from "./helpers.js";
@@ -64,6 +69,37 @@ describe("buildCliAgentSystemPrompt", () => {
       sessionKey: "agent:main:shared",
       sessionId: "shared-session",
     });
+  });
+
+  it.each([
+    ["an equivalent clone", true],
+    ["a different config", false],
+  ])("lists the turn's model aliases when the run config is %s", async (_, same) => {
+    const turnConfig = {
+      agents: { defaults: { models: { "fixture/current": { alias: "Current" } } } },
+    };
+    const runConfig = same ? structuredClone(turnConfig) : { agents: { defaults: {} } };
+    const snapshot = {
+      config: turnConfig,
+      agentId: "main",
+      workspaceDir: "/tmp",
+      configuredModelAliases: [{ alias: "Current", provider: "fixture", model: "current" }],
+    } as unknown as PreparedModelRuntimeSnapshot;
+    const generation = { remoteCatalog: null } as unknown as PreparedModelRuntimePluginGeneration;
+    const prompt = await withPreparedModelRuntimePluginGenerationScope(
+      generation,
+      () =>
+        prepareCliSystemPrompt({
+          workspaceDir: "/tmp",
+          config: runConfig,
+          agentId: "main",
+          tools: [],
+          modelDisplay: "claude-cli/sonnet",
+        }),
+      () => snapshot,
+    );
+
+    expect(prompt.includes("- Current: fixture/current")).toBe(same);
   });
 
   it("includes the OpenClaw skills prompt in CLI system prompts", async () => {
