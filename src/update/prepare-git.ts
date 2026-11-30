@@ -11,7 +11,10 @@ import {
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
-import { shouldInstallWithoutScriptsOnWindows } from "../infra/update-runner-git-commands.js";
+import {
+  prepareCandidateCommandEnv,
+  shouldInstallWithoutScriptsOnWindows,
+} from "../infra/update-runner-git-commands.js";
 import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
@@ -94,6 +97,7 @@ export async function prepareGit(params: {
   const steps: UpdateStepResult[] = [];
   let reason = "fetch-failed";
   let cleanupManager: (() => Promise<void>) | undefined;
+  let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
     const ms = deadline - Date.now();
     if (ms <= 0) {
@@ -174,7 +178,15 @@ export async function prepareGit(params: {
       );
     }
     cleanupManager = manager.cleanup;
-    const pnpmEnv = manager.env ?? env;
+    const candidate = await prepareCandidateCommandEnv(
+      "pnpm",
+      manager.env ?? env,
+      releaseRoot,
+      runCommand,
+      remaining(),
+    );
+    restoreWorkspace = candidate.restoreWorkspace;
+    const pnpmEnv = candidate.env;
     await run(
       "install",
       [
@@ -238,6 +250,10 @@ export async function prepareGit(params: {
   } catch (error) {
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   } finally {
-    await cleanupManager?.();
+    try {
+      await restoreWorkspace?.();
+    } finally {
+      await cleanupManager?.();
+    }
   }
 }
