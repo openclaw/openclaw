@@ -325,24 +325,27 @@ it("keeps the goal's starter able to stop it after other turns in between", asyn
     await fixture.invited.request("chat.abort", { sessionKey: own });
     await until(() => stream.closed("hold-own-goal"), "starter stopped it after her message");
 
-    // dave's message, steer and /goal set never make him the starter: /goal set cannot
-    // replace an unfinished goal.
+    // dave's /goal set, message and steer never make him the starter. His /goal set queues
+    // behind the goal turn and runs before its next turn: it cannot replace an unfinished goal.
     const other = await goalBy("His message", "hold-other-goal");
+    await dave.request("chat.send", {
+      agentId: "main",
+      sessionKey: other,
+      message: "/goal set A different objective",
+      idempotencyKey: "dave-goal-set",
+      queueMode: "followup",
+    });
     await turnInBetween(stream, dave, other, "hold-other-goal", "One more note");
     await expect(dave.request("chat.abort", { sessionKey: other })).rejects.toThrow("unauthorized");
-    for (const [message, queueMode] of [
-      ["Steer note", "steer"],
-      ["/goal set A different objective", undefined],
-    ] as const) {
-      const send = dave.request("chat.send", {
-        agentId: "main",
-        sessionKey: other,
-        message,
-        idempotencyKey: `dave-${message}`,
-        ...(queueMode ? { queueMode } : {}),
-      });
-      await expect(send, `dave's ${message}`).resolves.toBeDefined();
-    }
+    await dave.request("chat.send", {
+      agentId: "main",
+      sessionKey: other,
+      message: "Steer note",
+      idempotencyKey: "dave-steer",
+      queueMode: "steer",
+    });
+    // His Stop can withdraw only a steer still waiting as his own run, never the goal turn.
+    await dave.request("chat.abort", { sessionKey: other }).catch(() => undefined);
     expect(stream.heldGoalTurn("hold-other-goal")).toBe(true);
     await fixture.invited.request("chat.abort", { sessionKey: other });
     await until(() => stream.closed("hold-other-goal"), "starter stopped it after his turns");
