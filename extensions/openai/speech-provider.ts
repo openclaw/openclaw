@@ -223,21 +223,17 @@ async function requestOpenAISpeech(
       "Content-Type": "application/json",
     },
   );
-  const payload = buildOpenAiSpeechRequestBody({
-    model,
-    text,
-    voice,
-    responseFormat,
-    speed,
-    instructions: effectiveInstructions,
-    extraBody: config.extraBody,
-  });
-  if (mode === "stream") {
-    // The stream result describes raw audio, not SSE or an overridden codec.
-    payload.response_format = responseFormat;
-    delete payload.stream_format;
-  }
-  const requestBody = JSON.stringify(payload);
+  const requestBody = JSON.stringify(
+    buildOpenAiSpeechRequestBody({
+      model,
+      text,
+      voice,
+      responseFormat,
+      speed,
+      instructions: effectiveInstructions,
+      extraBody: config.extraBody,
+    }),
+  );
   const requestUrl = `${config.baseUrl}/audio/speech`;
   const debugProxyFetchPatchInstalled = proxyCaptureSdk.isDebugProxyGlobalFetchPatchInstalled();
   const { response, release } = await fetchWithSsrFGuard({
