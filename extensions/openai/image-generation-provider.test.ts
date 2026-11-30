@@ -466,7 +466,17 @@ describe("openai image generation provider", () => {
 
       const result = await generateOpenAIImage("Draw with the configured ChatGPT model", {
         authStore: { version: 1, profiles: {} },
-        cfg: configuredOpenAIFallback,
+        cfg:
+          header === "request-id"
+            ? {
+                agents: {
+                  defaults: {
+                    model: { primary: "anthropic/claude-sonnet-4-6", fallbacks: ["creative"] },
+                    models: { "openai/gpt-6-luna": { alias: "creative" } },
+                  },
+                },
+              }
+            : configuredOpenAIFallback,
         count: 2,
       });
 
