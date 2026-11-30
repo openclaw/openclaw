@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
+import {
+  listSessionPendingInputs,
+  loadSessionEntry,
+  loadTranscriptEvents,
+} from "../../config/sessions/session-accessor.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createDeliverySuite } from "./agent-runner-delivery-suite.test-support.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
