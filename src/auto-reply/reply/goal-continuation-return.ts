@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
+import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { getSubagentRunRuntimeKey } from "../../agents/subagents/registry/subagent-run-generation.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
@@ -540,6 +541,35 @@ export async function finishGoalContinuationSettlement(
   } finally {
     owner.close();
   }
+}
+
+/** A committed adoption remaps the paused task's wake to a new runtime key. */
+export function adoptGoalContinuationReturn(
+  previous: SubagentRunRecord,
+  next: SubagentRunRecord,
+  admitted: SubagentRunRecord["childSessionIdentity"],
+): void {
+  const from = getSubagentRunRuntimeKey(previous);
+  const owner = cohortReturns.get(from);
+  if (!owner?.cohort) {
+    return;
+  }
+  const to = getSubagentRunRuntimeKey(next);
+  const wake = next.requesterSettleWake;
+  if (
+    !wake?.requesterYieldBatch ||
+    wake.rearmGeneration !== owner.cohort.rearmGeneration ||
+    !wake.batchRunIds?.includes(next.runId) ||
+    !admitted ||
+    resolveSubagentChildAuthority(previous, admitted).status !== "verified" ||
+    cohortReturns.has(to)
+  ) {
+    owner.close();
+    return;
+  }
+  owner.cohort.keys = owner.cohort.keys.map((key) => (key === from ? to : key));
+  cohortReturns.delete(from);
+  cohortReturns.set(to, owner);
 }
 
 export function revokeGoalContinuationReturn(entry: SubagentRunRecord): void {

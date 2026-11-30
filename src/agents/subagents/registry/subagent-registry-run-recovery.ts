@@ -1,3 +1,4 @@
+import { adoptGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -195,6 +196,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     childAgentId?: string;
     runId: string;
     task: string;
+    sessionEntry?: SubagentRunRecord["childSessionIdentity"];
     /** Exact paused owner captured by explicit task-resume admission. */
     expected?: SubagentRunRecord;
     gatewayContextResolver?: GatewayContextResolver;
@@ -237,6 +239,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       previousRunId: paused.runId,
       nextRunId: runId,
       expected: paused,
+      sessionEntry: params.sessionEntry,
       // A paused row is terminal by construction; adoption is exactly the case the
       // ended-source gate exists to keep out of unrelated replacement callers.
       allowEndedSource: true,
@@ -321,7 +324,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     preserveCompletedRun?: boolean;
     /** An explicitly admitted paused follow-up owns fresh completion authority. */
     refreshCompletionAuthority?: true;
-    /** Current admitted child identity for a new task, never a historical task rebind. */
+    /** Admitted identity for a new task or verification of a paused task's Goal return. */
     sessionEntry?: SubagentRunRecord["childSessionIdentity"];
     preserveFrozenResultFallback?: boolean;
     // A follow-up that continues a paused run inherits the original requester's
@@ -590,6 +593,16 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             );
             if (!preserveCompletedRun) {
               subagentRuns.transferCompletionAuthority(value.source, next);
+              if (
+                replaceParams.preserveRequesterSettleWake &&
+                value.source.pauseReason === "sessions_yield"
+              ) {
+                adoptGoalContinuationReturn(
+                  value.source,
+                  next,
+                  replaceParams.sessionEntry ?? replaceParams.successor?.childSessionIdentity,
+                );
+              }
             }
             if (refreshCompletionAuthority && authority) {
               // The newly admitted caller replaces predecessor custody, including
