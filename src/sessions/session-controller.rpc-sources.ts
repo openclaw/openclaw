@@ -257,6 +257,11 @@ export function isRpcSourceQueued(ref: RpcSourceRef | undefined): boolean {
   );
 }
 
+/** Queue custody, unlike a preparing reservation, carries the input through a new admission. */
+export function isEnqueuedRpcSource(ref: RpcSourceRef): boolean {
+  return ref.input.custody.enqueued === true && isRpcSourceQueued(ref);
+}
+
 /** Waiting input may be discarded by a committed history cut; producers must settle first. */
 export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
   return (

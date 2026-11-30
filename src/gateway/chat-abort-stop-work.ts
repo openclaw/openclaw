@@ -10,7 +10,7 @@ import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admissio
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import {
   getRpcSourceIdentity,
-  isRpcSourceQueued,
+  isEnqueuedRpcSource,
   listRpcSourceEntries,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
@@ -51,11 +51,11 @@ export async function stopWorkStartedBy(
     initiator?.profileId === profileId &&
     (sessionKey === undefined || identity.sessionKey === sessionKey);
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
-  // Queued input is not started work; its own start is admitted again.
+  // Only an enqueued follow-up is admitted again. A preparing direct send keeps its grant.
   const runs = listRpcSourceEntries().filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&
-      !isRpcSourceQueued(entry) &&
+      !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
   const commands = captureExecRequestCancellation(sessionKey ? { sessionKey } : {}, (identity) =>

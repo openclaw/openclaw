@@ -14,6 +14,7 @@ import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-as
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import type * as ChatInject from "./server-methods/chat-inject.js";
+import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 
@@ -149,8 +150,12 @@ function holdReplies(fixture: Fixture) {
   };
 }
 
-function chatEvents(fixture: Fixture, runId: string): ChatEvent[] {
-  return fixture.events.sender.flatMap((event) =>
+function chatEvents(
+  fixture: Fixture,
+  runId: string,
+  client: "sender" | "invited" = "sender",
+): ChatEvent[] {
+  return fixture.events[client].flatMap((event) =>
     event.event === "chat" && (event.payload as ChatEvent)?.runId === runId
       ? [event.payload as ChatEvent]
       : [],
@@ -522,6 +527,52 @@ it("deletes a session on the first call while its reply is streaming", async ({ 
         { signal },
       );
       expect(list.sessions.map((session) => session.key)).not.toContain(sessionKey);
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
+it("stops a preparing send for both clients when access is downgraded", async ({ signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const sessionKey = await sharedSession(fixture, signal, "Preparing downgrade");
+      const runId = "hold-race";
+      const replies = holdReplies(fixture);
+      const release = createDeferred();
+      const dispatch = chatDispatch.startChatDispatch;
+      // Hold the real dispatch immediately after the ACK, before a turn is claimed.
+      using delayed = vi
+        .spyOn(chatDispatch, "startChatDispatch")
+        .mockImplementationOnce(async (params) => {
+          await release.promise;
+          return await dispatch(params);
+        });
+      try {
+        await startHeld(fixture, signal, "invited", sessionKey, runId);
+        await fixture.sender.request(
+          "session.members.setAccess",
+          { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
+          { signal },
+        );
+        release.resolve();
+        for (const client of ["sender", "invited"] as const) {
+          await until(
+            () =>
+              chatEvents(fixture, runId, client).some(
+                (event) => event.state === "aborted" && event.stopReason === "access-reduced",
+              ),
+            `access-reduced event for ${client}`,
+          );
+        }
+        const [handoff] = delayed.mock.results;
+        assert.isDefined(handoff);
+        await handoff.value;
+        expect(replies.held(runId)).toBe(false);
+      } finally {
+        release.resolve();
+        replies.release(runId);
+      }
     },
     { maxInvitedAccess: "send" },
   );

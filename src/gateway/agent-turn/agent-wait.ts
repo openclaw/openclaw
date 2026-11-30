@@ -4,7 +4,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
-  isRpcSourceQueued,
+  isEnqueuedRpcSource,
 } from "../../sessions/session-controller.rpc-sources.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
@@ -38,7 +38,7 @@ export function prepareAgentWaitForTurn(
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const queuedResult = () => {
     const queued = getRpcSourceForGateway(runId, context.resolveGatewayContext);
-    return queued && queued.input.custody.enqueued === true && isRpcSourceQueued(queued)
+    return queued && isEnqueuedRpcSource(queued)
       ? {
           session: captureAgentJobSession({
             ...getRpcSourceIdentity(queued),
