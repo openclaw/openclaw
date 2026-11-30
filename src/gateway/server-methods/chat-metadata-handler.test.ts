@@ -112,11 +112,7 @@ function callMetadata(
   });
 }
 
-function ownedEntry(
-  owner: string,
-  sessionId: string,
-  fields: Partial<SessionEntry> = {},
-): SessionEntry {
+function ownedEntry(owner: string, sessionId: string, fields: Partial<SessionEntry>): SessionEntry {
   return {
     sessionId,
     updatedAt: 1,

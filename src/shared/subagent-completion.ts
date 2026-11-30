@@ -20,19 +20,19 @@ function readOutcome(value: unknown): SubagentCompletionOutcome | undefined {
   return SUBAGENT_COMPLETION_OUTCOMES.find((outcome) => outcome === value);
 }
 
-/** A child's terminal producer status as a display fact; an unknown end yields none. */
+/** A child's `subagentWorkerOutcomeStatus` as a display fact; an unknown end yields none. */
 export function subagentCompletionForOutcome(
   child: { runId: string; sessionKey: string; label?: string },
   status: string | undefined,
-  killed = false,
 ): SubagentCompletion | undefined {
-  const outcome = killed
-    ? "killed"
-    : status === "timeout"
-      ? "timeout"
-      : status === "error"
-        ? "failed"
-        : undefined;
+  const outcome =
+    status === "killed"
+      ? "killed"
+      : status === "timeout"
+        ? "timeout"
+        : status === "error"
+          ? "failed"
+          : undefined;
   return outcome || status === "ok" ? { ...child, ...(outcome ? { outcome } : {}) } : undefined;
 }
 
@@ -74,7 +74,10 @@ export function subagentCompletionMessage(
   const runId =
     normalizeOptionalString(metadata?.steerTargetRunId) ??
     normalizeOptionalString(metadata?.runId) ??
-    normalizeOptionalString(record?.runId);
+    normalizeOptionalString(record?.runId) ??
+    // A wake that started its own run carries that run's send key, so the
+    // receipt opens the turn the parent spends on the result.
+    normalizeOptionalString(record?.idempotencyKey)?.match(/^(.+):user$/)?.[1];
   return {
     role: "assistant",
     phase: "commentary",
