@@ -356,6 +356,7 @@ function ChatSurface(input: {
 
 export function ChatView(input: {
   props: ChatProps;
+  sessionChat?: ChatProps;
   application?: ApplicationContext;
   questions: ComposerQuestions;
 }) {
@@ -363,18 +364,32 @@ export function ChatView(input: {
     <Show
       when={input.application}
       keyed
-      fallback={<ChatContent props={input.props} questions={input.questions} />}
+      fallback={
+        <ChatContent
+          props={input.props}
+          sessionChat={input.sessionChat}
+          questions={input.questions}
+        />
+      }
     >
       {(application) => (
         <ApplicationProvider value={application}>
-          <ChatContent props={input.props} questions={input.questions} />
+          <ChatContent
+            props={input.props}
+            sessionChat={input.sessionChat}
+            questions={input.questions}
+          />
         </ApplicationProvider>
       )}
     </Show>
   );
 }
 
-function ChatContent(input: { props: ChatProps; questions: ComposerQuestions }) {
+function ChatContent(input: {
+  props: ChatProps;
+  sessionChat?: ChatProps;
+  questions: ComposerQuestions;
+}) {
   // Composer sizing needs the viewport even before the virtualizer has rows.
   const { bind: bindTranscriptViewport, read: getTranscriptElement } =
     connectedElementRef<HTMLDivElement>();
@@ -409,7 +424,7 @@ function ChatContent(input: { props: ChatProps; questions: ComposerQuestions }) 
   const presented = () => presentation().read();
   const frame = createMemo(() => {
     return createChatViewFrame(
-      input.props,
+      input.sessionChat ?? input.props,
       (replacement) => {
         const replacementElement = replacement && replacementComposer.read();
         const footer = getComposerFooter();
@@ -424,6 +439,7 @@ function ChatContent(input: { props: ChatProps; questions: ComposerQuestions }) 
       },
       // This view mounts only while its pane's question source exists.
       input.questions.source()!.asyncQuestions,
+      () => input.props,
     );
   });
   const viewProps = () => ({

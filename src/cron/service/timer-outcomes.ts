@@ -401,13 +401,12 @@ export function applyJobResult(
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
-          // Schedule retry with backoff (#24355).
-          if (scheduleNextRun(result.endedAt + retryDecision.backoffMs) !== undefined) {
-            pendingTransientRetry = holdsFailureNotificationForRetry(
-              job,
-              result,
-              retryDecision.retryCategory,
-            );
+          const backoffAtMs = result.endedAt + retryDecision.backoffMs;
+          if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            // A long provider reset must not hide the failure while the job waits.
+            pendingTransientRetry =
+              retryFloorMs <= backoffAtMs &&
+              holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
             state.deps.log.info(
               {
                 jobId: job.id,
