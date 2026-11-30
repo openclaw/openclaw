@@ -191,7 +191,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         canonicalKey: sessionEntry.canonicalKey,
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
-        resumeOnShutdown,
+        gatewayShutdown: resumeOnShutdown,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview

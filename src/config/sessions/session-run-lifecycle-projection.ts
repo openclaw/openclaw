@@ -31,7 +31,7 @@ export type SessionLifecyclePatchInput = {
   canonicalKey: string;
   lifecycleRevision?: string;
   exactCronRun: boolean;
-  resumeOnShutdown?: true;
+  gatewayShutdown?: true;
   providerReview?: SessionLifecycleProviderReview;
   /** When the newest visible assistant row in the transcript arrived; drives unread at run end. */
   visibleActivityAt?: number;
@@ -450,7 +450,7 @@ export function projectSessionLifecyclePatch(
     patch.lastActivityAt = params.visibleActivityAt;
   }
   if (
-    params.resumeOnShutdown &&
+    params.gatewayShutdown &&
     patch.status === "killed" &&
     terminal?.reason === "cancelled" &&
     terminal.stopReason === "restart" &&
