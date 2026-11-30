@@ -843,7 +843,7 @@ function applyChatEvent(payload) {
     elements.replyState.textContent = "Error";
     elements.replyError.textContent =
       typeof payload.errorMessage === "string" && payload.errorMessage.trim()
-        ? payload.errorMessage
+        ? window.plainTextProviderRejection(payload.errorMessage)
         : "Gateway reply failed.";
     scrollReplyToEnd();
   }
