@@ -448,6 +448,7 @@ export async function resolveGatewayScopedTools(
     sandboxSessionRenameOnly,
     conversationReadOrigin: params.conversationReadOrigin,
     inputProvenance: params.inputProvenance,
+    recordedInputProvenance: params.recordedInputProvenance,
     allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
     allowMediaInvokeCommands: params.allowMediaInvokeCommands,

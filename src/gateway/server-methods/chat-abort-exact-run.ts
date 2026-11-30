@@ -2,7 +2,6 @@ import { abortControlledSubagents } from "../../agents/subagents/cancel-descenda
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -21,22 +20,6 @@ type ExactClientRunStopResult = {
   descendants?: Awaited<ReturnType<typeof abortControlledSubagents>>;
   failure?: { error: unknown };
 };
-
-/** Retain the physical source across asynchronous Stop metadata preparation. */
-export function captureSourceAssertion(input: RpcSourceRef["input"], assertCurrent?: () => void) {
-  const selected = getSessionControllerSourceIdentity(input);
-  return () => {
-    assertCurrent?.();
-    const current = getSessionControllerSourceIdentity(input);
-    if (
-      current.sessionKey !== selected.sessionKey ||
-      current.sessionId !== selected.sessionId ||
-      current.agentId !== selected.agentId
-    ) {
-      throw new Error("Run changed before cancellation; retry Stop.");
-    }
-  };
-}
 
 /**
  * Stops one exact Gateway RPC run through Stop source `client-run`: its source
@@ -73,7 +56,6 @@ export async function stopExactClientRun(params: {
   const capture = captureSessionControllerStop({ inputs: [active.input] });
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   const result: ExactClientRunStopResult = { aborted: false };
-  const assertSource = captureSourceAssertion(active.input, params.assertCurrent);
   const markAborted = () => {
     if (!result.aborted) {
       result.aborted = true;
@@ -81,7 +63,7 @@ export async function stopExactClientRun(params: {
     }
   };
   const assertCurrent = () => {
-    assertSource();
+    params.assertCurrent?.();
     const replacement = getRpcSourceForGateway(runId, getGatewayContextResolver(active.input));
     if (replacement && replacement !== active) {
       throw new Error("Run changed before cancellation; retry Stop.");
@@ -104,7 +86,6 @@ export async function stopExactClientRun(params: {
       cancelInput: (_input, cancel) =>
         abortChatRunById(ops, {
           runId,
-          sessionKey,
           expectedEntry: active,
           cancel,
           assertCurrent,
