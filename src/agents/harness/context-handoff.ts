@@ -118,8 +118,8 @@ function renderPointer(
 
 /**
  * Deterministic intact-item packing; never slices a message and never calls a model.
- * Pins the compaction summary (omitted whole if it alone exceeds the cap), the latest user
- * and assistant turns and the first user turn (the original goal), then fills newest to
+ * Pins, in order, the compaction summary (omitted whole if it alone exceeds the cap), the
+ * first user turn (the original goal) and the latest user and assistant turns, then fills newest to
  * oldest until the first item that does not fit. The pointer is reserved outside the
  * history: an allowance too small for any history still delivers it.
  */
@@ -157,9 +157,9 @@ export function selectHandoff<T>(input: {
   const keepSummary = take(summary);
   const selected = new Set<number>();
   const pins = [
+    pointer.resumed ? -1 : items.findIndex((item) => item.role === "user"),
     items.findLastIndex((item) => item.role === "user"),
     items.findLastIndex((item) => item.role === "assistant"),
-    pointer.resumed ? -1 : items.findIndex((item) => item.role === "user"),
   ];
   for (const index of pins) {
     if (index >= 0 && !selected.has(index) && take(items[index])) {

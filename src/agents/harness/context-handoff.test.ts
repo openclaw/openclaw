@@ -140,14 +140,16 @@ it("keeps a visible trace of images and tool calls in the text form", () => {
 
 it("puts the pointer first in a CLI envelope the reseed parser accepts", () => {
   const rendered = buildCliSessionHistoryPrompt({
-    messages: [
-      { id: "e-1", role: "user", content: "Original goal" },
-      { id: "e-2", role: "toolResult", content: [{ type: "text", text: "t".repeat(90_000) }] },
-      { id: "e-3", role: "assistant", content: "Latest reply" },
-    ],
+    history: {
+      reseedMessages: [
+        { id: "e-1", role: "user", content: "Original goal" },
+        { id: "e-2", role: "toolResult", content: [{ type: "text", text: "t".repeat(90_000) }] },
+        { id: "e-3", role: "assistant", content: "Latest reply" },
+      ],
+      previousModel: "openai/gpt-5.5",
+    },
     prompt: "Current question",
     sessionKey: "agent:main:cli",
-    previousModel: "openai/gpt-5.5",
     historyToolAvailable: true,
   })!;
   expect(parseCliReseedPrompt(rendered)).toEqual({
@@ -160,6 +162,29 @@ it("puts the pointer first in a CLI envelope the reseed parser accepts", () => {
   );
   expect(rendered).toContain("Original goal");
   expect(rendered).toContain("tool result elided: 90000 bytes; messageId e-2");
+});
+
+it("narrows a CLI handoff to a small model's allowance", () => {
+  const rendered = buildCliSessionHistoryPrompt({
+    history: {
+      reseedMessages: Array.from({ length: 10 }, (_, index) => ({
+        id: `e-${index}`,
+        role: index % 2 ? ("assistant" as const) : ("user" as const),
+        content: `${index} ${"w".repeat(3_000)}`,
+      })),
+    },
+    prompt: "Current question",
+    sessionKey: "agent:main:small",
+    maxBytes: 8_000,
+  })!;
+  const history = rendered.slice(
+    rendered.indexOf("<conversation_history>"),
+    rendered.indexOf("</conversation_history>"),
+  );
+  expect(Buffer.byteLength(history)).toBeLessThanOrEqual(8_500);
+  // The goal outranks recency when the allowance is tight.
+  expect(history).toContain("User: 0 w");
+  expect(history).toContain("User: 8 w");
 });
 
 it("bounds a tool-heavy transcript without a model call and tolerates a failing observer", async () => {

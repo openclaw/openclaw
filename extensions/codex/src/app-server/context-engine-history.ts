@@ -77,6 +77,8 @@ export async function prepareCodexContextEngineHistory(params: {
   runtimeParams: CodexAttemptContext["runtime"]["runtimeParams"];
   startupBinding: CodexAttemptContext["runtime"]["connection"]["mutable"]["startupBinding"];
   toolSpecs: Parameters<typeof codexLegacyDynamicToolsFingerprint>[0];
+  /** sessions_history is among this turn's tools (namespaces flattened). */
+  historyToolAvailable: boolean;
   hasContinuation: boolean;
   continuationMessages: AgentMessage[] | undefined;
   preserveToolPayload: boolean;
@@ -88,7 +90,8 @@ export async function prepareCodexContextEngineHistory(params: {
   baseDeveloperInstructions: string;
   assertCurrent: () => void;
 }) {
-  const { assembled, projectionParams, startupBinding, assertCurrent } = params;
+  const { assembled, projectionParams, startupBinding, assertCurrent, historyToolAvailable } =
+    params;
   const prepareSeed = params.runtimeParams.hostCapabilities.prepareBoundedSeed;
   // Exclude bookkeeping before fingerprinting so local-only appends cannot rotate history.
   const includeMessage = (message: AgentMessage) =>
@@ -142,10 +145,6 @@ export async function prepareCodexContextEngineHistory(params: {
       tokenBudget: params.historyTokenBudget,
       prepareFileContext: projectionParams.prepareFileContext,
     });
-  const historyToolAvailable = params.toolSpecs.some(
-    (tool) =>
-      typeof tool === "object" && tool !== null && Reflect.get(tool, "name") === "sessions_history",
-  );
   const historyBootstrapItems = !configured
     ? undefined
     : prepareSeed

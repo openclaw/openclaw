@@ -3120,6 +3120,7 @@ packages/agent-core/src/harness/compaction/compaction-cut-point.ts
 packages/agent-core/src/harness/compaction/utils.ts
 src/agents/sessions/context-token-pressure.ts
 src/config/sessions/session-context-seed.ts
+src/agents/harness/context-handoff.ts
 src/agents/code-mode-session-store-replay.ts
 src/config/sessions/session-transcript-maintenance-suffix.ts
 src/state/user-channel-authorization-reference.ts

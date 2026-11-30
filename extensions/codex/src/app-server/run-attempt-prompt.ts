@@ -275,6 +275,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         runtimeParams,
         startupBinding: decisionStartupBinding,
         toolSpecs: toolBridge.specs,
+        historyToolAvailable: availableToolNames().includes("sessions_history"),
         hasContinuation: Boolean(params.continuation),
         continuationMessages: params.continuation?.messages,
         preserveToolPayload: Boolean(

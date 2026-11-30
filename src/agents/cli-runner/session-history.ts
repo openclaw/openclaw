@@ -102,14 +102,16 @@ function coerceHistoryText(content: unknown): string {
 
 /** Fresh CLI sessions receive the shared intact-turn handoff, its pointer as the first line. */
 export function buildCliSessionHistoryPrompt(params: {
-  messages: CliSessionReseedMessage[];
+  /** `loadCliSessionPromptContext` output: the branch and the model that last replied. */
+  history?: { reseedMessages: CliSessionReseedMessage[]; previousModel?: string };
   prompt: string;
   sessionKey?: string;
-  previousModel?: string;
+  /** Delivery allowance in bytes; the shared cap only narrows to it. */
+  maxBytes?: number;
   /** The session can call sessions_history, so the pointer may name it. */
   historyToolAvailable?: boolean;
 }): string | undefined {
-  const items = params.messages.flatMap((message) => {
+  const items = (params.history?.reseedMessages ?? []).flatMap((message) => {
     const value = renderHandoffText(stubHandoffToolResult(message, message.id));
     return value
       ? [{ value, role: message.role, bytes: Buffer.byteLength(value) + 2, id: message.id }]
@@ -122,10 +124,10 @@ export function buildCliSessionHistoryPrompt(params: {
   const selection = selectHandoff({
     items: summary ? items.slice(1) : items,
     summary,
-    maxBytes: HANDOFF_MAX_BYTES,
+    maxBytes: params.maxBytes ?? HANDOFF_MAX_BYTES,
     pointer: {
       sessionKey: params.sessionKey ?? "",
-      previousModel: params.previousModel,
+      previousModel: params.history?.previousModel,
       historyTool: Boolean(params.sessionKey && params.historyToolAvailable),
     },
   });

@@ -1494,9 +1494,9 @@ async function prepareCliRunContextWithinReadFence(
     }
     const openClawHistoryPrompt = shouldPrepareOpenClawHistoryPrompt
       ? buildCliSessionHistoryPrompt({
-          messages: sessionPromptContext?.reseedMessages ?? [],
+          history: sessionPromptContext,
           prompt: historyPromptCurrentTurn,
-          previousModel: sessionPromptContext?.previousModel,
+          maxBytes: contextWindowInfo.tokens, // a quarter of the window at 4 bytes per token
           sessionKey: params.sessionKey,
           historyToolAvailable: promptTools.some((tool) => tool.name === "sessions_history"),
         })
