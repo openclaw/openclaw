@@ -1,0 +1,168 @@
+package ai.openclaw.app
+
+import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.node.ConnectionManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import org.robolectric.util.ReflectionHelpers
+import java.util.concurrent.CopyOnWriteArrayList
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class NodeRuntimeGatewayTestFixture(
+  val runtime: NodeRuntime,
+) {
+  private val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
+  private val session = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+  private val consumed = mutableSetOf<GatewayWireRequest>()
+  private var controlledScope: CoroutineScope? = null
+  private var nextHello = Hello()
+  private val wire =
+    GatewayWireTestServer { request ->
+      requests += request
+      val hello = nextHello
+      suspend {
+        val payload = respond(request) ?: defaultResponse(request, hello)
+        request.reply(payload)
+      }
+    }
+
+  val endpoint get() = wire.endpoint
+  val requests = CopyOnWriteArrayList<GatewayWireRequest>()
+  val clock = TestCoroutineScheduler()
+
+  @Volatile var respond: suspend (GatewayWireRequest) -> String? = { null }
+
+  private data class Hello(
+    val methods: Set<String>? = null,
+    val scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
+  )
+
+  suspend fun connect(
+    methods: Set<String>? = null,
+    scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
+  ) {
+    runtime.disconnect()
+    session.disconnectAndJoin()
+    ReflectionHelpers.getField<GatewaySession>(runtime, "nodeSession").disconnectAndJoin()
+    nextHello = Hello(methods, scopes)
+    ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
+    val manager = ReflectionHelpers.getField<ConnectionManager>(runtime, "connectionManager")
+    session.connect(endpoint, "synthetic-runtime-proof", null, null, manager.buildOperatorConnectOptions())
+    await {
+      ReflectionHelpers.getField<Boolean>(runtime, "operatorConnected") &&
+        runtime.serverName.value == "runtime-wire"
+    }
+  }
+
+  fun controlRuntimeTime() {
+    check(controlledScope == null)
+    val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+    controlledScope = scope
+    ReflectionHelpers.setField(runtime, "scope", scope)
+  }
+
+  fun captureRefresh(action: () -> Unit): Job {
+    val scope = checkNotNull(controlledScope)
+    val previous =
+      scope.coroutineContext.job.children
+        .toSet()
+    action()
+    return scope.coroutineContext.job.children
+      .single { it !in previous }
+  }
+
+  suspend fun request(method: String): GatewayWireRequest {
+    var found: GatewayWireRequest? = null
+    await {
+      found = requests.firstOrNull { it.method == method && it !in consumed }
+      found != null
+    }
+    return checkNotNull(found).also { consumed += it }
+  }
+
+  suspend fun awaitWire() {
+    coroutineScope {
+      val barrier = async { session.requestForEndpoint(endpoint.stableId, "health", "{}") }
+      await { barrier.isCompleted }
+      barrier.await()
+    }
+  }
+
+  suspend fun await(condition: () -> Boolean) {
+    withTimeout(5_000) {
+      while (true) {
+        controlledScope?.let { clock.runCurrent() }
+        if (condition()) return@withTimeout
+        delay(1)
+      }
+    }
+  }
+
+  private fun defaultResponse(
+    request: GatewayWireRequest,
+    hello: Hello,
+  ): String =
+    when (request.method) {
+      "connect" -> {
+        buildJsonObject {
+          put("server", buildJsonObject { put("host", JsonPrimitive("runtime-wire")) })
+          hello.methods?.let { methods ->
+            put("features", buildJsonObject { put("methods", JsonArray(methods.map(::JsonPrimitive))) })
+          }
+          put(
+            "auth",
+            buildJsonObject {
+              put("role", JsonPrimitive("operator"))
+              put("scopes", JsonArray(hello.scopes.map(::JsonPrimitive)))
+            },
+          )
+        }.toString()
+      }
+
+      "agents.list" -> {
+        """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+      }
+
+      "config.get" -> {
+        """{"config":{}}"""
+      }
+
+      "users.self", "users.prefs.get" -> {
+        """{"status":"no_durable_identity"}"""
+      }
+
+      "voicewake.get" -> {
+        """{"triggers":["openclaw","claude","computer"]}"""
+      }
+
+      else -> {
+        "{}"
+      }
+    }
+
+  suspend fun close() {
+    controlledScope?.let { scope ->
+      scope.cancel()
+      clock.runCurrent()
+      ReflectionHelpers.setField(runtime, "scope", originalScope)
+    }
+    try {
+      closeNodeRuntimeTestFixture(runtime)
+    } finally {
+      wire.close()
+    }
+  }
+}

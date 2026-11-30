@@ -1329,10 +1329,6 @@ class NodeRuntime internal constructor(
 
   @Volatile internal var gatewayDataRequestOverrideForTests: GatewayDataRequestOverride? = null
 
-  @Volatile internal var gatewayDataRequestTimeoutObserverForTests: ((method: String, timeoutMs: Long) -> Unit)? = null
-
-  @Volatile internal var clawHubSkillInstallBeforeClaimObserverForTests: (() -> Unit)? = null
-
   @Volatile internal var usageIncompleteRetryDelayMsForTests: Long? = null
 
   private val channelsSummary = GatewaySummaryOwner<GatewayChannelsSummary>()
@@ -5857,7 +5853,6 @@ class NodeRuntime internal constructor(
     paramsJson: String?,
     timeoutMs: Long = 15_000,
   ): String {
-    gatewayDataRequestTimeoutObserverForTests?.invoke(method, timeoutMs)
     val response =
       gatewayDataRequestOverrideForTests?.invoke(gatewayScope.stableId, method, paramsJson)
         ?: (if (mode == NodeRuntimeMode.ScreenshotFixture) screenshotRequester(method, paramsJson) else null)
@@ -7482,7 +7477,6 @@ class NodeRuntime internal constructor(
       }
       return
     }
-    clawHubSkillInstallBeforeClaimObserverForTests?.invoke()
     val claimed =
       clawHubSkillInstallMutex.withLock {
         // Gateway switches reset this shared UI state while installs can wait

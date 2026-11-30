@@ -7,11 +7,9 @@ import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.RpcResult
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
@@ -28,14 +26,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@OptIn(ExperimentalCoroutinesApi::class)
 class ClawHubSkillRuntimeTest {
-  private val runtimes = mutableListOf<NodeRuntime>()
+  private val gateways = mutableListOf<NodeRuntimeGatewayTestFixture>()
 
   @Before
   fun clearPlainPrefs() {
@@ -48,140 +45,138 @@ class ClawHubSkillRuntimeTest {
   }
 
   @After
-  fun closeRuntimes() {
-    runtimes.forEach(::closeNodeRuntimeTestFixture)
-  }
+  fun closeRuntimes() = runBlocking { gateways.forEach { it.close() } }
 
   @Test
-  fun installResultsPreserveGatewayMessagesAndAuditWarnings() {
-    val success =
-      RpcResult(
-        ok = true,
-        payloadJson = """{"message":"Installed @alice/alpha.","warning":"  ClawHub audit details.\n "}""",
-        error = null,
-      )
-    val rejections =
-      listOf("Blocked by ClawHub.", "Security verification unavailable.").map { message ->
+  fun installResultsPreserveGatewayMessagesAndAuditWarnings() =
+    runBlocking {
+      val success =
         RpcResult(
-          ok = false,
-          payloadJson = null,
-          error =
-            ErrorShape(
-              code = "UNAVAILABLE",
-              message = message,
-              details =
-                GatewayErrorDetails(
-                  code = null,
-                  canRetryWithDeviceToken = false,
-                  recommendedNextStep = null,
-                  clawhubWarning = "  ClawHub audit details.\n ",
-                ),
-            ),
+          ok = true,
+          payloadJson = """{"message":"Installed @alice/alpha.","warning":"  ClawHub audit details.\n "}""",
+          error = null,
         )
-      }
+      val rejections =
+        listOf("Blocked by ClawHub.", "Security verification unavailable.").map { message ->
+          RpcResult(
+            ok = false,
+            payloadJson = null,
+            error =
+              ErrorShape(
+                code = "UNAVAILABLE",
+                message = message,
+                details =
+                  GatewayErrorDetails(
+                    code = null,
+                    canRetryWithDeviceToken = false,
+                    recommendedNextStep = null,
+                    clawhubWarning = "  ClawHub audit details.\n ",
+                  ),
+              ),
+          )
+        }
 
-    for (result in listOf(success) + rejections) {
-      val runtime = createTestRuntime()
-      seedConnectedAdminRuntime(runtime)
-      val requests = mutableListOf<String?>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-        when (method) {
+      for (result in listOf(success) + rejections) {
+        val gateway = createGateway()
+        val runtime = gateway.runtime
+        val requests = mutableListOf<String?>()
+        gateway.respond = { request ->
+          when (request.method) {
+            "skills.install" -> {
+              requests += request.params.toString()
+              result.error?.let { throw GatewayRequestRejected(it) }
+              checkNotNull(result.payloadJson)
+            }
+
+            "skills.status" -> {
+              skillsStatus(installed = false)
+            }
+
+            else -> {
+              null
+            }
+          }
+        }
+
+        try {
+          val install = runtime.installClawHubSkill("@alice/alpha", version = "1.2.3") ?: error("install job missing")
+          gateway.await { install.isCompleted }
+          install.join()
+
+          assertEquals(
+            Json.parseToJsonElement("""{"source":"clawhub","slug":"@alice/alpha","version":"1.2.3","timeoutMs":120000}"""),
+            Json.parseToJsonElement(checkNotNull(requests.single())),
+          )
+          val state = runtime.clawHubSkillSearchState.value
+          if (result.ok) {
+            assertEquals("Installed @alice/alpha.\n\nClawHub audit details.", state.messageText)
+            assertNull(state.errorText)
+          } else {
+            assertEquals("${result.error?.message}\n\nClawHub audit details.", state.errorText)
+            assertNull(state.messageText)
+          }
+          assertTrue(state.installingSlugs.isEmpty())
+        } finally {
+          runtime.disconnect()
+        }
+      }
+    }
+
+  @Test
+  fun unknownInstallOutcomeAllowsSafeExactRetryAndConfirmsProvenance() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      val installCalls = AtomicInteger()
+      var installed = false
+      val expectedDeadlineMs = 125_000L
+      gateway.controlRuntimeTime()
+      gateway.respond = { request ->
+        when (request.method) {
           "skills.install" -> {
-            requests += params
-            result.error?.let { throw GatewayRequestRejected(it) }
-            checkNotNull(result.payloadJson)
+            installCalls.incrementAndGet()
+            CompletableDeferred<String>().await()
           }
 
           "skills.status" -> {
-            skillsStatus(installed = false)
+            skillsStatus(installed)
           }
 
           else -> {
-            error("unexpected method $method")
+            null
           }
         }
       }
 
-      try {
-        val install = runtime.installClawHubSkill("@alice/alpha", version = "1.2.3") ?: error("install job missing")
-        runBlocking { install.join() }
-
+      repeat(3) { attempt ->
+        installed = attempt == 2
+        val install = runtime.installClawHubSkill("registry-slug", version = "1.2.3") ?: error("install job missing")
+        gateway.request("skills.install")
+        val readbacks = gateway.requests.count { it.method == "skills.status" }
+        gateway.clock.advanceTimeBy(expectedDeadlineMs - 1)
+        gateway.clock.runCurrent()
+        gateway.awaitWire()
+        assertEquals("readback must not start before the install deadline", readbacks, gateway.requests.count { it.method == "skills.status" })
+        assertFalse("install must retain its full request deadline", install.isCompleted)
+        gateway.clock.advanceTimeBy(1)
+        gateway.await { install.isCompleted }
+        install.join()
         assertEquals(
-          Json.parseToJsonElement("""{"source":"clawhub","slug":"@alice/alpha","version":"1.2.3","timeoutMs":120000}"""),
-          Json.parseToJsonElement(checkNotNull(requests.single())),
+          attempt != 2,
+          runtime.clawHubSkillSearchState.value.errorText
+            .orEmpty()
+            .contains("result for registry-slug is unknown"),
         )
-        val state = runtime.clawHubSkillSearchState.value
-        if (result.ok) {
-          assertEquals("Installed @alice/alpha.\n\nClawHub audit details.", state.messageText)
-          assertNull(state.errorText)
-        } else {
-          assertEquals("${result.error?.message}\n\nClawHub audit details.", state.errorText)
-          assertNull(state.messageText)
-        }
-        assertTrue(state.installingSlugs.isEmpty())
-      } finally {
-        runtime.disconnect()
       }
+
+      assertEquals(3, installCalls.get())
+      assertFalse(
+        runtime.clawHubSkillSearchState.value.errorText
+          .orEmpty()
+          .contains("unknown"),
+      )
+      assertEquals("Installed registry-slug.", runtime.clawHubSkillSearchState.value.messageText)
     }
-  }
-
-  @Test
-  fun unknownInstallOutcomeAllowsSafeExactRetryAndConfirmsProvenance() {
-    val runtime = createTestRuntime()
-    seedConnectedAdminRuntime(runtime)
-    val installCalls = AtomicInteger()
-    var installed = false
-    var installTimeoutMs: Long? = null
-    runtime.gatewayDataRequestTimeoutObserverForTests = { method, timeoutMs ->
-      if (method == "skills.install") installTimeoutMs = timeoutMs
-    }
-    runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-      when (method) {
-        "skills.install" -> {
-          installCalls.incrementAndGet()
-          throw GatewayRequestOutcomeUnknown("response lost")
-        }
-
-        "skills.status" -> {
-          skillsStatus(installed)
-        }
-
-        else -> {
-          error("unexpected method $method")
-        }
-      }
-    }
-
-    val firstInstall =
-      runtime.installClawHubSkill("registry-slug", version = "1.2.3")
-        ?: error("install job missing")
-    runBlocking { firstInstall.join() }
-
-    assertEquals(CLAWHUB_INSTALL_REQUEST_TIMEOUT_MS, installTimeoutMs)
-    assertTrue(
-      runtime.clawHubSkillSearchState.value.errorText
-        .orEmpty()
-        .contains("result for registry-slug is unknown"),
-    )
-    val retryInstall =
-      runtime.installClawHubSkill("registry-slug", version = "1.2.3")
-        ?: error("retry job missing")
-    runBlocking { retryInstall.join() }
-
-    installed = true
-    val confirmedInstall =
-      runtime.installClawHubSkill("registry-slug", version = "1.2.3")
-        ?: error("confirm job missing")
-    runBlocking { confirmedInstall.join() }
-
-    assertEquals(3, installCalls.get())
-    assertFalse(
-      runtime.clawHubSkillSearchState.value.errorText
-        .orEmpty()
-        .contains("unknown"),
-    )
-    assertEquals("Installed registry-slug.", runtime.clawHubSkillSearchState.value.messageText)
-  }
 
   @Test
   fun installReadbackSurvivesNewerSkillsRefresh() =
@@ -195,39 +190,47 @@ class ClawHubSkillRuntimeTest {
           null,
         )
       for (outcome in outcomes) {
-        val runtime = createTestRuntime()
-        seedConnectedAdminRuntime(runtime)
+        val gateway = createGateway()
+        val runtime = gateway.runtime
+        gateway.controlRuntimeTime()
         val installCalls = AtomicInteger()
-        val statusRequests = Channel<Pair<CompletableDeferred<String>, Job>>(Channel.UNLIMITED)
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
+        val statusRequests = Channel<CompletableDeferred<String>>(Channel.UNLIMITED)
+        gateway.respond = { request ->
+          when (request.method) {
             "skills.install" -> {
               installCalls.incrementAndGet()
+              if (outcome is GatewayRequestOutcomeUnknown) CompletableDeferred<String>().await()
               outcome?.let { throw it }
               """{"message":"Installed registry-slug."}"""
             }
 
             "skills.status" -> {
               val response = CompletableDeferred<String>()
-              statusRequests.send(response to currentCoroutineContext().job)
+              statusRequests.send(response)
               response.await()
             }
 
             else -> {
-              error("unexpected method $method")
+              null
             }
           }
         }
 
         val install = runtime.installClawHubSkill("registry-slug", version = "1.2.3") ?: error("install job missing")
-        val (readback, _) = withTimeout(2_000) { statusRequests.receive() }
-        runtime.refreshSkills()
-        val (newerResponse, newerRefresh) = withTimeout(2_000) { statusRequests.receive() }
+        gateway.request("skills.install")
+        if (outcome is GatewayRequestOutcomeUnknown) gateway.clock.advanceTimeBy(CLAWHUB_INSTALL_REQUEST_TIMEOUT_MS)
+        gateway.request("skills.status")
+        val readback = withTimeout(2_000) { statusRequests.receive() }
+        val newerRefresh = gateway.captureRefresh { runtime.refreshSkills() }
+        gateway.request("skills.status")
+        val newerResponse = withTimeout(2_000) { statusRequests.receive() }
         try {
           newerResponse.complete(skillsStatus(installed = false))
-          withTimeout(2_000) { newerRefresh.join() }
+          gateway.await { newerRefresh.isCompleted }
+          newerRefresh.join()
           readback.complete(skillsStatus(installed = true))
-          withTimeout(2_000) { install.join() }
+          gateway.await { install.isCompleted }
+          install.join()
 
           assertEquals("Installed registry-slug.", runtime.clawHubSkillSearchState.value.messageText)
           assertNull(runtime.clawHubSkillSearchState.value.errorText)
@@ -245,36 +248,39 @@ class ClawHubSkillRuntimeTest {
     }
 
   @Test
-  fun staleGatewayCannotClaimAnInstallAfterGatewaySwitch() {
-    val runtime = createTestRuntime()
-    seedConnectedAdminRuntime(runtime)
-    val installCalls = AtomicInteger()
-    runtime.gatewayDataRequestOverrideForTests = { _, _, _ ->
-      installCalls.incrementAndGet()
-      error("stale gateway request must not run")
+  fun staleGatewayCannotClaimAnInstallAfterGatewaySwitch() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      val installCalls = AtomicInteger()
+      gateway.controlRuntimeTime()
+      gateway.respond = { request ->
+        if (request.method == "skills.install") {
+          installCalls.incrementAndGet()
+          error("stale gateway request must not run")
+        }
+        null
+      }
+      val installMutex = readField<Mutex>(runtime, "clawHubSkillInstallMutex")
+      installMutex.lock()
+
+      val installJob = runtime.installClawHubSkill("registry-slug", version = "1.2.3") ?: error("install job missing")
+      gateway.clock.runCurrent()
+      assertFalse("install must reach the held claim mutex", installJob.isCompleted)
+      writeField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.2", 18789))
+      writeField(runtime, "gatewayDataGeneration", readField<Long>(runtime, "gatewayDataGeneration") + 1)
+      readField<MutableStateFlow<GatewayClawHubSkillSearchState>>(runtime, "_clawHubSkillSearchState").value =
+        GatewayClawHubSkillSearchState()
+      installMutex.unlock()
+
+      gateway.await { installJob.isCompleted }
+      installJob.join()
+      assertTrue(
+        runtime.clawHubSkillSearchState.value.installingSlugs
+          .isEmpty(),
+      )
+      assertEquals(0, installCalls.get())
     }
-    val waitingToClaim = CountDownLatch(1)
-    runtime.clawHubSkillInstallBeforeClaimObserverForTests = { waitingToClaim.countDown() }
-    val installMutex = readField<Mutex>(runtime, "clawHubSkillInstallMutex")
-    runBlocking { installMutex.lock() }
-
-    val installJob =
-      runtime.installClawHubSkill("registry-slug", version = "1.2.3")
-        ?: error("install job missing")
-    assertTrue(waitingToClaim.await(5, TimeUnit.SECONDS))
-    writeField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.2", 18789))
-    writeField(runtime, "gatewayDataGeneration", readField<Long>(runtime, "gatewayDataGeneration") + 1)
-    readField<MutableStateFlow<GatewayClawHubSkillSearchState>>(runtime, "_clawHubSkillSearchState").value =
-      GatewayClawHubSkillSearchState()
-    installMutex.unlock()
-
-    runBlocking { installJob.join() }
-    assertTrue(
-      runtime.clawHubSkillSearchState.value.installingSlugs
-        .isEmpty(),
-    )
-    assertEquals(0, installCalls.get())
-  }
 
   private fun skillsStatus(installed: Boolean): String =
     if (!installed) {
@@ -283,30 +289,19 @@ class ClawHubSkillRuntimeTest {
       """{"managedSkillsDir":"/tmp/skills","skills":[{"skillKey":"custom-frontmatter-key","name":"Installed skill","source":"openclaw-managed","disabled":false,"eligible":true,"blockedByAllowlist":false,"blockedByAgentFilter":false,"bundled":false,"clawhub":{"status":"linked","valid":true,"slug":"registry-slug","installedVersion":"1.2.3"}}]}"""
     }
 
-  private fun createTestRuntime(): NodeRuntime {
+  private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
     val app = RuntimeEnvironment.getApplication()
     val securePrefs =
       app.getSharedPreferences(
         "openclaw.node.secure.test.${UUID.randomUUID()}",
         android.content.Context.MODE_PRIVATE,
       )
-    return NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs)).also(runtimes::add)
-  }
-
-  private fun seedConnectedAdminRuntime(runtime: NodeRuntime) {
-    writeField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-    writeField(runtime, "operatorConnected", true)
-    readField<MutableStateFlow<List<String>>>(runtime, "_operatorScopes").value = listOf("operator.admin")
-    readField<MutableStateFlow<Boolean>>(runtime, "_clawHubSkillMethodsAvailable").value = true
-    waitUntil { runtime.operatorAdminScopeAvailable.value }
-  }
-
-  private fun waitUntil(condition: () -> Boolean) {
-    repeat(100) {
-      if (condition()) return
-      Thread.sleep(10)
+    val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
+    return NodeRuntimeGatewayTestFixture(runtime).also {
+      gateways += it
+      it.connect(methods = CLAWHUB_SKILL_GATEWAY_METHODS + setOf("agents.list", "skills.status"))
+      it.await { runtime.operatorAdminScopeAvailable.value && runtime.clawHubSkillMethodsAvailable.value }
     }
-    error("Expected condition to become true")
   }
 
   private fun writeField(
