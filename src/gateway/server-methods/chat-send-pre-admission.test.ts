@@ -270,6 +270,10 @@ it("stops selected-agent work without cancelling the compatibility owner's run",
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     params.context.getRuntimeConfig = () => cfg;
+    params.client = {
+      connId: "routing-admin",
+      connect: gatewayConnect(["operator.admin"], { id: "test", version: "1", mode: "test" }),
+    };
     params.request.stopCommand = true;
     params.request.p = {
       sessionKey: "global",

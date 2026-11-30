@@ -401,7 +401,12 @@ export async function runChatSendPreAdmission(
   }
 
   if (stopCommand) {
-    const stopRequester = resolveChatAbortRequester(client);
+    // Same requester as chat.abort, so the person who started a turn may stop it with /stop.
+    const stopRequester = resolveChatAbortRequester(
+      client,
+      params.sessionMutationAuthorization,
+      params.sessionMutationAuthorization?.assertCurrent,
+    );
 
     const stopStorePath = session.readSource?.path ?? storePath;
     const guard: { failure?: { error: unknown } } = {};

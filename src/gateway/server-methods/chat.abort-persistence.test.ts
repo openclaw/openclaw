@@ -670,6 +670,8 @@ describe("chat abort transcript persistence", () => {
             ...(exact && !legacy ? { runId: "run-work-global" } : {}),
           },
           respond,
+          // Owner routing is under test; these runs record no owner, which only an admin may stop.
+          { connect: { scopes: ["operator.admin"] } } as never,
         );
       } finally {
         unsubscribe();

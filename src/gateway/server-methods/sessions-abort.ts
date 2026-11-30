@@ -47,7 +47,11 @@ import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
-import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
+import {
+  bindChatAbortManagedSession,
+  canRequesterAbortChatRun,
+  captureChatAbortAuthority,
+} from "./chat-abort-authorization.js";
 import { abortControlledSubagents, descendantAbortError } from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import { abortDormantSubagentSession } from "./chat-abort-runtime.js";
@@ -327,6 +331,19 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       !activeRun &&
       (!requestedRunId || !getRpcSourceForGateway(requestedRunId, context.resolveGatewayContext))
     ) {
+      const embeddedRequester = bindChatAbortManagedSession(
+        requester,
+        loadedSession ? { ok: true, value: loadedSession } : undefined,
+      );
+      if (
+        !canRequesterAbortChatRun(
+          { sessionKey: canonicalKey, sessionId: embeddedRun.sessionId, agentId: targetAgentId },
+          embeddedRequester,
+        )
+      ) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
+        return;
+      }
       let parentStatus: ReturnType<ActiveEmbeddedRunOwner["stop"]> = "unchanged";
       let descendants: Awaited<ReturnType<typeof abortControlledSubagents>> | undefined;
       const { aborted } = await stopSession({

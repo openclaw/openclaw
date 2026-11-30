@@ -403,6 +403,47 @@ it(
         pendingInputs: { queuedCount: 0 },
       });
 
+      // A Goal continuation has no originating chat connection. Use a fresh conversation:
+      // the earlier exact cancellation left the other conversation marked aborted.
+      const { key: goalKey } = await reconnected.request<{ key: string }>("sessions.create", {
+        label: "Ownerless Goal Stop",
+        visibility: "shared",
+      });
+      await reconnected.request("sessions.assignOwner", {
+        key: goalKey,
+        owner: { type: "human", id: bobId },
+      });
+      const goalInitial = holdNext();
+      const goalContinuation = holdNext();
+      const goal = await second.request<{ runId: string }>("chat.send", {
+        sessionKey: goalKey,
+        message: "Keep working on the remaining dispatch checklist",
+        idempotencyKey: randomUUID(),
+        deliver: false,
+        intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+      });
+      await wait(
+        awaitGateBeforeSettlement(
+          goalInitial.entered.promise,
+          terminal(goal.runId),
+          "Goal settled before its first provider request",
+        ),
+      );
+      goalInitial.release.resolve();
+      await wait(goalContinuation.entered.promise);
+      await expect(bobSecond.request("chat.abort", { sessionKey: goalKey })).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+        message: "unauthorized",
+      });
+      await expect(bobSecond.request("sessions.abort", { key: goalKey })).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+        message: "unauthorized",
+      });
+      expect(await reconnected.request("chat.abort", { sessionKey: goalKey })).toMatchObject({
+        aborted: true,
+      });
+      await wait(goalContinuation.release.promise);
+
       // Revoke the Stop request's current role while real metadata preparation awaits.
       const revokeHold = holdNext();
       const revokeRun = await send(second);

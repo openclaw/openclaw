@@ -44,9 +44,11 @@ import {
 import { resolveSessionStoreKey } from "../session-utils.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import {
+  bindChatAbortManagedSession,
   canRequesterAbortChatRun,
   captureChatAbortAuthority,
   getChatRunAbortAuthority,
+  inputStartedBy,
   resolveChatAbortTargetRejection,
   resolveChatAbortSessionRestriction,
 } from "./chat-abort-authorization.js";
@@ -274,6 +276,7 @@ export async function handleChatAbortRequestWithLifecycle(
   });
   const abortSession = await prepareAbortSession();
   const abortSessionEntry = abortSession.ok ? abortSession.value.entry : undefined;
+  const runRequester = bindChatAbortManagedSession(requester, abortSession);
   if (requestedSessionId) {
     if (!abortSession.ok) {
       throw abortSession.error;
@@ -295,12 +298,8 @@ export async function handleChatAbortRequestWithLifecycle(
       ? capturedStores.values().next().value
       : undefined;
   const matchesScope = storePath
-    ? captureRpcSourceScopeMatcher({
-        storePath,
-        resolveGatewayContext,
-      })
+    ? captureRpcSourceScopeMatcher({ storePath, resolveGatewayContext })
     : () => false;
-  // Runs the command Stop sequence when no exact run source was captured.
   const stopWithoutCapturedRun = (reason?: string, afterParent?: () => void) =>
     stopSession({
       source: "client-run",
@@ -315,7 +314,7 @@ export async function handleChatAbortRequestWithLifecycle(
   ): boolean => {
     const rejection = resolveChatAbortTargetRejection({
       target,
-      requester,
+      requester: runRequester,
       requestedSessionKey: rawSessionKey,
       canonicalSessionKey: canonicalAbortSessionKey,
       requestedAgentId: normalizeAgentId(abortAgentId),
@@ -326,8 +325,9 @@ export async function handleChatAbortRequestWithLifecycle(
     });
     if (rejection) {
       respondError(respond, ErrorCodes.INVALID_REQUEST, rejection);
+      return false;
     }
-    return rejection === undefined;
+    return true;
   };
 
   // Capture the exact input once; an await must never select a successor by run ID.
@@ -459,6 +459,7 @@ export async function handleChatAbortRequestWithLifecycle(
         !authorizeRunTarget({
           ...activeIdentity,
           requester: reserved.sourceAdapter?.requester,
+          initiatingPersonalOperator: inputStartedBy(reserved),
         })
       ) {
         return;

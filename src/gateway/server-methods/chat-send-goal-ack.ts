@@ -1,4 +1,5 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
@@ -12,13 +13,20 @@ export async function acknowledgeCodexGoal(params: {
   ackPayload: { runId: string; status: "started" };
   respond: RespondFn;
 }): Promise<void> {
-  const { context, session, request, client, userTurn } = params.dispatch;
+  const { context, session, request, client, userTurn, admission } = params.dispatch;
   try {
     await Promise.race([params.committed, params.dispatched]);
     const persisted = userTurn.recorder.hasPersisted() ? await userTurn.persist() : undefined;
     const result = persisted?.sessionTurnMutationResult?.result;
     if (!result || !persisted?.sessionEntry || !request.goalOperation) {
       throw new Error("Codex Goal input was not committed; inspect the run before retrying.");
+    }
+    if (
+      request.goalOperation.action === "start" &&
+      !persisted.sessionTurnMutationResult?.replayed
+    ) {
+      const starter = admission.sourceRef.adapter.initiatingPersonalOperator;
+      recordGoalStarter({ sessionKey: session.sessionKey, goalId: result.goalId }, starter);
     }
     await publishCommittedSessionGoalChange(context, {
       sessionKey: session.sessionKey,
