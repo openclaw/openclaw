@@ -558,10 +558,12 @@ ${snapshot.raw}`;
       },
       promises: {
         ...fs.promises,
-        mkdir: async (...args) => {
-          rejectPreservation(args[0], "lock");
-          return fs.promises.mkdir(...args);
-        },
+        mkdir: new Proxy(fs.promises.mkdir, {
+          async apply(target, _receiver, args: Parameters<typeof fsp.mkdir>) {
+            rejectPreservation(args[0], "lock");
+            return target(...args);
+          },
+        }),
         writeFile: async (...args) => {
           rejectPreservation(args[0], "archive");
           return fs.promises.writeFile(...args);
