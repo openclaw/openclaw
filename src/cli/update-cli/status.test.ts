@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,6 +11,7 @@ import {
   completeGatewayBootLifecycle,
   beginGatewayBootLifecycle,
 } from "../../infra/gateway-boot-lifecycle.js";
+import { resolveGatewayStateOwnerPath } from "../../infra/gateway-state-owner.js";
 import {
   createSessionSqliteMigrationRun as createMigration,
   updateMigrationManifestTarget as updateMigration,
@@ -29,6 +31,7 @@ import {
 } from "../../infra/update-run-ledger.js";
 import * as reportHealth from "../../infra/update-run-report-health.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
+import { captureRetainedNativeWorkerSource } from "../../infra/worker-native-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync as closeState,
   closeOpenClawStateDatabaseForTest as closeStateForTest,
@@ -762,6 +765,51 @@ it.each(["none", "active"])(
     expect(getUpdateRun(legacy.runId)).toEqual(expired);
   },
 );
+
+it("reports temporarily unavailable progress during offline maintenance", async () => {
+  vi.spyOn(updateCheck, "checkUpdateStatus").mockResolvedValue({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    packageManager: "npm",
+    registry: { latestVersion: "9999.0.0" },
+  });
+  const run = createUpdateRun({ trigger: "cli" });
+  const databasePath = statePathFor();
+  expect((await jsonStatus()).activeRun.runId).toBe(run.runId);
+  await closeState();
+  const owner = await captureRetainedNativeWorkerSource({
+    runtimeGeneration: undefined,
+  }).captureIndependentResource(
+    new URL("../../state/openclaw-state-read-maintenance.test-support.ts", import.meta.url),
+    { databasePath, kind: "offline" },
+  );
+  let report;
+  let output;
+  try {
+    const ready = once(owner.port, "message");
+    owner.port.postMessage("pid", []);
+    const [pid] = await ready;
+    expect(pid).not.toBe(process.pid);
+    const ownerPath = resolveGatewayStateOwnerPath(databasePath);
+    const before = await fs.readFile(databasePath);
+    report = await jsonStatus();
+    output = await textStatus();
+    expect(JSON.parse(await fs.readFile(ownerPath, "utf8")).pid).toBe(pid);
+    expect((await fs.readFile(databasePath)).equals(before)).toBe(true);
+  } finally {
+    await owner.close();
+  }
+  expect((await jsonStatus()).activeRun.runId).toBe(run.runId);
+  expect(report).toMatchObject({
+    runStatusPending: "offline-maintenance",
+    availability: { available: true },
+  });
+  expect(output).not.toContain("Update available");
+  expect(report).not.toHaveProperty("activeRun");
+  expect(report).not.toHaveProperty("lastRun");
+  expect(output).toMatch(/retry after .*finishes/i);
+  expect(JSON.stringify(report) + output).not.toMatch(/stop it first|for update progress, run/i);
+});
 
 it("does not publish partial history when the latest terminal row is unreadable", async () => {
   const now = Date.now();

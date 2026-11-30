@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "./errors.js";
+import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
 import { inspectUpdateRunAbandonment, staleUpdateRunGuidance } from "./update-run-activity.js";
 import { reconcileAbandonedUpdateRunsAsync } from "./update-run-ledger.js";
 import {
@@ -12,6 +13,13 @@ import {
 } from "./update-run-owed-step.js";
 import { getUpdateRunHistoryStatusAsync, listUpdateRunsAsync } from "./update-run-reader.js";
 import { isAcknowledgedAbandonedUpdateRun, toPublicUpdateRun } from "./update-run-record.js";
+
+/** Status observes the ledger; maintenance owns it until the fence is released. */
+export function formatUpdateStatusInspectionError(error: unknown): string {
+  return error instanceof StateDatabaseOfflineMaintenanceError
+    ? "Temporarily unavailable during offline SQLite maintenance. Retry after maintenance finishes."
+    : formatErrorMessage(error);
+}
 
 /** Owed steps enrich status from the same post-healing view; `onStatus` keeps it if enrichment stalls. */
 export async function readUpdateRunStatusWithOwedSteps(
@@ -46,7 +54,7 @@ export async function readUpdateRunStatus(onHealed?: () => void) {
       onHealed?.();
     }
   } catch (error) {
-    runReconciliationError = formatErrorMessage(error);
+    runReconciliationError = formatUpdateStatusInspectionError(error);
   }
   try {
     // An enclosing inspection image predates this healing commit; report the healed rows.
@@ -91,6 +99,11 @@ export async function readUpdateRunStatus(onHealed?: () => void) {
     };
   } catch (error) {
     // An unavailable history read is not an empty ledger.
-    return { runStatusError: formatErrorMessage(error) };
+    return {
+      runStatusError: formatUpdateStatusInspectionError(error),
+      ...(error instanceof StateDatabaseOfflineMaintenanceError
+        ? { runStatusPending: "offline-maintenance" as const }
+        : {}),
+    };
   }
 }
