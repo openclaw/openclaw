@@ -1243,6 +1243,11 @@ export const single = {
           databaseWorkerCoreTestFiles.filter((file) => file.startsWith("src/gateway/")),
           forwardedArgs,
         ),
+        runPlan(
+          "cli-process",
+          ["src/gateway/server-database-engine-cron.postgres.test.ts"],
+          forwardedArgs,
+        ),
       ]);
     },
   );
@@ -1459,6 +1464,19 @@ export const single = {
         }
       }
     }
+  });
+
+  it("keeps PostgreSQL CLI deadlines outside parallel database fixtures", () => {
+    const processes = [
+      "src/gateway/server-database-engine-cron.postgres.test.ts",
+      "src/infra/database-engine/config-preflight.postgres.test.ts",
+    ];
+    const matrix = "src/infra/database-engine/matrix-roots.postgres.test.ts";
+    const plans = planRuns([...processes, matrix]);
+    expect(plans.map(({ config, includePatterns }) => [config, includePatterns])).toEqual([
+      [configFile("infra"), [matrix]],
+      [configFile("cli-process"), processes],
+    ]);
   });
 
   it("adds the CLI process project for broad CLI targets", () => {

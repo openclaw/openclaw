@@ -172,9 +172,7 @@ function AgentSkillsContent(
       ? rawSkills().filter((skill) => isWorkshopSkill(skill) || allowSet().has(skill.name)).length
       : rawSkills().length,
   );
-  const inventoryReady = createMemo(
-    () => !params.pending && !params.readError && Boolean(params.report),
-  );
+  const inventoryReady = createMemo(() => !params.readError && Boolean(params.report));
 
   return (
     <>

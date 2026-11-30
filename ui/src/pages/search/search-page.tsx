@@ -422,7 +422,7 @@ export function SearchPage() {
       const Part = props.part === "status" ? SearchTestStatus : SearchTestDetail;
       return (
         <Part
-          pending={view.pending}
+          pending={Boolean(testRequest()) && view.pending}
           result={view.result}
           error={view.error}
           route={result()?.testProvider?.label ?? result()?.route.label ?? ""}
@@ -599,14 +599,12 @@ export function SearchPage() {
                                 aria-describedby={
                                   queryTooLong() ? "search-query-length-error" : undefined
                                 }
-                                disabled={testing()}
                                 value={query()}
                                 placeholder={t("searchPage.queryPlaceholder")}
                                 onInput={(event) => {
-                                  if (!testing()) {
-                                    setQuery(event.currentTarget.value);
-                                    invalidateTest();
-                                  }
+                                  setQuery(event.currentTarget.value);
+                                  // The new draft has no result. The submitted test still owns its slot.
+                                  setTestRequest(null);
                                 }}
                                 onCompositionEnd={recordCompositionEnd}
                                 onKeyDown={(event) => {

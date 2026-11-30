@@ -1,10 +1,12 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { chatDelta, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import {
   chatMessage,
   chatThreadDistanceFromBottom,
   createChatFlowE2eSuite,
   installMockGateway,
+  requireString,
   waitForTranscriptScrollIdle,
 } from "./chat-flow.test-support.ts";
 import { historyMessageCount } from "./chat-history-pagination-probe.test-support.ts";
@@ -84,16 +86,31 @@ suite.define(() => {
     });
   });
 
-  it.each(["close", "clear after reading results", "close from latest"] as const)(
+  it.each([
+    "close",
+    "close while streaming",
+    "clear after reading results",
+    "close from latest",
+  ] as const)(
     "restores the last reading position after a search with no matches (%s)",
     async (action) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-        await installMockGateway(page, { historyMessages });
+        const gateway = await installMockGateway(page, { historyMessages });
         await page.goto(suite.server.baseUrl + "chat");
         const pane = page.locator(".chat-pane-cache__pane--active");
         const thread = pane.locator(".chat-thread");
         await thread.locator('[data-entry-id="folio-78"]').waitFor();
         const composer = pane.locator(".agent-chat__composer-combobox textarea");
+        const streaming = action === "close while streaming";
+        const liveText = "The field report is still coming in.";
+        if (streaming) {
+          const sent = await sendChat(page, gateway, "Start the report");
+          await gateway.emitGatewayEvent(
+            "chat",
+            chatDelta(requireString(sent.idempotencyKey, "run id"), liveText, "main"),
+          );
+          await thread.locator(".chat-bubble.streaming").getByText(liveText).waitFor();
+        }
         await composer.fill("Unsent field notes");
         const following = action === "close from latest";
         if (following) {
@@ -107,7 +124,7 @@ suite.define(() => {
 
         await composer.press("ControlOrMeta+f");
         const search = pane.getByRole("textbox", { name: "Search loaded messages" });
-        if (action !== "close") {
+        if (action === "clear after reading results" || following) {
           await search.fill("orchard");
           await waitForTranscriptScrollIdle(thread);
           expect(await thread.evaluate((el) => el.scrollTop)).toBe(0);
@@ -124,13 +141,21 @@ suite.define(() => {
           mark = result;
         }
         await search.fill("absent-from-the-transcript");
-        await thread.getByText("No matches in the messages loaded so far.").waitFor();
+        if (streaming) {
+          await expect.poll(() => thread.locator('[data-entry-id^="folio-"]').count()).toBe(0);
+          await thread.locator(".chat-bubble.streaming").getByText(liveText).waitFor();
+        } else {
+          await thread.getByText("No matches in the messages loaded so far.").waitFor();
+        }
         if (action === "clear after reading results") {
           await search.fill("");
         } else {
           await pane.getByRole("button", { name: "Close search" }).click();
         }
         await thread.locator(".chat-bubble").first().waitFor();
+        if (following) {
+          await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+        }
         await waitForTranscriptScrollIdle(thread);
         if (following) {
           expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);

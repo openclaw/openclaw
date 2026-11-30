@@ -48,7 +48,7 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
       ?.split("\n")
       .filter((line) => line.startsWith("\t\t"))
       .map((line) => line.slice(2)),
-    environment: block("environment") ?? "",
+    environment: block("environment"),
     environmentBlocks: [
       ...output.matchAll(/^\t(?:inherited |default )?environment = \{\n([\s\S]*?)^\t\}/gm),
     ]

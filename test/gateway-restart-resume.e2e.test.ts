@@ -13,6 +13,7 @@ import { readSessionEntrySummariesInWorker } from "../src/config/sessions/sessio
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";
 import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
+import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
 import { readSqliteCleanCloseSeal } from "../src/infra/sqlite-clean-close-seal.js";
 import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
@@ -28,6 +29,7 @@ import {
   readRestartSession,
   restartEnv,
   restartProviderServer,
+  restartResumeEnv,
   restartToolNames,
   writeRestartPlugin,
   writeRestartJsonText,
@@ -588,7 +590,7 @@ it.skipIf(process.platform === "win32")(
       name: "gateway-kill-resume",
       signal,
       config: restartResumeConfig(model),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     let phase = "initial startup";
     onTestFailed(() => {
@@ -783,6 +785,10 @@ it.skipIf(process.platform === "win32")(
         await instance.startGateway();
         phase = "partial-shutdown connect";
         client = await connectRestartClient(instance, {}, signal);
+        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+          pid: instance.child?.pid,
+          port: instance.port,
+        });
         phase = "partial-shutdown resume provider admission";
         await provider.wait("resume:1:stream");
         provider.release(1);
@@ -1031,7 +1037,7 @@ it.skipIf(process.platform === "win32")(
               }>("chat.history", { sessionKey: key(cycle, "stream") });
               expect(JSON.stringify(history.messages)).toContain(
                 cycle === 0
-                  ? "The Gateway restarted, but this run could not resume."
+                  ? "I did not resume this run after the Gateway restarted."
                   : "RESUMED_1_stream",
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
@@ -1502,8 +1508,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(model),
       env: {
-        ...restartEnv,
-        OPENCLAW_NO_RESPAWN: "1",
+        ...restartResumeEnv,
         OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
       },

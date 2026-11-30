@@ -19,6 +19,7 @@ import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import {
   declarePromptHistoryRewrite,
+  preserveRuntimeContextProjection,
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -285,7 +286,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
           recordAggregateTruncation(attempt);
         }
         // Bind measured pressure to the final ID-normalized provider context.
-        return input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        return preserveRuntimeContextProjection(
+          messages,
+          input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages,
+        );
       },
     );
     activeSession.agent.streamFn = providerPromptStreamFn;

@@ -88,7 +88,7 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 | `--reply-account <id>`      | Delivery account id override                                         |
 | `--thinking <level>`        | Set thinking level for the selected model profile                    |
 | `--verbose <on\|full\|off>` | Persist verbose level for the session (`full` also logs tool output) |
-| `--timeout <seconds>`       | Override agent timeout (default 600, or config value)                |
+| `--timeout <seconds>`       | Per-attempt deadline (default `agents.defaults.timeoutSeconds`)      |
 | `--json`                    | Output structured JSON                                               |
 
 ## Behavior

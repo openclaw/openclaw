@@ -463,16 +463,10 @@ export function Logbook(props: LogbookProps) {
           >
             <Loading on={day()} fallback={<div class="card-sub">{t("common.loading")}</div>}>
               {readTimeline()}
-              <Show when={isPending(timelineRead) && (state().timeline?.cards.length ?? 0) === 0}>
+              <Show when={isPending(timelineRead) && state().timeline === null}>
                 <div class="card-sub">{t("common.loading")}</div>
               </Show>
-              <Show
-                when={
-                  !isPending(timelineRead) &&
-                  (state().timeline?.cards.length ?? 0) === 0 &&
-                  !state().error
-                }
-              >
+              <Show when={state().timeline?.cards.length === 0 && !state().error}>
                 <div class="logbook__empty">
                   <div class="logbook__empty-title">{t("logbook.empty.title")}</div>
                   <div class="logbook__empty-sub">{t("logbook.empty.subtitle")}</div>

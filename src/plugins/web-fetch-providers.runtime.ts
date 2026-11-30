@@ -10,6 +10,7 @@ import {
 } from "./web-provider-resolution-shared.js";
 import {
   resolvePluginWebProviders,
+  resolvePluginWebProvidersAsync,
   type ResolvePluginWebProvidersParams,
   type ResolveRuntimeWebProvidersParams,
   type WebProviderRuntimeResolution,
@@ -26,6 +27,7 @@ const providerResolution = {
     }),
   mapRegistryProviders: ({ registry, onlyPluginIds }) =>
     mapRegistryProviders({ registry, entries: registry.webFetchProviders, onlyPluginIds }),
+  resolveBundledRuntimeArtifactProviders: resolveBundledRuntimeWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
 
 /** Resolves web fetch providers from bundled artifacts or scoped plugin loads. */
@@ -35,8 +37,6 @@ export function resolvePluginWebFetchProviders(
   return resolvePluginWebProviders(params, {
     ...providerResolution,
     resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
-    resolveBundledRuntimeArtifactProviders:
-      resolveBundledRuntimeWebFetchProvidersFromPublicArtifacts,
   });
 }
 
@@ -44,9 +44,11 @@ export function resolvePluginWebFetchProviders(
 export function resolveRuntimeWebFetchProviders(
   params: ResolveRuntimeWebProvidersParams,
 ): PluginWebFetchProviderEntry[] {
-  return resolvePluginWebProviders(params, {
-    ...providerResolution,
-    resolveBundledRuntimeArtifactProviders:
-      resolveBundledRuntimeWebFetchProvidersFromPublicArtifacts,
-  });
+  return resolvePluginWebProviders(params, providerResolution);
+}
+
+export function resolvePluginWebFetchProvidersAsync(
+  params: ResolveRuntimeWebProvidersParams,
+): Promise<PluginWebFetchProviderEntry[]> {
+  return resolvePluginWebProvidersAsync(params, providerResolution);
 }
