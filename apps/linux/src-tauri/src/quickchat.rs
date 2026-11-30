@@ -177,6 +177,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         message: String,
+        displayed_agent_id: Option<&str>,
     ) -> Result<ChatSendResult, String> {
         let message = message.trim().to_string();
         if message.is_empty() {
@@ -209,6 +210,12 @@ impl QuickChatState {
         } else {
             let (agent, catalog) = self.selected_agent(gateway, MissingSelection::Fail).await?;
             let agent = agent.ok_or("Choose an agent before sending.")?;
+            if displayed_agent_id != Some(agent.id.as_str()) {
+                return Err(format!(
+                    "Draft not sent. The selected agent is now {}. Check the recipient and send again.",
+                    agent.name
+                ));
+            }
             let identity = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
@@ -1088,9 +1095,12 @@ pub async fn quickchat_send(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     message: String,
+    displayed_agent_id: Option<String>,
 ) -> Result<ChatSendResult, String> {
     require_quickchat_webview(&webview)?;
-    state.send(gateway.inner(), message).await
+    state
+        .send(gateway.inner(), message, displayed_agent_id.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -1275,10 +1285,23 @@ mod tests {
         fixture: &RpcFixture,
         message: &str,
     ) -> tokio::task::JoinHandle<Result<ChatSendResult, String>> {
+        start_send_to(state, fixture, message, "work")
+    }
+
+    fn start_send_to(
+        state: &QuickChatState,
+        fixture: &RpcFixture,
+        message: &str,
+        displayed_agent_id: &'static str,
+    ) -> tokio::task::JoinHandle<Result<ChatSendResult, String>> {
         let state = state.clone();
         let gateway = fixture.client.clone();
         let message = message.to_string();
-        tokio::spawn(async move { state.send(&gateway, message).await })
+        tokio::spawn(async move {
+            state
+                .send(&gateway, message, Some(displayed_agent_id))
+                .await
+        })
     }
 
     async fn answer_catalog(fixture: &mut RpcFixture) {
@@ -1291,6 +1314,29 @@ mod tests {
                 "agents": [{"id": "work", "name": "Work"}],
             })))
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn refreshed_default_cannot_redirect_a_draft_from_the_displayed_agent() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let sending = start_send(&state, &fixture, "draft for Work");
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "personal", "mainKey": "main", "scope": "per-sender",
+                "agents": [{"id": "personal"}],
+            })))
+            .unwrap();
+        tokio::select! {
+            result = sending => assert!(result.unwrap().is_err()),
+            (request, _) = fixture.request("chat.send") => {
+                panic!("redirected draft to {}", request["params"]["sessionKey"]);
+            }
+        }
+        fixture.no_request().await;
     }
 
     #[tokio::test]
@@ -1701,7 +1747,12 @@ mod tests {
                 assert!(result.unwrap_err().contains("newer Quick Chat request"));
                 fixture.no_request().await;
             }
-            let retry = start_send(&state, &fixture, "hello");
+            let switched = matches!(
+                selection,
+                Selection::DifferentAgent | Selection::PendingAck | Selection::PendingHistory
+            );
+            let displayed = if switched { "personal" } else { "work" };
+            let retry = start_send_to(&state, &fixture, "hello", displayed);
             if let Some(reply) = pending {
                 fixture.wait_until_queued().await;
                 reply
@@ -1720,10 +1771,7 @@ mod tests {
                     .unwrap_err()
                     .contains("newer Quick Chat request"));
             }
-            if matches!(
-                selection,
-                Selection::DifferentAgent | Selection::PendingAck | Selection::PendingHistory
-            ) {
+            if switched {
                 let (request, reply) = fixture.request("chat.send").await;
                 assert_eq!(request["params"]["agentId"], "personal");
                 let new_key = request["params"]["idempotencyKey"]
@@ -1733,7 +1781,7 @@ mod tests {
                 assert_ne!(new_key, key);
                 reply.send(Err("B ACK unavailable".into())).unwrap();
                 assert!(retry.await.unwrap().is_err());
-                let retry = start_send(&state, &fixture, "hello");
+                let retry = start_send_to(&state, &fixture, "hello", displayed);
                 let (request, reply) = fixture.request("chat.send").await;
                 assert_eq!(request["params"]["agentId"], "personal");
                 assert_eq!(request["params"]["idempotencyKey"], new_key);
