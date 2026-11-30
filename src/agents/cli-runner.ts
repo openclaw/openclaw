@@ -586,9 +586,9 @@ async function runPreparedCliAgentOwned(
           !output.terminalInterruption &&
           output.resumeCheckpointId &&
           effectiveCliSessionId &&
-          preparedReply.finalMessageText
+          preparedReply.nativeFinalText
             ? {
-                text: preparedReply.finalMessageText,
+                text: preparedReply.nativeFinalText,
                 identity: {
                   cliSessionId: effectiveCliSessionId,
                   externalId: output.resumeCheckpointId,
