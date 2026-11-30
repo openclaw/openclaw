@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/library/workshop)"
+summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/lint/library/workshop)"
 read_when:
   - You want to see which skills are available and ready to run
   - You want to search ClawHub or install skills from ClawHub, Git, or local directories
@@ -67,6 +67,7 @@ openclaw skills info <name> --agent <id>
 openclaw skills check
 openclaw skills check --agent <id>
 openclaw skills check --json
+openclaw skills lint
 openclaw skills workshop list
 openclaw skills workshop changes --limit 20
 openclaw skills workshop show <name>
@@ -216,6 +217,22 @@ substituted. Older servers may omit `security.scannerReports` entirely. `verify`
 reads the stored scan and does not start another scan. Verification responses
 can be up to 64 MiB; larger responses fail explicitly without printing partial
 reports. Other ClawHub JSON requests retain their 16 MiB limit.
+
+## Check local file references
+
+Run `openclaw skills lint` in a Git working tree, or pass a directory inside the
+repository. It reads each tracked or unignored `SKILL.md` and prints the skill
+file, line number, and target for each missing reference. Findings produce exit
+code 1. Use `--json` for the same report in scripts.
+
+Relative Markdown links resolve from the skill directory. The linter also
+checks filenames in prose and inline code when they use `{baseDir}/` or `../`,
+name a subdirectory of the skill, or start with a source directory such as
+`src/`, `docs/`, or `scripts/`. A bare `./output.txt` has no directory to
+identify it as a skill resource. A phrase such as “that directory’s
+`scripts/helper.py`” gives the path a different base, so the linter skips that
+mention. It also skips fenced examples, inline commands, external URLs, and
+anchor-only links.
 
 ## Release trust
 

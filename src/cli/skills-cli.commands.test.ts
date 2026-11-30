@@ -12,11 +12,13 @@ import {
   type AgentSelectionContext,
 } from "../agents/agent-scope-config.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
+import { requireGitCommand } from "../infra/git-exec.js";
 import { ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { SkillStatusEntry, SkillStatusReport } from "../skills/discovery/status.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
@@ -177,6 +179,61 @@ const systemAgentConfig = {
 } as const;
 
 describe("skills cli commands", () => {
+  it("lints repository skill references at their source lines without inspecting example commands", async () => {
+    await withTestDir({ prefix: "skills-lint-" }, async (root) => {
+      await requireGitCommand(root, ["init", "--template="]);
+      const file = ".agents/skills/sample/SKILL.md";
+      const dir = path.dirname(path.join(root, file));
+      await fs.mkdir(path.join(dir, "references"), { recursive: true });
+      await fs.mkdir(path.join(root, "src"));
+      await fs.mkdir(path.join(root, "scripts"));
+      await fs.writeFile(path.join(dir, "references", "existing file.md"), "");
+      await fs.writeFile(path.join(root, "src", "present.ts"), "");
+      await fs.writeFile(path.join(root, ".gitignore"), "generated/\n");
+      await fs.mkdir(path.join(root, "generated"));
+      await fs.writeFile(path.join(root, "generated", "SKILL.md"), "[ignored](missing.md)");
+      await fs.writeFile(
+        path.join(root, file),
+        [
+          "---",
+          "name: sample",
+          "---",
+          "[guide](references/existing%20file.md#setup) and [remote](https://example.org/help)",
+          "[missing](references/missing.md#setup)",
+          "Use that directory's `scripts/external.py`, then inspect `scripts/helper.py` and src/present.ts.",
+          "See [appendix][notes].",
+          "",
+          "[notes]: ./appendix.md",
+          "",
+          "```sh",
+          "cat src/example.ts",
+          "```",
+          "Run `cat src/example.ts` or write `./output.json`.",
+          "See another checkout’s docs/tips.md, {baseDir}/references/details.md and src/missing.ts.",
+        ].join("\r\n"),
+      );
+      await expectFailure(["lint", root, "--json"]);
+      expect(JSON.parse(stdout.join(""))).toEqual({
+        skills: 1,
+        findings: [
+          { file, line: 5, target: "references/missing.md#setup" },
+          { file, line: 6, target: "scripts/helper.py" },
+          { file, line: 9, target: "./appendix.md" },
+          { file, line: 15, target: "{baseDir}/references/details.md" },
+          { file, line: 15, target: "src/missing.ts" },
+        ],
+      });
+      await fs.writeFile(path.join(dir, "references", "missing.md"), "");
+      await fs.writeFile(path.join(root, "scripts", "helper.py"), "");
+      await fs.writeFile(path.join(dir, "appendix.md"), "");
+      await fs.writeFile(path.join(dir, "references", "details.md"), "");
+      await fs.writeFile(path.join(root, "src", "missing.ts"), "");
+      stdout.length = 0;
+      await run(["lint", dir]);
+      expect(stdout).toEqual(["Checked 1 skill. No missing file references."]);
+    });
+  });
+
   it.each(["check --json", "info calendar"])("keeps interrupted %s quiet", async (args) => {
     const work = new AsyncWorkScope();
     mocks.gateway.mockImplementation(async (options) => {

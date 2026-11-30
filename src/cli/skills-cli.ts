@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { listAgentIds } from "../agents/agent-scope.js";
 import { captureRuntimeConfigAsyncReader, readBestEffortConfig } from "../config/config.js";
@@ -581,6 +582,32 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
       );
       if (!skillFound && !signal?.aborted) {
         defaultRuntime.exit(1);
+      }
+    });
+
+  skills
+    .command("lint")
+    .description("Find missing local file references in repository SKILL.md files")
+    .argument("[directory]", "Directory in the Git working tree", ".")
+    .option("--json", "Output as JSON", false)
+    .action(async (directory: string, opts: { json?: boolean }) => {
+      const { lintSkillReferences } = await import("./skills-lint.js");
+      const report = await lintSkillReferences(directory);
+      const { skills: count, findings } = report;
+      if (hasJsonOutput(opts)) {
+        defaultRuntime.writeJson(report);
+      } else {
+        const lines = findings.map(
+          ({ file, line, target }) => terminalText`${file}:${line}: ${target}`,
+        );
+        const missing = findings.length
+          ? `${findings.length} missing file reference${findings.length === 1 ? "" : "s"}.`
+          : "No missing file references.";
+        lines.push(`Checked ${count} skill${count === 1 ? "" : "s"}. ${missing}`);
+        defaultRuntime.writeStdout(lines.join("\n") + "\n");
+      }
+      if (findings.length) {
+        exitCliAfterOutput(defaultRuntime, 1);
       }
     });
 
