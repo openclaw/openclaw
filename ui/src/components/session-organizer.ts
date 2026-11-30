@@ -13,7 +13,7 @@ import {
   sidebarRouteDragActive,
   writeSidebarRouteDragData,
 } from "../lib/sessions/drag.ts";
-import { canReturnToSidebarGroups } from "../lib/sessions/grouping.ts";
+import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
 import {
   loadStoredCollapsedSessionSections,
@@ -179,6 +179,15 @@ export class SessionOrganizer {
 
   get isDraggingChildSession(): boolean {
     return this.draggingSession?.isChild === true;
+  }
+
+  get draggingPinToOther(): boolean {
+    const key = this.draggingSessionKey;
+    return (
+      key !== null &&
+      this.draggingSidebarEntry === serializeSidebarEntry({ type: "session", key }) &&
+      this.deps.personalPinReturnsToOther(key)
+    );
   }
 
   startSessionDrag(session: SidebarRecentSession, fromPinned = false): void {
@@ -470,8 +479,12 @@ export class SessionOrganizer {
       : undefined;
     const grouping = this.deps.effectiveSessionsGrouping();
     const groupsReturn =
-      sectionId === "groups" && session && canReturnToSidebarGroups(session, grouping, fromPinned);
-    const personalReturn = groupsReturn && fromPinned && !session.category;
+      sectionId === "groups" &&
+      session &&
+      sidebarReturnSection(session, grouping, fromPinned) === "groups";
+    const personalReturn =
+      fromPinned &&
+      (sectionId === "ungrouped" ? this.draggingPinToOther : groupsReturn && !session.category);
     event.stopPropagation();
     if (
       !pinned &&
