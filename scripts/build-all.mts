@@ -183,11 +183,7 @@ const ASSET_RUNTIME_STEP_LABELS = [
   ...RUNTIME_FINALIZE_STEP_LABELS,
 ];
 const BUILD_METADATA_STEP_LABELS = ["write-build-info", "write-cli-startup-metadata"] as const;
-const FINAL_BUILD_ARTIFACTS_STEP_LABELS = [
-  "check-plugin-sdk-exports",
-  "ui:build",
-  ...BUILD_METADATA_STEP_LABELS,
-] as const;
+const FINAL_BUILD_ARTIFACTS_STEP_LABELS = ["ui:build", ...BUILD_METADATA_STEP_LABELS] as const;
 // The final runtime pass rewrites package JS without declaration modules, whose
 // shared helpers otherwise change chunk boundaries between full/runtime builds.
 // Isolated plugin assets finish before declarations capture their inputs.
@@ -200,11 +196,14 @@ const CI_ARTIFACT_STEP_LABELS = [
   "native-protocol",
   ...PACKAGE_DECLARATION_RUNTIME_STEP_LABELS,
   "write-plugin-sdk-entry-dts",
+  "check-plugin-sdk-exports",
   ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
 ];
 const FULL_RUNTIME_STEP_LABELS = PACKAGE_DECLARATION_RUNTIME_STEP_LABELS.flatMap((step) =>
   step === "external-plugins:local-dist" ? [step, "write-unified-entry-dts"] : [step],
 );
+// Ordinary and update builds skip the plugin SDK artifact check; CI artifact and package
+// builds run it, so its maintainer budgets never fail a user's build.
 const FULL_BUILD_STEP_LABELS = [
   "native-protocol",
   ...FULL_RUNTIME_STEP_LABELS,
@@ -219,7 +218,13 @@ const RUNTIME_ONLY_STEP_LABELS = [
 
 const BUILD_ALL_PROFILES: Record<string, string[]> = {
   full: [...FULL_BUILD_STEP_LABELS],
-  package: ["clean:dist", ...FULL_BUILD_STEP_LABELS],
+  package: [
+    "clean:dist",
+    "native-protocol",
+    ...FULL_RUNTIME_STEP_LABELS,
+    "check-plugin-sdk-exports",
+    ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
+  ],
   runtime: RUNTIME_ONLY_STEP_LABELS,
   ciArtifacts: [...CI_ARTIFACT_STEP_LABELS],
   // Smoke builds retain typed compilation and publication checks without the UI/metadata tail.
