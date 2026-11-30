@@ -188,6 +188,26 @@ describe("vLLM provider thinking composition", () => {
     },
   );
 
+  it.each([
+    ["1", 1],
+    ["50", 50],
+    ["100", 100],
+    ["0", "0"],
+    ["101", "101"],
+    ["050", "050"],
+    ["5.5", "5.5"],
+    ["high", "high"],
+  ])("serializes DeepSeek effort %j as %j", (mapped, expected) => {
+    expect(
+      captureProviderPayload({
+        reasoning: "medium",
+        model: { id: "deepseek-ai/DeepSeek-V4-Flash", thinkingLevelMap: { medium: mapped } },
+      }),
+    ).toEqual({
+      chat_template_kwargs: { thinking: true, enable_thinking: true, reasoning_effort: expected },
+    });
+  });
+
   it("preserves explicit DeepSeek template kwargs over generated defaults", () => {
     expect(
       captureProviderPayload({
