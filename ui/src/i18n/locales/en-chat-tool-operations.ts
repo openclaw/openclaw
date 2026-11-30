@@ -2896,7 +2896,6 @@ const enChatToolOperations = {
             action: "Create Crabbox",
             running: "Creating Crabbox",
             done: "Created Crabbox",
-            reused: "Reused Crabbox",
           },
           status: { action: "Check Crabbox", running: "Checking Crabbox", done: "Checked Crabbox" },
           exec: {
@@ -2914,12 +2913,7 @@ const enChatToolOperations = {
             running: "Stopping Crabbox process",
             done: "Stopped Crabbox process",
           },
-          stop: {
-            action: "Stop Crabbox",
-            running: "Stopping Crabbox",
-            done: "Stopped Crabbox",
-            nothingToStop: "No Crabbox to stop",
-          },
+          stop: { action: "Stop Crabbox", running: "Stopping Crabbox", done: "Stopped Crabbox" },
         },
         diffs: {
           default: {

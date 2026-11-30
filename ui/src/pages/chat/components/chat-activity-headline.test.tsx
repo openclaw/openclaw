@@ -133,31 +133,18 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
 
 it.each([
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
-  ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
-  [
-    "web_search",
-    { query: "waterfalls ...", queries: ["waterfalls", "walking trails"] },
-    "start",
-    'Web Search for "waterfalls ...", "waterfalls", "walking trails"',
-  ],
-  [
-    "browser",
-    { action: "navigate", targetUrl: "https://example.com/docs" },
-    "start",
-    "Navigating browser · https://example.com/docs",
-  ],
-  ["automations", { action: "update", id: "routine" }, "result", "Updated automation · routine"],
+  ["web_search", { query: "new plugin APIs" }, "start", 'Web Search for "new plugin APIs"'],
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],
   ["exec", { title: "Inspect source", code: "return null" }, "result", "Inspect source"],
   ["exec", {}, "result", "Script execution"],
-  ["session_status", {}, "result", "Checked chat status"],
+  ["session_status", {}, "result", "Session Status"],
 ] as const)("renders accessible %s activity", async (name, args, phase, expected) => {
   const activity = projectAgentToolActivity({
     toolCallId: "purpose",
     name,
     args,
     phase,
-    ...(name === "session_status" || name === "automations"
+    ...(name === "session_status"
       ? { isError: false }
       : phase === "result"
         ? { status: "unknown" }
@@ -199,51 +186,55 @@ it("shows a command once when its live activity group is expanded", async () => 
   expect(container.textContent?.split(command)).toHaveLength(2);
 });
 
-it.each([
-  ["automations", "list", "result", "Listed automations"],
-  ["crabbox", "create", "start", "Creating Crabbox"],
-] as const)(
-  "shows the recorded %s action before expanding its live activity",
-  async (name, action, phase, expected) => {
-    const args = { action };
-    const activity = projectAgentToolActivity({
-      toolCallId: "current-action",
-      name,
-      args,
-      phase,
-      ...(phase === "result" ? { isError: false } : {}),
-    });
-    const groups = [
-      entryGroup(
-        "current",
-        createAssistantMessage([createToolCall("current-action", name, args)], {
-          runId: "active-run",
-          activity: [activity],
-          __openclawToolStreamLive: phase === "start",
-        }),
-      ),
-    ];
-    let expanded = false;
-    const options = {
-      ...liveOptions,
-      isToolMessageExpanded: () => expanded,
-      onToggleToolMessageExpanded: () => (expanded = !expanded),
-    };
+it("shows the recorded automation action without expanding the live activity group", async () => {
+  const args = { action: "list" };
+  const activity = projectAgentToolActivity({
+    toolCallId: "list",
+    name: "automations",
+    args,
+    phase: "result",
+    isError: false,
+  });
+  const groups = [group("current", [activity], "active-run", args)];
+  let expanded = false;
+  const options = {
+    ...liveOptions,
+    isToolMessageExpanded: () => expanded,
+    onToggleToolMessageExpanded: () => (expanded = !expanded),
+  };
 
-    await renderActivityFixture(groups, options);
-    advanceTimersByTime(200);
-    const summary = query("summary")!;
-    expect(summary.getAttribute("aria-expanded")).toBe("false");
-    expect(query("body")?.hidden).toBe(true);
-    const closedLabel = label();
+  await renderActivityFixture(groups, options);
+  advanceTimersByTime(200);
+  const summary = query("summary")!;
+  expect(summary.getAttribute("aria-expanded")).toBe("false");
+  expect(query("body")?.hidden).toBe(true);
+  const closedLabel = label();
 
-    summary.click();
-    await renderActivityFixture(groups, options);
-    expect(query("summary")?.getAttribute("aria-expanded")).toBe("true");
-    expect(query("body")?.textContent).toContain(expected);
-    expect(closedLabel).toBe(expected);
-  },
-);
+  summary.click();
+  await renderActivityFixture(groups, options);
+  expect(query("summary")?.getAttribute("aria-expanded")).toBe("true");
+  expect(query("body")?.textContent).toContain("Listed automations");
+  expect(closedLabel).toBe("Listed automations");
+});
+
+it("shows the running Crabbox action without opening its activity group", async () => {
+  const args = { action: "create" };
+  const activity = toolActivity("crabbox", args);
+  const groups = [
+    entryGroup(
+      "current",
+      createAssistantMessage([createToolCall("crabbox", "crabbox", args)], {
+        runId: "active-run",
+        activity: [activity],
+        __openclawToolStreamLive: true,
+      }),
+    ),
+  ];
+
+  await renderActivityFixture(groups, liveOptions);
+  expect(query("summary")?.getAttribute("aria-expanded")).toBe("false");
+  expectAfter(200, "Creating Crabbox");
+});
 
 it("keeps the icon paired with the current action and restores the aggregate icon", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
@@ -263,7 +254,7 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   await settleToolBridges(container);
   expect(icon()?.getAttribute("aria-label")).toBe("exec");
   advanceTimersByTime(900);
-  expect(label()).toBe("Searching the web for “API docs”");
+  expect(label()).toBe('Web Search for "API docs"');
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
   expect(label()).toBe("Running commands, searching");

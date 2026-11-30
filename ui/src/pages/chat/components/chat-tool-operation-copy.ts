@@ -277,32 +277,6 @@ function completedMediaGenerationPhase(card: ToolCard, kind: string) {
     : "action";
 }
 
-function completedCrabboxPhase(card: ToolCard, operation: "create" | "stop") {
-  const details = asNullableRecord(card.details);
-  const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
-  if (operation === "create" && typeof receipt?.reused === "boolean") {
-    return receipt.reused ? "reused" : "done";
-  }
-  if (operation === "stop" && receipt?.stopped === true && asNullableRecord(receipt.environment)) {
-    return "done";
-  }
-  // History can omit structured details but retain the tool's result sentence.
-  const output = unwrapToolResultTextForDisplay(card.outputText ?? "");
-  if (operation === "create") {
-    if (/^Reusing Crabbox \S+\.(?:\r?\n|$)/u.test(output)) {
-      return "reused";
-    }
-    return /^Created Crabbox \S+\.(?:\r?\n|$)/u.test(output) ? "done" : "action";
-  }
-  if (/^Crabbox \S+ is detached from this conversation\.(?:\r?\n|$)/u.test(output)) {
-    return "done";
-  }
-  return receipt?.stopped === true ||
-    output.trim() === "No Crabbox is attached to this conversation. Nothing to stop."
-    ? "nothingToStop"
-    : "action";
-}
-
 // These labels describe the publication, not merely a successful tool call.
 const knowledgePublicationTools = new Set([
   "knowledge_annotate",
@@ -352,7 +326,7 @@ export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string },
-): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
+): { label: string; showOutcome?: true } | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(
@@ -386,14 +360,6 @@ export function catalogToolOperation(
         `chat.toolCards.${outcome === "running" ? "listingChats" : outcome === "succeeded" ? "listedChats" : "listChats"}`,
       ),
     };
-  }
-  // With a model argument this tool can set an override as well as reading status.
-  if (name === "session_status" && normalizeOptionalString(args?.model)) {
-    return undefined;
-  }
-  // The display fallback keeps the full recorded list; the catalog only has a single query slot.
-  if (name === "web_search" && Array.isArray(args?.queries) && args.queries.length > 1) {
-    return undefined;
   }
   // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
   if (outcome === "succeeded" && (name === "conversations_send" || name === "conversations_turn")) {
@@ -462,13 +428,6 @@ export function catalogToolOperation(
             ? action?.trim().toLowerCase() || "generate"
             : action?.replaceAll(".", "_");
   let operation = key && Object.hasOwn(labels, key) ? key : "default";
-  if (name === "browser" && operation === "navigate" && outcome === "succeeded") {
-    const details = asNullableRecord(card.details);
-    const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
-    if (asNullableRecord(receipt?.download)) {
-      operation = "download";
-    }
-  }
   if (name === "knowledge_attach" && args?.final === true) {
     operation = "final";
   } else if (
@@ -491,9 +450,6 @@ export function catalogToolOperation(
         : "action";
   if (mediaGenerator && operation === "generate" && phase === "done") {
     phase = completedMediaGenerationPhase(card, name.slice(0, -"_generate".length));
-  }
-  if (name === "crabbox" && phase === "done" && (operation === "create" || operation === "stop")) {
-    phase = completedCrabboxPhase(card, operation);
   }
   if (name === "message" && operation === "reply" && phase === "done") {
     const receipt = readMessageReceipt(card);
@@ -581,9 +537,8 @@ export function catalogToolOperation(
   const named = target
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
-  const hasTarget = Boolean(query || target);
   // A publication receipt qualifies a completed call; the row's outcome slot covers the rest.
   return qualifier
-    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }), hasTarget }
-    : { label: named, hasTarget, showOutcome: true };
+    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }) }
+    : { label: named, showOutcome: true };
 }

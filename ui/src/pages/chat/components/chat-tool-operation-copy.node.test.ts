@@ -7,46 +7,6 @@ import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 const search = { id: "search", name: "web_search" };
 
-it.each([
-  ["create", { reused: true }, "Reused Crabbox"],
-  ["stop", { stopped: true }, "No Crabbox to stop"],
-  ["create", undefined, "Create Crabbox"],
-  ["stop", undefined, "Stop Crabbox"],
-] as const)("reports the recorded Crabbox %s outcome (%j)", (action, details, expected) => {
-  expect(
-    catalogToolOperation({ id: "crabbox", name: "crabbox", args: { action }, details }, "succeeded")
-      ?.label,
-  ).toBe(expected);
-});
-
-it.each([
-  ["create", "Created Crabbox box-1.\nState: running", "Created Crabbox"],
-  ["create", "Reusing Crabbox box-1.\nState: running", "Reused Crabbox"],
-  ["stop", "Crabbox box-1 is detached from this conversation.\nState: stopping", "Stopped Crabbox"],
-  ["stop", "No Crabbox is attached to this conversation. Nothing to stop.", "No Crabbox to stop"],
-] as const)(
-  "keeps the Crabbox %s outcome from the recorded result after reload",
-  (action, outputText, expected) => {
-    const card = { id: "crabbox", name: "crabbox", args: { action }, outputText };
-    expect(catalogToolOperation(card, "succeeded")?.label).toBe(expected);
-  },
-);
-
-it("does not label a model override as a status check", () => {
-  const card = { id: "status", name: "session_status", args: { model: "example/model" } };
-  expect(catalogToolOperation(card, "running")).toBeUndefined();
-});
-
-it("reports a download when browser navigation leaves the page unchanged", () => {
-  const card = {
-    id: "browser",
-    name: "browser",
-    args: { action: "navigate" },
-    details: { download: { url: "https://example.com/report.pdf" } },
-  };
-  expect(catalogToolOperation(card, "succeeded")?.label).toBe("Downloaded browser file");
-});
-
 it("describes the recorded automation without guessing when arguments are missing", () => {
   const card = { id: "automation", name: "automations" };
   expect(catalogToolOperation(card, "succeeded")?.label).toBe("Automation action completed");
