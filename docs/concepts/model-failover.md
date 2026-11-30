@@ -437,7 +437,7 @@ State is stored in the per-agent SQLite auth state under `usageStats`:
 
 ### Rate-limit fallback stickiness
 
-Switching models mid-session discards the provider prompt cache, so bouncing between the selected model and its fallback on every turn re-sends the whole prompt uncached each time. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first. Each successful use extends a 10-minute idle window, up to a 30-minute cap from the first fallback; after that, turns start from the selected model again. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
+Switching models mid-session discards the provider prompt cache: the first turn on the new model hands over a bounded view of the history (see [History after a switch](#history-after-a-switch)), and switching back starts that model's cache again. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first. Each successful use extends a 10-minute idle window, up to a 30-minute cap from the first fallback; after that, turns start from the selected model again. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
 
 This preference is per session and in memory. Restarting, a fallback failure, changing the selected model, or removing the fallback from the allowed chain clears it. It never applies to strict selections with no fallbacks, turns whose model a `before_model_resolve` hook rerouted, or other sessions, and it adds no auth-profile cooldown. Compaction and other internal model calls keep turn-local fallback. Sticky turns are still fallback turns: `/status` shows the active fallback, and completion reports on them follow the fallback delegation rule above.
 
@@ -633,6 +633,19 @@ Live model switching follows these rules:
 The active run carries its chosen candidate directly. Live reconciliation changes that candidate only for an explicit pending user switch, so no temporary fallback override or rollback is needed.
 
 When a recorded fallback notice belongs to a different selected model, status and session lists skip its optional transcript lookup. That stale-notice path no longer surfaces transcript-only errors or starts projection reconciliation. Matching notices use a read-only transcript lookup that neither creates storage nor starts projection reconciliation. If optional storage or projections are unavailable, the lookup omits transcript-derived details. Unexpected read errors still propagate.
+
+### History after a switch
+
+The first turn on a different model or harness does not replay the whole transcript. OpenClaw hands the new model one bounded view of the conversation, chosen without a model call:
+
+- The view is at most 64,000 bytes (about 16,000 tokens), or less when the new model's window is smaller. It keeps whole messages only: the latest compaction summary (left out whole, and named, if it alone is over the cap), the first user message (the original goal), the latest user and assistant messages, then as many of the newest messages as fit.
+- A tool result longer than 4,000 characters stays in the view as a short stub that names its message id.
+- The first line is a pointer: the previous model, the session key, how many turns are included, the ids of up to 8 of the newest left-out messages, and how to read them with `sessions_history`. When `sessions_history` is not available, the pointer says that older turns cannot be read and to ask the user.
+- On a direct provider switch (both models run on the OpenClaw harness), the view is saved once as a compaction boundary. The current turn, including any tool loop already in progress on a fallback, stays whole after the boundary. Later turns replay from that boundary, so the new provider can cache the prompt from the next turn. Switching back to a model inside its cache window does not reuse that model's earlier cached prefix.
+- A fresh Codex thread receives the view as its first injected items. A Codex thread that resumes after other models ran receives only the turns it missed, once, through the same selection.
+- A fresh CLI session receives the view inside its `<conversation_history>` block.
+
+The full transcript stays in the session.
 
 ## User-visible fallback notices
 

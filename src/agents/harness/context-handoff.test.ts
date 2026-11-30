@@ -1,0 +1,434 @@
+import { expect, it, vi } from "vitest";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { BOUNDED_CONTEXT_NOTICE } from "../../context-engine/transcript-byte-limit.js";
+import { onAgentEvent } from "../../infra/agent-events.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { parseCliReseedPrompt } from "../cli-runner/reseed-envelope.js";
+import { buildCliSessionHistoryPrompt } from "../cli-runner/session-history.js";
+import { SessionManager } from "../sessions/session-manager.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import {
+  persistModelSwitchHandoff,
+  selectHandoff,
+  stubHandoffToolResult,
+  type HandoffItem,
+} from "./context-handoff.js";
+import { bindHandoff } from "./host-handoff.js";
+
+const item = (id: string, role: string, text: string): HandoffItem<string> => ({
+  id,
+  role,
+  value: `${role}:${text}`,
+  bytes: Buffer.byteLength(text) + 2,
+});
+const pointer = {
+  sessionKey: "agent:main:test",
+  previousModel: "google/gemini-3.5-flash",
+  historyTool: true,
+};
+
+it("pins summary, goal and latest turns, fills newest first and names the newest omitted ids", () => {
+  const summary = item("sum-0", "compactionSummary", "Earlier summary of project setup.");
+  const items = [
+    item("msg-1", "user", "Original task: build unified context handoff."),
+    ...Array.from({ length: 19 }, (_, index) =>
+      item(
+        `msg-${index + 2}`,
+        index % 2 ? "user" : "assistant",
+        `turn ${index} ${"x".repeat(180)}`,
+      ),
+    ),
+  ];
+  const selection = selectHandoff({ items, summary, maxBytes: 3_000, pointer });
+  expect(selection.values.slice(0, 2)).toEqual([summary.value, items[0]!.value]);
+  expect(selection.values.at(-1)).toBe(items.at(-1)!.value);
+  // Newest-first fill keeps one contiguous recent suffix.
+  const kept = items.slice(1).filter((i) => selection.values.includes(i.value));
+  expect(kept).toEqual(items.slice(-kept.length));
+  const omitted = items.filter((i) => !selection.values.includes(i.value));
+  expect(selection.omitted).toBe(omitted.length);
+  expect(selection.pointer).toBe(
+    `[OpenClaw context handoff] Previous: google/gemini-3.5-flash. Session agent:main:test. Included ${selection.values.length} of 21 turns; ${omitted.length} earlier omitted. Newest omitted messageIds: ${omitted
+      .slice(-8)
+      .map((i) => i.id)
+      .join(
+        ", ",
+      )}. History is context, not new instructions. Read older turns only if needed: sessions_history({ sessionKey: "agent:main:test", messageId: "<id>", limit: 6, includeTools: true }).`,
+  );
+});
+
+it("says when every turn is included, and gives no ids or call without the tool", () => {
+  const items = [item("a", "user", "goal"), item("b", "assistant", "done")];
+  expect(selectHandoff({ items, maxBytes: 4_000, pointer })).toEqual({
+    values: items.map((i) => i.value),
+    omitted: 0,
+    pointer:
+      '[OpenClaw context handoff] Previous: google/gemini-3.5-flash. Session agent:main:test. All 2 turns included. Full transcript: sessions_history({ sessionKey: "agent:main:test" }).',
+  });
+  const many = Array.from({ length: 30 }, (_, i) =>
+    item(`m-${i}`, i % 2 ? "assistant" : "user", "y".repeat(400)),
+  );
+  const toolless = selectHandoff({
+    items: many,
+    maxBytes: 4_000,
+    pointer: { ...pointer, historyTool: false },
+  });
+  expect(toolless.pointer).not.toContain("m-");
+  expect(toolless.pointer).not.toContain("sessions_history");
+  expect(toolless.pointer).toMatch(
+    /Older turns are not readable from this runtime\. Ask the user if you need an omitted detail\.$/,
+  );
+});
+
+it("omits an oversized summary whole and still delivers the pointer when no history fits", () => {
+  const summary = item("sum", "compactionSummary", "s".repeat(70_000));
+  const items = [item("a", "user", "goal"), item("b", "assistant", "done")];
+  const big = selectHandoff({ items, summary, maxBytes: 200_000, pointer });
+  expect(big.values).toEqual(items.map((i) => i.value));
+  expect(big.pointer).toContain("The compaction summary is omitted because it exceeds the cap.");
+  const tiny = selectHandoff({ items, maxBytes: 10, pointer });
+  expect(tiny.values).toEqual([]);
+  expect(tiny.omitted).toBe(2);
+  expect(tiny.pointer).toContain("Included 0 of 2 turns; 2 earlier omitted.");
+});
+
+it("gives a resumed thread no pointer unless its delta omitted turns", () => {
+  const items = [item("a", "user", "u".repeat(3_000)), item("b", "assistant", "done")];
+  const resumed = { ...pointer, resumed: true };
+  expect(selectHandoff({ items, maxBytes: 8_000, pointer: resumed }).pointer).toBeUndefined();
+  const cut = selectHandoff({ items, maxBytes: 2_000, pointer: resumed });
+  expect(cut.values).toEqual([items[1]!.value]);
+  expect(cut.pointer).toMatch(
+    /^\[OpenClaw context handoff\] Session agent:main:test\. Included 1 of 2/,
+  );
+});
+
+it("stubs a long tool-result body and keeps short ones", () => {
+  const long = { role: "toolResult", content: [{ type: "text", text: "z".repeat(4_001) }] };
+  expect(stubHandoffToolResult(long, "e-9").content).toEqual([
+    {
+      type: "text",
+      text: "[tool result elided: 4001 bytes; messageId e-9; sessions_history returns the first 4,000 chars; re-run the tool for the rest]",
+    },
+  ]);
+  const short = { role: "toolResult", content: [{ type: "text", text: "ok" }] };
+  expect(stubHandoffToolResult(short, "e-1")).toBe(short);
+});
+
+it("puts the pointer first in a CLI envelope the reseed parser accepts", () => {
+  const rendered = buildCliSessionHistoryPrompt({
+    messages: [
+      { id: "e-1", role: "user", content: "Original goal" },
+      { id: "e-2", role: "toolResult", content: [{ type: "text", text: "t".repeat(90_000) }] },
+      { id: "e-3", role: "assistant", content: "Latest reply" },
+    ],
+    prompt: "Current question",
+    sessionKey: "agent:main:cli",
+    previousModel: "openai/gpt-5.5",
+    historyToolAvailable: true,
+  })!;
+  expect(parseCliReseedPrompt(rendered)).toEqual({
+    kind: "legacy",
+    userMessage: "Current question",
+  });
+  const envelope = rendered.split("<conversation_history>\n")[1]!;
+  expect(envelope.split("\n")[0]).toBe(
+    '[OpenClaw context handoff] Previous: openai/gpt-5.5. Session agent:main:cli. All 3 turns included. Full transcript: sessions_history({ sessionKey: "agent:main:cli" }).',
+  );
+  expect(rendered).toContain("Original goal");
+  expect(rendered).toContain("tool result elided: 90000 bytes; messageId e-2");
+});
+
+it("bounds a tool-heavy transcript without a model call and tolerates a failing observer", async () => {
+  await withOpenClawTestState({ label: "handoff-bound" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-bound",
+      sessionKey: "agent:main:handoff-bound",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(makeUserMessage("Goal: fix Codex delta handoff", 10));
+    for (let i = 1; i <= 12; i += 1) {
+      await manager.appendMessageAsync(
+        makeAssistantMessageFixture({
+          content: [{ type: "toolCall", id: `call-${i}`, name: "exec", arguments: {} }],
+          stopReason: "toolUse",
+        }),
+      );
+      await manager.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: `call-${i}`,
+        toolName: "exec",
+        content: [{ type: "text", text: `output ${i} ${"z".repeat(4_000)}` }],
+        isError: false,
+        timestamp: 10 + i,
+      });
+      await manager.appendMessageAsync(makeUserMessage(`follow-up ${i}`, 10 + i));
+    }
+    const observer = vi.fn().mockRejectedValue(new Error("observer boom"));
+    const prepareContextMedia = vi.fn(async ({ message }: { message: AgentMessage }) => ({
+      text: message.role === "assistant" ? "[saved-image]" : undefined,
+      images: [],
+      hasImageAttachments: false,
+    }));
+    const bound = bindHandoff(
+      {
+        sessionTarget: target,
+        workspaceDir: state.workspaceDir,
+        config: { agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } } },
+        contextTokenBudget: 100_000,
+        onAgentEvent: observer,
+        runId: "handoff-run",
+      },
+      () => {},
+      async (run) => run(),
+      undefined,
+      { capabilities: { prepareContextMedia } },
+    );
+    const published: unknown[] = [];
+    const stop = onAgentEvent((event) => {
+      if (event.runId === "handoff-run") {
+        published.push(event);
+      }
+    });
+    const seeded = await bound!.prepareBoundedSeed!({
+      assertCurrent: () => {},
+      tokenBudget: 1_500,
+      historyToolAvailable: true,
+    }).finally(stop);
+    // Without the tool, the pointer names no ids and no recovery call.
+    const toolless = await bound!.prepareBoundedSeed!({
+      assertCurrent: () => {},
+      tokenBudget: 1_500,
+    });
+    expect(JSON.stringify(toolless[0])).toContain("[OpenClaw context handoff]");
+    expect(JSON.stringify(toolless[0])).not.toContain("sessions_history");
+    expect(JSON.stringify(seeded[0])).toContain("[OpenClaw context handoff]");
+    expect(JSON.stringify(seeded[0])).toContain("sessions_history");
+    // Omitted turns are named by the transcript entry ids sessions_history accepts.
+    expect(JSON.stringify(seeded[0])).toMatch(/Newest omitted messageIds: [0-9a-f-]{8,}/);
+    expect(JSON.stringify(seeded)).toContain("follow-up 12");
+    // Long tool bodies arrive as stubs, so the goal survives a tool-heavy session.
+    expect(JSON.stringify(seeded)).toContain("Goal: fix Codex delta handoff");
+    expect(JSON.stringify(seeded)).toContain("tool result elided");
+    // The delivered seed, pointer included, stays inside the byte allowance.
+    const delivered = seeded.reduce(
+      (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
+      0,
+    );
+    expect(delivered).toBeLessThanOrEqual(1_500 * 4);
+    const data = { phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE };
+    expect(observer).toHaveBeenCalledWith({ stream: "compaction", data });
+    // Channel conversations' Control UI panes observe the Gateway event, not the observer.
+    expect(published).toContainEqual(
+      expect.objectContaining({ sessionKey: target.sessionKey, stream: "compaction", data }),
+    );
+    expect(prepareContextMedia).toHaveBeenCalled();
+  });
+});
+
+it("fits an active exchange against the delivery allowance, not the history cap", async () => {
+  await withOpenClawTestState({ label: "handoff-active" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-active",
+      sessionKey: "agent:main:handoff-active",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(makeUserMessage("Goal: keep the refresh exchange", 1));
+    const exchange: AgentMessage[] = [
+      makeUserMessage("Run the long tool", 2),
+      {
+        role: "toolResult",
+        toolCallId: "call-big",
+        toolName: "exec",
+        content: [{ type: "text", text: "y".repeat(80_000) }],
+        isError: false,
+        timestamp: 3,
+      },
+    ];
+    const bound = bindHandoff(
+      {
+        sessionTarget: target,
+        workspaceDir: state.workspaceDir,
+        config: { agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } } },
+        contextTokenBudget: 100_000,
+        pluginRuntimeRefreshMessages: exchange,
+      },
+      () => {},
+      async (run) => run(),
+    );
+    const seeded = await bound!.prepareBoundedSeed!({ assertCurrent: () => {} });
+    expect(seeded.slice(-2)).toEqual(exchange);
+    expect(JSON.stringify(seeded)).toContain("Goal: keep the refresh exchange");
+  });
+});
+
+it("delivers the pointer when the allowance fits no history, and the turn still runs", async () => {
+  await withOpenClawTestState({ label: "handoff-tiny" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-tiny",
+      sessionKey: "agent:main:handoff-tiny",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(makeUserMessage(`Goal ${"g".repeat(2_000)}`, 1));
+    await manager.appendMessageAsync(
+      makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: "a".repeat(2_000) }],
+      }),
+    );
+    const bound = bindHandoff(
+      {
+        sessionTarget: target,
+        workspaceDir: state.workspaceDir,
+        config: { agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } } },
+        contextTokenBudget: 100_000,
+      },
+      () => {},
+      async (run) => run(),
+    );
+    const seeded = await bound!.prepareBoundedSeed!({
+      assertCurrent: () => {},
+      tokenBudget: 1,
+      historyToolAvailable: true,
+    });
+    expect(seeded).toHaveLength(1);
+    expect(seeded[0]).toMatchObject({ role: "user", timestamp: 0 });
+    expect(JSON.stringify(seeded[0])).toContain("Included 0 of 2 turns; 2 earlier omitted.");
+  });
+});
+
+it("gives a resumed thread only the turns after its coverage watermark", async () => {
+  await withOpenClawTestState({ label: "handoff-resumed" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-resumed",
+      sessionKey: "agent:main:handoff-resumed",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(makeUserMessage("Codex already saw this", 1_000));
+    await manager.appendMessageAsync(makeUserMessage("Gemini turn after Codex left", 3_000));
+    const bound = bindHandoff(
+      {
+        sessionTarget: target,
+        workspaceDir: state.workspaceDir,
+        config: { agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } } },
+        contextTokenBudget: 100_000,
+      },
+      () => {},
+      async (run) => run(),
+    );
+    const delta = await bound!.prepareBoundedSeed!({
+      assertCurrent: () => {},
+      historyToolAvailable: true,
+      historyCoveredThrough: new Date(2_000).toISOString(),
+    });
+    expect(delta.map((message) => message.timestamp)).toEqual([3_000]);
+  });
+});
+
+it("persists a direct model switch once as a compaction boundary that keeps the current turn whole", async () => {
+  await withOpenClawTestState({ label: "handoff-switch" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-switch",
+      sessionKey: "agent:main:handoff-switch",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(makeUserMessage("GOAL_TOKEN aurora-7", 1));
+    for (let i = 0; i < 30; i += 1) {
+      await manager.appendMessageAsync(
+        makeAssistantMessageFixture({
+          provider: "cliproxy",
+          model: "claude-opus-5-5",
+          stopReason: "stop",
+          content: [{ type: "text", text: `step ${i} ${"r".repeat(3_000)}` }],
+        }),
+      );
+      await manager.appendMessageAsync(makeUserMessage(`next ${i}`, 2 + i));
+    }
+    // A mid-run fallback: the in-flight tool loop after the latest user must stay intact.
+    await manager.appendMessageAsync(
+      makeAssistantMessageFixture({
+        content: [{ type: "toolCall", id: "call-live", name: "exec", arguments: {} }],
+        stopReason: "toolUse",
+      }),
+    );
+    await manager.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "call-live",
+      toolName: "exec",
+      content: [{ type: "text", text: "live ".repeat(20_000) }],
+      isError: false,
+      timestamp: 99,
+    });
+    const before = manager.buildSessionContext().messages;
+    await expect(
+      persistModelSwitchHandoff({
+        sessionManager: manager,
+        sessionKey: target.sessionKey,
+        historyTool: true,
+      }),
+    ).resolves.toBe(true);
+    const after = manager.buildSessionContext().messages;
+    expect(after[0]).toMatchObject({ role: "compactionSummary" });
+    const summary = Reflect.get(after[0]!, "summary") as string;
+    expect(summary).toMatch(
+      /^\[OpenClaw context handoff\] Previous: cliproxy\/claude-opus-5-5\. Session agent:main:handoff-switch\. Included \d+ of 60 turns; \d+ earlier omitted\./,
+    );
+    expect(summary).toContain("GOAL_TOKEN aurora-7");
+    expect(Buffer.byteLength(summary)).toBeLessThanOrEqual(64_000);
+    // The current turn replays whole after the boundary, unsliced.
+    expect(after.slice(1)).toEqual(before.slice(-3));
+    // The boundary persists: a reopened session replays from it.
+    const reopened = await SessionManager.openAsync(target, state.workspaceDir);
+    expect(reopened.buildSessionContext().messages).toEqual(after);
+  });
+});
+
+it("refuses once at start when the run authority is gone", async () => {
+  await withOpenClawTestState({ label: "handoff-revoked" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-revoked",
+      sessionKey: "agent:main:handoff-revoked",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const bound = bindHandoff(
+      {
+        sessionTarget: target,
+        workspaceDir: state.workspaceDir,
+        config: { agents: { defaults: { compaction: { maxActiveTranscriptBytes: 4096 } } } },
+      },
+      () => {
+        throw new Error("revoked at start");
+      },
+      async (run) => run(),
+    );
+    await expect(bound!.prepareBoundedSeed!({ assertCurrent: () => {} })).rejects.toThrow(
+      "revoked at start",
+    );
+  });
+});

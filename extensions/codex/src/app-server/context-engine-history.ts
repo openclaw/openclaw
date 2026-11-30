@@ -21,6 +21,7 @@ import {
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
+import { selectCodexStaleBindingDelta } from "./run-attempt-prompt-continuity.js";
 import {
   hashCodexAppServerBindingFingerprint,
   type CodexAppServerBindingIdentity,
@@ -141,6 +142,10 @@ export async function prepareCodexContextEngineHistory(params: {
       tokenBudget: params.historyTokenBudget,
       prepareFileContext: projectionParams.prepareFileContext,
     });
+  const historyToolAvailable = params.toolSpecs.some(
+    (tool) =>
+      typeof tool === "object" && tool !== null && Reflect.get(tool, "name") === "sessions_history",
+  );
   const historyBootstrapItems = !configured
     ? undefined
     : prepareSeed
@@ -151,16 +156,40 @@ export async function prepareCodexContextEngineHistory(params: {
               assertCurrent: assertSeedCurrent,
               signal: params.runtimeParams.abortSignal,
               tokenBudget: params.historyTokenBudget,
+              historyToolAvailable,
             })
           ).filter(includeMessage);
           assertSeedCurrent();
           return buildSeed(seed);
         }
       : await buildSeed(messages);
+  // A returning thread receives, once, the turns other models added since it last ran,
+  // bounded by the same host handoff as a fresh thread. The assembled view is a cheap check.
+  const delta =
+    configured &&
+    prepareSeed &&
+    startupBinding?.threadId &&
+    startupBinding.historyCoveredThrough &&
+    selectCodexStaleBindingDelta(messages, startupBinding).length
+      ? (
+          await prepareSeed({
+            assertCurrent,
+            signal: params.runtimeParams.abortSignal,
+            tokenBudget: params.historyTokenBudget,
+            historyToolAvailable,
+            historyCoveredThrough: startupBinding.historyCoveredThrough,
+          })
+        ).filter(includeMessage)
+      : [];
+  // Coverage ends at the newest delivered entry, never at acknowledgement time: a turn
+  // written after this read stays in the next delta. The pointer carries timestamp 0.
+  const deltaThrough = Math.max(0, ...delta.map((message) => Number(message.timestamp) || 0));
   const historyDeltaItems =
     configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
-      : undefined;
+      : deltaThrough
+        ? await buildSeed(delta)
+        : undefined;
   assertCurrent();
   return {
     projection,
@@ -171,6 +200,9 @@ export async function prepareCodexContextEngineHistory(params: {
       contextEngineProjection,
       historyBootstrapItems,
       historyDeltaItems,
+      ...(deltaThrough && historyDeltaItems
+        ? { historyDeltaCoveredThrough: new Date(deltaThrough).toISOString() }
+        : {}),
       promptText:
         configured || projectionDecision.project ? projection.promptText : projectionParams.prompt,
       promptContextRange:
@@ -221,14 +253,20 @@ export async function injectCodexHistoryDelta(
           },
         }
       : undefined;
-    const marked = await params.bindingStore.mutate(
-      bindingIdentity,
-      { kind: "patch", threadId: thread.threadId, patch: { contextEngine: pendingContextEngine } },
-      assert,
-      authority,
-    );
-    if (!marked) {
-      throw new CodexThreadBindingConflictError(thread.threadId, "marking history delivery");
+    if (pendingContextEngine) {
+      const marked = await params.bindingStore.mutate(
+        bindingIdentity,
+        {
+          kind: "patch",
+          threadId: thread.threadId,
+          patch: { contextEngine: pendingContextEngine },
+        },
+        assert,
+        authority,
+      );
+      if (!marked) {
+        throw new CodexThreadBindingConflictError(thread.threadId, "marking history delivery");
+      }
     }
     await lifecycleTiming.measure("thread-reuse-seed-history", () =>
       params.client.request(
@@ -250,16 +288,21 @@ export async function injectCodexHistoryDelta(
       params.contextEngineProjection,
       true,
     );
+    const patch = acknowledged
+      ? { contextEngine: acknowledged }
+      : { historyCoveredThrough: params.historyDeltaCoveredThrough };
     const committed = await params.bindingStore.mutate(
       bindingIdentity,
-      { kind: "patch", threadId: thread.threadId, patch: { contextEngine: acknowledged } },
+      { kind: "patch", threadId: thread.threadId, patch },
       assert,
       authority,
     );
     if (!committed) {
       throw new CodexThreadBindingConflictError(thread.threadId, "acknowledging history delivery");
     }
-    thread.contextEngine = acknowledged;
+    if (acknowledged) {
+      thread.contextEngine = acknowledged;
+    }
   } catch (error) {
     // Preserve the native transcript but retire uncertain delivery from future reuse.
     await params.bindingStore.mutate(

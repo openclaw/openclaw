@@ -66,8 +66,10 @@ export type SessionTranscriptContextSnapshot = {
   version?: SessionTranscriptContextVersion;
   seed?: {
     omittedCount: number;
-    omittedNonSummary: boolean;
-    retainedInputTokens: number;
+    /** Transcript entry ids aligned with `messages`. */
+    messageIds: string[];
+    /** Transcript entry ids of omitted turns, oldest first; sessions_history accepts them. */
+    omittedIds: string[];
     admittedUser?: AgentMessage;
     summary?: AgentMessage;
   };
@@ -76,9 +78,10 @@ export type SessionTranscriptContextSnapshot = {
 /** Internal native-seed view; full-fidelity context reads remain unbounded. */
 export type SessionContextSeedRequest = {
   maxBytes: number;
-  tokenBudget: number;
   admittedKey?: string;
   beforeAdmittedUser: boolean;
+  /** Resumed native thread: only messages newer than this epoch-ms watermark. */
+  after?: number;
 };
 
 export type SessionCompactionPreparation = {

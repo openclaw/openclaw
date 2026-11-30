@@ -1,10 +1,9 @@
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
-import { estimateTokens } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../packages/agent-core/src/harness/session/session.js";
-import { estimateCompactionHistoryTokens } from "../../agents/sessions/context-token-pressure.js";
+import { stubHandoffToolResult } from "../../agents/harness/context-handoff.js";
 import { selectBoundedContextStart } from "./session-bounded-context-selection.js";
 import type {
   SessionContextSeedRequest,
@@ -25,10 +24,12 @@ export function readSessionContextSeed<T extends SessionTreeEntry>(
   const read = (item: (typeof selected)[number]): AgentMessage => {
     let message = hydrated.get(item);
     if (!message) {
-      message = projectSessionContextMessage(item.selection, readEntry);
-      if (!message) {
+      const projected = projectSessionContextMessage(item.selection, readEntry);
+      if (!projected) {
         throw new Error("Session seed navigation disagrees with its message payload");
       }
+      // Sized and delivered with long tool bodies stubbed, so one output cannot evict the goal.
+      message = stubHandoffToolResult(projected, item.selection.entry.id);
       hydrated.set(item, message);
     }
     return message;
@@ -38,36 +39,50 @@ export function readSessionContextSeed<T extends SessionTreeEntry>(
     Boolean(request.admittedKey) &&
     Reflect.get(message, "idempotencyKey") === request.admittedKey;
   const current = selected.findIndex(({ message }) => isAdmitted(message));
-  const retainedInputTokens = estimateCompactionHistoryTokens(
-    current < 0 ? [] : selected.slice(current).map(read),
-  );
-  const history =
+  const after = request.after;
+  const history = (
     request.beforeAdmittedUser && current >= 0
       ? selected.slice(0, current)
-      : selected.filter(({ message }) => !isAdmitted(message));
-  // At most the fitting suffix plus its first overflowing row is hydrated here.
-  // A single oversized row and the non-discardable active input are separate from history growth.
-  const cut = selectBoundedContextStart(
-    history.map(({ message }) => message),
-    request.maxBytes,
-    request.tokenBudget,
-    (index) => {
-      const message = read(history[index]!);
-      return {
-        bytes: Buffer.byteLength(JSON.stringify(message), "utf8"),
-        tokens: estimateTokens(message),
-      };
-    },
+      : selected.filter(({ message }) => !isAdmitted(message))
+  ).filter(
+    ({ message }) =>
+      after === undefined ||
+      (typeof message.timestamp === "string" ? Date.parse(message.timestamp) : message.timestamp) >
+        after,
   );
+  const measure = (index: number) => ({
+    bytes: Buffer.byteLength(JSON.stringify(read(history[index]!)), "utf8"),
+    tokens: 0,
+  });
+  // At most the fitting suffix plus its first overflowing row is hydrated here.
+  const cutFor = (maxBytes: number) =>
+    selectBoundedContextStart(
+      history.map(({ message }) => message),
+      maxBytes,
+      undefined,
+      measure,
+    );
+  let cut = cutFor(request.maxBytes);
+  // A fresh thread keeps the first user turn (the goal) ahead of the newest suffix.
+  const goal =
+    after === undefined ? history.findIndex(({ message }) => message.role === "user") : -1;
+  const goalBytes = goal >= 0 && cut > goal ? measure(goal).bytes : undefined;
+  const keepGoal = goalBytes !== undefined && goalBytes * 4 <= request.maxBytes;
+  if (keepGoal) {
+    cut = Math.max(goal + 1, cutFor(request.maxBytes - goalBytes - 1));
+  }
   const summary = history.findLast(({ message }) => message.role === "compactionSummary");
+  const omitted = history.slice(0, cut).filter((_, index) => !keepGoal || index !== goal);
+  const kept = [...(keepGoal ? [history[goal]!] : []), ...history.slice(cut)];
   return {
-    messages: history.slice(cut).map(read),
+    messages: kept.map(read),
     seed: {
-      omittedCount: cut,
-      omittedNonSummary: history
-        .slice(0, cut)
-        .some(({ message }) => message.role !== "compactionSummary"),
-      retainedInputTokens,
+      messageIds: kept.map(({ selection }) => selection.entry.id),
+      omittedCount: omitted.length,
+      // Entry ids are the messageIds sessions_history accepts.
+      omittedIds: omitted.flatMap(({ selection, message }) =>
+        message.role === "compactionSummary" ? [] : [selection.entry.id],
+      ),
       ...(current >= 0 && request.beforeAdmittedUser
         ? { admittedUser: read(selected[current]!) }
         : {}),

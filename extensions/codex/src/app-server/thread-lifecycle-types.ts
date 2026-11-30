@@ -109,6 +109,8 @@ export type CodexStartOrResumeThreadParams = Omit<
   historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
   /** Acknowledged selection suffix for reuse; fresh threads always receive the full bootstrap. */
   historyDeltaItems?: JsonValue[];
+  /** Newest transcript time the delta delivered; a resumed thread acknowledges exactly this. */
+  historyDeltaCoveredThrough?: string;
   signal?: AbortSignal;
   /**
    * Runs synchronously when `signal` ends a wait for a previous owner's exit

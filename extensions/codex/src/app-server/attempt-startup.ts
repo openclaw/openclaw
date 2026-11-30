@@ -124,6 +124,7 @@ export async function startCodexAttemptThread(params: {
   contextEngineProjection: CodexContextEngineThreadBootstrapProjection | undefined;
   historyBootstrapItems?: Parameters<typeof startOrResumeThread>[0]["historyBootstrapItems"];
   historyDeltaItems?: Parameters<typeof startOrResumeThread>[0]["historyDeltaItems"];
+  historyDeltaCoveredThrough?: string;
   startupTimeoutMs: number;
   signal: AbortSignal;
   onStartupTimeout: () => void | Promise<void>;
@@ -492,6 +493,7 @@ export async function startCodexAttemptThread(params: {
                 contextEngineProjection: params.contextEngineProjection,
                 historyBootstrapItems: params.historyBootstrapItems,
                 historyDeltaItems: params.historyDeltaItems,
+                historyDeltaCoveredThrough: params.historyDeltaCoveredThrough,
                 signal,
                 pluginThreadConfig: createPluginThreadConfig?.({
                   requestTimeoutMs: params.appServer.requestTimeoutMs,

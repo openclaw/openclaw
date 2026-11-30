@@ -4222,7 +4222,7 @@ describe("prepareCliRunContext", () => {
 
   it.each([
     {
-      name: "uses the plan-safe Claude CLI cap before mapping canonical models to CLI aliases",
+      name: "keeps a summary that fits the handoff cap before mapping canonical models to CLI aliases",
       provider: "claude-cli",
       model: "claude-opus-4-8",
       modelAliases: { "claude-opus-4-8": "opus" },
@@ -4231,11 +4231,11 @@ describe("prepareCliRunContext", () => {
       expectsTruncation: false,
     },
     {
-      name: "keeps the default reseed history cap for non-Claude CLI backends",
+      name: "omits an oversized summary whole instead of slicing it",
       provider: "test-cli",
       model: "test-model",
-      marker: "RESEED_SUMMARY_MARKER_DEFAULT",
-      padding: 20_000,
+      marker: "RESEED_SUMMARY_MARKER_OVERSIZED",
+      padding: 80_000,
       expectsTruncation: true,
     },
   ])("$name", async (testCase) => {
@@ -4258,13 +4258,13 @@ describe("prepareCliRunContext", () => {
         model: testCase.model,
       });
 
-      expect(context.openClawHistoryPrompt).toBeDefined();
       expect(context.openClawHistoryPrompt).toContain("RESEED_RETAINED_PREFIX");
       if (testCase.expectsTruncation) {
-        expect(context.openClawHistoryPrompt).toContain("OpenClaw reseed history truncated");
+        expect(context.openClawHistoryPrompt).not.toContain(testCase.marker);
+        expect(context.openClawHistoryPrompt).toContain("The compaction summary is omitted");
       } else {
         expect(context.openClawHistoryPrompt).toContain(testCase.marker);
-        expect(context.openClawHistoryPrompt).not.toContain("OpenClaw reseed history truncated");
+        expect(context.openClawHistoryPrompt).toContain("All 2 turns included.");
       }
     });
   });
