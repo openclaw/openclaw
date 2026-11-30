@@ -36,12 +36,7 @@ import { prepareProjectedSessionSharing } from "../session-sharing-read.js";
 import { sessionSuggestionAddPermissionError } from "./sessions-suggestions-access.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-function memberRolePolicy(identityId: string, cfg: OpenClawConfig) {
-  const profileId = readResidentUserProfileId(identityId);
-  return profileId ? resolveOperatorRolePolicyForProfile(profileId, cfg) : undefined;
-}
-
-/** Compare only this membership write. Each device keeps the scopes its run was admitted with. */
+/** Compare only the membership write; the run keeps its admitted role and device scopes. */
 export function stopWorkLosingSessionWrite(
   context: GatewayRequestContext,
   target: SessionSharingTarget,
@@ -49,9 +44,7 @@ export function stopWorkLosingSessionWrite(
   previousAccess: SessionMemberPermissionLevel | undefined,
   remainingAccess?: SessionMemberPermissionLevel,
 ) {
-  const cfg = context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig();
   const facts = {
-    policy: memberRolePolicy(identityId, cfg),
     creator: isSessionCreatorProfile(target.entry.createdActor, identityId),
     visibility: resolveSessionVisibility(target.entry),
     incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
@@ -60,10 +53,12 @@ export function stopWorkLosingSessionWrite(
     profileId: identityId,
     sessionKey: target.canonicalKey,
     stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
-    lostWriteAccess(scopes) {
+    lostWriteAccess({ scopes, readCurrentRoleFacts }) {
+      const policy = readCurrentRoleFacts?.().policy;
       const canSend = (member: SessionMemberAccessFacts["member"]) => {
         const access = resolveSessionMemberAccess({
           ...facts,
+          policy,
           scopes,
           admin: scopes.includes("operator.admin"),
           member,
@@ -84,7 +79,11 @@ export function resolveSessionMemberInvitationAccess(
   access: SessionMemberPermissionLevel | undefined,
   cfg: OpenClawConfig,
 ) {
-  return resolveSessionInvitationAccess(memberRolePolicy(identityId, cfg), access);
+  const profileId = readResidentUserProfileId(identityId);
+  return resolveSessionInvitationAccess(
+    profileId ? resolveOperatorRolePolicyForProfile(profileId, cfg) : undefined,
+    access,
+  );
 }
 
 /** Synchronous profile-policy projection, not a login or transport admission. */

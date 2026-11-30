@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
 import type { TranscriptPin } from "../config/sessions/session-delivery-generation.types.js";
@@ -49,17 +50,14 @@ export async function stopWorkStartedBy(
     profileId: string;
     sessionKey?: string;
     stopReason: AccessLossStopReason;
-    lostWriteAccess?: (scopes: readonly string[]) => boolean;
+    lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
   },
 ): Promise<void> {
   const { profileId, sessionKey } = params;
-  const startedBy = (
-    identity: { sessionKey?: string },
-    initiator?: { profileId: string; scopes: readonly string[] },
-  ) =>
+  const startedBy = (identity: { sessionKey?: string }, initiator?: AdmittedRunOperatorAuthority) =>
     initiator?.profileId === profileId &&
     (sessionKey === undefined || identity.sessionKey === sessionKey) &&
-    (params.lostWriteAccess?.(initiator.scopes) ?? true);
+    (params.lostWriteAccess?.(initiator) ?? true);
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   // Only an enqueued follow-up is admitted again. A preparing direct send keeps its grant.
   const runs = listRpcSourceEntries().filter(

@@ -116,6 +116,83 @@ it("finishes both sends when a role-wide writer loses a redundant membership", a
   );
 });
 
+it("stops an admitted send on removal even after its invitation role was narrowed", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, carol, providerReplies, events }) => {
+      const { key: sessionKey } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Admitted invitation", visibility: "shared" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey };
+      const member = { ...target, identityId: carol.id };
+      await sender.request("session.members.add", { ...member, access: "send" }, { signal });
+      const runId = "admitted-before-role-edit";
+      const stream = createDeferred<() => void>();
+      providerReplies.reply = (body, response) => {
+        if (body.includes(runId) && !body.includes("Generate a concise session title")) {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(": holding admitted reply\n\n");
+          stream.resolve(() => response.end());
+        } else {
+          writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
+        }
+      };
+      await invited.request(
+        "chat.send",
+        { ...target, message: runId, idempotencyKey: runId },
+        { signal },
+      );
+      const finishStream = await withinTest(stream.promise, signal);
+      try {
+        const { hash } = await sender.request<{ hash: string }>("config.get", {}, { signal });
+        await sender.request(
+          "config.patch",
+          {
+            baseHash: hash,
+            raw: JSON.stringify({
+              gateway: {
+                roles: { definitions: { invited: { sessions: { maxInvitedAccess: "read" } } } },
+              },
+            }),
+          },
+          { signal },
+        );
+        const evidence = await sender.request("session.members.listEvidence", target, { signal });
+        expect(evidence).toMatchObject({
+          permissions: expect.arrayContaining([
+            { identityId: carol.id, invitation: "member", level: "read", options: ["read"] },
+          ]),
+        });
+        const active = await sender.request("sessions.list", { activeOnly: true }, { signal });
+        expect(active).toMatchObject({
+          sessions: expect.arrayContaining([
+            expect.objectContaining({ key: sessionKey, activeRunIds: [runId] }),
+          ]),
+        });
+        await sender.request("session.members.remove", member, { signal });
+        const stops = events.sender.flatMap(({ event, payload }) => {
+          const chat = payload as ChatEvent;
+          return event === "chat" && chat?.runId === runId && chat.state === "aborted"
+            ? [chat.stopReason]
+            : [];
+        });
+        const remaining = await sender.request("chat.abort", { ...target, runId }, { signal });
+        expect({ stops, remaining }).toMatchObject({
+          stops: ["access-removed"],
+          remaining: { aborted: false, runIds: [] },
+        });
+      } finally {
+        finishStream();
+      }
+    },
+    { maxInvitedAccess: "send" },
+  );
+});
+
 it("readmits pending native child and scheduled work under current invitation bounds", async ({
   signal,
 }) => {
