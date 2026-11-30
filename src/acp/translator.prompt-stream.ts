@@ -653,7 +653,8 @@ export class AcpTranslatorPromptStream {
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
   ): Promise<void> {
-    if (result.status === "timeout" && result.terminalReply?.disposition !== "visible") {
+    const disposition = result.terminalReply?.disposition;
+    if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
