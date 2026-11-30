@@ -18,6 +18,7 @@ import {
 } from "../../config/sessions.js";
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { recoverSessionDeletionArchives } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -200,6 +201,27 @@ async function deleteGatewaySessionInScope(
         memory.authority,
       );
     const initialDeleteEntry = memory ? readMemoryEntry() : durableRead?.readRetainedEntry();
+    if (p.expectedSessionId === null) {
+      if (p.archivedOnly === true) {
+        return invalidSessionRequest("Archive recovery cannot be combined with archivedOnly.");
+      }
+      const source = durableSource;
+      const recovered =
+        !initialDeleteEntry && !isIncognitoSessionKey(target.canonicalKey) && source
+          ? await recoverSessionDeletionArchives(target, () => {
+              assertExternalCurrent();
+              assertCapturedSessionEntryReadSource(source);
+            })
+          : [];
+      const result: SessionsDeleteResult = {
+        ok: true,
+        key: target.canonicalKey,
+        deleted: false,
+        archived: recovered.map((entry) => entry.archivedPath),
+      };
+      onDeleted?.(result);
+      return { ok: true, result };
+    }
     const expectedSessionId = p.expectedSessionId?.trim();
     const expectedLifecycleRevision = p.expectedLifecycleRevision?.trim();
     const sessionChangedError = () =>
