@@ -274,6 +274,7 @@ export function applyJobResult(
     const accountUnavailable =
       runFailed &&
       !preserveOneShotSchedule &&
+      result.errorClassification?.kind === "permanent" &&
       result.failureNotificationDetail?.kind === "inference-account-retired";
     // A parent pause is not a failure: its own notice below replaces the skipped-run alert.
     if (!result.parentUnavailable && !accountUnavailable) {

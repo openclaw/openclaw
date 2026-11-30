@@ -513,6 +513,9 @@ async function runWithModelFallbackInternal<T>(
       captureHarnessPreflight: true,
       options: {
         ...runOptions,
+        ...(candidate.configuredFallbackProfileId
+          ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
+          : {}),
         isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
         modelRoutingProvenance: {
           requestedProvider: params.provider,

@@ -7,6 +7,7 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
   captureChatHistoryRun,
   chatHistoryRequestParams,
@@ -232,11 +233,15 @@ export async function hydrateChatHistory(
     // The bounded run may refer to a row on this wire page. A held-gap fill can prepend rows.
     const runResponse = response;
     const run = runResponse.inFlightRun;
-    // Idle reads and evicted progress need no ordered replay code.
-    const { prepareCheckpointReplay } =
-      run && run.events?.length !== 0 ? await import("./chat-history-progress.ts") : {};
-    const replayProgress =
-      run && prepareCheckpointReplay ? await prepareCheckpointReplay(run) : undefined;
+    // Idle history needs no stream restoration. A capped run with no events skips progress replay.
+    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
+    if (run) {
+      const { prepareHistoryStream } =
+        run.events?.length === 0
+          ? await import("./chat-history-live-stream.ts")
+          : await import("./chat-history-progress.ts");
+      applyStream = await prepareHistoryStream(run, runResponse.messages);
+    }
     // First history has no held transcript to reconcile. Load recovery only
     // after other async prerequisites, before capturing the state it may retain.
     const { fillHeldHistoryGap, reconcileHistoryTail } =
@@ -299,7 +304,7 @@ export async function hydrateChatHistory(
         runResponse,
         [previousRunProjections, runProjectionsBeforeApply, currentRunProjections],
         resetStream,
-        replayProgress,
+        applyStream,
         observedRunActivity,
       );
     const commitSnapshot = () =>
