@@ -52,8 +52,8 @@ import {
 } from "./view-board-modal.tsx";
 import { getVisibleDetailCard } from "./view-card-details.tsx";
 import {
-  isWorkboardSessionChoice,
   workboardErrorMessage,
+  workboardScopeSessionChoices,
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { reconcileSelectionScope } from "./view-selection.tsx";
@@ -394,19 +394,9 @@ export function createWorkboardPage(
       );
       publishPresentation();
     };
-    // The roster names sessions the operator can see; the open board names sessions it already shows.
     const scopeSessionChoices = () => {
       void presentation()?.revision;
-      const choices = new Map<string, string>();
-      for (const session of sessionsBoard.snapshot?.sessions ?? []) {
-        choices.set(session.key, session.label || session.derivedTitle || session.key);
-      }
-      for (const session of host.sessions.rows) {
-        if (isWorkboardSessionChoice(session)) {
-          choices.set(session.key, session.displayName || session.label || session.key);
-        }
-      }
-      return [...choices].map(([key, label]) => ({ key, label }));
+      return workboardScopeSessionChoices(sessionsBoard.snapshot?.sessions, host.sessions.rows);
     };
     const liveClient = () => {
       void presentation()?.revision;
