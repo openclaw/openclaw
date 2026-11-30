@@ -21,9 +21,11 @@ import {
   refreshSessionCatalogsLive,
   SessionCatalogLiveState,
 } from "./app-sidebar-session-catalog-live.ts";
+import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import {
   excludeSessionCatalogRows,
   preserveExpandedCatalogHost,
+  refetchExpandedSessionCatalogPages,
   sessionCatalogRequestError,
 } from "./app-sidebar-session-catalog-state.ts";
 import { bindAdoptedCatalogSession } from "./app-sidebar-session-catalogs.ts";
@@ -316,26 +318,18 @@ async function replayFreshSessionCatalogHost(
       ?.hosts.find((entry) => entry.hostId === host.hostId) === pending;
   // A late progressive host uses the same replay owner as the aggregate list.
   // Its previous window cannot authorize rows while these pages are pending.
-  try {
-    const { refetchExpandedSessionCatalogPages } =
-      await import("./app-sidebar-session-catalog-pages.ts");
-    const [replayed] = await refetchExpandedSessionCatalogPages({
-      catalogs: [catalog],
-      previousCatalogs: [],
-      client,
-      agentId,
-      profileRelation: owner.sessionCatalogProfileRelation,
-      pageDepths: owner.sessionCatalogPageDepths,
-      isCurrent,
-      canRequestPage: () => isCurrent() && document.visibilityState !== "hidden",
-    });
-    if (isCurrent() && replayed?.hosts[0]) {
-      replaceHost(replayed.hosts[0]);
-    }
-  } catch (error) {
-    if (isCurrent()) {
-      replaceHost({ ...pending, pending: false, error: sessionCatalogRequestError(error) });
-    }
+  const [replayed] = await refetchExpandedSessionCatalogPages({
+    catalogs: [catalog],
+    previousCatalogs: [],
+    client,
+    agentId,
+    profileRelation: owner.sessionCatalogProfileRelation,
+    pageDepths: owner.sessionCatalogPageDepths,
+    isCurrent,
+    canRequestPage: () => isCurrent() && document.visibilityState !== "hidden",
+  });
+  if (isCurrent() && replayed?.hosts[0]) {
+    replaceHost(replayed.hosts[0]);
   }
 }
 
@@ -508,7 +502,7 @@ export async function loadMoreSessionCatalog(
       hostIds: Object.keys(cursors),
       cursors,
     });
-    const { applySessionCatalogPage } = await import("./app-sidebar-session-catalog-pages.ts");
+    const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
     if (!isCurrent()) {
       return;
     }

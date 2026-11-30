@@ -34,25 +34,18 @@ export function navigationSectionForPage(
   registrations: readonly NavigationRegistration[],
   pluginKey: string | undefined,
 ): NavigationRegistration | undefined {
-  const slash = pluginKey?.indexOf("/") ?? -1;
-  if (!pluginKey || slash < 0) {
+  if (!pluginKey) {
     return undefined;
   }
-  const pluginId = pluginKey.slice(0, slash);
-  const pageId = pluginKey.slice(slash + 1);
   const onPage = registrations.filter(
-    (entry) => entry.pluginId === pluginId && entry.value.page.id === pageId,
+    (entry) => `${entry.pluginId}/${entry.value.page.id}` === pluginKey,
   );
-  const parentId =
-    onPage.find((entry) => !entry.value.parent && hasChildren(registrations, entry))?.value.id ??
-    onPage.find((entry) => entry.value.parent)?.value.parent;
-  return registrations.find(
-    (entry) =>
-      entry.pluginId === pluginId &&
-      entry.value.id === parentId &&
-      !entry.value.parent &&
-      hasChildren(registrations, entry),
-  );
+  const parent = onPage.find((entry) => !entry.value.parent && hasChildren(registrations, entry));
+  if (parent) {
+    return parent;
+  }
+  const child = onPage.find((entry) => entry.value.parent);
+  return child && registrations.find((entry) => !entry.value.parent && sameParent(child, entry));
 }
 
 export type NavigationDestination = { key: string; href: string; parentKey?: string };

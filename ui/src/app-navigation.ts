@@ -219,18 +219,18 @@ export function normalizeSidebarEntries(value: unknown): string[] | null {
   if (!Array.isArray(value)) {
     return null;
   }
-  const normalized: string[] = [];
-  for (const valueEntry of value) {
-    const parsed = parseSidebarEntry(valueEntry);
-    if (!parsed) {
-      continue;
-    }
-    const entry = serializeSidebarEntry(parsed);
-    if (!normalized.includes(entry)) {
-      normalized.push(entry);
+  return [...sidebarEntriesByKey(value).keys()];
+}
+
+export function sidebarEntriesByKey(values: readonly unknown[]): Map<string, SidebarZoneEntry> {
+  const entries = new Map<string, SidebarZoneEntry>();
+  for (const value of values) {
+    const entry = parseSidebarEntry(value);
+    if (entry) {
+      entries.set(serializeSidebarEntry(entry), entry);
     }
   }
-  return normalized;
+  return entries;
 }
 
 type SettingsNavigationGroup = {

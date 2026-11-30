@@ -112,17 +112,7 @@ export function captureSidebarSnapshotModel(
   }
   const online = sidebarOnlineOrder(host);
   const plugins = [
-    ...[...zone.pluginTabs].map(([key, tab]) => ({
-      key,
-      pluginId: tab.pluginId,
-      id: tab.id,
-      label: tab.label,
-      icon: tab.icon,
-      slug: tab.slug,
-      placement: tab.placement,
-      href: tab.href,
-      parentKey: tab.parentKey,
-    })),
+    ...Array.from(zone.pluginTabs, ([key, tab]) => ({ ...tab, key })),
     ...host.pluginNavigation().map(navigationDestination),
   ];
   const presentation = (row: SidebarRecentSession) => ({

@@ -8,6 +8,9 @@ import { resolveChatSnapshotSessionKey } from "../pages/chat/session-snapshot-ke
 
 const text = json.text;
 const optionalText = json.optional(text);
+const optionalNumber = json.optional(json.number);
+const optionalBoolean = json.optional(json.boolean);
+const optionalNullableText = json.optional(json.nullable(text));
 const identity = json.object({ type: json.literal("profile"), id: text });
 const userFields = {
   id: text,
@@ -27,24 +30,24 @@ const attention = json.enumeration([
 ]);
 const childrenState = {
   attention: json.optional(attention),
-  runningChildCount: json.optional(json.number),
-  queuedChildCount: json.optional(json.number),
-  unreadChildCount: json.optional(json.number),
+  runningChildCount: optionalNumber,
+  queuedChildCount: optionalNumber,
+  unreadChildCount: optionalNumber,
 };
 const state = json.object({
   pinnable: json.optional(json.literal(false)),
-  childCount: json.optional(json.number),
-  unread: json.optional(json.boolean),
-  isRunVisuallyActive: json.optional(json.boolean),
-  hasAutomation: json.optional(json.boolean),
+  childCount: optionalNumber,
+  unread: optionalBoolean,
+  isRunVisuallyActive: optionalBoolean,
+  hasAutomation: optionalBoolean,
   status: json.optional(
     json.enumeration(["queued", "running", "done", "failed", "interrupted", "killed", "timeout"]),
   ),
   ...childrenState,
   ownAttention: json.optional(attention),
   subagentSummary: json.optional(json.object(childrenState)),
-  workSession: json.optional(json.boolean),
-  acpSession: json.optional(json.boolean),
+  workSession: optionalBoolean,
+  acpSession: optionalBoolean,
   workspaceKind: json.optional(json.enumeration(["worktree", "checkout"])),
   pullRequest: json.optional(
     json.object({
@@ -52,8 +55,8 @@ const state = json.object({
       state: json.enumeration(["open", "draft", "merged", "closed"]),
     }),
   ),
-  pullRequestCount: json.optional(json.number),
-  hasApproval: json.optional(json.boolean),
+  pullRequestCount: optionalNumber,
+  hasApproval: optionalBoolean,
 });
 const sessionFields = {
   key: sessionKey,
@@ -70,8 +73,8 @@ const sessionFields = {
   icon: optionalText,
   color: optionalText,
   pinned: json.boolean,
-  archived: json.optional(json.boolean),
-  snoozedUntil: json.optional(json.number),
+  archived: optionalBoolean,
+  snoozedUntil: optionalNumber,
   isChild: json.boolean,
   category: optionalText,
   boardFace: json.optional(json.enumeration(["chat", "dashboard"])),
@@ -111,7 +114,7 @@ export const sidebarSnapshotSchema = json.object({
         !entry.startsWith("session:") || !isIncognitoSessionKey(entry.slice("session:".length)),
     ),
   ),
-  issuesCount: json.optional(json.number),
+  issuesCount: optionalNumber,
   sections: json.array(
     json.object({
       id: sectionId,
@@ -125,8 +128,8 @@ export const sidebarSnapshotSchema = json.object({
         }),
       ),
       project: json.optional(json.object({ name: text, path: text })),
-      groups: json.optional(json.boolean),
-      work: json.optional(json.boolean),
+      groups: optionalBoolean,
+      work: optionalBoolean,
       rows: json.array(session),
       totalRowCount: json.number,
       visibleRowCount: json.number,
@@ -140,8 +143,8 @@ export const sidebarSnapshotSchema = json.object({
       id: text,
       name: text,
       mainKey: text,
-      avatar: json.optional(json.nullable(text)),
-      textAvatar: json.optional(json.nullable(text)),
+      avatar: optionalNullableText,
+      textAvatar: optionalNullableText,
       role: optionalText,
       model: optionalText,
     }),
@@ -172,7 +175,7 @@ export const sidebarSnapshotSchema = json.object({
       ...userFields,
       watchedSessions: json.array(text, 0),
       entries: json.optional(
-        json.array(json.object({ ts: json.number, lastActivityAt: json.optional(json.number) }), 1),
+        json.array(json.object({ ts: json.number, lastActivityAt: optionalNumber }), 1),
       ),
     }),
   ),
@@ -203,7 +206,7 @@ export const sidebarSnapshotSchema = json.object({
   brand: json.object({
     name: text,
     agentId: optionalText,
-    textAvatar: json.optional(json.nullable(text)),
+    textAvatar: optionalNullableText,
     avatar: json.nullable(text),
     icon: text,
     iconUrl: optionalText,

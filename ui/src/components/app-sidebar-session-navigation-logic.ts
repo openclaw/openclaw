@@ -5,10 +5,10 @@ import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key
 import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import {
+  sidebarEntriesByKey,
   parseSidebarEntry,
   serializeSidebarEntry,
   SIDEBAR_NAV_ROUTES,
-  type SidebarZoneEntry,
 } from "../app-navigation.ts";
 import { pluginTabKey } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -346,23 +346,21 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel, selectedK
   const visibleRows = sections.flatMap((section) => section.rows);
   const pins = model.pinnedSessions.map((row) => restoreSnapshotSession(row, selectedKey));
   const ownerScopedPinKeys = model.ownerId ? new Set(model.ownerScopedPinKeys) : null;
+  const canonical = sidebarEntriesByKey(model.entries);
   return {
     sections,
     visibleRows,
     zone: {
-      entries: model.entries.flatMap((entry) => {
-        const parsed = parseSidebarEntry(entry);
-        return parsed &&
-          (!ownerScopedPinKeys ||
-            parsed.type !== "session" ||
-            parsed.rail ||
-            ownerScopedPinKeys.has(parsed.key))
-          ? [parsed]
-          : [];
-      }),
-      sidebarEntries: model.entries,
+      entries: [...canonical.values()].filter(
+        (entry) =>
+          !ownerScopedPinKeys ||
+          entry.type !== "session" ||
+          entry.rail ||
+          ownerScopedPinKeys.has(entry.key),
+      ),
+      sidebarEntries: [...canonical.keys()],
       sessionRows: new Map([...visibleRows, ...pins].map((row) => [row.key, row])),
-      pluginTabs: new Map(model.plugins.map(({ key, ...tab }) => [key, tab])),
+      pluginTabs: new Map(model.plugins.map((tab) => [tab.key, tab])),
     },
   };
 }
@@ -387,44 +385,18 @@ export function buildReconciledSidebarZone(input: {
       )
       .map((tab) => [pluginTabKey(tab), tab]),
   );
-  const availableRows = input.rows;
-  const sidebarEntries = input.sidebarEntries;
-  const pluginNavigationKeys = new Set([
-    ...pluginTabs.keys(),
-    ...navigation.map((entry) => entry.key),
-  ]);
-  // Personal references are the only pin authority. Catalogs resolve display, never membership.
-  const sessionKeys = new Set(availableRows.map(({ key }) => key));
-  const routes = new Set(SIDEBAR_NAV_ROUTES);
-  const canonical = new Set<string>();
-  const entries: SidebarZoneEntry[] = [];
-  for (const serialized of sidebarEntries) {
-    const entry = parseSidebarEntry(serialized);
-    if (!entry) {
-      continue;
-    }
-    const key = serializeSidebarEntry(entry);
-    if (canonical.has(key)) {
-      continue;
-    }
-    canonical.add(key);
-    // Preserve unresolved references without persisting private labels or treating
-    // a missing paginated row, offline person, or unloaded plugin as an unpin.
-    if (
-      entry.type === "person" ||
-      (entry.type === "route" && routes.has(entry.route)) ||
-      (entry.type === "session" && sessionKeys.has(entry.key)) ||
-      (entry.type === "plugin" && pluginNavigationKeys.has(entry.key))
-    ) {
-      entries.push(entry);
-    }
-  }
-  const live = {
-    entries,
-    sidebarEntries: [...canonical],
-    sessionRows: new Map(availableRows.map((row) => [row.key, row])),
-    pluginTabs,
-  };
+  const sessionRows = new Map(input.rows.map((row) => [row.key, row]));
+  const canonical = sidebarEntriesByKey(input.sidebarEntries);
+  const navigationKeys = new Set([...pluginTabs.keys(), ...navigation.map((item) => item.key)]);
+  // Unknown pins stay in preferences. Only resolved destinations render in the live zone.
+  const entries = [...canonical.values()].filter((entry) =>
+    entry.type === "session"
+      ? sessionRows.has(entry.key)
+      : entry.type === "plugin"
+        ? navigationKeys.has(entry.key)
+        : true,
+  );
+  const live = { entries, sidebarEntries: [...canonical.keys()], sessionRows, pluginTabs };
   const retained = input.pendingPlugins;
   if (retained) {
     const visible = new Set(live.entries.map(serializeSidebarEntry));

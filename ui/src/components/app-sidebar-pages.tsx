@@ -11,16 +11,11 @@ import {
 import { t } from "../lib/reactive/i18n.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import {
-  navigationItemCurrent,
   type NavigationDestination,
   navigationSectionChildren,
   navigationSectionForPage,
 } from "../plugins/navigation-sections.ts";
-import {
-  renderAppSidebarPluginTab,
-  sidebarNavigationDestinations,
-  type AppSidebarRenderHost,
-} from "./app-sidebar-render.tsx";
+import { renderAppSidebarPluginEntry, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarPluginTab } from "./sidebar-snapshot-model.ts";
 import { Icon } from "./solid/icon.tsx";
 
@@ -54,6 +49,8 @@ function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
 export function SidebarPagesMenu(props: {
   host: AppSidebarRenderHost;
   destinations: readonly NavigationDestination[];
+  openChild?: NavigationDestination;
+  current: (key: string, section: boolean) => boolean;
   onNavigate: (entry: SidebarZoneEntry | null) => void;
 }): JSX.Element {
   const zone = createMemo(() => props.host.reconciledSidebarZone());
@@ -65,23 +62,13 @@ export function SidebarPagesMenu(props: {
       .toSorted((left, right) => titleForRoute(left, t).localeCompare(titleForRoute(right, t)))
       .map((route) => serializeSidebarEntry({ type: "route", route })),
   );
-  const openChild = createMemo(() => {
-    const items = props.destinations;
-    const pins = props.host.sidebarSnapshot?.entries ?? props.host.sidebarEntries;
-    return items.find(
-      (item) =>
-        item.parentKey &&
-        pins.includes(`plugin:${item.key}`) &&
-        navigationItemCurrent(items, item, window.location, false),
-    );
-  });
   const plugins = createMemo(() => {
     const items = props.destinations;
     const keys = new Set([...zone().pluginTabs.keys(), ...items.map((item) => item.key)]);
     const hidden = new Set(
       items
         .filter(
-          (item) => item.parentKey && keys.has(item.parentKey) && item.key !== openChild()?.key,
+          (item) => item.parentKey && keys.has(item.parentKey) && item.key !== props.openChild?.key,
         )
         .map((item) => item.key),
     );
@@ -89,53 +76,26 @@ export function SidebarPagesMenu(props: {
       .filter((key) => !hidden.has(key) && !USERS_SECTION_PLUGIN_PAGES.has(key))
       .map((key) => serializeSidebarEntry({ type: "plugin", key }));
   });
-  const Entry = (entry: { key: string }) => {
-    // Allocate once per entry; the rendered link owns its reactive fields.
-    const content = renderAppSidebarPageEntry(
+  // The list owns each keyed row; its link reads the current section reactively.
+  const renderEntry = (key: string) =>
+    renderAppSidebarPageEntry(
       props.host,
-      parseSidebarEntry(entry.key)!,
+      key,
       () => zone().pluginTabs,
-      () => entry.key !== `plugin:${openChild()?.parentKey}`,
+      () => key !== `plugin:${props.openChild?.parentKey}`,
+      props.current,
     );
-    return (
-      <div class="sidebar-pages__entry">
-        {content}
-        <PinToggle host={props.host} entry={entry.key} />
-      </div>
-    );
-  };
   return (
     <nav
       class="sidebar-pages sidebar-pages-menu"
       aria-label={t("nav.pages")}
       // Plugin links render in their own root, which delegated handlers do not see.
-      ref={nativeListener(
-        "click",
-        (event: MouseEvent) => {
-          const path = event.composedPath();
-          if (
-            event.button !== 0 ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.shiftKey ||
-            event.altKey ||
-            !path.some((target) => target instanceof Element && target.matches("a[href]"))
-          ) {
-            return;
-          }
-          const row = path.find(
-            (target): target is Element =>
-              target instanceof Element && target.hasAttribute("data-sidebar-entry"),
-          );
-          props.onNavigate(row ? parseSidebarEntry(row.getAttribute("data-sidebar-entry")) : null);
-        },
-        true,
-      )}
+      ref={sidebarNavigationClick("a[href]", props.onNavigate)}
     >
-      <For each={routes()}>{(key) => <Entry key={key} />}</For>
+      <For each={routes()}>{renderEntry}</For>
       <Show when={plugins().length > 0}>
         <span class="sidebar-pages-menu__separator" aria-hidden="true" />
-        <For each={plugins()}>{(key) => <Entry key={key} />}</For>
+        <For each={plugins()}>{renderEntry}</For>
       </Show>
     </nav>
   );
@@ -161,16 +121,7 @@ export function SidebarPluginSection(props: { host: AppSidebarRenderHost }): JSX
   return (
     <nav class="sidebar-pages sidebar-plugin-section" aria-label={section()?.value.label}>
       <For each={keys()}>
-        {(key) => (
-          <div class="sidebar-pages__entry">
-            {renderAppSidebarPageEntry(
-              props.host,
-              parseSidebarEntry(key)!,
-              () => zone().pluginTabs,
-            )}
-            <PinToggle host={props.host} entry={key} />
-          </div>
-        )}
+        {(key) => renderAppSidebarPageEntry(props.host, key, () => zone().pluginTabs)}
       </For>
     </nav>
   );
@@ -178,63 +129,76 @@ export function SidebarPluginSection(props: { host: AppSidebarRenderHost }): JSX
 
 function renderAppSidebarPageEntry(
   host: AppSidebarRenderHost,
-  entry: SidebarZoneEntry,
+  serialized: string,
   pluginTabs: () => ReadonlyMap<string, SidebarPluginTab>,
   representsSection: () => boolean = () => false,
+  current: (key: string, section: boolean) => boolean = () => false,
 ): JSX.Element {
-  if (entry.type === "person" || entry.type === "session") {
+  const entry = parseSidebarEntry(serialized);
+  if (!entry || (entry.type !== "route" && entry.type !== "plugin")) {
     return undefined;
   }
-  const serialized = serializeSidebarEntry(entry);
-  const pluginTab = () =>
-    entry.type === "plugin" && !host.pluginNavigation().some((item) => item.key === entry.key)
-      ? pluginTabs().get(entry.key)
-      : undefined;
   const content =
-    entry.type === "route" ? (
-      host.sidebarMenus.renderRoute(entry.route, host)
-    ) : entry.type === "plugin" ? (
-      <Show
-        when={pluginTab()}
-        fallback={
-          <openclaw-plugin-contributions
-            prop:kind={"navigation"}
-            prop:navigationKey={entry.key}
-            prop:navigationChildren={false}
-            prop:navigationSection={representsSection()}
-            prop:navigationMenus={host.sidebarMenus}
-          />
-        }
-      >
-        {(tab) =>
-          renderAppSidebarPluginTab(host, tab, () => {
-            const items = sidebarNavigationDestinations(host);
-            const item = items.find((candidate) => candidate.key === entry.key);
-            return Boolean(
-              item && navigationItemCurrent(items, item, window.location, representsSection()),
-            );
-          })
-        }
-      </Show>
-    ) : undefined;
+    entry.type === "route"
+      ? host.sidebarMenus.renderRoute(entry.route, host)
+      : renderAppSidebarPluginEntry(
+          host,
+          entry.key,
+          () => pluginTabs().get(entry.key),
+          representsSection,
+          current,
+        );
   return (
-    <div
-      class={[
-        "sidebar-zone-entry",
-        {
-          "sidebar-zone-entry--dragging": host.sessionOrganizer.draggingSidebarEntry === serialized,
-        },
-      ]}
-      data-sidebar-entry={serialized}
-      draggable={host.sidebarSnapshot ? "false" : "true"}
-      onDragStart={(event) => host.sessionOrganizer.startSidebarEntryDrag(event, entry)}
-      onDragEnd={() => {
-        if (!host.sidebarSnapshot) {
-          host.sessionOrganizer.finishSidebarEntryDrag();
-        }
-      }}
-    >
-      {content}
+    <div class="sidebar-pages__entry">
+      <div
+        class={[
+          "sidebar-zone-entry",
+          {
+            "sidebar-zone-entry--dragging":
+              host.sessionOrganizer.draggingSidebarEntry === serialized,
+          },
+        ]}
+        data-sidebar-entry={serialized}
+        draggable={host.sidebarSnapshot ? "false" : "true"}
+        onDragStart={(event) => host.sessionOrganizer.startSidebarEntryDrag(event, entry)}
+        onDragEnd={() => {
+          if (!host.sidebarSnapshot) {
+            host.sessionOrganizer.finishSidebarEntryDrag();
+          }
+        }}
+      >
+        {content}
+      </div>
+      <PinToggle host={host} entry={serialized} />
     </div>
+  );
+}
+
+/** Plugin links can live in a separate Solid root. Observe the original click before it navigates. */
+export function sidebarNavigationClick(
+  selector: string,
+  navigate: (entry: SidebarZoneEntry | null) => void,
+) {
+  return nativeListener(
+    "click",
+    (event: MouseEvent) => {
+      const path = event.composedPath();
+      if (
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        !path.some((item) => item instanceof Element && item.matches(selector))
+      ) {
+        return;
+      }
+      const row = path.find(
+        (item): item is Element =>
+          item instanceof Element && item.hasAttribute("data-sidebar-entry"),
+      );
+      navigate(row ? parseSidebarEntry(row.getAttribute("data-sidebar-entry")) : null);
+    },
+    true,
   );
 }
