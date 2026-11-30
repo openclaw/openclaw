@@ -125,7 +125,7 @@
     .chat-activity-group--step,
     .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
   ):first-child {
-  margin-block: 4px;
+  margin-block: var(--chat-opening-activity-inset, 4px);
 
   + .chat-bubble:not(.chat-bubble--tool-shell) {
     margin-block-start: calc(-1 * var(--chat-message-gap));
@@ -140,7 +140,10 @@
     .chat-activity-group--step,
     .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
   ):first-child {
-  margin-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
+  margin-block-start: var(
+    --chat-opening-activity-inset,
+    calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
+  );
 }
 
 .chat-group.tool {
@@ -1143,6 +1146,24 @@ img.chat-avatar {
     20px + var(--chat-reply-attribution-gap) + 4px +
       (var(--chat-text-size) * 1.5 - var(--chat-avatar-column)) / 2
   );
+}
+
+/* Pad leading tool rows that do not already align through the activity margin
+   or the completion row's minimum block size. */
+.chat-group.assistant:not(.chat-group--reply):has(> :is(.chat-avatar, .chat-avatar-slot))
+  > .chat-group-messages {
+  > .chat-activity-group:first-child,
+  > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-activity-group:where(
+      .is-open,
+      .chat-activity-group--inline,
+      .chat-activity-group--bubble
+    ):not(:where(.chat-activity-group--step)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child {
+    padding-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
+  }
 }
 
 /* A peer quote and its avatar belong to this message, including in multi-message groups. */
