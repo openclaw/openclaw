@@ -3802,6 +3802,42 @@ server.listen(0, "127.0.0.1", () => {
     },
   );
 
+  it("keeps Boat's Blacksmith dependency publisher store-only", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.dependencies
+      .steps as WorkflowStep[];
+    const setup = requiredWorkflowStep(steps, "Setup Node environment");
+    const install = requiredWorkflowStep(steps, "Install publisher dependencies");
+    for (const [runnerBackend, platform, dependencyCache, warmAssets] of [
+      ["boat", "linux", "false", false],
+      ["boat", "linux-hosted", "false", true],
+      ["hybrid", "linux", "true", true],
+      ["blacksmith", "linux", "true", true],
+    ] as const) {
+      const context = {
+        eventName: "schedule" as const,
+        repository: "openclaw/openclaw",
+        runnerOs: "Linux" as const,
+        runnerBackend,
+        runAttempt: 1,
+        matrix: { platform },
+      };
+      expect(evaluateWorkflowExpression(setup.with?.["dependency-cache"], context)).toBe(
+        dependencyCache,
+      );
+      expect(evaluateWorkflowExpression(install.env?.DEPENDENCY_CACHE, context)).toBe(
+        dependencyCache,
+      );
+      for (const name of ["Warm pinned Bun release assets", "Warm Playwright Chromium"]) {
+        expect(
+          evaluateWorkflowCondition(
+            expectDefined(requiredWorkflowStep(steps, name).if, name),
+            context,
+          ),
+        ).toBe(warmAssets);
+      }
+    }
+  });
+
   it("rebuilds only new hosted Linux pnpm store generations without losing bootstrap assets", () => {
     const warmer = readWorkflow(".github/workflows/vitest-cache-warm.yml");
     const steps = warmer.jobs.dependencies.steps as WorkflowStep[];
