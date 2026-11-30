@@ -1,2 +1,2 @@
-# Prove mixed-author steering from native stdin through the MCP factory cache and tool hook, plus the real RPC scope boundary.
-107
+# Prove mixed-author steering from native stdin through the MCP factory cache and tool hook, plus the real RPC scope boundary, paired CLI credential comparison, and private SDK contract.
+189

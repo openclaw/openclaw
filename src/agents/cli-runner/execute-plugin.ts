@@ -22,10 +22,8 @@ import type { RunExit, TerminationReason } from "../../process/supervisor/types.
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyBackendTurnStatus } from "../../sessions/session-controller.turn-status.types.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
-import {
-  recordAdjustedParamsForToolCall,
-  runBeforeToolCallHook,
-} from "../agent-tools.before-tool-call.js";
+import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
+import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
 import type { CliTerminalInterruption } from "../cli-output-contracts.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
@@ -120,32 +118,34 @@ function createPluginToolPermissionHandler(params: {
     }
 
     const requester = buildHarnessHostRequester(run);
-    const hookResult = await runBeforeToolCallHook({
-      toolName: canonicalToolName,
-      params: policyInput,
-      ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-      signal,
-      ctx: {
-        ...(run.agentId ? { agentId: run.agentId } : {}),
-        ...(run.config ? { config: run.config } : {}),
-        cwd: params.context.cwd ?? params.context.workspaceDir,
-        workspaceDir: params.context.workspaceDir,
-        ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
-        sessionId: run.sessionId,
-        runId: run.runId,
-        operationalRunInstance: run.admittedRunContext?.operationalRunInstance,
-        ...(run.trigger ? { trigger: run.trigger } : {}),
-        ...(run.approvalReviewerDeviceId
-          ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
-          : {}),
-        ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
-        ...(Object.keys(requester).length > 0 ? { requester } : {}),
-        turnSourceChannel: run.messageChannel ?? run.messageProvider,
-        turnSourceTo: run.chatId ?? run.currentChannelId,
-        turnSourceAccountId: run.agentAccountId,
-        turnSourceThreadId: run.currentThreadTs,
+    const hookResult = await runBeforeToolCallHookForRun(
+      {
+        toolName: canonicalToolName,
+        params: policyInput,
+        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        signal,
+        ctx: {
+          ...(run.agentId ? { agentId: run.agentId } : {}),
+          ...(run.config ? { config: run.config } : {}),
+          cwd: params.context.cwd ?? params.context.workspaceDir,
+          workspaceDir: params.context.workspaceDir,
+          ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
+          sessionId: run.sessionId,
+          runId: run.runId,
+          ...(run.trigger ? { trigger: run.trigger } : {}),
+          ...(run.approvalReviewerDeviceId
+            ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
+            : {}),
+          ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
+          ...(Object.keys(requester).length > 0 ? { requester } : {}),
+          turnSourceChannel: run.messageChannel ?? run.messageProvider,
+          turnSourceTo: run.chatId ?? run.currentChannelId,
+          turnSourceAccountId: run.agentAccountId,
+          turnSourceThreadId: run.currentThreadTs,
+        },
       },
-    });
+      run.admittedRunContext?.operationalRunInstance,
+    );
     if (hookResult.blocked) {
       return denyTool(hookResult.reason);
     }

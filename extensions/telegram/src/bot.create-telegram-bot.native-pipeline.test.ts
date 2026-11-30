@@ -1,6 +1,7 @@
 import { webhookCallback, type Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "openclaw/plugin-sdk/agent-runtime";
+import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -264,13 +265,13 @@ it("attributes only directly authored Telegram forum requests without changing r
   );
   expect(contexts.find((ctx) => ctx.RawBody === "direct request")).toMatchObject({
     SessionKey: "agent:main:telegram:group:-10042001:topic:99",
-    RecordedInputProvenance: { kind: "external_user" },
   });
   for (const ctx of contexts) {
     expect(ctx.InputProvenance).toBeUndefined();
-    if (ctx.RawBody !== "direct request") {
-      expect(ctx).not.toHaveProperty("RecordedInputProvenance");
-    }
+    expect(ctx).not.toHaveProperty("RecordedInputProvenance");
+    expect(readDirectChannelInputProvenance({ ...ctx })?.kind).toBe(
+      ctx.RawBody === "direct request" ? "external_user" : undefined,
+    );
   }
 });
 

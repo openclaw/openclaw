@@ -3,13 +3,16 @@ import path from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
+import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { listSessionPendingInputs } from "../config/sessions/session-accessor.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import * as mediaStore from "../media/store.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   observeGatewayRunExecution,
   waitForAgentCommandCall,
@@ -24,6 +27,7 @@ import {
   agentCommandMock,
   connectReq,
   installGatewayTestHooks,
+  prepareGatewayReplyRuntimeForTest,
   rpcReq,
   testState,
   writeSessionStore,
@@ -311,6 +315,73 @@ describe("gateway server agent", () => {
       ).toHaveLength(1);
     },
   );
+
+  test.each([
+    { grant: "operator.admin", stamped: true },
+    { grant: "operator.write", stamped: true },
+    { grant: "operator.write", stamped: false },
+  ])("gateway call agent with $grant and explicit origin=$stamped", async ({ grant, stamped }) => {
+    const runId = `cli-origin-${grant}-${stamped}`;
+    const sessionKey = `agent:main:${runId}`;
+    await setTestSessionStore({ [sessionKey]: sessionEntry(runId) });
+    const { identity } = await pairDeviceIdentity({
+      name: runId,
+      role: "operator",
+      clientId: "cli",
+      clientMode: "cli",
+      scopes: [grant],
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const token = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
+    if (!token) {
+      throw new Error("expected paired CLI device token");
+    }
+    await storeDeviceAuthToken({ deviceId: identity.deviceId, ...token });
+    const provenance = stamped ? { kind: "external_user" } : undefined;
+    // Same read-only client storage and default scope selection as `gateway call agent`.
+    // Select a real fixture key; the CLI loads its token, not the server's shared secret.
+    const outcome = await withEnvAsync({ OPENCLAW_SHELL: undefined }, () =>
+      callGatewayFromCliWithTransport(
+        "agent",
+        {
+          port: String(gatewaySuite.port),
+          expectUrl: `ws://127.0.0.1:${gatewaySuite.port}`,
+          config: { gateway: { auth: { mode: "token" } } },
+          json: true,
+        },
+        { sessionKey, message: runId, idempotencyKey: runId, inputProvenance: provenance },
+        { sharedStateMode: "read-only", deviceIdentity: identity },
+      ),
+    ).then(
+      (reply) => reply.status,
+      (error: Error) => error.message,
+    );
+    if (outcome === "accepted") {
+      const final = await rpcReq(gatewaySuite.ws, "agent.wait", { runId, timeoutMs: 2_000 });
+      expect(final).toMatchObject({ ok: true, payload: { status: "ok" } });
+    }
+    const { items } = await listSessionPendingInputs(sessionTarget(runId, sessionKey));
+    const effects = {
+      outcome,
+      dispatched: agentCommandMock.mock.calls.map(([opts]) => [opts.runId, opts.inputProvenance]),
+      staged: items.map((item) => [item.runId, item.message.provenance]),
+    };
+    if (stamped && grant === "operator.write") {
+      expect(effects).toEqual({
+        outcome: expect.stringMatching(
+          /system provenance fields require admin scope|device token scope mismatch/u,
+        ),
+        dispatched: [],
+        staged: [],
+      });
+    } else {
+      expect(effects).toEqual({
+        outcome: "accepted",
+        dispatched: [[runId, provenance]],
+        staged: [[runId, provenance]],
+      });
+    }
+  });
 
   test("agent rejects unknown reply channel", async () => {
     const inboundBefore = await listInboundMedia();

@@ -25,6 +25,7 @@ import {
   clearAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { markDirectChannelUserMessage } from "../../sessions/channel-input-origin.js";
 import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
 import {
   bindRequesterProfile,
@@ -139,7 +140,6 @@ export function registerPendingRequesterAuthorityCases({
             SenderName: "Ada",
             SenderUsername: "ada",
             SenderIsBot: isBot,
-            RecordedInputProvenance: isBot ? undefined : { kind: "external_user" },
           },
           {},
           { InboundAccessAuthorized: true },
@@ -150,6 +150,9 @@ export function registerPendingRequesterAuthorityCases({
           chatType: "direct" as const,
         },
       };
+      if (!isBot) {
+        markDirectChannelUserMessage(params.ctx);
+      }
       await runPrepared(params);
 
       const message = requireRunReplyAgentCall().followupRun.userTurnTranscriptRecorder?.message;

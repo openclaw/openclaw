@@ -42,6 +42,7 @@ import {
   getCodeModeExecBeforeHookMetadataForToolKind,
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
+import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -71,7 +72,7 @@ export function hasBeforeToolCallPolicy(): boolean {
   );
 }
 
-export async function runBeforeToolCallHook(args: {
+type BeforeToolCallArgs = {
   toolName: string;
   params: unknown;
   toolKind?: PluginHookToolKind;
@@ -80,7 +81,16 @@ export async function runBeforeToolCallHook(args: {
   ctx?: HookContext;
   signal?: AbortSignal;
   approvalMode?: "request" | "report" | "deny" | "defer";
-}): Promise<HookOutcome> {
+};
+
+export function runBeforeToolCallHook(args: BeforeToolCallArgs): Promise<HookOutcome> {
+  return runBeforeToolCallHookForRun(args);
+}
+
+export async function runBeforeToolCallHookForRun(
+  args: BeforeToolCallArgs,
+  nativeRun?: OperationalRunInstanceRef,
+): Promise<HookOutcome> {
   const toolName = normalizeToolPolicyName(args.toolName || "tool");
   const params = args.params;
   if (args.ctx?.awaitSessionDiffBaseline) {
@@ -237,7 +247,7 @@ export async function runBeforeToolCallHook(args: {
       const callerIdentity = getGatewayToolCallerIdentity();
       // A plugin can cache the opener's factory proof by run ID. Project authorship
       // after preparation, only for the hook, not for the trusted policy above.
-      const run = args.ctx?.operationalRunInstance ?? callerIdentity?.operationalRunInstance;
+      const run = nativeRun ?? callerIdentity?.operationalRunInstance;
       if (
         policyAdjustedToolContext.requester?.senderIsOwner &&
         run?.runId === args.ctx?.runId &&

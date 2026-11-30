@@ -452,7 +452,9 @@ export const buildTelegramMessageContext = async ({
     sessionRuntime,
   });
   if (options?.directUserMessage && ctxPayload.InboundEventKind === "user_request") {
-    ctxPayload.RecordedInputProvenance = { kind: "external_user" };
+    const { markDirectChannelUserMessage } =
+      await import("openclaw/plugin-sdk/session-transcript-runtime");
+    markDirectChannelUserMessage(ctxPayload);
   }
   const ackReaction = resolveAckReaction(cfg, route.agentId, {
     channel: "telegram",

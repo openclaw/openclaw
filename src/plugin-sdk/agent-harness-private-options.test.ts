@@ -35,6 +35,9 @@ async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) 
 }
 
 it("keeps host-owned controls out of public attempt and tool inputs", () => {
+  type HookContext = NonNullable<Parameters<typeof Harness.runBeforeToolCallHook>[0]["ctx"]>;
+  expectTypeOf<HookContext>().not.toHaveProperty("operationalRunInstance");
+  expectTypeOf<KeysIn<[Tools, AsyncTools], "recordedInputProvenance">>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<Attempts, "thinkingExplicit">>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<[Tools, AsyncTools], "requesterThinkingExplicit">>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<[Tools, AsyncTools], "toolPolicyScope">>().toEqualTypeOf<never>();

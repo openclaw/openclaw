@@ -13,7 +13,6 @@ import type {
 } from "../plugins/types.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
 import type { SkillSnapshot, SkillTelemetrySource, SkillUsagePath } from "../skills/types.js";
-import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
 
@@ -35,8 +34,6 @@ export type HookContext = {
   /** Ephemeral session UUID — regenerated on /new and /reset. */
   sessionId?: string;
   runId?: string;
-  /** Host-only input authorship scope; never part of the plugin or trusted policy context. */
-  operationalRunInstance?: OperationalRunInstanceRef;
   /** What initiated this run, used to reject approvals on unattended surfaces. */
   trigger?: string;
   /** Device-scoped operator session allowed to review approvals initiated by this run. */
