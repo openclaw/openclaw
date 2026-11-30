@@ -37,7 +37,12 @@ import {
   registerOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
 import { captureEnv } from "../test-utils/env.js";
-import { WizardNavigationError, type WizardPrompter, type WizardSelectParams } from "./prompts.js";
+import {
+  WizardCancelledError,
+  WizardNavigationError,
+  type WizardPrompter,
+  type WizardSelectParams,
+} from "./prompts.js";
 
 const mocks = vi.hoisted(() => ({
   canonicalMutateConfigFile: vi.fn(),
@@ -191,8 +196,9 @@ async function createImportFixture() {
     currentConfig,
     install: (options: Omit<Parameters<typeof provider>[0], "source"> = {}) =>
       (mocks.provider = provider({ source, ...options })),
-    run: (interactivePrompter?: WizardPrompter) =>
+    run: (interactivePrompter?: WizardPrompter, signal?: AbortSignal) =>
       runSetupMigrationImport({
+        ...(signal ? { signal } : {}),
         opts: {
           importSource: source,
           workspace,
@@ -278,6 +284,33 @@ it("returns before migration side effects when the source picker goes back", asy
 it("rejects deferred activation from providers without a retry-safe contract", async () => {
   fixture.install({ deferred: true, retrySafeDeferred: false });
   await expect(fixture.run()).rejects.toThrow("does not declare retry-safe deferred apply");
+  await fixture.unpromoted();
+});
+
+it("ends a pending imported-model verification when the setup session is cancelled", async () => {
+  const controller = new AbortController();
+  let enterVerification!: () => void;
+  const inVerification = new Promise<void>((resolve) => (enterVerification = resolve));
+  fixture.install({
+    mutateDuringApply: async (ctx) => {
+      await mutateConfig(ctx, (draft) => {
+        draft.agents ??= {};
+        draft.agents.defaults ??= {};
+        draft.agents.defaults.model = { primary: "openai/gpt-5.6-sol" };
+      });
+    },
+  });
+  mocks.verify.mockImplementation(
+    ({ signal }: Parameters<typeof offerLiveModelVerification>[0]) =>
+      new Promise((_resolve, reject) => {
+        enterVerification();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+  );
+  const imported = fixture.run(undefined, controller.signal);
+  await inVerification;
+  controller.abort(new WizardCancelledError());
+  await expect(imported).rejects.toThrow(WizardCancelledError);
   await fixture.unpromoted();
 });
 

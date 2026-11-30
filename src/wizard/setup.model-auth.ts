@@ -346,6 +346,7 @@ export async function runSetupModelAuthStep(params: {
         prompter,
         allowKeep: authChoiceModelSelectionPolicy.allowKeepCurrent,
         includeProviderPluginSetups: true,
+        ...(params.signal ? { signal: params.signal } : {}),
         preferredProvider: authChoiceModelSelectionPolicy.preferredProvider,
         browseCatalogOnDemand: true,
         agentId: target.agentId,
