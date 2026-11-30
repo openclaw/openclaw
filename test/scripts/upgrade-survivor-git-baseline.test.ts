@@ -26,34 +26,75 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
         stdio: ["pipe", "pipe", "pipe"],
       }).trim();
     git(root, "init", "--bare", remote);
-    const tree = execFileSync("git", ["-C", remote, "mktree"], {
-      env,
-      input: "",
-      encoding: "utf8",
-    }).trim();
-    const baseline = git(remote, "commit-tree", tree, "-m", "baseline");
-    const candidate = git(remote, "commit-tree", tree, "-p", baseline, "-m", "candidate");
+    git(remote, "config", "uploadpack.allowFilter", "true");
+    git(remote, "config", "uploadpack.allowAnySHA1InWant", "true");
+    const commits: string[] = [];
+    for (const version of ["2026.11.1", "2026.11.5", "2026.11.12"]) {
+      const blob = execFileSync("git", ["-C", remote, "hash-object", "-w", "--stdin"], {
+        env,
+        input: JSON.stringify({ name: "openclaw", version }),
+        encoding: "utf8",
+      }).trim();
+      const tree = execFileSync("git", ["-C", remote, "mktree"], {
+        env,
+        input: `100644 blob ${blob}\tpackage.json\n`,
+        encoding: "utf8",
+      }).trim();
+      const parent = commits.at(-1);
+      commits.push(
+        git(remote, "commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", version),
+      );
+    }
+    const [, baseline, candidate] = commits;
     git(remote, "update-ref", "refs/heads/main", candidate);
     git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
     git(remote, "update-ref", "refs/tags/v2026.11.5", baseline);
-    git(root, "clone", "--depth=1", "--no-tags", pathToFileURL(remote).href, checkout);
-    expect(spawnSync("git", ["-C", checkout, "cat-file", "-e", baseline], { env }).status).not.toBe(
-      0,
+    git(
+      root,
+      "clone",
+      "--depth=1",
+      "--filter=blob:none",
+      "--no-tags",
+      pathToFileURL(remote).href,
+      checkout,
     );
+    expect(
+      spawnSync("git", ["-C", checkout, "cat-file", "-e", baseline], {
+        env: { ...env, GIT_NO_LAZY_FETCH: "1" },
+      }).status,
+    ).not.toBe(0);
 
     const source = readFileSync("scripts/e2e/upgrade-survivor-docker.sh", "utf8");
     const start = source.indexOf("    git_baseline_label=");
-    const end = source.indexOf("    # The container shares this repository", start);
+    const end = source.indexOf("    git_package_spec=", start);
     if (start < 0 || end < start) {
       throw new Error("Git survivor baseline flow boundaries are unavailable");
     }
+    const containerSource = readFileSync("scripts/e2e/lib/upgrade-survivor/git-release.sh", "utf8");
+    const containerStart = containerSource.indexOf("git_release_checkout() {");
+    const containerEnd = containerSource.indexOf("\ngit_release_build_checkout()", containerStart);
+    if (containerStart < 0 || containerEnd < containerStart) {
+      throw new Error("Git survivor container checkout boundaries are unavailable");
+    }
+    const containerCheckout = containerSource
+      .slice(containerStart, containerEnd)
+      .replaceAll("/tmp/openclaw-source.git", path.join(checkout, ".git"));
     const result = spawnSync(
       "/bin/bash",
-      ["-euc", `${source.slice(start, end)}\nprintf '%s\\n' "$baseline_sha"`],
+      [
+        "-euc",
+        `${source.slice(start, end)}
+${containerCheckout}
+git_release_checkout "$baseline_sha"`,
+      ],
       {
         env: {
           ...env,
           ROOT_DIR: checkout,
+          CANDIDATE_SPEC: candidate,
+          git_upstream: path.join(root, "upstream.git"),
+          git_checkout: path.join(root, "consumer"),
+          ARTIFACT_ROOT: root,
           OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA: kind === "tag" ? "v2026.11.5" : baseline,
         },
         encoding: "utf8",
@@ -62,8 +103,9 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
     );
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe(baseline);
+    expect(result.stdout).toContain(`start ${baseline}`);
     expect(git(checkout, "rev-parse", "HEAD")).toBe(candidate);
-    expect(git(checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect(git(checkout, "merge-base", baseline, candidate)).toBe(baseline);
+    expect(git(path.join(root, "consumer"), "rev-parse", "HEAD")).toBe(baseline);
   },
 );

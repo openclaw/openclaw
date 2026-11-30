@@ -430,10 +430,17 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-7db69bedeab658dd83749dd3c45fe0239701632a}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
-    if ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
-      # CI checks out only the candidate. Fetch the exact baseline, not a depth
-      # that happens to include it; a missing commit must use its full object ID.
-      git -C "$ROOT_DIR" fetch --no-tags --depth=1 --recurse-submodules=no origin "$git_baseline_label"
+    git_baseline_fetch_args=()
+    if [ "$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)" = true ]; then
+      # The container's alternates do not inherit shallow boundaries, and its
+      # merge-base needs both histories. Fetch ancestry but hydrate only tip blobs below.
+      git_baseline_fetch_args+=(--unshallow)
+    fi
+    if [ "${#git_baseline_fetch_args[@]}" -ne 0 ] ||
+      ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
+      # Request exact refs; an absent commit must use its full object ID.
+      git -C "$ROOT_DIR" fetch --no-tags --filter=blob:none --recurse-submodules=no \
+        "${git_baseline_fetch_args[@]}" origin "$git_baseline_label" "$CANDIDATE_SPEC"
       baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify 'FETCH_HEAD^{commit}')"
     fi
     # The container shares this repository's objects read-only. A partial clone lacks
