@@ -22,8 +22,14 @@ import {
   type Trial,
 } from "./store.js";
 
-/** The committed core keeps serving while its own code updates and reloads installed plugins. */
-async function maintainTrialPlugins(trial: Trial): Promise<{ nextAction?: string } | undefined> {
+async function warnPluginMaintenance(detail: string): Promise<void> {
+  // Keep warning logging off the launcher's import-only IPC path.
+  const { createSubsystemLogger } = await import("../logging/subsystem.js");
+  createSubsystemLogger("gateway/update-run").warn(detail);
+}
+
+/** The ready core serves while its own code updates and reloads installed plugins. */
+async function maintainPlugins(trial?: Trial): Promise<{ nextAction?: string } | undefined> {
   let pluginIds: string[] = [];
   let step: UpdateRunStep | undefined;
   try {
@@ -61,7 +67,7 @@ async function maintainTrialPlugins(trial: Trial): Promise<{ nextAction?: string
         git: status.git,
       }).channel,
       timeoutMs: 10 * 60_000,
-      acceptCapabilities: trial.acceptCapabilities === true,
+      acceptCapabilities: trial?.acceptCapabilities === true,
     });
     step = result.step;
     const targets = result.plugins?.reloadTargets ?? [];
@@ -80,7 +86,11 @@ async function maintainTrialPlugins(trial: Trial): Promise<{ nextAction?: string
     }
     getAsyncWorkSignal()?.throwIfAborted();
     step.endedAtMs = Date.now();
-    await recordUpdateRunStepAsync(trial.runId, step);
+    if (trial) {
+      await recordUpdateRunStepAsync(trial.runId, step);
+    } else if (step.status === "failed" && step.detail) {
+      await warnPluginMaintenance(step.detail);
+    }
     return result;
   } catch (error) {
     if (getAsyncWorkSignal()?.aborted) {
@@ -103,9 +113,26 @@ async function maintainTrialPlugins(trial: Trial): Promise<{ nextAction?: string
       endedAtMs: Date.now(),
       detail,
     };
-    await recordUpdateRunStepAsync(trial.runId, step);
+    if (trial) {
+      await recordUpdateRunStepAsync(trial.runId, step);
+    } else {
+      await warnPluginMaintenance(detail);
+    }
     return { nextAction };
   }
+}
+
+/** Ordinary boots have no update receipt or inherited capability consent. */
+export function schedulePluginMaintenance(): void {
+  wakeUpdateRunWatcher(undefined, () =>
+    withCommandProcessScope(async () => {
+      const phase = (await readTrial())?.phase;
+      if (phase === "pending" || phase === "trial" || phase === "restoring") {
+        return;
+      }
+      await maintainPlugins();
+    }, getAsyncWorkSignal()),
+  );
 }
 
 // IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
@@ -127,7 +154,7 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
 export async function settleRunFromTrial(
   trial: Trial | null,
   prefix = resolvePrefix(),
-): Promise<void> {
+): Promise<boolean> {
   if (
     trial?.outcome &&
     trial.runId &&
@@ -137,7 +164,7 @@ export async function settleRunFromTrial(
     const buildId = resolveRuntimeServiceBuildId();
     // Only the release that actually booted may claim successful activation.
     if (outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
-      return;
+      return false;
     }
     if (!trial.reported) {
       trial.reported = true;
@@ -206,7 +233,7 @@ export async function settleRunFromTrial(
       const accepted = wakeUpdateRunWatcher(trial.runId, () =>
         withCommandProcessScope(async () => {
           const step = "post-activation doctor inspections";
-          const plugins = await maintainTrialPlugins(trial);
+          const plugins = await maintainPlugins(trial);
           if (getAsyncWorkSignal()?.aborted || !plugins) {
             return;
           }
@@ -267,14 +294,14 @@ export async function settleRunFromTrial(
     } else {
       await finish();
     }
-    return;
+    return outcome.status === "succeeded";
   }
   // Preparation refuses an active trial after taking its lock.
   switch (trial?.phase) {
     case "pending":
     case "trial":
     case "restoring":
-      return;
+      return false;
     case undefined:
     case "committed":
     case "rolled-back":
@@ -287,10 +314,11 @@ export async function settleRunFromTrial(
     }
     await releaseUpdateLock(prefix);
   }
+  return false;
 }
 
-/** Called after the listener is serving, including the old release after a rollback. */
-export async function announceReady(buildId: string | null): Promise<void> {
+/** Called after listen; returns whether this trial owns plugin work for this boot. */
+export async function announceReady(buildId: string | null): Promise<boolean> {
   if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.send || !process.connected) {
     return await settleRunFromTrial(await readTrial());
   }
@@ -317,7 +345,7 @@ export async function announceReady(buildId: string | null): Promise<void> {
       }
     });
     const confirmed = await promise;
-    await settleRunFromTrial(confirmed ?? (await readTrial()));
+    return await settleRunFromTrial(confirmed ?? (await readTrial()));
   } finally {
     process.off("message", onMessage);
     process.off("disconnect", onDisconnect);
