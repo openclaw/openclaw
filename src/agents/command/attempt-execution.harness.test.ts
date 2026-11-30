@@ -10,6 +10,7 @@ import {
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createOAuthRefreshCredential } from "../auth-profiles/credential-fixtures.test-support.js";
 import { closeAuthProfileReadPool } from "../auth-profiles/sqlite.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
@@ -161,6 +162,34 @@ describe("embedded attempt harness pinning", () => {
     );
     expect(prompt(completion?.ownerNumbers)).toContain("Allowlisted senders: 111, 333.");
     expect(completion?.senderIsOwner).not.toBe(true);
+  });
+
+  it.each([
+    { route: "telegram", allowlisted: "111, 333" },
+    { route: undefined, allowlisted: "333" },
+  ])("renders the session's owners on a sessions_send turn ($route)", async (testCase) => {
+    const cfg: OpenClawConfig = {
+      commands: { ownerAllowFrom: ["telegram:111", "discord:222", "333"] },
+    };
+    const delivery = testCase.route
+      ? normalizeSessionDeliveryState({
+          context: { channel: testCase.route, to: "111" },
+          origin: { provider: testCase.route, surface: testCase.route, chatType: "direct" },
+        })
+      : undefined;
+    // sessions_send turns run on the internal channel with no route of their own.
+    await runHarnessAttempt({
+      cfg,
+      sessionEntry: makeSessionEntry("peer-owner-session", delivery ? { delivery } : {}),
+      messageChannel: "webchat",
+      opts: { inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } },
+    });
+    const peer = runEmbeddedAgentMock.mock.calls[0]?.[0];
+
+    expect(
+      buildAgentSystemPrompt({ workspaceDir: "/workspace", ownerNumbers: peer?.ownerNumbers }),
+    ).toContain(`Allowlisted senders: ${testCase.allowlisted}.`);
+    expect(peer?.senderIsOwner).not.toBe(true);
   });
 
   it.each(["saved", "run-scoped"] as const)(
