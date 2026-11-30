@@ -1254,6 +1254,7 @@ export async function handleFeishuMessage(params: {
         cfg: effectiveCfg,
         agentId: route.agentId,
         accountId: account.accountId,
+        accountAckReaction: account.config.ackReaction,
         // Synthetic turns, such as reaction notices and card actions, carry no user message.
         messageId: ctx.typingTargetMessageId || ctx.suppressReplyTarget ? undefined : ctx.messageId,
         isGroup,

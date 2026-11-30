@@ -6,6 +6,7 @@ const addReactionMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Observe reaction requests without an authenticated Feishu client.
 vi.mock("./reactions.js", () => ({ addReactionFeishu: addReactionMock }));
 
+import { resolveFeishuAccount } from "./accounts.js";
 import { sendFeishuAckReaction } from "./ack-reaction.js";
 
 type Overrides = Partial<Parameters<typeof sendFeishuAckReaction>[0]>;
@@ -19,10 +20,13 @@ function config(
 
 function ack(cfg: ClawdbotConfig, overrides: Overrides = {}) {
   const log = vi.fn();
+  // Production passes the account Feishu resolved, including its authored config key.
+  const account = resolveFeishuAccount({ cfg, accountId: overrides.accountId ?? "default" });
   sendFeishuAckReaction({
     cfg,
     agentId: "main",
-    accountId: "default",
+    accountId: account.accountId,
+    accountAckReaction: account.config.ackReaction,
     messageId: "om_trigger",
     isGroup: true,
     wasMentioned: true,
@@ -45,6 +49,7 @@ describe("sendFeishuAckReaction", () => {
     ack(config({ ackReaction: "OK", accounts: { work: { ackReaction: "THUMBSUP" } } }), {
       accountId: "work",
     });
+    ack(config({ accounts: { "Sales.EU": { ackReaction: "DONE" } } }), { accountId: "sales-eu" });
     ack(config({ ackReaction: "OK" }, { messages: { ackReaction: "DONE" } }));
     ack(config({}, { messages: { ackReaction: "DONE" } }));
 
@@ -53,7 +58,7 @@ describe("sendFeishuAckReaction", () => {
       emojiType: "THUMBSUP",
       accountId: "work",
     });
-    expect(sentEmojiTypes()).toEqual(["THUMBSUP", "OK", "DONE"]);
+    expect(sentEmojiTypes()).toEqual(["THUMBSUP", "DONE", "OK", "DONE"]);
   });
 
   it("keeps unconfigured accounts and Unicode values silent", () => {
@@ -68,6 +73,9 @@ describe("sendFeishuAckReaction", () => {
     ack(config({ ackReaction: "" }, { messages: { ackReaction: "OK" } }));
     ack(config({ ackReaction: "OK", accounts: { quiet: { ackReaction: "" } } }), {
       accountId: "quiet",
+    });
+    ack(config({ ackReaction: "OK", accounts: { "Quiet.EU": { ackReaction: "" } } }), {
+      accountId: "quiet-eu",
     });
 
     expect(addReactionMock).not.toHaveBeenCalled();
