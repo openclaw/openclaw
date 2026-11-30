@@ -133,7 +133,7 @@ export function renderAssistantRequestFailureCopy(
     return "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
   }
   if (facts.code === DEGENERATE_OUTPUT_ERROR_CODE) {
-    return "⚠️ The model's reply turned into a long run of blank characters, so OpenClaw stopped it. Send your message again, or choose another model.";
+    return "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.";
   }
   const reason =
     facts.reason === "timeout" && typeof facts.status === "number" && facts.status >= 500
