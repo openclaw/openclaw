@@ -148,7 +148,7 @@ next exec, and the sandbox behaves close to the Docker backend.
 Tradeoff: upload + download cost on every exec turn.
 
 External editors and other Gateway processes do not participate in that lock.
-After a command, OpenClaw compares the download with what it uploaded. Host-only edits, additions, and deletions survive; sandbox-only changes sync back. If both sides change the same path differently, OpenClaw keeps the host version and reports the conflict. If the sandbox version still exists, the error names a separate local recovery copy. Compare it with your workspace and remove it when you are finished.
+After a command, OpenClaw compares the download with what it uploaded. Host-only edits, additions, and deletions survive; sandbox-only changes sync back. If both sides change the same path differently, OpenClaw keeps the host version and reports the conflict. If the sandbox version is a regular file or directory the mirror can copy, the error names a separate local recovery copy. Compare it with your workspace and remove it when you are finished.
 
 The same conflict rule applies if an editor saves a regular file during copy-back. OpenClaw stages the sandbox file beside its destination. If neither a hard link nor an exclusive rename is available on the host volume, OpenClaw leaves the host file in place and reports the sandbox recovery path.
 
