@@ -1,5 +1,5 @@
 /** Model actions bound to one admitted automation invocation. */
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { avoidTrailingHighSurrogateBreak } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CronScratchGetResult,
   CronScratchSetResult,
@@ -49,7 +49,7 @@ function scratchReadResult(
   const content = snapshot.scratch?.content ?? "";
   const start = offset ?? 0;
   const maxChars = readPositiveIntegerParam(params, "maxChars");
-  if (start > content.length || (start > 0 && sliceUtf16Safe(content, 0, start).length !== start)) {
+  if (start > content.length || avoidTrailingHighSurrogateBreak(content, 0, start) !== start) {
     throw new ToolInputError("Invalid scratch offset. Use nextOffset from the previous page.");
   }
   if (offset === undefined && maxChars === undefined) {
@@ -65,11 +65,10 @@ function scratchReadResult(
     maxBytes ?? Infinity,
   );
   for (;;) {
-    const pageContent = sliceUtf16Safe(content, start, start + width);
-    const end = start + pageContent.length;
+    const end = avoidTrailingHighSurrogateBreak(content, start, start + width);
     const page = {
       ...snapshot,
-      scratch: snapshot.scratch && { ...snapshot.scratch, content: pageContent },
+      scratch: snapshot.scratch && { ...snapshot.scratch, content: content.slice(start, end) },
       offset: start,
       nextOffset: end < content.length ? end : null,
       totalChars: content.length,
@@ -94,8 +93,12 @@ function scratchReadResult(
     if (width <= 1) {
       const message = "The output budget is too small to return a scratch page.";
       if (offset === undefined && maxChars === undefined) {
-        // Full-value callers can still consume the admitted snapshot without a direct preview.
-        return textResult(message, snapshot);
+        // Prefer verifiable lengths, but never refuse a complete snapshot for lack of paging metadata.
+        const compact = JSON.stringify(snapshot);
+        return textResult(
+          toolResultFitsDeliveryBudget(compact, budget, maxBytes) ? compact : message,
+          snapshot,
+        );
       }
       throw new ToolInputError(message);
     }

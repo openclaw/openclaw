@@ -424,10 +424,11 @@ job's scratch or settings.
 
 `scratch_get` returns content and the current revision. When a direct tool read is too
 large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.
-Before appending a page, check that `scratch.content.length` matches
+If even a one-character page cannot fit, a complete reply may omit the length field.
+When `totalChars` is present, check that `scratch.content.length` matches
 `(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If the page is unparseable, contains a native
 truncation notice, or has the wrong length, discard it and retry the same offset and revision with a smaller
-`maxChars`. The returned `nextRead` retains that smaller size until `nextOffset` is null. An explicit Codex
+`maxChars`. The returned `nextRead` retains that size until `nextOffset` is null. Each page contains whole Unicode code points: a one-unit target can return a two-unit character, but never exceeds the output budget. An explicit Codex
 `tool_output_token_limit` is accounted for before a page is returned. Codex does not
 report every custom model catalog's default history limit. If the
 revision changes, discard the pages and start again. An OpenClaw Code Mode call without

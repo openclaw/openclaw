@@ -272,6 +272,12 @@ describe("automation invocation tools", () => {
     const whole = await read({});
     expect(whole.nextRead).toBeUndefined();
     expect(whole.scratch.content).toBe(content);
+    // If only the length field overflows, prefer a verifiable page to an unmarked full reply.
+    maxBytes = Buffer.byteLength(JSON.stringify(snapshot));
+    expect(await read({})).toMatchObject({
+      totalChars: content.length,
+      nextRead: { expectedRevision: 1 },
+    });
     maxBytes = 4096;
     let page = await read({});
     let received = page.scratch.content;
@@ -286,6 +292,46 @@ describe("automation invocation tools", () => {
     expect(retry.nextRead).toMatchObject({ offset: 128, expectedRevision: 1, maxChars: 128 });
     expect((await read(retry.nextRead ?? {})).scratch.content.length).toBe(128);
   });
+
+  it.each([
+    { tokens: 32, content: '{"hold":true}', first: '{"hold":true}' },
+    { tokens: 55, content: "🐾界" + "a".repeat(112), first: "🐾" },
+    { tokens: 128, content: "A🐾B", first: "A", maxChars: 1 },
+  ])(
+    "reads the complete checkpoint within $tokens tokens",
+    async ({ tokens, content, first, maxChars }) => {
+      const { tool } = createInvocation(false, () => tokens * 4);
+      callGatewayMock.mockResolvedValue({
+        scratch: { content, revision: 1, updatedAtMs: 1796022360000 },
+        currentRevision: 1,
+        maxBytes: 262144,
+      });
+      let args: Record<string, unknown> | undefined = { action: "scratch_get", maxChars };
+      let received = "";
+      while (args) {
+        const result = await tool.execute("read", args);
+        const [block] = result.content;
+        if (block?.type !== "text") {
+          throw new Error("Expected scratch text");
+        }
+        expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(tokens * 4);
+        const page = JSON.parse(block.text);
+        const part: string = page.scratch.content;
+        if (!received) {
+          expect(part).toBe(first);
+        }
+        expect(part.length).toBeGreaterThan(0);
+        expect(part.isWellFormed()).toBe(true);
+        received += part;
+        expect(content.startsWith(received)).toBe(true);
+        args = page.nextRead;
+        if (args) {
+          expect(args).toMatchObject({ offset: received.length, expectedRevision: 1 });
+        }
+      }
+      expect(received).toBe(content);
+    },
+  );
 
   it("fits the actual direct or dispatched scratch envelope at 128 tokens", async () => {
     const budget = 128 * 4;
