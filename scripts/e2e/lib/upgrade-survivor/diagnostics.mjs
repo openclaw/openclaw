@@ -86,6 +86,9 @@ const nativePluginUiLogs = ["", "native-ui-opt-out/"]
 const logNames = [
   "baseline-install.log",
   "baseline-companion.json",
+  "baseline-update.json",
+  "baseline-update.err",
+  "baseline-update.exit",
   "install.log",
   "update.json",
   "update.err",
