@@ -779,11 +779,7 @@ final class TalkModeManager {
         #endif
         self.logger.info("start")
         self.setStatus(String(localized: "Requesting permissions…"), phase: .connecting)
-        let micOk = if self.allowSimulatorCapture {
-            true
-        } else {
-            await VoicePermissionSupport.requestMicrophonePermission()
-        }
+        let micOk = await self.permission(bypassingSimulator: VoicePermissionSupport.requestMicrophonePermission)
         guard micOk else {
             self.logger.warning("start blocked: microphone permission denied")
             self.setStatus(
@@ -803,24 +799,11 @@ final class TalkModeManager {
         }
         let bypassRealtime = self.bypassRealtimeOnNextStart
         self.bypassRealtimeOnNextStart = false
-        if self.runtimeRoute.usesRealtime, !bypassRealtime {
-            let realtimeStart = self.runtimeRoute == .realtimeRelay
-                ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
-                : await self.startRealtimeIfAvailable(attemptID: attemptID)
-            switch realtimeStart {
-            case .started, .ignored:
-                self.nativeSpeechActive = false
-                return
-            case let .unavailable(issue):
-                self.pendingRealtimeIssue = issue
-            }
+        if await self.attemptRealtimeStart(bypassRealtime: bypassRealtime, attemptID: attemptID) {
+            return
         }
 
-        let speechOk = if self.allowSimulatorCapture {
-            true
-        } else {
-            await VoicePermissionSupport.requestSpeechPermission()
-        }
+        let speechOk = await self.permission(bypassingSimulator: VoicePermissionSupport.requestSpeechPermission)
         guard speechOk else {
             self.logger.warning("start blocked: speech permission denied")
             self.stopNativeCaptureAndDiscardTranscript()
@@ -923,6 +906,26 @@ final class TalkModeManager {
     private func cancelRealtimePrefetch() {
         self.realtimePrefetchTask?.cancel()
         self.realtimePrefetchTask = nil
+    }
+
+    private func permission(bypassingSimulator request: () async -> Bool) async -> Bool {
+        self.allowSimulatorCapture ? true : await request()
+    }
+
+    /// Returns true when a realtime transport took ownership of this start attempt.
+    private func attemptRealtimeStart(bypassRealtime: Bool, attemptID: Int) async -> Bool {
+        guard self.runtimeRoute.usesRealtime, !bypassRealtime else { return false }
+        let realtimeStart = self.runtimeRoute == .realtimeRelay
+            ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
+            : await self.startRealtimeIfAvailable(attemptID: attemptID)
+        switch realtimeStart {
+        case .started, .ignored:
+            self.nativeSpeechActive = false
+            return true
+        case let .unavailable(issue):
+            self.pendingRealtimeIssue = issue
+            return false
+        }
     }
 
     private var hasRealtimeOwnerOrStart: Bool {

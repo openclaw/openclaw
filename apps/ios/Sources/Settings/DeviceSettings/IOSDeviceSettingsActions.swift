@@ -22,6 +22,23 @@ enum IOSDeviceSettingsActions {
         guard !Task.isCancelled, isCurrent(),
               IOSDeviceSettingsConsent.required(for: key, value: value, locationMode: self.locationMode) == required
         else { return false }
+        return try await self.applyConsented(
+            key,
+            value: value,
+            appModel: appModel,
+            appearanceModel: appearanceModel,
+            confirm: confirm,
+            isCurrent: isCurrent)
+    }
+
+    private static func applyConsented(
+        _ key: DeviceSettingKey,
+        value: DeviceSettingValue,
+        appModel: NodeAppModel,
+        appearanceModel: AppAppearanceModel,
+        confirm: @MainActor (IOSDeviceSettingsConsent) async -> Bool,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Bool
+    {
         switch (key, value) {
         case let (.appearance, .string(raw)):
             if let preference = AppAppearancePreference(rawValue: raw) { appearanceModel.select(preference) }
