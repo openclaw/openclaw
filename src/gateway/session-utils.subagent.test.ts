@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { buildSubagentSessionListReadIndex } from "../agents/subagents/registry/subagent-registry-read.js";
 import {
   persistRegistryFixture,
   saveSubagentRegistryToSqlite,
@@ -24,7 +25,6 @@ import { withStateDirEnv as withRawStateDirEnv } from "../test-helpers/state-dir
 import { withEnvAsync } from "../test-utils/env.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createResidentSessionRowReader } from "./session-row-projection.test-support.js";
-import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { projectGatewaySessionRunState } from "./session-utils-display.js";
 import { registerSubagentSessionStatusTests } from "./session-utils.subagent-status.test-harness.js";
 import { useSessionStoreFixture } from "./session-utils.test-support.js";
@@ -274,9 +274,9 @@ describe("session list subagent metadata", () => {
         cache,
         rowContext: {
           subagentRuns: {
-            getDisplaySubagentRun: () => null,
+            ...buildSubagentSessionListReadIndex(1),
             countActiveDescendantRuns: () => descendants,
-          } as unknown as SessionListRowContext["subagentRuns"],
+          },
           // The follow-up turn keeps the combined flag true on both sides of the change.
           projectedSubagentActivity: new Set([key]),
         },
