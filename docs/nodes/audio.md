@@ -154,8 +154,9 @@ installation, run them once for that agent.
 The `profile` field is not required when OpenClaw can unambiguously select a
 compatible API-key profile, but it is strongly recommended. Explicit selection
 keeps audio routing fixed if another OpenAI API-key profile exists now or
-is added later. The auth order still keeps the OAuth profile first for ordinary
-provider resolution.
+is added later. If the pinned key is rate-limited, that model entry reports the
+rate limit instead of retrying with an environment key. The auth order still
+keeps the OAuth profile first for ordinary provider resolution.
 
 <Warning>
 Do not set `models.providers.openai.apiKey` merely to enable transcription on an
