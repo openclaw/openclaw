@@ -4,8 +4,8 @@ import { inspect } from "node:util";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { redactQaGatewayDebugText } from "./gateway-log-redaction.ts";
-import { hasToolDefinition } from "./providers/mock-openai/mock-openai-directives.ts";
 import { QA_PLAN_COMPLETION_CHECK_PROMPT } from "./providers/mock-openai/mock-openai-contracts.ts";
+import { hasToolDefinition } from "./providers/mock-openai/mock-openai-directives.ts";
 import { buildAssistantEvents } from "./providers/mock-openai/mock-openai-events.ts";
 import {
   countCurrentToolOutputs,
