@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, onTestFinished } from "vitest";
+import { expect, type TestContext } from "vitest";
 import { acquireGatewayTestClient } from "../../../../test/helpers/gateway-client.js";
-import { createDeferred } from "../../../../test/helpers/promise.js";
-import { runQaGatewayFixture } from "../../../../test/helpers/qa-gateway-cleanup.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
+import { runQaGatewayTestFixture } from "../../../../test/helpers/qa-gateway-test-lifetime.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { clearRuntimeConfigSnapshot, type OpenClawConfig } from "../../../config/config.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
@@ -36,31 +38,33 @@ export function boundedCount(name: string, fallback: number, maximum: number): n
   return count;
 }
 
-export async function until<T>(
-  label: string,
-  read: () => Promise<T | undefined> | T | undefined,
-  timeoutMs = WAIT_MS,
-): Promise<T> {
-  const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
-  let lastProgressAt = startedAt;
-  console.log(`[subagent-handoff-stress] waiting: ${label}`);
-  while (Date.now() < deadline) {
-    const result = await read();
-    if (result !== undefined) {
-      return result;
+function createFixtureWait(signal: AbortSignal) {
+  return async function until<T>(
+    label: string,
+    read: () => Promise<T | undefined> | T | undefined,
+    timeoutMs = WAIT_MS,
+  ): Promise<T> {
+    const startedAt = Date.now();
+    const deadline = startedAt + timeoutMs;
+    let lastProgressAt = startedAt;
+    console.log(`[subagent-handoff-stress] waiting: ${label}`);
+    while (Date.now() < deadline) {
+      signal.throwIfAborted();
+      const result = await read();
+      signal.throwIfAborted();
+      if (result !== undefined) {
+        return result;
+      }
+      if (Date.now() - lastProgressAt >= 30_000) {
+        lastProgressAt = Date.now();
+        console.log(
+          `[subagent-handoff-stress] waiting: ${label} (${Math.round((lastProgressAt - startedAt) / 1_000)}s)`,
+        );
+      }
+      await delay(100, undefined, { signal });
     }
-    if (Date.now() - lastProgressAt >= 30_000) {
-      lastProgressAt = Date.now();
-      console.log(
-        `[subagent-handoff-stress] waiting: ${label} (${Math.round((lastProgressAt - startedAt) / 1_000)}s)`,
-      );
-    }
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 100);
-    });
-  }
-  throw new Error(`Live subagent stress timed out: ${label}`);
+    throw new Error(`Live subagent stress timed out: ${label}`);
+  };
 }
 
 function messageText(message: Record<string, unknown>): string {
@@ -223,6 +227,7 @@ export function gateTask(url: string): string {
 }
 
 type LiveSubagentContext = {
+  until: ReturnType<typeof createFixtureWait>;
   gateway: GatewayClient;
   state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   gates: Awaited<ReturnType<typeof createExternalGates>>;
@@ -247,6 +252,7 @@ type LiveSubagentContext = {
 };
 
 export async function runWithLiveSubagentGateway(
+  context: TestContext,
   options: {
     children?: number;
     maxConcurrent?: number;
@@ -260,27 +266,7 @@ export async function runWithLiveSubagentGateway(
   const model = process.env.OPENCLAW_LIVE_SUBAGENT_E2E_MODEL?.trim() || "openai/gpt-5.6-luna";
   expect(model.startsWith("openai/"), "stress uses the OpenAI API provider").toBe(true);
   const childrenPerBatch = Math.max(3, options.children ?? 3);
-  const port = await getFreePort();
-  const token = `yield-stress-${randomUUID()}`;
-  const state = await createOpenClawTestState({
-    label: "openai-yield-resume-live",
-    layout: "split",
-    env: {
-      OPENCLAW_SKIP_CHANNELS: "1",
-      OPENCLAW_SKIP_CRON: "1",
-      OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-      OPENCLAW_SKIP_CANVAS_HOST: "1",
-      OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-      OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
-      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
-      OPENCLAW_PLUGIN_CATALOG_PATHS: undefined,
-      OPENCLAW_PLUGINS_PATHS: undefined,
-      OPENCLAW_DEBUG_MODEL_PAYLOAD: undefined,
-      OPENCLAW_DEBUG_SSE: undefined,
-      OPENCLAW_SUBAGENT_EXEC: undefined,
-    },
-  });
+  let ownedState: LiveSubagentContext["state"] | undefined;
   let server: GatewayServer | undefined;
   let client: GatewayClient | undefined;
   let gateServer: Awaited<ReturnType<typeof createExternalGates>> | undefined;
@@ -298,8 +284,33 @@ export async function runWithLiveSubagentGateway(
       `${JSON.stringify(redactSecrets(evidence), null, 2)}\n`,
     );
   };
-  await runQaGatewayFixture(
-    async () => {
+  await runQaGatewayTestFixture(
+    context,
+    async ({ signal, verifyCleanup }) => {
+      const port = await getFreePort();
+      const token = `yield-stress-${randomUUID()}`;
+      const state = await createOpenClawTestState({
+        verifyCleanup,
+        label: "openai-yield-resume-live",
+        layout: "split",
+        env: {
+          OPENCLAW_SKIP_CHANNELS: "1",
+          OPENCLAW_SKIP_CRON: "1",
+          OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
+          OPENCLAW_SKIP_CANVAS_HOST: "1",
+          OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+          OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
+          OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+          OPENCLAW_PLUGIN_CATALOG_PATHS: undefined,
+          OPENCLAW_PLUGINS_PATHS: undefined,
+          OPENCLAW_DEBUG_MODEL_PAYLOAD: undefined,
+          OPENCLAW_DEBUG_SSE: undefined,
+          OPENCLAW_SUBAGENT_EXEC: undefined,
+        },
+      });
+      ownedState = state;
+      const until = createFixtureWait(signal);
       const gates = await createExternalGates();
       gateServer = gates;
       const cfg: OpenClawConfig = {
@@ -395,11 +406,14 @@ export async function runWithLiveSubagentGateway(
         },
         {
           timeoutMs: WAIT_MS,
+          signal,
+          verifyCleanup,
           timeoutMessage: "Live subagent Gateway client did not connect",
           closeMessage: "Live subagent Gateway closed before connecting",
         },
       );
       client = gateway;
+      using _stopOnAbort = addAbortListener(signal, () => gateway.stop());
       const record = (phase: string, facts: Record<string, unknown>) => {
         evidence.push({ phase, at: Date.now(), ...facts });
         saveEvidence();
@@ -476,13 +490,9 @@ export async function runWithLiveSubagentGateway(
           }
         };
         const unsubscribe = subscribeSubagentRunChanges("persistence", inspect);
-        onTestFinished(() => {
-          unsubscribe();
-          completed.reject(new Error(`Test ended before descendant settlement for ${sessionKey}`));
-        });
         try {
           inspect();
-          await completed.promise;
+          await withinTest(completed.promise, signal);
         } finally {
           unsubscribe();
         }
@@ -530,6 +540,7 @@ export async function runWithLiveSubagentGateway(
         "--json",
       ];
       await body({
+        until,
         gateway,
         state,
         gates,
@@ -563,11 +574,12 @@ export async function runWithLiveSubagentGateway(
             deliveryStatus: run.delivery?.status,
           })),
           transcript: transcriptEvidence(await history(sessionKey)),
-          children: await Promise.all(
-            [...new Set(runs.map((run) => run.childSessionKey))].map(async (childSessionKey) => ({
+          children: await Array.fromAsync(
+            new Set(runs.map((run) => run.childSessionKey)),
+            async (childSessionKey) => ({
               sessionKey: childSessionKey,
               transcript: transcriptEvidence(await history(childSessionKey)),
-            })),
+            }),
           ),
         });
       }
@@ -584,7 +596,7 @@ export async function runWithLiveSubagentGateway(
       await server?.close({ reason: "live subagent stress complete" });
     },
     async () => {
-      await state.cleanup();
+      await ownedState?.cleanup();
       clearRuntimeConfigSnapshot();
       resetPluginRuntimeStateForTest();
     },
