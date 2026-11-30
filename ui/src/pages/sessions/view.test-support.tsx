@@ -73,6 +73,7 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     onTranscriptSearch: () => undefined,
     onClearTranscriptSearch: () => undefined,
     onNavigateToChat: () => undefined,
+    onNavigateToMessage: () => undefined,
     onSortChange: () => undefined,
     onGroupByChange: () => undefined,
     onAssignCategory: async () => undefined,
