@@ -498,27 +498,29 @@ function expandUpgradeSurvivorBaselineLanes(
 ) {
   // Keep the release proof on the existing auth lane; the workflow already carries
   // this scenario input even though auth is not part of baseline matrix expansion.
+  let availableLanes = poolLanes;
   if (
     poolLanes.some((lane) => lane.name === "update-restart-auth") &&
     parseUpgradeSurvivorScenarios(rawScenarios).includes("late-plugin-failure")
   ) {
-    if (parseUpgradeSurvivorScenarios(rawScenarios).length !== 1 || poolLanes.length !== 1) {
+    if (parseUpgradeSurvivorScenarios(rawScenarios).length !== 1) {
       throw new Error("Dispatch late-plugin-failure independently on update-restart-auth.");
     }
-    return {
-      lanes: poolLanes.map((lane) => ({
-        ...lane,
-        command: `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=late-plugin-failure ${lane.command}`,
-      })),
-      omittedLaneNames: [],
-    };
+    availableLanes = poolLanes.map((lane) =>
+      lane.name === "update-restart-auth"
+        ? {
+            ...lane,
+            command: `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=late-plugin-failure ${lane.command}`,
+          }
+        : lane,
+    );
   }
-  const survivorLanes = poolLanes.filter(
+  const survivorLanes = availableLanes.filter(
     (poolLane) =>
       poolLane.name === "published-upgrade-survivor" || poolLane.name === "update-migration",
   );
   if (survivorLanes.length === 0) {
-    return { lanes: poolLanes, omittedLaneNames: [] };
+    return { lanes: availableLanes, omittedLaneNames: [] };
   }
   const baselineSpecs = parseUpgradeSurvivorBaselineSpecs(rawBaselineSpecs);
   baselineSpecs.forEach(assertSupportedUpgradeSurvivorBaselineSpec);
@@ -564,7 +566,7 @@ function expandUpgradeSurvivorBaselineLanes(
   );
   if (supportedScenarios.length === 0 && unsupportedScenarios.length > 0) {
     return {
-      lanes: poolLanes.filter(
+      lanes: availableLanes.filter(
         (poolLane) =>
           poolLane.name !== "published-upgrade-survivor" && poolLane.name !== "update-migration",
       ),
@@ -572,10 +574,10 @@ function expandUpgradeSurvivorBaselineLanes(
     };
   }
   if (baselineSpecs.length === 0 && scenarios.length === 0) {
-    return { lanes: poolLanes, omittedLaneNames };
+    return { lanes: availableLanes, omittedLaneNames };
   }
   return {
-    lanes: poolLanes.flatMap((poolLane) => {
+    lanes: availableLanes.flatMap((poolLane) => {
       if (poolLane.name !== "published-upgrade-survivor" && poolLane.name !== "update-migration") {
         return [poolLane];
       }
