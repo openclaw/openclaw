@@ -599,7 +599,7 @@ describe("warm summary admission at the request boundary", () => {
       clearBoundaryMaintenanceDeferral(runId);
       clearBoundaryMaintenance(runId);
     });
-    const model = { ...testModel };
+    const model = { ...testModel, contextWindow: 32_768, maxTokens: 8_192 };
     const settingsManager = SettingsManager.inMemory({
       compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
       retry: { enabled: false },
@@ -666,7 +666,7 @@ describe("warm summary admission at the request boundary", () => {
     runtime.transcriptPolicy = { ...runtime.transcriptPolicy, repairToolUseResultPairing: false };
     const summaryRequests: Context[] = [];
     let turnRequests = 0;
-    session.agent.streamFn = (_model, context, options) => {
+    session.agent.streamFn = (_model, context) => {
       const results = context.messages.filter((message) => message.role === "toolResult");
       // Provider-measured prompt size. The control jumps close to the window after one round,
       // so the trigger request still fits and only the appended instruction overflows.
@@ -683,7 +683,8 @@ describe("warm summary admission at the request boundary", () => {
         : results.length === 0
           ? 1_000
           : 32_000;
-      if (options?.toolChoice === "none") {
+      // The summary request is the only one that appends a user item after tool results.
+      if (results.length > 0 && context.messages.at(-1)?.role === "user") {
         summaryRequests.push(context);
         return createAssistantResultStream(
           createAssistant(model, "## Goal\nKeep reading the reports.", "stop", measured),
