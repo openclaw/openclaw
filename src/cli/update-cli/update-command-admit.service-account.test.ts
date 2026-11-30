@@ -204,18 +204,16 @@ describe("candidate admission for a system unit run by another account", () => {
       manager: "pnpm",
       packagePath: "pnpm/global/5/node_modules/openclaw",
       globalPath: "pnpm/global/5/node_modules",
-      install: (base: string) =>
-        `sudo pnpm add -g --allow-build=openclaw openclaw@2026.11.12 --config.global-dir=${base}/pnpm/global`,
+      install: undefined,
     },
     {
       name: "Bun's global project",
       manager: "bun",
       packagePath: "bun/install/global/node_modules/openclaw",
       globalPath: "bun/install/global/node_modules",
-      install: (base: string) =>
-        `sudo env BUN_INSTALL_GLOBAL_DIR=${base}/bun/install/global bun add -g --trust openclaw@2026.11.12`,
+      install: undefined,
     },
-  ] as const)("preserves the requested target in $name", async (row) => {
+  ] as const)("prints safe manual steps for $name", async (row) => {
     const nextRoot = path.join(home, row.packagePath);
     fs.mkdirSync(path.dirname(nextRoot), { recursive: true });
     fs.renameSync(root, nextRoot);
@@ -232,9 +230,20 @@ describe("candidate admission for a system unit run by another account", () => {
     const verdict = await admit();
 
     expect(process.exitCode).toBe(3);
-    expect(verdict.reasons[0]?.message).toContain(
-      `sudo systemctl stop openclaw-gateway.service && ${row.install(home)} && sudo systemctl start openclaw-gateway.service`,
-    );
+    const message = verdict.reasons[0]?.message;
+    if (row.install) {
+      expect(message).toContain(
+        `sudo systemctl stop openclaw-gateway.service && ${row.install(home)} && sudo systemctl start openclaw-gateway.service`,
+      );
+    } else {
+      expect(message).toContain("sudo systemctl stop openclaw-gateway.service");
+      expect(message).toContain(
+        "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
+      );
+      expect(message).toContain("sudo systemctl start openclaw-gateway.service");
+      expect(message).not.toContain(`sudo ${row.manager}`);
+      expect(message).not.toContain("sudo env");
+    }
   });
 
   it("keeps the user-requested artifact path rather than the candidate staging path", async () => {

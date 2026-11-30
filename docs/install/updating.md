@@ -225,6 +225,8 @@ Replace the package manually:
 Substitute the actual account, paths, package manager, global prefix or project,
 requested target, and unit name. Retain the verified backup until the updated
 service is healthy.
+For pnpm and Bun, preserve both the global project and the configured launcher/bin
+directory; do not rely on `sudo`'s defaults.
 
 Gateway startup migrates configuration and database schemas in the selected state
 directory, so no separate state copy, Doctor run, or account adoption is needed.

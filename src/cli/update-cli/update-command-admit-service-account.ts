@@ -11,7 +11,6 @@ import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
 import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
 import { channelToNpmTag } from "../../infra/update-channels.js";
 import { globalInstallArgs } from "../../infra/update-global.js";
-import { resolveNativePackageProjectRoot } from "../../infra/update-native-package-owner.js";
 import { resolveNpmGlobalPrefixLayoutFromGlobalRoot } from "../../infra/update-npm-prefix.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
@@ -33,47 +32,35 @@ export async function inspectSystemServiceAccountForAdmission(params: {
     return undefined;
   }
   const unit = quoteCliArg(mismatch.unitName);
-  const requested = params.target.spec.trim();
-  const spec =
-    params.target.source === "artifact"
-      ? path.isAbsolute(requested)
-        ? requested
-        : undefined
-      : parseRegistryNpmSpec(
-          !requested || requested === "openclaw"
-            ? `openclaw@${params.target.tag?.trim() || channelToNpmTag(params.target.channel)}`
-            : requested.includes("@")
-              ? requested
-              : `openclaw@${requested}`,
-        )?.raw;
-  const manager = params.installation.packageManager;
   const globalRoot = params.installation.globalRoot ?? path.dirname(params.root);
-  const destination = path.isAbsolute(globalRoot)
-    ? manager === "npm"
+  // npm's prefix owns package and launcher paths; pnpm/Bun bin paths are not in this context.
+  const prefix =
+    params.installation.packageManager === "npm" && path.isAbsolute(globalRoot)
       ? resolveNpmGlobalPrefixLayoutFromGlobalRoot(globalRoot)?.prefix
-      : resolveNativePackageProjectRoot({ manager, globalRoot, packageRoot: params.root }, {})
-    : undefined;
+      : undefined;
   let install: string | undefined;
-  if (spec && destination) {
-    try {
-      const args = globalInstallArgs(
-        { manager, command: manager },
-        spec,
-        params.root,
-        manager === "npm" ? destination : undefined,
-      );
-      if (manager === "pnpm") {
-        args.push(`--config.global-dir=${destination}`);
+  if (prefix) {
+    const requested = params.target.spec.trim();
+    const spec =
+      params.target.source === "artifact"
+        ? path.isAbsolute(requested)
+          ? requested
+          : undefined
+        : parseRegistryNpmSpec(
+            !requested || requested === "openclaw"
+              ? `openclaw@${params.target.tag?.trim() || channelToNpmTag(params.target.channel)}`
+              : requested.includes("@")
+                ? requested
+                : `openclaw@${requested}`,
+          )?.raw;
+    if (spec) {
+      try {
+        install = ["sudo", ...globalInstallArgs("npm", spec, params.root, prefix)]
+          .map(quoteCliArg)
+          .join(" ");
+      } catch {
+        // An unrepresentable artifact lifecycle identity keeps the docs-only install step.
       }
-      install = [
-        "sudo",
-        ...(manager === "bun" ? ["env", `BUN_INSTALL_GLOBAL_DIR=${destination}`] : []),
-        ...args,
-      ]
-        .map(quoteCliArg)
-        .join(" ");
-    } catch {
-      // An unrepresentable artifact lifecycle identity keeps the docs-only install step.
     }
   }
   const nextAction = install
