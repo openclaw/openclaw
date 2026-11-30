@@ -22,8 +22,6 @@ import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 
-export type { PluginSkillRoot } from "./plugin-skill-root.js";
-
 /** Gateway discovery keeps validated Agent Plugin children terminal. */
 type ResolvedPluginSkillRoot = PluginSkillRoot & { terminal?: true };
 
