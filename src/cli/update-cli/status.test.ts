@@ -774,8 +774,9 @@ it("reports temporarily unavailable progress during offline maintenance", async 
     registry: { latestVersion: "9999.0.0" },
   });
   const run = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunPhase(run.runId, "validating");
   const databasePath = statePathFor();
-  expect((await jsonStatus()).activeRun.runId).toBe(run.runId);
+  expect((await jsonStatus()).activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
   await closeState();
   const owner = await captureRetainedNativeWorkerSource({
     runtimeGeneration: undefined,
@@ -794,12 +795,14 @@ it("reports temporarily unavailable progress during offline maintenance", async 
     const before = await fs.readFile(databasePath);
     report = await jsonStatus();
     output = await textStatus();
+    expect(report.runStatusError).toContain(`holder PID ${pid}`);
+    expect(output).toContain(`holder PID ${pid}`);
     expect(JSON.parse(await fs.readFile(ownerPath, "utf8")).pid).toBe(pid);
     expect((await fs.readFile(databasePath)).equals(before)).toBe(true);
   } finally {
     await owner.close();
   }
-  expect((await jsonStatus()).activeRun.runId).toBe(run.runId);
+  expect((await jsonStatus()).activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
   expect(report).toMatchObject({
     runStatusPending: "offline-maintenance",
     availability: { available: true },

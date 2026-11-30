@@ -178,7 +178,7 @@ async function inspectUpdateStatus(
         ]),
       })).catch((error: unknown) => {
         const message = sanitizeTerminalText(
-          redactSensitiveText(formatErrorMessage(error), { mode: "tools" }),
+          redactSensitiveText(formatUpdateStatusInspectionError(error), { mode: "tools" }),
         );
         inspectionErrors.push({ section: "state database", message });
         migrationWarningErrors[0] = message;

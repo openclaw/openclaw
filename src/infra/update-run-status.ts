@@ -16,9 +16,11 @@ import { isAcknowledgedAbandonedUpdateRun, toPublicUpdateRun } from "./update-ru
 
 /** Status observes the ledger; maintenance owns it until the fence is released. */
 export function formatUpdateStatusInspectionError(error: unknown): string {
-  return error instanceof StateDatabaseOfflineMaintenanceError
-    ? "Temporarily unavailable during offline SQLite maintenance. Retry after maintenance finishes."
-    : formatErrorMessage(error);
+  if (!(error instanceof StateDatabaseOfflineMaintenanceError)) {
+    return formatErrorMessage(error);
+  }
+  const holder = error.holderPid === undefined ? "" : ` (holder PID ${error.holderPid})`;
+  return `Temporarily unavailable during offline SQLite maintenance${holder}. Retry after maintenance finishes.`;
 }
 
 /** Owed steps enrich status from the same post-healing view; `onStatus` keeps it if enrichment stalls. */
