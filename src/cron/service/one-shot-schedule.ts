@@ -1,4 +1,4 @@
-/** Authored one-shot occurrence ownership across manual runs and scheduling. */
+/** One-shot occurrence ownership across manual runs and scheduling. */
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { parseAbsoluteTimeMs } from "../parse.js";
 import { computeNextRunAtMs } from "../schedule.js";
@@ -16,12 +16,12 @@ export function isCronOneShotContinuationJob(
   );
 }
 
-/** A manual run may retain the authored one-shot even while it has no runnable slot. */
+/** A manual run retains the pending slot; without one, only the authored date can survive. */
 export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefined {
   const preserved = job.state.forcePreservedNextRunAtMs;
   return job.schedule.kind === "at" &&
     asDateTimestampMs(preserved) !== undefined &&
-    preserved === parseAbsoluteTimeMs(job.schedule.at)
+    preserved === (job.state.nextRunAtMs ?? parseAbsoluteTimeMs(job.schedule.at))
     ? preserved
     : undefined;
 }

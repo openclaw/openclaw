@@ -72,6 +72,7 @@ When OpenClaw's built-in MCP client cannot start a server, it retries with expon
 Native OAuth authorization failures wait for a credential change instead of a
 timer. The Gateway remembers the failure across sessions, logs it once, and hides
 that server's tools while retaining the sign-in guidance in its catalog diagnostic.
+If a previous OAuth refresh has an uncertain outcome, sign in again to restore the server's tools.
 Signing in, updating that credential, changing the server configuration, or
 explicitly reloading MCP allows discovery again. Other users' credential changes
 do not clear the failure. Inspect `openclaw mcp status --verbose` or

@@ -79,6 +79,30 @@ describe("check-deadcode-exports", () => {
     }
   });
 
+  it("models the native system inspector from its generated child import", () => {
+    const consumer = path.resolve("scripts/e2e/lib/upgrade-survivor/native-systemd.mjs");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{ inspectNativeSystemState as __dynamic\d+_0 \} from "\.\.\/scripts\/e2e\/lib\/upgrade-survivor\/native-systemd-contract\.mjs";/u;
+    expect(compile()).toMatch(edge);
+    for (const removed of [
+      replaceFixture(source, "import { inspectNativeSystemState } from ", ""),
+      replaceFixture(
+        source,
+        'path.join(inspectorRoot, "e2e/lib/upgrade-survivor/native-systemd-contract.mjs")',
+        'path.join(inspectorRoot, "e2e/lib/upgrade-survivor/other-contract.mjs")',
+      ),
+      replaceFixture(
+        source,
+        'fs.copyFileSync(path.resolve(harness, "../../..", relative), destination);',
+        "",
+      ),
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
+    }
+  });
+
   it("models both compiled subprocess registries as workspace-relative full-tree roots", () => {
     const buildSources = Object.values(vitestWorkerBuildEntries).map((source) =>
       path.relative(".", source).replaceAll("\\", "/"),
