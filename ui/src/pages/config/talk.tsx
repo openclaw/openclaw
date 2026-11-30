@@ -10,8 +10,10 @@ import type {
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import { Picker } from "../../components/select-picker.ts";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
+import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   SettingsPage,
   SettingsRow,
@@ -23,7 +25,7 @@ import { configSettingId } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
-import { SettingsPickerRow, SettingsSelectRow } from "./settings-select-row.tsx";
+import { SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
 import { resolveTalkModelFamilySettings, type TalkRealtimeSelection } from "./talk-schema.ts";
 import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
@@ -212,6 +214,33 @@ function ReadinessRow(props: {
   );
 }
 
+function TalkSettingRow(props: {
+  field: "provider" | "model" | "voice";
+  description?: JSX.Element;
+  info?: true;
+  control: JSX.Element;
+}) {
+  return (
+    <SettingsRow
+      setting={
+        props.info
+          ? undefined
+          : props.field === "voice"
+            ? "talk.realtime.speakerVoice"
+            : props.field === "model"
+              ? "talk.realtime.model"
+              : "talk.realtime.provider"
+      }
+      info={props.info}
+      title={t(`talkPage.${props.field}.title`)}
+      description={
+        props.description ?? (props.field === "voice" ? t("talkPage.voice.description") : undefined)
+      }
+      control={props.control}
+    />
+  );
+}
+
 /**
  * A free-text row for a value the catalog gives no choices for (an unlisted provider, a model
  * the provider does not enumerate, a provider with no voice inventory), so it stays editable.
@@ -226,18 +255,9 @@ function TalkTextRow(props: {
 }) {
   const value = createMemo(() => props.value ?? "");
   return (
-    <SettingsRow
-      setting={
-        props.field === "voice"
-          ? "talk.realtime.speakerVoice"
-          : props.field === "model"
-            ? "talk.realtime.model"
-            : "talk.realtime.provider"
-      }
-      title={t(`talkPage.${props.field}.title`)}
-      description={
-        props.description ?? (props.field === "voice" ? t("talkPage.voice.description") : undefined)
-      }
+    <TalkSettingRow
+      field={props.field}
+      description={props.description}
       control={
         <input
           aria-label={t(`talkPage.${props.field}.title`)}
@@ -300,24 +320,29 @@ function ProviderRow(props: TalkViewProps) {
   return (
     <>
       <Show when={providers().length > 0}>
-        <SettingsPickerRow
-          setting={editingCustom() || unknownConfigured() ? undefined : "talk.realtime.provider"}
+        <TalkSettingRow
+          field="provider"
           info={editingCustom() || unknownConfigured() ? true : undefined}
-          title={t("talkPage.provider.title")}
           description={route() ?? "\u00a0"}
-          value={
-            editingCustom() || unknownConfigured()
-              ? customValue
-              : (selected()?.id ?? TALK_PICKER_UNSET)
+          control={
+            <Picker
+              params={{
+                label: t("talkPage.provider.title"),
+                value:
+                  editingCustom() || unknownConfigured()
+                    ? customValue
+                    : (selected()?.id ?? TALK_PICKER_UNSET),
+                options: options(),
+                disabled: props.configBusy,
+                onChange: (value) => {
+                  setEditingCustom(value === customValue);
+                  if (value !== customValue) {
+                    props.onProviderChange(value || null);
+                  }
+                },
+              }}
+            />
           }
-          options={options()}
-          disabled={props.configBusy}
-          onChange={(value) => {
-            setEditingCustom(value === customValue);
-            if (value !== customValue) {
-              props.onProviderChange(value || null);
-            }
-          }}
         />
       </Show>
       <Show when={providers().length === 0 || editingCustom() || unknownConfigured()}>
@@ -365,9 +390,8 @@ function ModelRow(props: TalkViewProps) {
   return (
     <>
       {provider() ? (
-        <SettingsRow
-          setting="talk.realtime.model"
-          title={t("talkPage.model.title")}
+        <TalkSettingRow
+          field="model"
           control={
             <ModelPicker
               label={t("talkPage.model.title")}
@@ -444,18 +468,22 @@ function VoiceRow(props: TalkViewProps) {
           onChange={props.onVoiceChange}
         />
       ) : (
-        <SettingsSelectRow
-          setting="talk.realtime.speakerVoice"
-          title={t("talkPage.voice.title")}
+        <TalkSettingRow
+          field="voice"
           description={
             state().unsupported
               ? t("talkPage.voice.unsupportedDefault")
               : t("talkPage.voice.description")
           }
-          value={state().voice ?? TALK_PICKER_UNSET}
-          options={state().options}
-          disabled={props.configBusy}
-          onChange={(value) => props.onVoiceChange(value || null)}
+          control={
+            <SettingsSelect
+              aria-label={t("talkPage.voice.title")}
+              value={state().voice ?? TALK_PICKER_UNSET}
+              options={state().options}
+              disabled={props.configBusy}
+              onChange={(event) => props.onVoiceChange(event.currentTarget.value || null)}
+            />
+          }
         />
       )}
     </>
@@ -649,6 +677,7 @@ export function Talk(props: TalkViewProps) {
           {splitSettings(true)}
         </Show>
         <SettingsDisclosure
+          info
           sections
           title={t(splitMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
         >
@@ -657,7 +686,7 @@ export function Talk(props: TalkViewProps) {
           </Show>
         </SettingsDisclosure>
       </SettingsPage>
-      <SettingsDisclosure sections title={t("talkPage.revamp.advanced")}>
+      <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
         {props.editor}
       </SettingsDisclosure>
     </section>

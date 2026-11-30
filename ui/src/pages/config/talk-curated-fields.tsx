@@ -167,7 +167,7 @@ export function TalkAgentSettings(props: FieldsProps) {
 
 export function TalkLiveTuning(props: FieldsProps) {
   return (
-    <SettingsDisclosure quiet title={t("talkPage.revamp.tuning")}>
+    <SettingsDisclosure info quiet title={t("talkPage.revamp.tuning")}>
       <TalkChoice
         {...props}
         title={t("talkPage.revamp.transport")}
