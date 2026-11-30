@@ -413,7 +413,7 @@ export async function runWithLiveSubagentGateway(
         },
       );
       client = gateway;
-      using _stopOnAbort = addAbortListener(signal, () => gateway.stop());
+      using _ = addAbortListener(signal, () => gateway.stop());
       const record = (phase: string, facts: Record<string, unknown>) => {
         evidence.push({ phase, at: Date.now(), ...facts });
         saveEvidence();
