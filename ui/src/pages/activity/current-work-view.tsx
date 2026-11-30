@@ -4,7 +4,7 @@ import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "..
 import type { ApplicationContext } from "../../app/context.ts";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
-import { normalizeAgentLabel, qualifiedAgentLabels } from "../../lib/agents/display.ts";
+import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -91,9 +91,17 @@ export function renderCurrentWork(props: CurrentWorkProps) {
   const request = createMemo(() => props.read);
   // Readiness may lag while live rows and scope retirement continue immediately.
   const read = createDeferred(() => request()?.promise);
-  const agentLabels = createMemo(() =>
-    qualifiedAgentLabels(props.agents ?? [], (agent) => agent.id, normalizeAgentLabel),
-  );
+  const agentLabels = createMemo(() => {
+    const labels = new Map<string, string>();
+    for (const [name, agents] of Map.groupBy(props.agents ?? [], (agent) =>
+      normalizeAgentLabel(agent),
+    )) {
+      for (const { id } of agents) {
+        labels.set(id, agents.length > 1 && name !== id ? `${name} (${id})` : name);
+      }
+    }
+    return labels;
+  });
   const rows = () => props.result?.sessions ?? [];
   const message = (error: boolean) =>
     error

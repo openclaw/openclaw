@@ -1,6 +1,6 @@
 import { createMemo, For, Loading, Show } from "solid-js";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
-import { normalizeAgentTargetLabel, qualifiedAgentLabels } from "../../lib/agents/display.ts";
+import { normalizeAgentTargetLabel } from "../../lib/agents/display.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -196,11 +196,16 @@ function SessionRows(props: { state: TerminalSessionPickerState }) {
   const agentLabels = createMemo(() => {
     const roster = new Map(agents?.read().agentsList?.agents.map((agent) => [agent.id, agent]));
     const identity = identities?.read();
-    return qualifiedAgentLabels(
-      new Set(props.state.sessions().map((session) => session.agentId)),
-      (id) => id,
-      (id) => normalizeAgentTargetLabel(roster.get(id) ?? { id }, identity?.get(id)),
-    );
+    const labels = new Map<string, string>();
+    const ids = new Set(props.state.sessions().map((session) => session.agentId));
+    for (const [name, group] of Map.groupBy(ids, (id) =>
+      normalizeAgentTargetLabel(roster.get(id) ?? { id }, identity?.get(id)),
+    )) {
+      for (const id of group) {
+        labels.set(id, group.length > 1 && name !== id ? `${name} (${id})` : name);
+      }
+    }
+    return labels;
   });
   return (
     <For each={props.state.sessions()} keyed={(session) => session.sessionId}>
