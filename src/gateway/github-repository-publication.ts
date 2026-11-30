@@ -107,7 +107,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   // before either claims its workspace. Only one needs to run it.
   const beginSharedRequest = (id: string): Disposable | undefined => {
     if (active.has(id) || sharedRequests.has(id)) {
-      return;
+      return undefined;
     }
     sharedRequests.add(id);
     return { [Symbol.dispose]: () => sharedRequests.delete(id) };
