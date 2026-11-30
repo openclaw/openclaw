@@ -4,7 +4,7 @@ import { chunkMarkdown } from "./markdown-chunks.js";
 // Independent weights for the generated alphabet: common/rare/supplementary CJK
 // cost 1/3/4 tokens; ASCII and emoji retain their UTF-16 width.
 function weightedSize(text: string): number {
-  const weights: Record<string, number> = { 中: 4, 㐀: 12, "𠀀": 16 };
+  const weights: Record<string, number> = { 中: 4, 㐀: 12, 𠀀: 16 };
   return Array.from(text).reduce(
     (size, character) => size + (weights[character] ?? character.length),
     0,
@@ -26,7 +26,7 @@ function* documents() {
 describe("weighted memory chunk budgets", () => {
   it("preserves generated single lines within their weighted budget without overlap", () => {
     for (const { text, tokens, budget, alphabet, size } of documents()) {
-      const context = JSON.stringify({ tokens, alphabet, size });
+      const context = JSON.stringify({ budget, alphabet, size });
       const chunks = chunkMarkdown(text, { tokens, overlap: 0 });
 
       expect(chunks.map((chunk) => chunk.text).join(""), context).toBe(text);
@@ -44,7 +44,7 @@ describe("weighted memory chunk budgets", () => {
     for (const { text, tokens, budget, alphabet, size } of documents()) {
       const lines = ["intro", text, "", alphabet.repeat(3), text, "outro"];
       for (const overlap of new Set([0, 1, tokens - 1, tokens, tokens + 1, tokens * 2])) {
-        const context = JSON.stringify({ tokens, overlap, alphabet, size });
+        const context = JSON.stringify({ budget, overlap, alphabet, size });
         const chunks = chunkMarkdown(lines.join("\n"), { tokens, overlap });
 
         expect(chunks.length, context).toBeGreaterThan(1);
