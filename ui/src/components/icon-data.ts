@@ -20,6 +20,7 @@ export const iconData = {
     ["line", { x1: "15.41", x2: "8.59", y1: "6.51", y2: "10.49" }],
   ]),
   github: brandIconData.github,
+  composio: brandIconData.composio,
   // Lucide hat-glasses (ISC).
   incognito: strokeIconData([
     ["path", { d: "M14 18a2 2 0 0 0-4 0" }],
