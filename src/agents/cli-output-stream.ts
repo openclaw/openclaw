@@ -351,7 +351,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawTerminalResult = true;
     }
     observeSessionId(parsed);
-    const nextUsage = readCliUsage(parsed);
+    // Subagent counters describe a different context window, not the parent turn.
+    const nextUsage =
+      claudeStreamJson && isClaudeSubagentRecord(parsed) ? undefined : readCliUsage(parsed);
     const isClaudeTerminalResult = claudeStreamJson && parsed.type === "result";
     if (isClaudeTerminalResult && nextUsage && usage) {
       diagnosticUsage = nextUsage;
