@@ -258,6 +258,34 @@ worker generation when both run; the desktop carrier keeps its separate lifecycl
 and the shared generation is disposed only after both borrowers join. One-worker
 overrides, desktop-only selections, and frozen targets retain sequential execution.
 
+For the six isolated fixtures moved to the prebuilt pool, the existing
+`scripts/perf/ui-e2e-worker-affinity-measure.mts` command accepts a
+`--prebuilt-sample` mode. Run it on a four-CPU Linux host with a delegated cgroup
+v2 parent, from a clean, separately prepared baseline or candidate checkout:
+
+```sh
+node "$HARNESS_ROOT/scripts/perf/ui-e2e-worker-affinity-measure.mts" "$WORKLOAD_SHA" \
+  --prebuilt-sample --role baseline \
+  --cgroup-parent "$BENCH_CGROUP_PARENT" --output "$BENCH_OUTPUT/baseline-1"
+```
+
+Use `--role candidate` for the candidate. Keep the harness committed and clean,
+and place each new output directory outside the workload checkout. The command
+does not install dependencies or prepare builds. The native prebuilt admission
+checks require matching runtime/UI artifacts and reject generation changes.
+Measure preparation separately; run five interleaved baseline/candidate pairs
+on the same host. Compare the recorded source hashes and execution digests,
+which must match across all ten samples. Every sample must pass all 11 cases.
+
+Each sample records wall time, descendant CPU, cgroup peak charged memory,
+sampled peak process-tree RSS, host load, CPU affinity and ancestor resource
+limits. Charged memory includes file cache; sampled RSS can miss peaks between
+its 50 ms observations. Both memory measures must stay within the preregistered
+budget. A failed test, OOM, leftover process or sampling error rejects the sample.
+The sample command does not establish a speedup by itself: compare median and
+p95 wall time and median CPU/memory against the PR's acceptance rule before
+landing.
+
 First-hop compatibility uses a 3,200-second container budget and a 3,500-second lane
 budget, based on hosted 4-vCPU measurements with a slow-host margin. The release
 self-upgrade job gives first-hop lanes weight two at npm limit five, admitting at

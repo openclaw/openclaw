@@ -7,6 +7,12 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+if (process.argv.includes("--prebuilt-sample")) {
+  const { measurePrebuiltUiSample } = await import("../lib/ui-e2e-prebuilt-measure.mts");
+  await measurePrebuiltUiSample(process.argv.slice(2));
+  process.exit(0);
+}
+
 const root = process.cwd();
 const revision = process.argv[2];
 assert(
