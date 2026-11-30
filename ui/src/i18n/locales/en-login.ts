@@ -24,7 +24,7 @@ const enLogin = {
       failed: "Couldn’t open your browser. Copy this page’s address into an up-to-date browser.",
     },
     heading: "Connect to OpenClaw",
-    lede: "Enter the Gateway URL and secret, or open the one-time link from openclaw dashboard on the computer running OpenClaw.",
+    lede: "Enter the Gateway URL and secret, or run openclaw dashboard on the Gateway host for a one-time link. For a named profile, start the command with openclaw --profile NAME, replacing NAME with the profile name.",
     gatewayUrl: "Gateway URL",
     gatewaySettings: "Gateway settings",
     secret: "Gateway secret",
@@ -106,6 +106,8 @@ const enLogin = {
         summary: "Couldn’t connect to {host}. Enter its token or password to continue.",
         stepPaste:
           "On the computer running OpenClaw, run openclaw gateway auth-token --show. Paste its token into Gateway secret.",
+        stepProfile:
+          "For a named Gateway profile, use --profile NAME in each command. Replace NAME with the profile name to get its token:",
         stepPassword: "Type the configured Gateway password into Gateway secret.",
         stepGenerate:
           "If no token is configured, run openclaw doctor --generate-gateway-token on the gateway host.",
@@ -163,6 +165,8 @@ const enLogin = {
           "Couldn’t connect to {host} with the requested access. Approve the new request on the computer running OpenClaw.",
         stepDashboard:
           "For a one-time link, run openclaw dashboard on the computer running OpenClaw and open the link in this browser.",
+        stepProfile:
+          "For a named Gateway profile, use --profile NAME in each command. Replace NAME with the profile name to approve this request:",
         stepLatest: "Run the approve command it prints for the newest pending request.",
         stepReconnect: "Once approved, choose Connect.",
         waiting: "Waiting for approval… This page connects automatically once approved.",

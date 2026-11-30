@@ -390,6 +390,19 @@ describe("login gate failure recovery", () => {
     expect(element.textContent).toContain(pairing.summary);
   });
 
+  it.each([Codes.AUTH_TOKEN_MISSING, Codes.AUTH_TOKEN_MISMATCH])(
+    "shows both default and named-profile token recovery for %s",
+    async (code) => {
+      const element = await mountFailure("unauthorized", code);
+      const commands = Array.from(
+        part(element, "failure-steps").querySelectorAll("code"),
+        (node) => node.textContent,
+      );
+      expect(commands).toContain("openclaw gateway auth-token --show");
+      expect(commands).toContain("openclaw --profile NAME gateway auth-token --show");
+    },
+  );
+
   it("renders only a normalized pairing request in the approve command", async () => {
     const safe = await mountFailure(
       "scope upgrade pending approval (requestId: req-123)",
@@ -398,7 +411,10 @@ describe("login gate failure recovery", () => {
 
     expectText(safe, "failure-title").toBe("Approve the new access level");
     expectText(safe, "command--hero code", true).toBe("openclaw devices approve req-123");
-    expect(safe.querySelectorAll(".login-gate__failure-steps li")).toHaveLength(2);
+    expectText(safe, "failure-steps code", true).toBe(
+      "openclaw --profile NAME devices approve req-123",
+    );
+    expect(safe.querySelectorAll(".login-gate__failure-steps li")).toHaveLength(3);
     safe.remove();
 
     const unsafe = await mountFailure(
@@ -407,6 +423,9 @@ describe("login gate failure recovery", () => {
     );
 
     expectText(unsafe, "command--hero code", true).toBe("openclaw devices approve --latest");
+    expectText(unsafe, "failure-steps code", true).toBe(
+      "openclaw --profile NAME devices approve --latest",
+    );
     // Only the redacted raw-error disclosure may echo the rejected id.
     expectText(unsafe, "hero").not.toContain("touch-owned");
     expectText(unsafe, "failure-steps").not.toContain("touch-owned");

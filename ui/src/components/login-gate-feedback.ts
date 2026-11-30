@@ -265,6 +265,7 @@ export function resolveLoginFailureFeedback(
   const pairing = resolvePairingHint(rawError, lastErrorCode);
   if (pairing) {
     const copy = resolvePairingCopy(pairing.kind, params.lastErrorPairing);
+    const approve = `devices approve ${pairing.requestId ?? "--latest"}`;
     return buildFeedback(rawError, "login.failure.pairing", {
       kind: "pairing-required",
       tone: "pending",
@@ -273,10 +274,9 @@ export function resolveLoginFailureFeedback(
       summaryKey: copy.summaryKey,
       // `approve --latest` only previews the newest pending request and prints the
       // exact approve command; without a request id the steps say to run that too.
-      primaryCommand: pairing.requestId
-        ? `openclaw devices approve ${pairing.requestId}`
-        : "openclaw devices approve --latest",
+      primaryCommand: `openclaw ${approve}`,
       stepKeys: [
+        { key: "stepProfile", commands: [`openclaw --profile NAME ${approve}`] },
         ...(pairing.requestId ? [] : ["stepLatest"]),
         { key: "stepDashboard", commands: ["openclaw dashboard"] },
         ...(params.reconnectPending ? [] : ["stepReconnect"]),
@@ -356,6 +356,10 @@ export function resolveLoginFailureFeedback(
   }
   if (authHintKind === "required" || authHintKind === "failed") {
     const required = authHintKind === "required";
+    const namedProfileToken = {
+      key: "failure.authRequired.stepProfile",
+      commands: ["openclaw --profile NAME gateway auth-token --show"],
+    };
     return buildFeedback(rawError, "login", {
       kind: required ? "auth-required" : "auth-failed",
       placement: "form",
@@ -381,6 +385,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authRequired.stepPaste",
                 commands: ["openclaw gateway auth-token --show"],
               },
+              namedProfileToken,
               {
                 key: "failure.authRequired.stepGenerate",
                 commands: ["openclaw doctor --generate-gateway-token"],
@@ -392,6 +397,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authFailed.stepDashboard",
                 commands: ["openclaw dashboard --no-open", "openclaw gateway auth-token --show"],
               },
+              namedProfileToken,
               "failure.authFailed.stepReplace",
             ],
       stepParams: { host },
