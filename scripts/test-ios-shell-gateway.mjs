@@ -139,6 +139,27 @@ function handleConnectionControl(req, res) {
   }
   return true;
 }
+// --chat-info: hold catalog replies while XCTest reopens the agent profile.
+const chatInfoMode = process.argv.includes("--chat-info");
+let holdCatalogs = false;
+let thumbnailReads = 0;
+const heldCatalogs = [];
+const picture = {
+  id: "palette",
+  type: "image",
+  title: "Palette.webp",
+  mimeType: "image/webp",
+  download: { mode: "bytes" },
+};
+const paletteWebP =
+  "UklGRgoBAABXRUJQVlA4TP4AAAAvm8AZAC9AJm3j31AVVMvufWNOiLRt5t/gbAydXjEkSYzH+hukQzqG9Jj/6Pk8KdQibAOwGkmSXPVPAfAxBNoQTMDvIDAtFX8wO9vTVvk+pIj+T8Cx8uCVVnn6r/xiExxfCCZxCZiGHiehxmloxRy1WAilqKASS6ETNdRhMVSiiirMb5Z9gAuwGXehSLWVzYJ6m/Wuw2xLbBZQ22S7SmRaakOSN8Um30V4FrzytRxvDab6JWgZXgImukzk2hqHpsaVfik46NTxmTxugDiD3QBeh5sgykzEqyATRSbjNRCKEhPyCkhFgUn5HMR8BqbmOZieZ2CXwGPF8kLuVvmtCA==";
+function catalogReply(send) {
+  if (holdCatalogs) {
+    heldCatalogs.push(send);
+  } else {
+    send();
+  }
+}
 const attachmentMode = process.argv.includes("--attachments");
 const attachmentMessage = attachmentMode
   ? JSON.parse(
@@ -190,6 +211,7 @@ const sessions = Array.from(
     label: i === 0 ? "Navigation proof" : `Synthetic session ${i}`,
     kind: "direct",
     updatedAt: created - i * 1000,
+    ...(chatInfoMode ? { contextTokens: 1000, totalTokensFresh: true } : {}),
     totalTokens: 100 + i,
     inputTokens: 80 + i,
     outputTokens: 20,
@@ -240,7 +262,8 @@ const methods = [
     : []),
   ...(sessionMutationMode ? ["users.prefs.get", "users.prefs.set"] : []),
   ...(searchOrderMode ? ["sessions.search", "skills.status"] : []),
-  ...(attachmentMode ? ["artifacts.download"] : []),
+  ...(attachmentMode || chatInfoMode ? ["artifacts.download"] : []),
+  ...(chatInfoMode ? ["artifacts.list"] : []),
 ];
 
 function policyCatalog() {
@@ -366,6 +389,20 @@ const server = createServer((req, res) => {
     return;
   }
   const url = new URL(req.url, "http://127.0.0.1");
+  if (
+    chatInfoMode &&
+    req.method === "POST" &&
+    ["/chat-info/hold", "/chat-info/release"].includes(url.pathname)
+  ) {
+    holdCatalogs = url.pathname.endsWith("/hold");
+    const held = heldCatalogs.length;
+    if (!holdCatalogs) {
+      heldCatalogs.splice(0).forEach((send) => send());
+    }
+    const historyReads = requests.filter(({ method }) => method === "chat.history").length;
+    res.end(JSON.stringify({ held, thumbnailReads, historyReads }));
+    return;
+  }
   if (workspacePreviewMode && url.pathname === "/workspace-preview") {
     const phase = url.searchParams.get("phase");
     if (req.method === "POST") {
@@ -895,7 +932,19 @@ wss.on("connection", (ws) => {
         );
         break;
       }
+      case "artifacts.list":
+        if (chatInfoMode) {
+          catalogReply(() => reply({ artifacts: [picture] }));
+        } else {
+          fail("Unsupported synthetic method");
+        }
+        break;
       case "artifacts.download":
+        if (chatInfoMode && params.artifactId === picture.id && params.previewWidth) {
+          thumbnailReads++;
+          reply({ artifact: picture, encoding: "base64", data: paletteWebP });
+          break;
+        }
         if (
           !attachmentMode ||
           params.artifactId !== document.artifactId ||
@@ -927,7 +976,22 @@ wss.on("connection", (ws) => {
         fail("Navigation proof never executes or approves commands");
         break;
       case "cron.list":
-        reply({ jobs: [] });
+        if (chatInfoMode && params.compact) {
+          // The default next-run order changes after a run; alphabetical order does not.
+          const jobs = (
+            params.sortBy === "name" || !holdCatalogs
+              ? ["Archive", "Weekly"]
+              : ["Weekly", "Archive"]
+          ).map((name) => ({
+            id: name,
+            name,
+            enabled: true,
+            schedule: { kind: "every", everyMs: 3600000 },
+          }));
+          catalogReply(() => reply({ jobs, total: jobs.length }));
+        } else {
+          reply({ jobs: [] });
+        }
         break;
       case "cron.status":
         reply({ enabled: true, jobs: 0 });

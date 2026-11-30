@@ -177,7 +177,7 @@ it.each([
         const check = context.messages.findLast(
           (message) =>
             message.role === "user" &&
-            JSON.stringify(message.content).includes("Continue unfinished work"),
+            JSON.stringify(message.content).includes("saved plan still has unfinished steps"),
         );
         expect(check).toBeDefined();
         return respond(model, [toolCall("remaining-repair", "repair")], "toolUse");
@@ -203,7 +203,10 @@ it.each([
   },
 );
 
-it("advances tool work without requiring a plan or Goal", async () => {
+// A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
+// and answered is finished: that answer is delivered once, with no hidden follow-up turn
+// whose text could replace it.
+it("delivers a channel tool turn's final answer once", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
     details: {},
@@ -215,33 +218,25 @@ it("advances tool work without requiring a plan or Goal", async () => {
     activeSession: session,
     attempt: {
       completionCheck: { unfinishedPlan: false, checked: false },
-      inputProvenance: { kind: "external_user" },
+      currentInboundEventKind: "user_request",
     },
+    streamReplies: false,
   });
-  mockTurns(
+  const requests = mockTurns(
     [toolCall("first", "repair")],
-    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
-    (model, context) => {
-      const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("If nothing can advance");
-      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
-    },
-    "Verified.",
+    "Fixed the failing check.",
+    "Also looked at the build cache; nothing else to do.",
   );
-  await session.prompt("Check deployment approval and fix the independent failure.");
+  await session.prompt("Fix the failing check.");
   await prepared.subscription.waitForPendingEvents();
-  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first", "independent-repair"]);
-  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+  expect(requests()).toBe(2);
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first"]);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
 });
 
-it("checks the original assignment after a child settles", async () => {
-  const repair = vi.fn(async (_id: string) => ({
-    content: [{ type: "text" as const, text: "ok" }],
-    details: {},
-  }));
-  const { session } = await createTestSession({
-    customTools: [{ ...createStubTool("repair"), execute: repair }],
-  });
+// A parent turn woken by a settled child delivers its reply without a hidden follow-up.
+it("ends a parent turn after a child settles at its reply", async () => {
+  const { session } = await createTestSession();
   const prepared = prepare({
     activeSession: session,
     attempt: {
@@ -250,22 +245,24 @@ it("checks the original assignment after a child settles", async () => {
       terminalReplyExpectation: "optional",
       silentExpected: true,
     },
+    streamReplies: false,
   });
-  mockTurns(
-    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
-    (model, context) => {
-      const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("If nothing can advance");
-      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
-    },
-    "Verified.",
+  const requests = mockTurns(
+    "The child finished: both checks pass.",
+    "Also re-checked the deployment; nothing else to do.",
   );
-  await session.prompt(
-    "One child cannot deploy without operator approval. Another found an independent, repairable failure. Finish everything that can advance.",
-  );
+  await session.prompt("Child completion: both checks pass.");
   await prepared.subscription.waitForPendingEvents();
-  expect(repair.mock.calls.map(([id]) => id)).toEqual(["independent-repair"]);
-  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+  expect(requests()).toBe(1);
+  expect(
+    session.messages.filter(
+      (message) =>
+        message.role === "custom" && message.customType === "openclaw.plan-completion-check",
+    ),
+  ).toHaveLength(0);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual([
+    "The child finished: both checks pass.",
+  ]);
 });
 
 it("does not settle a missing-source Scribe until its remaining source is read and checkpointed", async () => {

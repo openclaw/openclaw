@@ -44,7 +44,7 @@ import { createPickerSeeds, normalizeModelKeys } from "./model-picker-allowlist.
 import { formatKeepCurrentModelLabel, formatModelRefLabel } from "./model-picker-labels.js";
 import {
   loadResolvedModelPickerRuntime,
-  maybeHandleProviderPluginSelection,
+  applyProviderModelSelection,
   resolveProviderPluginSetupOptions,
 } from "./model-picker-provider-setup.js";
 
@@ -65,6 +65,7 @@ const HIDDEN_ROUTER_MODELS = new Set(["openrouter/auto"]);
 
 type PromptDefaultModelParams = {
   config: OpenClawConfig;
+  configBeforeSetup?: OpenClawConfig;
   prompter: WizardPrompter;
   allowKeep?: boolean;
   allowSkipUnconfigured?: boolean;
@@ -672,29 +673,16 @@ export async function promptDefaultModel(
     return promptManual(false);
   }
 
-  const providerPluginResult = await maybeHandleProviderPluginSelection({
+  return await applyProviderModelSelection({
     selection: selectedValue,
     cfg,
+    configBeforeSetup: params.configBeforeSetup,
     prompter: params.prompter,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,
     runtime: params.runtime,
     signal: params.signal,
   });
-  if (providerPluginResult) {
-    return providerPluginResult;
-  }
-
-  const model = normalizeAgentModelRefForConfig(selectedValue);
-  const { runProviderModelSelectedHook } = await loadResolvedModelPickerRuntime();
-  await runProviderModelSelectedHook({
-    config: cfg,
-    model,
-    prompter: params.prompter,
-    agentDir: params.agentDir,
-    workspaceDir: params.workspaceDir,
-  });
-  return { model };
 }
 
 export async function promptModelAllowlist(params: {

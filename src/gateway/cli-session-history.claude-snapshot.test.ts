@@ -46,6 +46,47 @@ it("imports and seeds history only from the selected Claude config root", () =>
     });
   }));
 
+it("reads native history and fallback seed only through the fork checkpoint", () =>
+  withClaudeProjectsDir(async ({ filePath, sessionId, projectsDir }) => {
+    const source = { cliSessionId: sessionId, projectsDir };
+    const pinned = { ...source, throughCheckpointId: "b294ea69-b2ff-47d6-bd5f-2577499bcc72" };
+    const missing = { ...source, throughCheckpointId: "6a42d655-3693-429c-8831-9b2e45afd08b" };
+    await fs.writeFile(
+      filePath,
+      createClaudeTextHistoryLines([
+        { role: "user", uuid: "native-user", content: "Native-only question" },
+        { role: "assistant", uuid: pinned.throughCheckpointId, content: "Answer at fork" },
+      ]),
+    );
+    await fs.appendFile(
+      filePath,
+      [
+        "",
+        JSON.stringify({ type: "summary", summary: "Later parent summary" }),
+        JSON.stringify({ type: "system", subtype: "compact_boundary" }),
+        history("later-user", "Later parent question"),
+      ].join("\n"),
+    );
+
+    const prefix = [
+      messageShape("native-user", "Native-only question"),
+      messageShape(pinned.throughCheckpointId, "Answer at fork"),
+    ];
+    const later = messageShape("later-user", "Later parent question");
+    expect(await readClaudeCliSessionMessagesAsync(source)).toMatchObject([...prefix, later]);
+    expect(await readClaudeCliFallbackSeed(source)).toMatchObject({
+      summaryText: "Later parent summary",
+      recentTurns: [later],
+    });
+
+    expect.soft(await readClaudeCliSessionMessagesAsync(pinned)).toMatchObject(prefix);
+    const seed = await readClaudeCliFallbackSeed(pinned);
+    expect.soft(seed?.recentTurns).toMatchObject(prefix);
+    expect.soft(seed?.summaryText).toBeUndefined();
+    expect.soft(await readClaudeCliSessionMessagesAsync(missing)).toEqual([]);
+    expect(await readClaudeCliFallbackSeed(missing)).toBeUndefined();
+  }));
+
 it("reads changed Claude sources and preserves discovery precedence", () =>
   withClaudeProjectsDir(async ({ filePath, readMessages: read }) => {
     expect(await read()).toHaveLength(3);

@@ -790,9 +790,10 @@ function applyChatEvent(payload) {
     return;
   }
   if (activeReply.terminalState) {
-    // Only a self-contained final can repair a stream with a gap.
-    if (activeReply.terminalState !== "disconnected" || payload.state !== "final" ||
-        assembleChatDelta(null, payload) === null) {
+    // After a gap, only a successful final needs the full reply text to confirm the outcome.
+    const confirmsOutcome = payload.state === "aborted" || payload.state === "error" ||
+      (payload.state === "final" && assembleChatDelta(null, payload) !== null);
+    if (activeReply.terminalState !== "disconnected" || !confirmsOutcome) {
       return;
     }
     elements.reply.classList.remove("has-error");
@@ -842,7 +843,7 @@ function applyChatEvent(payload) {
     elements.replyState.textContent = "Error";
     elements.replyError.textContent =
       typeof payload.errorMessage === "string" && payload.errorMessage.trim()
-        ? payload.errorMessage
+        ? window.plainTextProviderRejection(payload.errorMessage)
         : "Gateway reply failed.";
     scrollReplyToEnd();
   }
@@ -1263,7 +1264,10 @@ async function send(openDashboard) {
   updateSendButton();
   try {
     let expectedReply = draftStopTarget;
-    if (!expectedReply && activeReply && !activeReply.terminalState) {
+    if (
+      !expectedReply && message.toLowerCase() === "/stop" && activeReply &&
+      (!activeReply.terminalState || activeReply.terminalState === "disconnected")
+    ) {
       expectedReply = {
         gatewayGeneration: activeReply.gatewayGeneration,
         sessionKey: activeReply.sessionKey,

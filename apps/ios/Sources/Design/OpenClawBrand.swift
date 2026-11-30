@@ -70,9 +70,9 @@ enum OpenClawBrand {
     static let uiAccentHot = uiAccentFill
     // periphery:ignore - Keep the legacy UIKit hot-accent foreground name for source compatibility.
     static let uiAccentHotForeground = uiAccent
-    static let uiVoid = adaptiveUIColor(light: (247, 246, 245), dark: (27, 27, 26))
-    static let uiObsidian = adaptiveUIColor(light: (251, 250, 250), dark: (43, 43, 41))
-    static let uiTextSecondary = adaptiveUIColor(light: (94, 94, 88), dark: (160, 159, 152))
+    static let uiVoid = OpenClawIOSBrand.canvas
+    static let uiObsidian = OpenClawIOSBrand.raisedSurface
+    static let uiTextSecondary = OpenClawIOSBrand.secondaryText
     static let uiOK = adaptiveUIColor(light: (22, 101, 52), dark: (95, 191, 127))
     static let uiWarn = adaptiveUIColor(light: (146, 64, 14), dark: (245, 158, 11))
     static let uiDanger = OpenClawIOSBrand.danger
@@ -90,11 +90,11 @@ enum OpenClawBrand {
     static let surfaceMuted = Color(uiColor: adaptiveUIColor(light: (239, 238, 237), dark: (35, 35, 34)))
     static let sidebarSurface = Color(uiColor: adaptiveUIColor(light: (245, 244, 243), dark: (35, 35, 34)))
     static let selection = Color(uiColor: adaptiveUIColor(light: (227, 226, 225), dark: (50, 50, 49)))
-    static let border = Color(uiColor: adaptiveUIColor(light: (233, 232, 231), dark: (50, 50, 49)))
+    static let border = Color(uiColor: OpenClawIOSBrand.border)
     static let textStrong = Color(uiColor: adaptiveUIColor(light: (32, 32, 30), dark: (243, 243, 238)))
-    static let text = Color(uiColor: adaptiveUIColor(light: (53, 53, 49), dark: (221, 221, 215)))
+    static let text = Color(uiColor: OpenClawIOSBrand.text)
     static let textSecondary = Color(uiColor: Self.uiTextSecondary)
-    static let textTertiary = Color(uiColor: adaptiveUIColor(light: (139, 138, 132), dark: (133, 132, 126)))
+    static let textTertiary = Color(uiColor: OpenClawIOSBrand.tertiaryText)
     // periphery:ignore - Keep the legacy SwiftUI name for the canvas color for source compatibility.
     static let void = canvas
     // periphery:ignore - Keep the legacy SwiftUI name for the raised surface color for source compatibility.
