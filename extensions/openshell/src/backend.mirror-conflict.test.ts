@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   cliMocks,
   createOpenShellBackendFixture,
@@ -20,6 +20,52 @@ import {
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
 beforeEach(resetOpenShellBackendMocks);
+
+it.runIf(process.platform !== "win32").each([".openclaw/sandbox-skills", "nested/agent"])(
+  "keeps a host write to %s during mirror publication",
+  async (shadow) => {
+    await using host = await createOpenShellTestWorkspace("host");
+    await using agent = await createOpenShellTestWorkspace("agent");
+    await using remote = await createOpenShellTestWorkspace("remote");
+    sandboxMocks.remoteRoot = remote.dir;
+    await writeFiles(host.dir, { [shadow + "/existing"]: "host" });
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+      if (args[1] === "download") {
+        await writeFiles(expectDefined(args[4], "OpenShell download destination"), {
+          changed: "sandbox",
+          [shadow + "/existing"]: "sandbox shadow",
+        });
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: host.dir,
+      agentWorkspaceDir: agent.dir,
+      remoteAgentWorkspaceDir: "/sandbox/nested/agent",
+      mode: "mirror",
+    });
+    const spec = await backend.buildExecSpec({ command: "true", env: {}, usePty: false });
+    const copy = fs.copyFile;
+    using saveDuringCopy = vi.spyOn(fs, "copyFile");
+    saveDuringCopy.mockImplementation(async (...args) => {
+      if (path.basename(String(args[0])) === "changed") {
+        await writeFiles(host.dir, { [shadow + "/user-note"]: "host save" });
+      }
+      return copy(...args);
+    });
+    await backend.finalizeExec?.({
+      status: "completed",
+      exitCode: 0,
+      timedOut: false,
+      token: spec.finalizeToken,
+    });
+    await expectFiles(host.dir, {
+      changed: "sandbox",
+      [shadow + "/existing"]: "host",
+      [shadow + "/user-note"]: "host save",
+    });
+  },
+);
 
 it.runIf(process.platform !== "win32").each([false, true])(
   "reconciles edits against the uploaded workspace (overlap: %s)",
