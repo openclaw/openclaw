@@ -351,6 +351,13 @@ export const QA_IMAGE_GENERATION_PROMPT_RE =
 export const QA_REASONING_ONLY_RETRY_NEEDLE =
   "Continue from the current conversation and answer the user's request now";
 export const QA_EMPTY_RESPONSE_RETRY_NEEDLE = "Continue from the current state";
+export const QA_PLAN_COMPLETION_CHECK =
+  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
+export function isFailedToolTerminalRecoveryTurn(userTexts: string[]) {
+  const current = userTexts.at(-1);
+  const task = current === QA_PLAN_COMPLETION_CHECK ? userTexts.at(-2) : current;
+  return /failed tool terminal recovery qa check/i.test(task ?? "");
+}
 export const QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE =
   "Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 export const QA_SKILL_WORKSHOP_GIF_PROMPT_RE =

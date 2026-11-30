@@ -14,6 +14,7 @@ import {
   QA_TOOL_SEARCH_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
   QA_TOOL_PROGRESS_PROMPT_RE,
+  QA_PLAN_COMPLETION_CHECK,
 } from "./mock-openai-contracts.js";
 import {
   extractExactReplyDirective,
@@ -444,19 +445,18 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       "- Re-run with a real model for qualitative coverage.",
     ].join("\n");
   }
+  if (
+    prompt === QA_PLAN_COMPLETION_CHECK &&
+    QA_TOOL_PROGRESS_PROMPT_RE.test(extractLatestScenarioFamilyPrompt(userTexts.slice(0, -1)))
+  ) {
+    return "NO_REPLY";
+  }
   if (toolOutput) {
     const snippet = truncateUtf16Safe(toolOutput.replace(/\s+/g, " ").trim(), 220);
     return `Protocol note: I reviewed the requested material. Evidence snippet: ${snippet || "no content"}`;
   }
   if (finishExactlyDirective) {
     return finishExactlyDirective;
-  }
-  if (
-    prompt ===
-      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status." &&
-    QA_TOOL_PROGRESS_PROMPT_RE.test(extractLatestScenarioFamilyPrompt(userTexts.slice(0, -1)))
-  ) {
-    return "NO_REPLY";
   }
   if (prompt) {
     return `Protocol note: acknowledged. Continue with the QA scenario plan and report worked, failed, and blocked items.`;
