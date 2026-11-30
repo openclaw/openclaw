@@ -510,11 +510,12 @@ it("uses a measured context list for frozen help-only targets without enabling o
   const contextPath = "qa/scenarios/channels/telegram-context-command.yaml";
   const reportPath = "src/auto-reply/reply/commands-context-report.ts";
   const currentScenario = read(path.join(repoRoot, contextPath));
-  const currentReport = read(path.join(repoRoot, reportPath));
-  const olderReport = currentReport.replace(
-    'if (sub === "help") {',
+  const olderReport = read(path.join(repoRoot, reportPath));
+  const currentReport = olderReport.replace(
     'if (!sub || sub === "help") {',
+    'if (sub === "help") {',
   );
+  expect(currentReport).not.toBe(olderReport);
   const { sha, qualify } = frozenSource({
     [reportPath]: olderReport,
     [contextPath]: "target-only-untrusted-content",
@@ -535,8 +536,8 @@ it("uses a measured context list for frozen help-only targets without enabling o
   });
   expect(YAML.parse(currentScenario).scenario.execution.config).toEqual({
     commandText: "/context",
-    replyMarker: "Prompt budget",
-    expectedDetails: "/context list",
+    replyMarker: "/context list",
+    expectedDetails: "Inline shortcut",
   });
   const current = frozenSource({ [reportPath]: currentReport });
   expect(current.qualify(current.sha, false)).toEqual({});
