@@ -253,7 +253,7 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelCompat: params.model.compat,
       modelApi: params.model.api,
-      modelContextWindowTokens: params.model.contextWindow,
+      modelContextWindowTokens: params.contextTokenBudget ?? params.model.contextWindow,
       delegationCapability: params.delegationCapability,
       suppressManagedWebSearch: false,
       webFetchHostnameAllowlistRef,

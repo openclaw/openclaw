@@ -422,7 +422,12 @@ automation turn, the `automations` tool exposes self-scoped `scratch_get`,
 `scratch_set`, and `record_result` actions. They do not grant access to another
 job's scratch or settings.
 
-`scratch_get` returns content and the current revision. `scratch_set` replaces
+`scratch_get` returns content and the current revision. When a direct tool read is too
+large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.
+Append each page's content in order, calling `automations` with the returned `nextRead`
+arguments until `nextOffset` is `null`. The continuation pins the first page's revision. If the
+revision changes, discard the pages and start again. An OpenClaw Code Mode call without
+an offset still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
 from that read. If the prompt says scratch was shortened, reread the complete
 content before replacing it. On a revision conflict, read again and reconcile

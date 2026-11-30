@@ -1,4 +1,9 @@
 /** Model actions bound to one admitted automation invocation. */
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type {
+  CronScratchGetResult,
+  CronScratchSetResult,
+} from "../../../packages/gateway-protocol/src/schema/cron.types.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import {
   createAutomationResultRecorder,
@@ -7,9 +12,16 @@ import {
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  resolveToolResultBudget,
+  toolResultFitsDispatchBudget,
+  type ToolResultBudget,
+} from "../tool-result-limits.js";
+import {
   jsonResult,
   readNonNegativeIntegerParam,
   readToolStringParam,
+  textResult,
   ToolInputError,
 } from "./common.js";
 import type { CronToolOptions } from "./cron-tool.types.js";
@@ -17,7 +29,78 @@ import type { callGatewayTool, GatewayCallOptions } from "./gateway.js";
 
 const NEXT_CHECK_DURATION_ERROR = 'Set `in` to a duration greater than zero, for example `"5m"`.';
 
+// Native harness history has a separate byte cap after the live result bound.
+const SCRATCH_PAGE_BYTES = 8 * 1024;
+
+function scratchTextFits(text: string, budget: ToolResultBudget) {
+  return (
+    Buffer.byteLength(JSON.stringify(text)) <= SCRATCH_PAGE_BYTES &&
+    toolResultFitsDispatchBudget(text, budget)
+  );
+}
+
+function scratchReadResult(
+  snapshot: CronScratchGetResult,
+  params: Record<string, unknown>,
+  budget: ToolResultBudget,
+) {
+  const offset = readNonNegativeIntegerParam(params, "offset");
+  const expectedRevision = readNonNegativeIntegerParam(params, "expectedRevision");
+  if (offset && expectedRevision === undefined) {
+    throw new ToolInputError("Continue scratch_get with expectedRevision from the first page.");
+  }
+  if (expectedRevision !== undefined && expectedRevision !== snapshot.currentRevision) {
+    throw new ToolInputError(
+      "Scratch changed. Discard earlier pages and restart scratch_get without offset or expectedRevision.",
+    );
+  }
+  const content = snapshot.scratch?.content ?? "";
+  const start = offset ?? 0;
+  if (start > content.length || (start > 0 && sliceUtf16Safe(content, 0, start).length !== start)) {
+    throw new ToolInputError("Invalid scratch offset. Use nextOffset from the previous page.");
+  }
+  if (offset === undefined) {
+    const text = JSON.stringify(snapshot);
+    if (scratchTextFits(text, budget)) {
+      return textResult(text, snapshot);
+    }
+  }
+  let width = Math.min(content.length - start, budget.maxChars, SCRATCH_PAGE_BYTES - 512);
+  for (;;) {
+    const pageContent = sliceUtf16Safe(content, start, start + width);
+    const end = start + pageContent.length;
+    const page = {
+      ...snapshot,
+      scratch: snapshot.scratch && { ...snapshot.scratch, content: pageContent },
+      offset: start,
+      nextOffset: end < content.length ? end : null,
+      totalChars: content.length,
+      ...(end < content.length
+        ? {
+            nextRead: {
+              action: "scratch_get",
+              offset: end,
+              expectedRevision: snapshot.currentRevision,
+            },
+          }
+        : {}),
+    };
+    const text = JSON.stringify(page);
+    if ((end > start || end === content.length) && scratchTextFits(text, budget)) {
+      return textResult(text, offset === undefined ? snapshot : page);
+    }
+    if (width <= 1) {
+      throw new ToolInputError("The output budget is too small to return a scratch page.");
+    }
+    width = Math.floor(width / 2);
+  }
+}
+
 export function createCronAutomationActions(opts?: CronToolOptions) {
+  const budget = resolveToolResultBudget(opts?.modelContextWindowTokens) ?? {
+    maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+    maxContextChars: Infinity,
+  };
   const selfJobId = opts?.selfRemoveOnlyJobId?.trim();
   const automationRun =
     opts?.runId && selfJobId
@@ -53,8 +136,12 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
             );
           }
           if (action === "scratch_get") {
-            return jsonResult(
-              await callGateway("cron.scratch.get", gatewayOpts, { id: selfJobId }),
+            return scratchReadResult(
+              await callGateway<CronScratchGetResult>("cron.scratch.get", gatewayOpts, {
+                id: selfJobId,
+              }),
+              params,
+              budget,
             );
           }
           if (typeof params.content !== "string" && params.content !== null) {
@@ -64,12 +151,17 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           if (expectedRevision === undefined) {
             throw new Error("scratch_set requires expectedRevision from scratch_get");
           }
-          return jsonResult(
-            await callGateway("cron.scratch.set", gatewayOpts, {
-              id: selfJobId,
-              content: params.content,
-              expectedRevision,
-            }),
+          const result = await callGateway<CronScratchSetResult>("cron.scratch.set", gatewayOpts, {
+            id: selfJobId,
+            content: params.content,
+            expectedRevision,
+          });
+          const text = JSON.stringify(result);
+          return textResult(
+            result.ok && !scratchTextFits(text, budget)
+              ? JSON.stringify({ ok: true, currentRevision: result.currentRevision })
+              : text,
+            result,
           );
         }
         case "record_result": {

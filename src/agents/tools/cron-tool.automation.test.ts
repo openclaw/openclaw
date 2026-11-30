@@ -198,6 +198,46 @@ describe("automation invocation tools", () => {
     },
   );
 
+  it("reads every character of a large checkpoint at one revision through the bounded tool response", async () => {
+    const { tool } = createInvocation();
+    const content = JSON.stringify({ items: '"🐾\u0000界'.repeat(8000), hold: true });
+    const snapshot = {
+      scratch: { content, revision: 3, updatedAtMs: 1 },
+      currentRevision: 3,
+      maxBytes: 262144,
+    };
+    callGatewayMock.mockResolvedValue(snapshot);
+    const { boundToolResult } = await import("../embedded-agent-runner/tool-result-bound.js");
+    async function readPage(offset?: number) {
+      const result = await tool.execute("read", {
+        action: "scratch_get",
+        ...(offset === undefined ? {} : { offset, expectedRevision: 3 }),
+      });
+      const bounded = await boundToolResult(result, undefined, false);
+      const [block] = bounded.content;
+      if (block?.type !== "text") {
+        throw new Error("Expected a scratch page");
+      }
+      return JSON.parse(block.text) as {
+        scratch: { content: string };
+        nextOffset: number | null;
+        currentRevision: number;
+      };
+    }
+    let page = await readPage();
+    let received = page.scratch.content;
+    while (page.nextOffset !== null) {
+      expect(page.nextOffset).toBe(received.length);
+      expect(page.currentRevision).toBe(3);
+      page = await readPage(page.nextOffset);
+      expect(page.scratch.content.length).toBeGreaterThan(0);
+      received += page.scratch.content;
+    }
+    expect(received === content).toBe(true);
+    callGatewayMock.mockResolvedValue({ ...snapshot, currentRevision: 4 });
+    await expect(readPage(100)).rejects.toThrow(/discard earlier pages/i);
+  });
+
   it("carries the exact invocation fence and caller revision to the scratch owner", async () => {
     const { invocation, tool } = createInvocation();
     let receiptAuthority: (() => void) | undefined;

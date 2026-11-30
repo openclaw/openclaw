@@ -77,6 +77,15 @@ export function toolResultFitsBudget(text: string, budget?: ToolResultBudget): b
   );
 }
 
+/** Leave room for deferred dispatch to wrap this model-facing text as a JSON string. */
+export function toolResultFitsDispatchBudget(text: string, budget: ToolResultBudget): boolean {
+  const reserve = 512;
+  return toolResultFitsBudget(JSON.stringify(text), {
+    maxChars: budget.maxChars - reserve,
+    maxContextChars: budget.maxContextChars - reserve * 2,
+  });
+}
+
 // The catalog's value APIs retain the complete result before transcript projection.
 const fullToolResultDelivery = resolveGlobalSingleton(
   Symbol.for("openclaw.fullToolResultDelivery"),
