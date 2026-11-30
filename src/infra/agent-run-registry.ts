@@ -146,6 +146,7 @@ export function registerAgentRunContext(
     existing.sessionEventDelivery = false;
   }
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
+  existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
     "projectSessionActive",

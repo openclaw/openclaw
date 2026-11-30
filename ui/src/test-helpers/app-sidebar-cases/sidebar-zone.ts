@@ -139,6 +139,27 @@ it.each(["agent:main:main", "agent:main:alpha"])(
   },
 );
 
+it("rejects an archived chat dropped on a pinned neighbor", async () => {
+  const { sidebar, dom } = await mountZone(sessionKeys, (row) => {
+    row.archived = row.key === "agent:main:beta";
+  });
+  sidebar.sessionsStatusFilter = "all";
+  sidebar.sidebarEntries = ["session:agent:main:alpha"];
+  const save = vi.fn();
+  sidebar.onUpdateSidebarEntries = save;
+  await sidebar.updateComplete;
+  const source = dom.query('[data-session-key="agent:main:beta"]')!;
+  const target = dom.query(
+    '[data-session-section="pinned"] [data-session-key="agent:main:alpha"]',
+  )!;
+  const transfer = createDataTransferStub();
+  dispatchDragEvent(source, "dragstart", transfer);
+  const over = dispatchDragEvent(target, "dragover", transfer);
+  dispatchDragEvent(target, "drop", transfer);
+  expect(save).not.toHaveBeenCalled();
+  expect(over.defaultPrevented).toBe(false);
+});
+
 it("badges pinned attention just like ordinary rows", async () => {
   const keys = ["agent:main:main", "agent:main:page", "agent:main:plain"];
   const { sidebar } = await mountZone(keys, (row) => {

@@ -1148,6 +1148,19 @@ pub async fn quickchat_send(
 }
 
 #[tauri::command]
+pub async fn quickchat_confirm_silent_reply(
+    webview: Webview,
+    gateway: State<'_, GatewayClient>,
+    run_id: String,
+    gateway_generation: GatewayGeneration,
+) -> Result<bool, String> {
+    require_quickchat_webview(&webview)?;
+    gateway
+        .confirm_silent_reply(run_id, gateway_generation)
+        .await
+}
+
+#[tauri::command]
 pub fn quickchat_shortcut(
     webview: Webview,
     state: State<'_, QuickChatState>,
