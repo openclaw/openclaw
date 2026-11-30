@@ -106,6 +106,7 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
       resetModelSearch(target);
       return;
     }
+    params.accountSection?.prefetch();
     void params.onOpen?.();
     pendingSearchFocus = target.ownerDocument.activeElement;
     requestAnimationFrame(focusSearch);

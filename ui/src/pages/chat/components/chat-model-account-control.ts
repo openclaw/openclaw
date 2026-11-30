@@ -221,6 +221,11 @@ export function renderChatModelAccountControl(params: {
     onSelect: selectAccount,
   });
   return {
+    prefetch: () => {
+      if (!params.disabled && currentInventory.accounts.length === 0) {
+        void loadAccounts();
+      }
+    },
     onClose: () => {
       currentInventory.open = false;
     },

@@ -52,6 +52,8 @@ suite.define(() => {
       await polledCount(picker.locator("[data-chat-model-provider-toggle]")).toBe(0);
       const accountToggle = picker.locator(".chat-controls__account-trigger");
       await polledText(accountToggle).toContain(accountLabel);
+      await gateway.waitForRequest("users.listModelAccounts");
+      await polledAttribute(accountToggle, "aria-expanded").toBe("false");
       await accountToggle.click();
       const account = picker.locator('[data-chat-account-option="current"]');
       await polledText(account).toContain("previous@example.test");
