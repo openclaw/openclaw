@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "./types.js";
 
 /** True when this entry's transcript began as a copy of a parent (actual forkSource ancestry or the legacy/thread-settled marker). */

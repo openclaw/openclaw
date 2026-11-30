@@ -1,5 +1,5 @@
 import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
-import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SpawnedToolContext } from "../spawned-context.js";

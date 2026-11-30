@@ -7,10 +7,8 @@ import { access } from "node:fs/promises";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
-import {
-  captureTelegramPostingRestrictions,
-  type TelegramPostingRestriction,
-} from "../channels/telegram-posting-restrictions.js";
+import { captureTelegramPostingRestrictions } from "../channels/telegram-posting-restrictions.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";

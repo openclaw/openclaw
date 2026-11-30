@@ -6,12 +6,7 @@ import { hasActivePluginClaimOwner } from "../plugins/hook-runner-global.js";
 import { resolveNormalizedRouteBindingMatch } from "../routing/binding-scope.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getChannelPlugin } from "./plugins/registry.js";
-
-/** An account owned by another agent. Only its captured conversation grants permit posting. */
-export type TelegramPostingRestriction = {
-  accountId: string;
-  conversations?: Record<string, boolean>;
-};
+import type { TelegramPostingRestriction } from "./telegram-posting-restrictions.types.js";
 
 export async function captureTelegramPostingRestrictions(
   cfg: OpenClawConfig,
