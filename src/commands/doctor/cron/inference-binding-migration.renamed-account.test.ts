@@ -138,8 +138,8 @@ it("follows Doctor's gemini -> google rename for a binding proven current before
       });
       expect(planned.changes).toEqual([]);
       expect(planned.warnings).toEqual([
-        expect.stringMatching(
-          /\(pilot\): follow the renamed gemini:pilot account as google:pilot.*doctor --fix/,
+        expect.stringContaining(
+          "(pilot): its gemini:pilot account was renamed to google:pilot without repair, so its recorded account was not moved. To keep it on that account, run openclaw automations edit pilot --model google/gemini-4-neon@google:pilot.",
         ),
       ]);
       expect(await readJobs(store)).toEqual([job]);

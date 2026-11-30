@@ -248,7 +248,14 @@ export async function maybeRepairCronInferenceBindings(params: {
           }
           const description = `Automation ${label}: follow the renamed ${previous.profileId} account as ${renamedProfileId}; schedule and run history unchanged.`;
           if (!params.shouldRepair) {
-            warnings.push(`${description} Run openclaw doctor --fix to record it.`);
+            // The proof exists only in the run that renamed the account; a later --fix cannot
+            // rebuild it once the old account is gone, so advise the explicit edit instead.
+            const modelArg = quoteCliArg(
+              `${canonicalAdviceModelRef(modelRef, params.cfg)}@${renamedProfileId}`,
+            );
+            warnings.push(
+              `Automation ${label}: its ${previous.profileId} account was renamed to ${renamedProfileId} without repair, so its recorded account was not moved. To keep it on that account, run openclaw automations edit ${quoteCliArg(stored.id)} --model ${modelArg}.`,
+            );
             continue;
           }
           const authority = await captureAuthProfileAuthorization({
