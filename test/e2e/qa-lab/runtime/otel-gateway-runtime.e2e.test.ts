@@ -120,33 +120,15 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     gatewayLogs = gateway.logs;
     const conversation = { id: "qa-operator", kind: "direct" as const };
     const send = async (text: string, expectedText: string, targetConversation = conversation) => {
-      const cursor = state.getSnapshot().messages.length;
-      state.addInboundMessage({
+      const inbound = state.addInboundMessage({
         conversation: targetConversation,
         senderId: "qa-user",
         senderName: "QA User",
         text,
       });
-      await waitFor(
-        () =>
-          state
-            .getSnapshot()
-            .messages.slice(cursor)
-            .find(
-              (message) =>
-                message.direction === "outbound" &&
-                message.conversation.id === targetConversation.id &&
-                message.text.includes(expectedText),
-            ),
-        30_000,
-        () => ({
-          expectedText,
-          targetConversation,
-          traces: activeReceiver.recentTraceSummary(),
-          gatewayLogs: gateway.logs().slice(-12_000),
-        }),
-      );
-      return cursor;
+      const reply = await transport.waitForCompletedReply({ inbound, gateway, timeoutMs: 30_000 });
+      expect(reply.text).toContain(expectedText);
+      return reply;
     };
 
     const waitForReadTrace = (failed: boolean) =>
@@ -176,29 +158,18 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       "Tool progress QA check: use the read tool exactly once on `QA_KICKOFF_TASK.md` before answering. After that read completes, reply with only this exact marker and no other text: `OTEL-GATEWAY-SUCCESS-OK`.",
       "OTEL-GATEWAY-SUCCESS-OK",
     );
-    // Outbound text can arrive before the final completion check and its model span.
+    // The channel can complete before its spans reach the receiver.
     const success = await waitForReadTrace(false);
     expectTraceParents(success.spans, success.tool);
     const requestCursor = await readDebug<{ cursor: number }>("request-cursor");
-    const failedReplyCursor = await send(
+    const failedReply = await send(
       "Failed tool terminal recovery QA check: read the missing workspace file, then respond with exact marker: `QA-FAILED-TOOL-FINALIZED-OK`.",
       "QA-FAILED-TOOL-FINALIZED-OK",
     );
+    expect(failedReply.text).toContain("The requested file could not be read: ENOENT.");
     const failure = await waitForReadTrace(true);
     expect(failure.tool.traceId).not.toBe(success.tool.traceId);
     expectTraceParents(failure.spans, failure.tool, [1, 1, 3]);
-
-    const survivingReply = state
-      .getSnapshot()
-      .messages.slice(failedReplyCursor)
-      .findLast(
-        (message) =>
-          message.direction === "outbound" &&
-          message.conversation.id === conversation.id &&
-          !message.deleted,
-      );
-    expect(survivingReply?.text).toContain("QA-FAILED-TOOL-FINALIZED-OK");
-    expect(survivingReply?.text).toContain("The requested file could not be read: ENOENT.");
 
     type ProviderRequest = {
       allInputText?: string;
