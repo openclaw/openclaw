@@ -47,6 +47,7 @@ export type SessionsAdvancedFiltersProps = {
   /** Multi-identity gateways only; hides the Person mode elsewhere. */
   personGroupingAvailable: boolean;
   groupWriteDisabledReason?: string;
+  groupCreateDisabledReason?: string;
   onFiltersChange: (next: {
     activeMinutes: string;
     limit: string;
@@ -217,8 +218,8 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
       {props.groupBy === "category" ? (
         <button
           class="btn btn--sm"
-          disabled={Boolean(props.groupWriteDisabledReason)}
-          title={props.groupWriteDisabledReason ?? undefined}
+          disabled={Boolean(props.groupCreateDisabledReason)}
+          title={props.groupCreateDisabledReason ?? undefined}
           onClick={() => props.onRequestNewCategory()}
         >
           <Icon name="plus" /> {t("sessionsView.newGroup")}

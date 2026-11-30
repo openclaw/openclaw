@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { expect, it as test } from "vitest";
+import { formatProviderRejectionMarkdown } from "../src/shared/provider-rejection-text.js";
 
+const providerRejectionSource = readFileSync(
+  new URL("../apps/linux/ui/provider-rejection-text.generated.js", import.meta.url),
+  "utf8",
+);
 const quickchatSource = readFileSync(
   new URL("../apps/linux/ui/quickchat.js", import.meta.url),
   "utf8",
@@ -312,6 +317,7 @@ function createQuickChatHarness(
     URL,
     TextEncoder,
   };
+  vm.runInNewContext(providerRejectionSource, browserContext);
   const initialized = vm.runInNewContext(
     `${options.initialize ? "(async () => {" : ""}
 ${quickchatSource.slice(0, browserBindingsEnd)}
@@ -756,6 +762,25 @@ test("retrying an unchanged /stop after reconnect keeps the interrupted reply as
   });
   harness.rejectSend("Stop not sent");
   await retry;
+});
+
+test("a matching error after reconnect replaces the connection warning", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Follow-up");
+  const detail = String.raw`Inference stopped at C:\models\v1.2.`;
+  harness.event("reply", "error", { errorMessage: formatProviderRejectionMarkdown(detail) });
+  expectState(harness, {
+    replyState: "Error",
+    replyError: `LLM request rejected: ${detail}`,
+    replyText: "Partial",
+    draft: "Follow-up",
+    sendDisabled: false,
+  });
 });
 
 test("a reconnected reply accepts only its own complete final, once", async () => {
