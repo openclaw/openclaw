@@ -18,6 +18,7 @@ import {
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -156,6 +157,62 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       { content: [{ text: "unchanged" }] },
       { content: [{ text: "replacement" }] },
     ]);
+  });
+
+  it("keeps the committed model prompt on the queued input when earlier history is rewritten", async () => {
+    const { directory, target } = await persistedTarget("projected-input-rewrite");
+    const manager = await SessionManager.openAsync(target, directory);
+    const earlier = await manager.appendMessageAsync(assistant("original", 1));
+    const receipt = expectDefined(
+      await stageSessionPendingInput(target, {
+        runId: "queued",
+        message: {
+          role: "user",
+          content: "visible input",
+          timestamp: 2,
+          idempotencyKey: "queued:user",
+        },
+        assertCurrent: () => {},
+      }),
+      "queued input",
+    );
+    try {
+      const result = await receipt.run(() =>
+        appendTranscriptMessage(target, { message: receipt.message }),
+      );
+      const anchor = expectDefined(result?.anchor, "promoted input");
+      const text = "captured provider prompt";
+      await capturePreparedTranscriptModelPromptProjection(anchor, text, () => {});
+      await manager.reloadPersistedTranscriptAsync();
+      const projected = {
+        ...receipt.message,
+        __openclaw: { modelPromptProjection: { version: 1, text } },
+      };
+      await receipt.run(() =>
+        rewrite(manager, expectDefined(earlier, "first assistant"), assistant("repaired", 1)),
+      );
+      const relocated = expectDefined(manager.getLeafId(), "relocated input");
+      for (const invalid of [
+        receipt.message,
+        { ...projected, __openclaw: { modelPromptProjection: { version: 1, text: "forged" } } },
+      ]) {
+        await expect(receipt.run(() => rewrite(manager, relocated, invalid))).rejects.toThrow(
+          "Pending input relocation",
+        );
+      }
+      const replay = () => appendTranscriptMessage(target, { message: receipt.message });
+      const expected = { appended: false, messageId: relocated, message: projected };
+      await expect(receipt.run(replay)).resolves.toMatchObject(expected);
+      receipt.finish("cancelled", "failed");
+      await expect(withSessionPendingInputPersistence(receipt, replay)).resolves.toMatchObject(
+        expected,
+      );
+      const reopened = await SessionManager.openAsync(target, directory);
+      expect(getBranchMessages(reopened)).toEqual([assistant("repaired", 1), projected]);
+    } finally {
+      receipt.finish("interrupted", "failed");
+      await receipt.settled?.();
+    }
   });
 
   it.each([

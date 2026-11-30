@@ -269,7 +269,8 @@ export function withSessionPendingInputRelocation<T>(
     return append();
   }
   assertPendingInputOwnerCurrent(owner);
-  if (JSON.stringify(message) !== owner.messageJson) {
+  // The append transaction proves the complete copy against the committed source.
+  if (!claimsOwner) {
     throw new Error("Pending input relocation does not match its admitted transcript entry");
   }
   return owners.relocation.run({ owner, sourceInputId }, append);

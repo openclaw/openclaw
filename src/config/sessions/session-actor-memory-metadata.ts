@@ -16,6 +16,7 @@ import { appendSessionPriorWorkspaceCopies } from "./session-prior-workspace-bou
 import { sessionMatchesExpectedTranscriptTurn } from "./session-transcript-turn-state.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
+import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 type Scope = SessionMetadataOperations["session.metadata.append"]["input"]["scope"];
 
@@ -244,6 +245,12 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
               throw new Error("Transcript rewrite message has no source entry");
             }
             const { source } = found;
+            const facts = pendingInput?.facts;
+            const relocating =
+              facts &&
+              (source.id === facts.transcriptInputId ||
+                (entry.message.role === "user" &&
+                  readMessageIdempotencyKey(entry.message) === facts.idempotencyKey));
             const appended = messages.appendMessage({
               eventId: entry.id,
               parentId: entry.parentId,
@@ -252,7 +259,7 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
               appendMode: entry.appendMode,
               supersedesEntryId: source.id,
               idempotencyLookup: "caller-checked",
-              custody: pendingInput ? { ...pendingInput, relocation: source.id } : undefined,
+              custody: relocating ? { facts, relocation: source.id } : pendingInput,
             });
             if (!appended.result?.appended || appended.result.messageId !== entry.id) {
               throw new Error("Transcript rewrite message was not appended");

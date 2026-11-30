@@ -354,6 +354,18 @@ describe("memory actor transcript", () => {
     expectMessage(replay.receipt, false, "collected-transcript", message);
     expectPending(replay.receipt, "collected-transcript", []);
     expect(replay.receipt.transcript.after).toEqual(first.receipt.transcript.after);
+    const moved = committed(
+      await append({
+        ...turn({ message, eventId: "copy", idempotencyLookup: "caller-checked" }),
+        custody: plan.custody,
+        relocation: "collected-transcript",
+      }),
+    );
+    expectPending(moved.receipt, "copy", []);
+    const afterMove = committed(
+      await append({ ...plan, custody: { ...plan.custody, transcriptInputId: "copy" } }),
+    );
+    expectMessage(afterMove.receipt, false, "copy", message);
   });
 
   it("rebases active appends, preserves explicit branches, and rolls back a mixed atomic batch", async () => {
