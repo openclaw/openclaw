@@ -364,7 +364,7 @@ function hasImportantTail(text: string): boolean {
   );
 }
 
-/** Truncates text while preserving an important diagnostic tail when present. */
+/** Long results retain a diagnostic tail even when it contains no known marker. */
 export function truncateToolResultText(
   text: string,
   maxChars: number,
@@ -400,7 +400,7 @@ export function truncateToolResultText(
       suffixFactory,
       minimumRawWeight: options.minimumRawWeight,
     });
-  if (hasImportantTail(text) && budget > minKeepChars * 2) {
+  if ((maxChars >= 4_000 || hasImportantTail(text)) && budget > minKeepChars * 2) {
     const tailBudget = Math.min(Math.floor(budget * 0.3), 4_000);
     const headBudget =
       budget - tailBudget - estimateToolResultTextChars(MIDDLE_OMISSION_MARKER, budgetOptions);

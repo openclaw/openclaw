@@ -1045,7 +1045,7 @@ describe("truncateToolResultText head+tail strategy", () => {
         "data data data\n".repeat(500) +
         "\nError: something failed\nStack trace: at foo.ts:42\n",
     },
-    { kind: "ordinary", text: "normal line\n".repeat(1000) },
+    { kind: "ordinary", text: "normal line\n".repeat(1000) + "Last unclassified line" },
     {
       kind: "newline",
       text: Array.from({ length: 100 }, (_, i) => `line ${i}: ${"x".repeat(50)}`).join("\n"),
@@ -1066,7 +1066,8 @@ describe("truncateToolResultText head+tail strategy", () => {
       }
     } else {
       expect(result).toContain("normal line");
-      expect(result).not.toContain("middle content omitted");
+      expect(result).toContain("Last unclassified line");
+      expect(result).toContain("middle content omitted");
       expect(result).toContain("truncated");
     }
   });
