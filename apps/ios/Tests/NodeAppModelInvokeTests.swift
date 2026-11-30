@@ -1275,7 +1275,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 }
 
 @Suite(.serialized, .testWaitLimit) struct NodeAppModelInvokeTests {
-    @Test @MainActor func chatOwnerTracksSavedGatewayWhileOffline() async throws {
+    @Test @MainActor func `chat owner tracks saved gateway while offline`() async throws {
         let registry = await GatewayRegistryTestIsolation()
         defer { registry.restore() }
         let model = NodeAppModel(restoringSavedGatewayRoute: true)
