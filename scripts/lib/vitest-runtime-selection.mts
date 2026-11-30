@@ -88,6 +88,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
   "src/gateway/server.subagent-transcript-conflict.test.ts",
+  "src/gateway/session-activity-summaries.freshness.test.ts",
   "src/gateway/session-row-projection.subagent-index.test.ts",
   "src/gateway/session-subagent-resume.test.ts",
   "src/gateway/session-utils.queued-collector-narrow-abort.test.ts",
