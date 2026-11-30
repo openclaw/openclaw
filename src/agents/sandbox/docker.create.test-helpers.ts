@@ -20,6 +20,8 @@ function freshSpawnState() {
   return {
     calls: [] as SpawnCall[],
     containerExists: true,
+    containerId: "c".repeat(64),
+    beforeRemove: undefined as (() => Promise<void>) | undefined,
     inspectRunning: true,
     readOnlyRoot: true,
     inspectError: "",
@@ -122,7 +124,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
         ? result(
             0,
             JSON.stringify({
-              Id: "c".repeat(64),
+              Id: spawnState.containerId,
               State: { Running: spawnState.inspectRunning, Paused: false },
               ReadonlyRootfs: spawnState.readOnlyRoot,
               Labels: { "openclaw.configHash": spawnState.labelHash },
@@ -133,7 +135,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
         : missing();
     }
     if (format === "{{.Id}}") {
-      return result(0, "c".repeat(64));
+      return result(0, spawnState.containerId);
     }
     if (format === '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}') {
       return result(
@@ -159,6 +161,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     return result(0, "1 0 8:1 / / rw - ext4 /dev/synthetic rw\n");
   }
   if (args[0] === "rm" && args[1] === "-f") {
+    await spawnState.beforeRemove?.();
     spawnState.containerExists = spawnState.inspectRunning = false;
   } else if (args[0] === "create") {
     if (spawnState.createError) {

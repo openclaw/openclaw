@@ -23,6 +23,7 @@ import {
   beginSandboxContainerExec,
   captureSandboxContainerTermination,
   removeSandboxContainerRuntime,
+  waitForSandboxContainerLifecycle,
 } from "./container-lifecycle.js";
 import {
   bindDockerPersistentTarget,
@@ -220,7 +221,8 @@ async function createContainerSandboxBackend(
             containerEnv.OPENCLAW_PREPEND_PATH = prependPath;
           }
           const envFile = await createContainerEnvFile(containerEnv);
-          const endExecActivity = beginSandboxContainerExec(containerName);
+          await waitForSandboxContainerLifecycle(containerName);
+          const endExecActivity = beginSandboxContainerExec(containerId);
           try {
             await stateGuard?.prepareHost?.();
             assertCurrent();

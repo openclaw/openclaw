@@ -54,4 +54,94 @@ describe("sandbox rollout while an exec is running", () => {
     await createSandboxBackend(params);
     expect(rmCalls()).toHaveLength(1);
   });
+
+  it("does not admit a new exec while the rollout's removal is in flight", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-admission-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const rmCalls = () => spawnState.calls.filter((call) => call.args[0] === "rm");
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    const first = await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+    expect(published).toBeDefined();
+
+    registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
+    spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
+    cfg.docker.image = "fixture:rollout";
+    // A new exec asks for admission while the cold container's `rm -f` is in flight.
+    let admittedDuringRemoval: boolean | undefined;
+    let pendingExec: Promise<unknown> | undefined;
+    spawnState.beforeRemove = async () => {
+      spawnState.beforeRemove = undefined;
+      let admitted = false;
+      pendingExec = first
+        .buildExecSpec({ command: "sleep 600", env: {}, usePty: false })
+        .then((spec) => {
+          admitted = true;
+          return spec;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      admittedDuringRemoval = admitted;
+    };
+    await createSandboxBackend(params);
+    expect(rmCalls()).toHaveLength(1);
+    expect(admittedDuringRemoval).toBe(false);
+    expect(pendingExec).toBeDefined();
+    await pendingExec;
+  });
+
+  it("keys a running exec by container id, so a replacement under the same name is not kept hot", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-id-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const rmCalls = () => spawnState.calls.filter((call) => call.args[0] === "rm");
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    const first = await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+
+    // An exec runs in the original container, whose id is immutable.
+    registryMocks.readRegistryEntry.mockResolvedValue(published);
+    spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
+    await first.buildExecSpec({ command: "sleep 600", env: {}, usePty: false });
+
+    // The same name now resolves to a different container, and the rollout is due.
+    spawnState.containerId = "d".repeat(64);
+    registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
+    cfg.docker.image = "fixture:rollout";
+    await createSandboxBackend(params);
+    expect(rmCalls()).toHaveLength(1);
+    expect(rmCalls()[0]?.args).toContain("d".repeat(64));
+  });
 });

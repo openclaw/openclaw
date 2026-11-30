@@ -17,26 +17,34 @@ export function isSandboxContainerLifecycleBusy(name: string): boolean {
   return pendingLifecycles.has(name);
 }
 
-/** Ordinary exec keeps its container live until the returned release runs. */
-export function beginSandboxContainerExec(name: string): () => void {
-  activeExecs.set(name, (activeExecs.get(name) ?? 0) + 1);
+/**
+ * Waits behind any rollout or removal queued for this name. Exec admission calls it
+ * before registering, so a removal that has already been decided cannot kill the exec.
+ */
+export async function waitForSandboxContainerLifecycle(name: string): Promise<void> {
+  await sandboxContainerLifecycleQueue.enqueue(name, async () => undefined);
+}
+
+/** Ordinary exec keeps its container live until the returned release runs. Keyed by immutable container id. */
+export function beginSandboxContainerExec(containerId: string): () => void {
+  activeExecs.set(containerId, (activeExecs.get(containerId) ?? 0) + 1);
   let released = false;
   return () => {
     if (released) {
       return;
     }
     released = true;
-    const remaining = (activeExecs.get(name) ?? 1) - 1;
+    const remaining = (activeExecs.get(containerId) ?? 1) - 1;
     if (remaining > 0) {
-      activeExecs.set(name, remaining);
+      activeExecs.set(containerId, remaining);
     } else {
-      activeExecs.delete(name);
+      activeExecs.delete(containerId);
     }
   };
 }
 
-export function hasActiveSandboxContainerExec(name: string): boolean {
-  return activeExecs.has(name);
+export function hasActiveSandboxContainerExec(containerId: string): boolean {
+  return activeExecs.has(containerId);
 }
 
 export type ContainerSourceLease = {

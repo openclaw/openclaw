@@ -286,7 +286,9 @@ async function ensureSandboxContainerLifecycle<T>(
       phases.mark("attempt.setup.sandbox.backend.persistent_custody");
       const persistent = await hasSandboxPersistentExecCustody({ containerName, containerId });
       params.assertCurrent?.();
-      const activeExec = hasActiveSandboxContainerExec(containerName);
+      // Exec admission waits on this name's lifecycle queue, so this live-exec
+      // check still holds when the removal below runs.
+      const activeExec = hasActiveSandboxContainerExec(containerId);
       let isHot =
         persistent ||
         (running &&
