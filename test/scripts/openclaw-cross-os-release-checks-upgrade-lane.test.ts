@@ -68,6 +68,16 @@ vi.mock(import("../../scripts/lib/cross-os-release-checks/install.ts"), async (i
   readInstalledMetadata: mocks.readInstalledMetadata,
   readInstalledVersion: mocks.readInstalledVersion,
   runBundledPluginPostinstall: mocks.runBundledPluginPostinstall,
+  runInstalledBrowserOverrideImportSmoke: async ({ prefixDir }) => {
+    // The tarball install is simulated, so the package probe belongs to the same fixture.
+    expect(mocks.installTarballPackage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tgzPath: candidate.candidateTgz,
+        lane: expect.objectContaining({ prefixDir }),
+      }),
+    );
+    return "pass";
+  },
 }));
 
 vi.mock(import("../../scripts/lib/cross-os-release-checks/runtime.ts"), async (importOriginal) => ({
