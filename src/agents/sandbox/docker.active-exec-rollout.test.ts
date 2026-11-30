@@ -9,7 +9,7 @@ describe("sandbox rollout while an exec is running", () => {
 
   it("keeps a container alive for a running exec even after its registry timestamp goes stale", async () => {
     const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-rollout-"));
-    const cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
+    const cfg = createSandboxConfig([], []);
     const params = {
       scopeKey: "shared",
       sessionKey: "shared",
@@ -33,6 +33,9 @@ describe("sandbox rollout while an exec is running", () => {
     // Turn A: a long foreground exec is running in the container.
     registryMocks.readRegistryEntry.mockResolvedValue(published);
     spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
     const exec = await first.buildExecSpec({ command: "sleep 600", env: {}, usePty: false });
 
     // Rollout: the config changes and the registry stamp is past the five-minute hot window.
