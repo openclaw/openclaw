@@ -6,6 +6,7 @@ import type {
   SessionActorReceipt,
 } from "./session-actor-contract.js";
 import { authority, memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
+import { readMemory } from "./session-actor-memory-publication.test-support.js";
 import type { SessionPendingInputWorkerFacts } from "./session-pending-input.types.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
@@ -96,7 +97,7 @@ function turn(
 }
 
 async function fixture(initialEntry: Partial<InternalSessionEntry> = {}) {
-  const { actor } = await openFixture(sessionKey);
+  const { actor, store } = await openFixture(sessionKey);
   committed(
     await actor.acceptInput(
       {
@@ -131,6 +132,7 @@ async function fixture(initialEntry: Partial<InternalSessionEntry> = {}) {
     );
   return {
     actor,
+    store,
     append,
     write: async (...args: Parameters<typeof turn>) => committed(await append(turn(...args))),
     metadata: (
@@ -338,30 +340,59 @@ describe("memory actor transcript", () => {
   });
 
   it("replays collected promotion when its transcript identity differs from source input identity", async () => {
-    const { append, stage } = await fixture();
+    const { append, stage, store } = await fixture();
     const message = {
       role: "user",
       content: "Collected input",
       timestamp: 2,
       idempotencyKey: "collected",
     };
-    const source = pendingFacts(message, "source-input", "collected-transcript");
-    committed(await stage("stage-collected", source));
-    const plan = { ...turn({ message }), custody: { ...source, sources: [source] } };
+    const sources = ["a", "b"].map((id) =>
+      pendingFacts({ ...message, idempotencyKey: id }, "source-" + id),
+    );
+    for (const source of sources) {
+      committed(await stage("stage-" + source.inputId, source));
+    }
+    const plan = {
+      ...turn({ message }),
+      custody: { ...pendingFacts(message, "aggregate-input", "collected-transcript"), sources },
+    };
+    const expectSourcePositions = async (entryId: string) => {
+      for (const source of sources) {
+        const snapshot = await readMemory(store, "session.pendingInput.read", {
+          kind: "source",
+          sessionKey,
+          sessionId,
+          idempotencyKey: source.idempotencyKey,
+          pendingOnly: false,
+        });
+        expect(snapshot).toMatchObject({
+          committedMessageSeq: 2,
+          pending: { consumed_event_id: entryId },
+        });
+      }
+    };
     const first = committed(await append(plan));
-    expectPending(first.receipt, "collected-transcript", ["source-input"]);
+    expectPending(first.receipt, "collected-transcript", ["source-a", "source-b"]);
+    await expectSourcePositions("collected-transcript");
     const replay = committed(await append(plan));
     expectMessage(replay.receipt, false, "collected-transcript", message);
     expectPending(replay.receipt, "collected-transcript", []);
     expect(replay.receipt.transcript.after).toEqual(first.receipt.transcript.after);
     const moved = committed(
       await append({
-        ...turn({ message, eventId: "copy", idempotencyLookup: "caller-checked" }),
+        ...turn({
+          message,
+          eventId: "copy",
+          parentId: "user-1",
+          idempotencyLookup: "caller-checked",
+        }),
         custody: plan.custody,
         relocation: "collected-transcript",
       }),
     );
     expectPending(moved.receipt, "copy", []);
+    await expectSourcePositions("copy");
     const afterMove = committed(
       await append({ ...plan, custody: { ...plan.custody, transcriptInputId: "copy" } }),
     );

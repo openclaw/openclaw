@@ -122,7 +122,7 @@ export function createSessionActorMemoryMessages(
             sourceRow.message_json !== source.messageJson ||
             sourceRow.state !== "queued" ||
             (sourceRow.consumed_event_id !== null &&
-              sourceRow.consumed_event_id !== facts?.inputId)))
+              sourceRow.consumed_event_id !== facts?.transcriptInputId)))
       ) {
         throw new SessionPendingInputCustodyError(
           "Pending input custody changed before transcript promotion",
@@ -137,7 +137,7 @@ export function createSessionActorMemoryMessages(
     });
     const promoted =
       usesCustody &&
-      accepted.every((value) => !value || value.consumed_event_id === facts?.inputId);
+      accepted.every((value) => !value || value.consumed_event_id === facts?.transcriptInputId);
     const relocating = promoted && input.custody?.relocation !== undefined;
     const acceptedMessage =
       usesCustody && facts ? parseSessionPendingInputMessage(facts.messageJson) : undefined;
@@ -155,20 +155,22 @@ export function createSessionActorMemoryMessages(
         return undefined;
       }
       const ids: string[] = [];
-      if (!promoted) {
+      if (!promoted || (facts.sources && relocatedId)) {
         for (const [index, source] of sources.entries()) {
           const current = accepted[index];
           if (current) {
             if (facts.sources) {
               state.pendingInputs.set(source.idempotencyKey, {
                 ...current,
-                consumed_event_id: facts.inputId,
+                consumed_event_id: relocatedId ?? facts.transcriptInputId,
                 origin_source_json: null,
               });
             } else {
               state.pendingInputs.delete(source.idempotencyKey);
             }
-            ids.push(source.inputId);
+            if (!promoted) {
+              ids.push(source.inputId);
+            }
           }
         }
         state.hot.pendingInputs = [...state.pendingInputs.values()].map(
