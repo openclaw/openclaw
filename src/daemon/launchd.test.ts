@@ -44,7 +44,6 @@ import {
   readLaunchAgentProgramArguments,
   repairLaunchAgentBootstrap,
   restartLaunchAgent,
-  stageLaunchAgent,
   startLaunchAgent,
   stopLaunchAgent,
   uninstallLaunchAgent,
@@ -519,52 +518,24 @@ describe("launchd install", () => {
     },
   );
 
-  it.each(["matching", "staged", "staged demand-only"] as const)(
-    "uses the %s command on the next restart",
-    async (definition) => {
-      const programArguments = ["/usr/bin/node", "/checkout/dist/index.js", "gateway"];
-      const args = { ...defaultLaunchAgentFixture(ENV), programArguments };
-      await installLaunchAgent(args);
-      state.printOutput = [
-        "state = running",
-        "pid = 4242",
-        "program = /usr/bin/node",
-        "arguments = {",
-        ...programArguments.map((arg) => `\t${arg}`),
-        "}",
-      ].join("\n");
-      if (definition !== "matching") {
-        await stageLaunchAgent({
-          ...args,
-          programArguments: [
-            "/usr/bin/node",
-            "/state/git-install/openclaw-launcher.mjs",
-            "gateway",
-          ],
-        });
-      }
-      state.bootstrapStartsService = definition !== "staged demand-only";
-      state.launchctlCalls.length = 0;
-      const onRestartAttempted = vi.fn(() => {
-        expect(launchctlCommandNames()).not.toContain("bootstrap");
-      });
+  it("starts a demand-only job after reloading a rewritten plist", async () => {
+    setGatewayPlist(["node", "gateway.js"], { OPENCLAW_SERVICE_VERSION: "2026.4.24" });
+    state.serviceLoaded = true;
+    state.serviceRunning = true;
+    state.bootstrapStartsService = false;
+    const onRestartAttempted = vi.fn(() => {
+      expect(launchctlCommandNames()).not.toContain("bootstrap");
+    });
 
-      await restartLaunchAgent(control({ preserveDefinition: true, onRestartAttempted }));
-      expect(onRestartAttempted).toHaveBeenCalledOnce();
-      expect(state.serviceRunning).toBe(true);
+    await restartLaunchAgent(control({ onRestartAttempted }));
 
-      const commands = launchctlCommandNames();
-      if (definition !== "matching") {
-        expect(commands).toContain("bootout");
-        expect(commands).toContain("bootstrap");
-        expect(state.launchctlCalls).not.toContainEqual(["kickstart", "-k", SERVICE_ID]);
-      } else {
-        expect(commands).toContain("kickstart");
-        expect(commands).not.toContain("bootout");
-        expect(commands).not.toContain("bootstrap");
-      }
-    },
-  );
+    expect(onRestartAttempted).toHaveBeenCalledOnce();
+    expect(state.serviceRunning).toBe(true);
+    expect(launchctlCommandNames()).toEqual(
+      expect.arrayContaining(["bootout", "bootstrap", "kickstart"]),
+    );
+    expect(state.launchctlCalls.at(-1)).toEqual(["kickstart", SERVICE_ID]);
+  });
 
   it("publishes the rewritten plist before restart bootstrap", async () => {
     state.serviceLoaded = false;

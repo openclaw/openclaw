@@ -296,6 +296,7 @@ async function prepareLaunchAgentActivation(
     skipEnable?: boolean;
     retryPendingTeardown?: boolean;
     onBootstrapAttempted?: () => void;
+    reload?: boolean;
   }) => {
     await bootstrapLaunchAgentOrThrow({
       ...bootstrap,
@@ -303,7 +304,7 @@ async function prepareLaunchAgentActivation(
       ...options,
     });
     // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
-    if (action === "start" || preserveDefinition) {
+    if (action === "start" || preserveDefinition || options.reload) {
       assertCurrent?.();
       finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
     }
@@ -478,6 +479,7 @@ export async function restartLaunchAgent(
       await activation.bootstrapAndStart({
         retryPendingTeardown: true,
         onBootstrapAttempted: params.onRestartAttempted,
+        reload: true,
       });
     } else {
       await activation.kickstart();
