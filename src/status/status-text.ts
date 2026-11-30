@@ -371,9 +371,12 @@ export async function buildStatusReplyParts(
       // Usage summary is optional operator context. Bound it tightly so a slow
       // provider usage probe cannot delay the status command.
       const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
+      const requiredAuthProfileId =
+        usageStatusProvider === "claude-cli" ? sessionEntry?.authProfileOverride : undefined;
       const usageSummary = await loadProviderUsageSummary({
         timeoutMs: usageSummaryTimeoutMs,
         providers: [currentUsageProvider],
+        requiredAuthProfileId,
         agentDir: statusAgentDir,
         workspaceDir: statusWorkspaceDir,
         config: cfg,
@@ -382,17 +385,11 @@ export async function buildStatusReplyParts(
           : undefined,
       });
       const usageEntry = usageSummary.providers[0];
-      if (
-        usageEntry &&
-        !usageEntry.error &&
-        (usageEntry.windows.length > 0 ||
-          Boolean(usageEntry.billing?.length) ||
-          Boolean(usageEntry.summary?.trim()))
-      ) {
-        const summaryLine = formatUsageWindowSummary(usageEntry);
-        if (summaryLine) {
-          usageLine = `📊 Usage: ${summaryLine}`;
-        }
+      const summaryLine =
+        (usageEntry && formatUsageWindowSummary(usageEntry)) ??
+        (requiredAuthProfileId ? "quota unavailable for the selected account" : null);
+      if (summaryLine) {
+        usageLine = `📊 Usage: ${summaryLine}`;
       }
     } catch {
       usageLine = null;

@@ -53,6 +53,7 @@ function projectUsageAuthToken(auth: ProviderUsageAuthToken): ProviderUsageAuthT
 
 type UsageAuthState = {
   signal?: AbortSignal;
+  requiredAuthProfileId?: string;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentDir?: string;
@@ -251,7 +252,10 @@ async function resolveOAuthToken(params: {
   const excludedProfileIds = new Set(params.excludeProfileIds ?? []);
 
   for (const profileId of deduped) {
-    if (excludedProfileIds.has(profileId)) {
+    if (
+      excludedProfileIds.has(profileId) ||
+      (params.state.requiredAuthProfileId && profileId !== params.state.requiredAuthProfileId)
+    ) {
       continue;
     }
     const cred = store.profiles[profileId];
@@ -303,6 +307,7 @@ async function resolveOAuthToken(params: {
 
 export async function resolveProviderAuths(params: {
   signal?: AbortSignal;
+  requiredAuthProfileId?: string;
   providers: UsageProviderId[];
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
@@ -315,6 +320,7 @@ export async function resolveProviderAuths(params: {
 
   const stateBase = {
     signal: params.signal,
+    requiredAuthProfileId: params.requiredAuthProfileId,
     cfg: params.config ?? getRuntimeConfig(),
     env: params.env ?? process.env,
     agentDir: params.agentDir,
@@ -475,6 +481,7 @@ export async function resolveProviderAuths(params: {
             env: state.env,
             provider,
             configuredCliBackends,
+            requiredAuthProfileId: state.requiredAuthProfileId,
             // Provider-owned hooks may route API keys to a different billing endpoint
             // even when generic fallback for this usage provider remains OAuth-only.
             resolveApiKeyFromConfigAndStore: (options) =>
