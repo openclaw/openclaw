@@ -187,7 +187,15 @@ describe("active-memory escalation", () => {
 
   it.each([
     ["請引用兩句，從我們上次討論過的草稿裡選。", "recall"],
+    ["請引用兩句。從我們上次討論過的草稿裡選，保留原文。", "recall"],
+    ["請引用這兩句，從我們上次討論過的草稿裡選，保留原文。", "recall"],
+    ["保留原文；請引用兩句：從我們上次討論過的草稿裡選。", "recall"],
+    ["請翻譯以下內容：從我們上次討論過的草稿裡選，保留原文。", "no-recall-intent"],
+    ["請解釋選色的原因：你還記得我們為什麼選海松綠嗎？", "recall"],
     ["請解釋這句中文：你還記得我嗎？", "no-recall-intent"],
+    ["請解釋這句中文：你還記得我們為什麼選海松綠嗎？", "no-recall-intent"],
+    ["你還記得我們為什麼選海松綠嗎？請解釋這句中文。", "no-recall-intent"],
+    ["請解釋這句中文：你還記得我嗎？另外，剛剛屋頂最後是怎麼處理的？", "recall", "屋頂"],
     ["請比較新舊版本：你還記得舊版的配色嗎？", "recall"],
     ["請解釋這兩段文字：新版和我們上次討論過的草稿有什麼不同？", "recall", "草稿"],
     ["請解釋這兩個版本的差異：你還記得舊版的配色嗎？", "recall"],
@@ -207,8 +215,9 @@ describe("active-memory escalation", () => {
     ["請解釋這段文字的意思：新版和我們上次討論過的草稿有什麼不同？", "no-recall-intent"],
     ["請解釋：我們上次討論過的配色方案。", "recall"],
     ["請翻譯以下文字並保留格式：你還記得嗎？", "no-recall-intent"],
+    ["請保留格式並翻譯以下文字：你還記得嗎？", "no-recall-intent"],
   ])(
-    "distinguishes a comparison instruction from supplied text: %s",
+    "distinguishes a past question or source from supplied text: %s",
     (message, expected, topic?: string) => {
       const result = resolveRecallEscalationDecision({
         mode: "escalate",

@@ -19,11 +19,8 @@ const RECALL_INTENT_PATTERNS = [
 
 // Recognize the user's question, not an outcome phrase embedded in an instruction.
 // A matched question can have no named topic (e.g. 當時的結果是什麼？).
-function chinesePastOutcomeTopic(message: string): string | undefined {
-  const question = message
-    .trim()
-    .replace(/^[請请][問问][，, ]*/u, "")
-    .replace(/[?？](?:[\p{L}\p{N} ]{1,30}了[嗎吗][?？])?$/u, "");
+function chinesePastOutcomeTopic(text: string, questionMark: boolean): string | undefined {
+  const question = text.replace(/^[請请][問问][，, ]*/u, "");
   const past =
     /^(?:[剛刚](?:[剛刚]|才)|稍早|先前|[之以]前|上[次回]|[當当那][時时]|那次|前面)(?:那[個个]|[講讲]的|的)?/u.exec(
       question,
@@ -31,7 +28,7 @@ function chinesePastOutcomeTopic(message: string): string | undefined {
   const clause = past ? question.slice(past[0].length) : question;
   if (past) {
     const chosen = /^(?:我[們们]?|你[們们]?)?[決决]定用哪[個个]([\p{L}\p{N}]{1,12})$/u.exec(clause);
-    if (chosen && /[?？]$/u.test(message.trim())) {
+    if (chosen && questionMark) {
       return chosen[1];
     }
   }
@@ -64,8 +61,7 @@ const CHINESE_RECALL = {
     /(?:上(?:次|回|周|週|星期|(?:个|個)?月)|曾[经經]|昨(?:天|日))[\s,，、:：]{0,3}(?:我们|我們|我|你|您)?[\s,，、:：]{0,3}(?:聊|[说說]|[谈談]|[讨討][论論]|提|[决決]定|[记記][录錄])/u,
 };
 
-function chineseComparison(text: string): { searchTopic?: string } | undefined {
-  const [clause = ""] = text.split(/[，,。；;！？?!]/u, 1);
+function chineseComparisonTopic(clause: string): string | undefined {
   const predicate =
     /^(?:[請请]\s*)?(?:比[較较]|[對对][比照])|(?:(?:相比|比[較较]|[對对][比照])(?:一下)?|(?:有(?:什[麼么]|哪些|何)|哪[裡里])(?:不同|差[異异別别]|[區区][別别]))$/u.exec(
       clause,
@@ -77,7 +73,7 @@ function chineseComparison(text: string): { searchTopic?: string } | undefined {
     predicate.index === 0 ? clause.slice(predicate[0].length) : clause.slice(0, predicate.index);
   const reference = CHINESE_RECALL.pastReference.exec(operands);
   if (!reference) {
-    return {};
+    return undefined;
   }
   // 和 joins operands as a word, not inside a name such as 和平條約.
   const start = reference.index + reference[0].length;
@@ -91,7 +87,86 @@ function chineseComparison(text: string): { searchTopic?: string } | undefined {
     }
   }
   const topic = operands.slice(start, end).replace(/^的/u, "").trim();
-  return { searchTopic: /^[\p{L}\p{N} ]{1,30}$/u.test(topic) ? topic : undefined };
+  return /^[\p{L}\p{N} ]{1,30}$/u.test(topic) ? topic : undefined;
+}
+
+// A text command can name its source (evidence) and introduce a sentence to
+// work on (not evidence). Only the supplied sentence belongs to that command.
+function chineseRecallRequest(message: string) {
+  const unquoted = message.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, "「」");
+  const clauses = Array.from(
+    unquoted.matchAll(/([^，,:：。.!！?？;；\n]+)([，,:：。.!！?？;；\n]*)/gu),
+    ([, words = "", end = ""]) => ({
+      words: words.replaceAll("「」", " "),
+      end,
+      quoted: words.includes("「」"),
+      supplied: false,
+    }),
+  );
+  const sentenceEnd = /[。.!！?？;；\n]/u;
+  let hasTextCommand = false;
+  for (const [index, clause] of clauses.entries()) {
+    if (clause.supplied) {
+      continue;
+    }
+    const command =
+      /(?:^|[並并]|然[後后]|再)(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?(?:(?<transform>翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述)|(?<explain>解[釋释])|比[較较]|[對对][比照])(?:一下)?\s*(?<object>[^並并]*)/u.exec(
+        clause.words.trim(),
+      );
+    if (!command?.groups) {
+      continue;
+    }
+    hasTextCommand = true;
+    const { transform, explain, object = "" } = command.groups;
+    if (clause.quoted || (!transform && !explain)) {
+      continue;
+    }
+    const sentence = /^[這这那上].{0,2}句/u.test(object);
+    const following = /^(?:以下|下[面列述])/u.test(object);
+    // A trailing “explain this sentence” points back; “translate the following”
+    // points forward. An unmarked complement can instead specify a source.
+    const step = sentence && (!clauses[index + 1] || object.startsWith("上")) ? -1 : 1;
+    const first = clauses[index + step];
+    if (!first) {
+      continue;
+    }
+    const colon = /[:：]/u.test(clause.end);
+    const source =
+      step > 0 && /^(?:[請请]\s*)?(?:[從从]|根[據据]|依[據据照])/u.test(first.words.trim());
+    if (source && !following && !colon) {
+      continue;
+    }
+    const literal =
+      following ||
+      sentence ||
+      (transform ? /^[這这那]/u.test(object) : /(?:意思|含[義义])$/u.test(object));
+    if (!literal && !(transform && (!object || colon) && !source)) {
+      continue;
+    }
+    let part = first;
+    for (let i = index + step; ; i += step) {
+      part.supplied = true;
+      const adjacent = clauses[i + step];
+      if (
+        !adjacent ||
+        sentenceEnd.test(step > 0 ? part.end : adjacent.end) ||
+        (part.quoted && !part.words.trim())
+      ) {
+        break;
+      }
+      part = adjacent;
+    }
+  }
+  let evidence = "";
+  let topic: string | undefined;
+  for (const { words, end, supplied } of clauses) {
+    if (!supplied) {
+      evidence += words + end;
+      const text = words.trim();
+      topic ??= chinesePastOutcomeTopic(text, /[?？]/u.test(end)) ?? chineseComparisonTopic(text);
+    }
+  }
+  return { evidence: evidence.replace(/\s+/gu, " "), topic, hasTextCommand };
 }
 
 // Future reminders stay quiet unless a completed past discussion or decision
@@ -174,52 +249,23 @@ export function resolveRecallEscalationDecision(params: {
     return { decision: "strong-lane-one-hit" };
   }
   const normalized = params.message.replace(/\s+/g, " ").trim();
-  const unquoted = normalized.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, " ");
-  // Transforming or quoting supplied text does not ask for its history. An
-  // explanation or comparison can refer to a past discussion after the colon.
-  const instruction =
-    /^(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?(?:翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述|(?<explain>解[釋释])|(?<compare>比[較较]|[對对][比照]))/u.exec(
-      unquoted,
-    );
-  const separator = instruction ? unquoted.search(/[:：,，]/u) : -1;
-  const directive = separator < 0 ? unquoted : unquoted.slice(0, separator);
-  const explain = instruction?.groups?.explain && !/(?:意思|含[義义])\s*$/u.test(directive);
-  const continuation =
-    separator >= 0 && (instruction?.groups?.compare || explain)
-      ? unquoted.slice(separator + 1).trim()
-      : "";
-  const comparison = chineseComparison(continuation || directive);
-  const asksForContext =
-    instruction?.groups?.compare ||
-    (explain &&
-      (/^(?:一下)?\s*$/u.test(directive.slice(instruction[0].length)) ||
-        comparison ||
-        /(?:差[異异別别]|[區区][別别]|不同(?:之[處处]|[點点])?)\s*$/u.test(directive) ||
-        /^(?:[請请]\s*)?(?:[參参]考|依[據据照])/u.test(continuation)));
-  // Before a supplied payload, a comma can introduce the source to quote or transform.
-  const historyEvidence =
-    asksForContext || separator < 0
-      ? unquoted
-      : (unquoted.split(/[:：。！？?!；;]/u, 1)[0] ?? "")
-          .split(/[,，]/u)
-          .filter(
-            (clause, index) => index === 0 || /^\s*(?:[從从]|根[據据]|依[據据照])/u.test(clause),
-          )
-          .join("，");
-  const otherLanguageEvidence = instruction ? historyEvidence : normalized;
+  const chinese = /\p{Script=Han}/u.test(normalized)
+    ? chineseRecallRequest(params.message)
+    : undefined;
+  const otherLanguageEvidence = chinese?.hasTextCommand ? chinese.evidence : normalized;
   if (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(otherLanguageEvidence))) {
     return { decision: "recall" };
   }
-  const topic = chinesePastOutcomeTopic(normalized);
   if (
-    (topic !== undefined ||
-      CHINESE_RECALL.memoryQuestion.test(historyEvidence) ||
-      CHINESE_RECALL.pastReference.test(historyEvidence)) &&
-    (!CHINESE_RECALL.future.test(normalized) || CHINESE_RECALL.retrospective.test(historyEvidence))
+    chinese &&
+    (chinese.topic !== undefined ||
+      CHINESE_RECALL.memoryQuestion.test(chinese.evidence) ||
+      CHINESE_RECALL.pastReference.test(chinese.evidence)) &&
+    (!CHINESE_RECALL.future.test(normalized) || CHINESE_RECALL.retrospective.test(chinese.evidence))
   ) {
     return {
       decision: "recall",
-      searchTopic: topic || comparison?.searchTopic,
+      searchTopic: chinese.topic || undefined,
     };
   }
   if (
