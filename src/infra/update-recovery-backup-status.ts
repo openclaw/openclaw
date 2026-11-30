@@ -3,6 +3,8 @@ import { resolveStateDir } from "../config/paths.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { formatErrorMessage } from "./errors.js";
 import {
+  type UpdateRecoveryBackupRead,
+  type UpdateRecoveryCaptureFault,
   hasUpdateRecoveryForwardResolution,
   readUpdateRecoveryBackups,
 } from "./update-recovery-backup-reader.js";
@@ -27,7 +29,32 @@ function resolveUpdateRecoveryTerminalOutcome(
   return undefined;
 }
 
-function unreadableCapture(directory: string, error: string, isCapture = true) {
+function unreadableCapture(
+  directory: string,
+  error: string,
+  isCapture = true,
+  fault?: UpdateRecoveryCaptureFault,
+  detail?: string,
+) {
+  const reason = error.replace(/\.+$/u, "");
+  if (fault === "foreign") {
+    // The capture was read; it records another state directory or run, so it is not damaged.
+    return {
+      directory,
+      status: "foreign" as const,
+      nextAction: "openclaw update cleanup --dry-run",
+      message: `Update capture at ${directory} belongs to another state or update run: ${detail ?? reason}. It is not used for recovery here. \`openclaw update cleanup --dry-run\` shows whether cleanup would retire it and why; nothing is removed without confirmation.`,
+    };
+  }
+  if (fault === "unverified") {
+    // The check could not finish; the capture itself may be intact, so a retry is the first step.
+    return {
+      directory,
+      status: "unverified" as const,
+      nextAction: "openclaw update status",
+      message: `Update capture at ${directory} could not be verified: ${reason}. This may be temporary; run \`openclaw update status\` again. Retained files are unverified evidence for manual inspection.`,
+    };
+  }
   const subject = isCapture ? "Update capture" : "Update capture root";
   const retained = isCapture
     ? "Retained files are unverified evidence for manual inspection."
@@ -37,7 +64,7 @@ function unreadableCapture(directory: string, error: string, isCapture = true) {
     status: "unreadable" as const,
     nextAction:
       "Preserve this capture and current state; inspect with openclaw update status --json before manual recovery.",
-    message: `${subject} at ${directory} is unreadable: ${error}. ${retained}`,
+    message: `${subject} at ${directory} is unreadable: ${reason}. ${retained}`,
   };
 }
 
@@ -67,8 +94,8 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
       return {
         captures: byDirectory,
         evidence: [
-          ...unreadableRoots.map((item) => ({
-            kind: "unreadable" as const,
+          ...unreadableRoots.map((item): UpdateRecoveryBackupRead => ({
+            kind: "unreadable",
             directory: item.path,
             error: "directory permissions deny reading it",
           })),
@@ -81,7 +108,13 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
   const classified = await Promise.all(
     evidence.map(async (entry) => {
       if (entry.kind === "unreadable") {
-        return unreadableCapture(entry.directory, entry.error, captures.has(entry.directory));
+        return unreadableCapture(
+          entry.directory,
+          entry.error,
+          captures.has(entry.directory),
+          entry.fault,
+          entry.detail,
+        );
       }
       const directory = entry.kind === "sealed" ? entry.ref.directory : entry.directory;
       const cleanup = captures.get(directory)!;
