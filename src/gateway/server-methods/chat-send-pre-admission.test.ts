@@ -312,6 +312,8 @@ it.each([false, true])("scopes Stop by agent and optional session ID (%s)", (str
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     params.context.getRuntimeConfig = () => cfg;
+    // Routing is under test; without a session row these runs have no creator, so an admin stops.
+    params.client = { connect: gatewayConnect(["operator.admin"]) } as never;
     const normalized = await normalizeChatSendRequest({
       client: params.client,
       params: {

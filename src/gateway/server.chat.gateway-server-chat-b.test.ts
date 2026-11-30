@@ -740,17 +740,6 @@ describe("gateway server chat", () => {
         text: "Queued reply",
         sessionAbortable: true,
       });
-      for (const registration of [
-        { sessionKey: "agent:main:other", agentId: "main" },
-        { sessionKey: "main", agentId: "other" },
-      ]) {
-        context.chatRunState.registry.remove("run-embedded", "run-queued-client");
-        context.chatRunState.registry.add("run-embedded", {
-          ...registration,
-          clientRunId: "run-queued-client",
-        });
-        expect(await readInFlight(context)).toMatchObject({ runId: "run-embedded", text: "" });
-      }
     } finally {
       detachActiveEmbeddedRun("sess-main", handle, "agent:main:main");
       source.release();

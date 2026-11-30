@@ -81,6 +81,7 @@ export async function repository(
     }),
   );
   await fs.writeFile(path.join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  await fs.writeFile(path.join(source, "pnpm-workspace.yaml"), "packages: [.]\n");
   if (releaseAware) {
     await fs.mkdir(path.join(source, "src", "update"), { recursive: true });
     await fs.writeFile(path.join(source, "src", "update", "check-release.ts"), "");
@@ -116,6 +117,7 @@ const fs = require('node:fs');
 const cp = require('node:child_process');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('10.0.0'); process.exit(0); }
+if (args[0] === 'config' && args[1] === 'get') { console.log('undefined'); process.exit(0); }
 fs.appendFileSync('steps.txt', args.join(' ') + '\\n');
 if (args[0] === 'install') {
   if (args.join(' ') !== 'install --frozen-lockfile') process.exit(9);

@@ -349,7 +349,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               dispatchStartedAtMs,
             );
             registerChatSendToolEventRecipients(
-              { client, context, cfg, sessionKey, selectedAgent, storePath },
+              { client, context, sessionKey, selectedAgent, storePath },
               runId,
             );
             return options?.completionSource;

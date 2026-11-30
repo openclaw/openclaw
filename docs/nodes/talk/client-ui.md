@@ -16,6 +16,19 @@ sidebarTitle: "Client UI"
 - Menu bar: **Talk Mode** starts or stops the current Talk session.
 - Overlay: the orb renders the universal talk waveform (shared with iOS, watchOS, and Android). Listening follows the live mic level, Speaking follows the actual TTS playback envelope, Thinking breathes softly. Click the orb to pause/resume, double-click to stop speaking, click X to exit Talk mode.
 
+## Apple status chimes
+
+iOS and macOS play three device-local cues during Talk:
+
+- **Listening**: the call is ready for speech.
+- **Call end**: you end a call that reached readiness.
+- **Ready for reply**: native speech recognition resumes after a completed spoken reply.
+
+Live calls are always listening, so they don't play **Ready for reply**.
+Use **Status chimes** in the device controls on **Settings → Talk** to change each cue.
+The cues default to on. An existing macOS **Phase sounds** opt-out keeps unset chime preferences off.
+On macOS, the new cues replace Submarine and Bottle. Pop no longer plays, and **Phase sounds** retains Tink.
+
 ## Apple Watch UI
 
 Tap **Connect Apple Watch** in iPhone **Settings → Apple Watch**, then open

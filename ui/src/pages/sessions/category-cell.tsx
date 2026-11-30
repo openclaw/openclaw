@@ -12,6 +12,7 @@ type CategoryCellProps = {
   loading: boolean;
   categoryOptions: string[];
   groupWriteDisabledReason?: string;
+  groupCreateDisabledReason?: string;
   onAssignCategory: (key: string, category: string | null) => void;
   onRequestNewCategory: (sessionKey?: string) => void;
 };
@@ -49,7 +50,13 @@ export function CategoryCell(props: CategoryCellProps & { row: GatewaySessionRow
             </option>
           )}
         </For>
-        <option data-action="create">{t("sessionsView.newGroup")}</option>
+        <option
+          data-action="create"
+          disabled={Boolean(props.groupCreateDisabledReason)}
+          title={props.groupCreateDisabledReason}
+        >
+          {t("sessionsView.newGroup")}
+        </option>
       </select>
     </td>
   );
