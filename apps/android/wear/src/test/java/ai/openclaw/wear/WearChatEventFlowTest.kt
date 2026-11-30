@@ -33,9 +33,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -59,6 +63,11 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowTextToSpeech
 import java.util.concurrent.atomic.AtomicInteger
+
+private fun WearViewModel.sendReply(
+  text: String,
+  onAccepted: (String) -> Unit = {},
+): Boolean = sendReply(state.value.draftTarget, text, onAccepted)
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = WearApplication::class, sdk = [35])
@@ -1119,9 +1128,9 @@ class WearChatEventFlowTest {
       for (text in listOf("", "Live reply")) {
         withFlow { flow ->
           flow.observeApp()
-          assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+          assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
           flow.emit("delta", eventRunId = run, text = text)
-          assertTrue("Every active stream disables input: run=$run text=$text", SemanticsProperties.Disabled in flow.appAction("Type").config)
+          assertTrue("Every active stream disables input: run=$run text=$text", SemanticsProperties.Disabled in flow.composerAction().config)
           var accepted = false
           assertEquals(false, flow.vm.sendReply("Late input") { accepted = true })
           assertEquals(false, accepted)
@@ -1133,7 +1142,7 @@ class WearChatEventFlowTest {
           assertEquals(listOf(run), flow.abortRuns)
           assertNull(flow.state.streamText)
           assertNull(flow.state.activeRunId)
-          assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+          assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
           flow.send()
           assertEquals(1, flow.sendRequests)
         }
@@ -1186,7 +1195,7 @@ class WearChatEventFlowTest {
         assertEquals(controlRun, flow.state.replyCompletion?.runId)
         assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
         assertNull(speech.lastSpokenText)
-        assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+        assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
 
         flow.sendAck = null
         flow.sendGate = null
@@ -1311,7 +1320,7 @@ class WearChatEventFlowTest {
         flow.observeApp()
         flow.send()
         val firstRun = flow.runId
-        assertTrue(SemanticsProperties.Disabled in flow.appAction("Type").config)
+        assertTrue(SemanticsProperties.Disabled in flow.composerAction().config)
         val context = flow.appAction("Session: Test chat")
         assertTrue("Explicit context navigation is not a new reply", SemanticsProperties.Disabled !in context.config)
         if (navigate) {
@@ -1324,7 +1333,7 @@ class WearChatEventFlowTest {
           flow.clickAppAction("Abort run")
           flow.idle()
           assertEquals("A failed Abort retains the pending owner", firstRun, flow.state.pendingReply?.runId)
-          assertTrue(SemanticsProperties.Disabled in flow.appAction("Type").config)
+          assertTrue(SemanticsProperties.Disabled in flow.composerAction().config)
           assertTrue(SemanticsProperties.Disabled !in flow.appAction("Abort run").config)
           flow.abortFails = false
           flow.clickAppAction("Abort run")
@@ -1332,7 +1341,7 @@ class WearChatEventFlowTest {
           assertEquals("Pending-only Abort targets the owned send", listOf(firstRun, firstRun), flow.abortRuns)
         }
         assertNull(flow.state.pendingReply)
-        assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+        assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
         assertEquals(true, flow.vm.sendReply("New message"))
         flow.idle()
         assertEquals(2, flow.sendRequests)
@@ -1349,10 +1358,10 @@ class WearChatEventFlowTest {
       val firstRun = flow.runId
       assertNotNull(flow.state.failure)
       flow.observeApp()
-      assertTrue("Deliberate retry remains available", SemanticsProperties.Disabled !in flow.appAction("Type").config)
+      assertTrue("Deliberate retry remains available", SemanticsProperties.Disabled !in flow.composerAction().config)
       flow.vm.refresh()
       flow.idle()
-      assertTrue("Refresh does not discard retry authority", SemanticsProperties.Disabled !in flow.appAction("Type").config)
+      assertTrue("Refresh does not discard retry authority", SemanticsProperties.Disabled !in flow.composerAction().config)
       assertEquals(false, flow.vm.sendReply("Different message"))
       flow.sendFails = false
       assertEquals(true, flow.vm.sendReply("  Hello  "))
@@ -1379,7 +1388,7 @@ class WearChatEventFlowTest {
       assertEquals(false, flow.state.sending)
       assertNull(flow.state.pendingReply)
       assertNull(flow.state.replyCompletion)
-      assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+      assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
 
       flow.sendFails = false
       flow.submitFromApp("Corrected message")
@@ -1389,7 +1398,7 @@ class WearChatEventFlowTest {
       assertNull(flow.state.failure)
       flow.emit("final")
       assertNull(flow.state.pendingReply)
-      assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+      assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
     }
 
   @Test
@@ -1460,7 +1469,7 @@ class WearChatEventFlowTest {
       assertNull(flow.state.replyAbort)
       assertNull(flow.state.replyCompletion)
       assertEquals(WearConversationFailure.INTERNAL_ERROR, flow.state.conversationFailure)
-      assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+      assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
 
       flow.sendGate = null
       flow.submitFromApp(invalidText)
@@ -1485,7 +1494,7 @@ class WearChatEventFlowTest {
       assertEquals(correctedRun, flow.state.pendingReply?.runId)
       assertTrue(flow.state.sending)
       assertNull(flow.state.failure)
-      assertTrue(SemanticsProperties.Disabled in flow.appAction("Type").config)
+      assertTrue(SemanticsProperties.Disabled in flow.composerAction().config)
 
       correctedGate.complete(Unit)
       flow.idle()
@@ -1495,7 +1504,7 @@ class WearChatEventFlowTest {
       flow.historyMessages = """[{"id":"corrected","role":"assistant","content":"Corrected reply","idempotencyKey":"$correctedRun"}]"""
       flow.emit("final", eventRunId = correctedRun)
       assertNull(flow.state.pendingReply)
-      assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+      assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
       assertEquals(listOf("Corrected reply"), speech.spokenTextList)
     }
 
@@ -1719,7 +1728,7 @@ class WearChatEventFlowTest {
   }
 
   @Test
-  fun explicitNavigationRetiresTheOldInvocationAndRetryScope() =
+  fun explicitNavigationRetiresTheOldInvocationButKeepsTheDraftRetryIdentity() =
     withFlow { flow ->
       val oldSession = checkNotNull(flow.state.selectedSession)
       val oldGate = CompletableDeferred<Unit>()
@@ -1738,7 +1747,7 @@ class WearChatEventFlowTest {
       flow.sendGate = null
       flow.sendFails = false
       flow.send()
-      assertTrue(flow.runId != oldRun)
+      assertEquals(oldRun, flow.runId)
     }
 
   @Test
@@ -1841,7 +1850,7 @@ class WearChatEventFlowTest {
       flow.vm.abort()
       flow.idle()
       assertEquals(ownRun, flow.state.pendingReply?.runId)
-      assertTrue("The completed key is no longer an available retry", SemanticsProperties.Disabled in flow.appAction("Type").config)
+      assertTrue("The completed key is no longer an available retry", SemanticsProperties.Disabled in flow.composerAction().config)
       flow.historyFails = false
       flow.historyRun = null
       flow.vm.refresh()
@@ -2069,12 +2078,12 @@ class WearChatEventFlowTest {
           assertEquals(false, accepted)
           assertEquals(1, flow.sendRequests)
           assertEquals(ownRun, flow.state.pendingAbortRunId)
-          assertTrue(SemanticsProperties.Disabled in flow.appAction("Type").config)
+          assertTrue(SemanticsProperties.Disabled in flow.composerAction().config)
           flow.abortGate?.complete(Unit)
           flow.idle()
           assertNull(flow.state.pendingAbortRunId)
           assertEquals(if (terminalBeforeAck && mode != "confirmed") "Partial reply" else null, speech.lastSpokenText)
-          assertTrue("Submission recovers when Abort has an outcome", SemanticsProperties.Disabled !in flow.appAction("Type").config)
+          assertTrue("Submission recovers when Abort has an outcome", SemanticsProperties.Disabled !in flow.composerAction().config)
           flow.historyMessages = "[]"
           flow.submitFromApp("Hello")
           val nextRun = flow.runId
@@ -2100,7 +2109,7 @@ class WearChatEventFlowTest {
       flow.abortGate = CompletableDeferred()
       flow.vm.abort()
       flow.idle()
-      assertTrue(SemanticsProperties.Disabled in flow.appAction("Type").config)
+      assertTrue(SemanticsProperties.Disabled in flow.composerAction().config)
       val context = flow.appAction("Session: Test chat")
       assertTrue(SemanticsProperties.Disabled !in context.config)
       assertEquals(true, context.config[SemanticsActions.OnClick].action?.invoke())
@@ -2111,7 +2120,7 @@ class WearChatEventFlowTest {
       assertNull(flow.state.pendingReply)
       flow.abortGate?.complete(Unit)
       flow.idle()
-      assertTrue(SemanticsProperties.Disabled !in flow.appAction("Type").config)
+      assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
     }
 
   @Test
@@ -2647,6 +2656,107 @@ class WearChatEventFlowTest {
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun voiceDictateShowsOrdinaryErrorOnChat() = voiceInputShowsOutcome(dictate = true, failure = true)
 
+  @Test
+  @Config(qualifiers = "w227dp-h227dp-round-hdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun typeAndDictateSendToTheirOriginalBackgroundGateway() {
+    for (dictate in listOf(false, true)) {
+      withFlow { flow ->
+        flow.observeMainActivity(WearLaunchTarget.Voice)
+        flow.launchVoiceInput(dictate)
+        flow.gatewayRoute = "gateway-b"
+        flow.vm.refresh()
+        flow.idle()
+        flow.completeInput(dictate, "Only for Gateway A")
+        assertEquals(listOf("Only for Gateway A"), flow.sentMessages)
+        assertEquals("gateway-a", flow.sentGatewayRoute)
+        assertNull(flow.state.pendingReply)
+        assertNull(flow.state.draftNotice)
+        assertTrue(
+          flow.vm.drafts.value
+            .isEmpty(),
+        )
+      }
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun offlineBackgroundReplyRestoresAnEditableDraftOnItsOriginalChat() =
+    withFlow { flow ->
+      flow.observeApp()
+      flow.clickAppAction("Type")
+      flow.gatewayRoute = "gateway-b"
+      flow.vm.refresh()
+      flow.idle()
+      flow.sendFails = true
+      flow.sendErrorCode = "gateway_changed"
+      flow.completeInput(dictate = false, text = "For A")
+      assertEquals(WearDraftNotice.SAVED, flow.state.draftNotice)
+      assertNull(flow.state.failure)
+      assertNull(flow.state.pendingReply)
+      assertNull(flow.editableDraft())
+      flow.vm.dismissDraftNotice()
+      flow.gatewayRoute = "gateway-a"
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(
+        "For A",
+        flow
+          .editableDraft()
+          ?.config
+          ?.getOrNull(SemanticsProperties.EditableText)
+          ?.text,
+      )
+      assertEquals(1, flow.sendRequests)
+      flow.sendFails = false
+      flow.submitFromApp("Edited on A")
+      assertEquals(listOf("For A", "Edited on A"), flow.sentMessages)
+      assertEquals("gateway-a", flow.sentGatewayRoute)
+      assertTrue(
+        flow.vm.drafts.value
+          .isEmpty(),
+      )
+    }
+
+  @Test
+  fun capturedOwnerAndUnconfirmedIdentitySurviveSavedStateWithoutSendingOnRestore() =
+    withFlow { flow ->
+      flow.recreateViewModel()
+      val origin = checkNotNull(flow.state.draftTarget)
+      assertTrue(flow.vm.beginInput(flow.state))
+      flow.gatewayRoute = "gateway-b"
+      flow.recreateViewModel()
+      assertEquals(origin, flow.vm.finishInput())
+      flow.sendFails = true
+      flow.vm.sendReply(origin, "Still for A")
+      flow.idle()
+      val uncertain = flow.runId
+      assertEquals(WearDraftNotice.UNCONFIRMED, flow.state.draftNotice)
+      assertNull(flow.vm.drafts.value[flow.state.draftTarget])
+      flow.gatewayRoute = "gateway-a"
+      flow.recreateViewModel()
+      assertEquals(
+        "Still for A",
+        flow.vm.drafts.value[flow.state.draftTarget]
+          ?.text,
+      )
+      assertEquals(listOf(uncertain), flow.sentRunIds)
+      flow.sendFails = false
+      flow.sendGate = CompletableDeferred()
+      flow.vm.sendReply(origin, "Still for A")
+      flow.idle()
+      flow.vm.editDraft(origin, "A later edit")
+      flow.sendGate?.complete(Unit)
+      flow.idle()
+      assertEquals(listOf(uncertain, uncertain), flow.sentRunIds)
+      assertEquals(
+        "A later edit",
+        flow.vm.drafts.value[origin]
+          ?.text,
+      )
+    }
+
   private fun voiceInputShowsOutcome(
     dictate: Boolean,
     failure: Boolean,
@@ -2655,6 +2765,7 @@ class WearChatEventFlowTest {
     flow.launchVoiceInput(dictate)
     flow.completeInput(dictate, "Hello from Voice")
     assertEquals(listOf("Hello from Voice"), flow.sentMessages)
+    assertEquals("gateway-a", flow.sentGatewayRoute)
     if (failure) {
       flow.emit("error")
     } else {
@@ -2747,6 +2858,7 @@ class WearChatEventFlowTest {
     var sendErrorCode = "internal_error"
     var sendAck: JsonObject? = null
     var gatewayConnected = true
+    var gatewayRoute = "gateway-a"
     var connectionFailure: String? = null
     var connectionStatus = "Offline"
     var statusGate: CompletableDeferred<Unit>? = null
@@ -2758,6 +2870,7 @@ class WearChatEventFlowTest {
     var sessionList = """[{"key":"agent:main:proof","displayName":"Test chat","hasActiveRun":false}]"""
     var sessionSearchList: String? = null
     val sentSessionKeys = mutableListOf<String>()
+    var sentGatewayRoute: String? = null
     val sentRunIds = mutableListOf<String>()
     val sentMessages = mutableListOf<String>()
     var historyMessages = "[]"
@@ -2783,6 +2896,22 @@ class WearChatEventFlowTest {
       vm = ViewModelProvider(owner, ViewModelProvider.AndroidViewModelFactory(app))[WearViewModel::class.java]
       idle()
       assertTrue(state.connected)
+    }
+
+    fun recreateViewModel() {
+      owner.viewModelStore.clear()
+      val saved = Bundle()
+      replyObserver
+        ?.pause()
+        ?.saveInstanceState(saved)
+        ?.stop()
+        ?.destroy()
+      val activity = Robolectric.buildActivity(ComponentActivity::class.java)
+      if (replyObserver == null) activity.setup() else activity.setup(saved)
+      replyObserver = activity
+      val factory = viewModelFactory { initializer { WearViewModel(app, createSavedStateHandle()) } }
+      vm = ViewModelProvider(activity.get(), factory)[WearViewModel::class.java]
+      idle()
     }
 
     fun send() {
@@ -2917,7 +3046,21 @@ class WearChatEventFlowTest {
         .use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
 
+    fun editableDraft(): SemanticsNode? = appNodes().firstOrNull { SemanticsActions.SetText in it.config }
+
+    fun composerAction(): SemanticsNode {
+      dismissDeliveryNotice()
+      return appAction(if (editableDraft() == null) "Type" else "Send")
+    }
+
     fun submitFromApp(text: String) {
+      dismissDeliveryNotice()
+      editableDraft()?.let { field ->
+        assertEquals(true, field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(text)))
+        clickAppAction("Send")
+        idle()
+        return
+      }
       assertEquals(true, appAction("Type").config[SemanticsActions.OnClick].action?.invoke())
       val activity = checkNotNull(replyObserver).get()
       val launch = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
@@ -2954,7 +3097,15 @@ class WearChatEventFlowTest {
       return nodes
     }
 
+    private fun dismissDeliveryNotice() {
+      if (state.draftNotice != null) {
+        vm.dismissDraftNotice()
+        settleApp()
+      }
+    }
+
     fun appAction(label: String): SemanticsNode {
+      dismissDeliveryNotice()
       val nodes = appNodes()
       return checkNotNull(
         nodes.firstOrNull { node ->
@@ -2999,6 +3150,7 @@ class WearChatEventFlowTest {
             val snapshot =
               buildJsonObject {
                 put("connected", gatewayConnected)
+                put("gatewayRoute", gatewayRoute)
                 put("status", connectionStatus)
                 connectionFailure?.let { put("failure", it) }
                 put("activeAgentId", "main")
@@ -3011,7 +3163,7 @@ class WearChatEventFlowTest {
 
           WearRpcMethod.SessionsList -> {
             val sessions = if ("search" in request.params) checkNotNull(sessionSearchList) else sessionList
-            Json.parseToJsonElement("""{"sessions":$sessions}""")
+            Json.parseToJsonElement("""{"sessions":$sessions,"gatewayRoute":"$gatewayRoute"}""")
           }
 
           WearRpcMethod.ChatHistory -> {
@@ -3041,6 +3193,7 @@ class WearChatEventFlowTest {
 
           WearRpcMethod.ChatSend -> {
             sendRequests += 1
+            sentGatewayRoute = request.params["gatewayRoute"]?.jsonPrimitive?.content
             val requestedRunId =
               request.params
                 .getValue("idempotencyKey")

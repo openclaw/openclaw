@@ -34,7 +34,7 @@ class WearProxyControllerTest {
       var problemCode: String? = "PROTOCOL_MISMATCH"
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> error("Status must not request the Gateway") },
+          requestGateway = { _, _, _ -> error("Status must not request the Gateway") },
           isGatewayConnected = { connected },
           gatewayStatusText = { "Versions differ" },
           gatewayProblemCode = { problemCode },
@@ -57,7 +57,7 @@ class WearProxyControllerTest {
       var gatewayCalls = 0
       val controller =
         WearProxyController(
-          requestGateway = { _, _ ->
+          requestGateway = { _, _, _ ->
             gatewayCalls += 1
             buildJsonObject {}
           },
@@ -98,7 +98,7 @@ class WearProxyControllerTest {
       var supportsSessionModelCatalog = true
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> buildJsonObject {} },
+          requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           hasOperatorAdminScope = { hasOperatorAdminScope },
@@ -157,7 +157,7 @@ class WearProxyControllerTest {
         }
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> error("Agent Pulse must stay on the Phone runtime boundary") },
+          requestGateway = { _, _, _ -> error("Agent Pulse must stay on the Phone runtime boundary") },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           loadAgentPulse = { sessionKey ->
@@ -201,7 +201,7 @@ class WearProxyControllerTest {
       var selectedAgent = "main"
       val controller =
         WearProxyController(
-          requestGateway = { method, _ ->
+          requestGateway = { method, _, _ ->
             gatewayRequests += 1
             requestedMethods += method
             if (!connected) {
@@ -283,7 +283,7 @@ class WearProxyControllerTest {
       val activeAgentId = "agent-32"
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> buildJsonObject {} },
+          requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           activeAgentId = { activeAgentId },
@@ -318,7 +318,7 @@ class WearProxyControllerTest {
       var selection: Pair<String, String>? = null
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> error("Selection belongs to the session owner") },
+          requestGateway = { _, _, _ -> error("Selection belongs to the session owner") },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           activeSessionKey = { "agent:main:phone" },
@@ -358,7 +358,7 @@ class WearProxyControllerTest {
       var selection: Pair<String, String>? = null
       val controller =
         WearProxyController(
-          requestGateway = { method, params ->
+          requestGateway = { method, params, _ ->
             assertEquals("models.list", method)
             assertEquals(
               json.parseToJsonElement("""{"sessionKey":"agent:main:thread-7","view":"configured","includeDetails":true}"""),
@@ -430,7 +430,7 @@ class WearProxyControllerTest {
       val overlongRef = "m".repeat(201)
       val controller =
         WearProxyController(
-          requestGateway = { _, _ ->
+          requestGateway = { _, _, _ ->
             buildJsonObject {
               put(
                 "models",
@@ -498,7 +498,7 @@ class WearProxyControllerTest {
     runTest {
       val controller =
         WearProxyController(
-          requestGateway = { _, _ ->
+          requestGateway = { _, _, _ ->
             buildJsonObject {
               put("models", JsonArray((0 until 60).map { index -> catalogModel(id = "gpt-$index", name = "GPT $index") }))
             }
@@ -542,7 +542,7 @@ class WearProxyControllerTest {
     runTest {
       val controller =
         WearProxyController(
-          requestGateway = { _, _ ->
+          requestGateway = { _, _, _ ->
             buildJsonObject {
               put("models", JsonArray((0 until 80).map { index -> catalogModel(id = "model-$index", name = "Model $index", provider = "provider") }))
             }
@@ -582,7 +582,7 @@ class WearProxyControllerTest {
     runTest {
       val controller =
         WearProxyController(
-          requestGateway = { _, _ ->
+          requestGateway = { _, _, _ ->
             buildJsonObject {
               put("models", JsonArray((0 until 120).map { index -> catalogModel(id = "gpt-$index", name = "GPT $index") }))
             }
@@ -624,7 +624,7 @@ class WearProxyControllerTest {
       var selections = 0
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> buildJsonObject {} },
+          requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           selectSessionModel = { _, _ ->
@@ -655,7 +655,7 @@ class WearProxyControllerTest {
       var selections = 0
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> error("Selection belongs to the session owner") },
+          requestGateway = { _, _, _ -> error("Selection belongs to the session owner") },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           selectSessionModel = { _, _ ->
@@ -688,7 +688,7 @@ class WearProxyControllerTest {
       var gatewayCalls = 0
       val controller =
         WearProxyController(
-          requestGateway = { _, _ ->
+          requestGateway = { _, _, _ ->
             gatewayCalls += 1
             buildJsonObject {}
           },
@@ -714,7 +714,7 @@ class WearProxyControllerTest {
       val requests = mutableListOf<JsonObject>()
       val controller =
         WearProxyController(
-          requestGateway = { method, params ->
+          requestGateway = { method, params, _ ->
             assertEquals("models.list", method)
             requests += params
             buildJsonObject { put("models", JsonArray(listOf(catalogModel("legacy", "Legacy choice")))) }
@@ -754,7 +754,7 @@ class WearProxyControllerTest {
       var startArgs: List<String?>? = null
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> buildJsonObject {} },
+          requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           startRealtimeTalk = { nodeId, sessionKey, attemptId, language, attemptScopedAudio ->
@@ -795,7 +795,7 @@ class WearProxyControllerTest {
       var starts = 0
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> buildJsonObject {} },
+          requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           startRealtimeTalk = { _, _, _, _, _ ->
@@ -817,7 +817,7 @@ class WearProxyControllerTest {
       var attemptScopedAudio: Boolean? = null
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> buildJsonObject {} },
+          requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           startRealtimeTalk = { _, _, attemptId, _, scoped ->
@@ -848,7 +848,7 @@ class WearProxyControllerTest {
       var stopArgs: List<String>? = null
       val controller =
         WearProxyController(
-          requestGateway = { _, _ -> buildJsonObject {} },
+          requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           stopRealtimeTalk = { nodeId, attemptId ->
@@ -874,7 +874,7 @@ class WearProxyControllerTest {
       var requestedParams: JsonObject? = null
       val controller =
         WearProxyController(
-          requestGateway = { method, params ->
+          requestGateway = { method, params, _ ->
             requestedMethod = method
             requestedParams = params
             json.parseToJsonElement(
@@ -940,7 +940,7 @@ class WearProxyControllerTest {
       val requestedParams = mutableListOf<JsonObject>()
       val controller =
         WearProxyController(
-          requestGateway = { method, params ->
+          requestGateway = { method, params, _ ->
             requestedMethods += method
             requestedParams += params
             if (method == "sessions.resolve") {
@@ -1329,7 +1329,7 @@ class WearProxyControllerTest {
 
   private fun controller(requestGateway: suspend (String, JsonObject) -> JsonElement): WearProxyController =
     WearProxyController(
-      requestGateway = requestGateway,
+      requestGateway = { method, params, _ -> requestGateway(method, params) },
       isGatewayConnected = { true },
       gatewayStatusText = { "Connected" },
     )

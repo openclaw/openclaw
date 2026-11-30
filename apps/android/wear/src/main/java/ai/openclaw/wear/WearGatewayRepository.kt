@@ -18,6 +18,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.Serializable
 import java.util.UUID
 
 internal data class WearProxyStatus(
@@ -30,6 +31,7 @@ internal data class WearProxyStatus(
   val phoneNodeId: String,
   val eventStreamId: String? = null,
   val failure: WearConversationFailure? = null,
+  val gatewayRoute: String? = null,
 )
 
 internal enum class WearAgentPulseSwarmState {
@@ -90,6 +92,7 @@ internal data class WearSession(
   val phoneNodeId: String,
   val agentId: String? = null,
   val modelRef: String? = null,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearSessionList(
@@ -101,6 +104,7 @@ internal data class WearSessionList(
   val selectedSessionValid: Boolean = false,
   val hasMore: Boolean = false,
   val nextOffset: Int? = null,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearModel(
@@ -172,22 +176,27 @@ internal data class WearSendAttempt(
   val message: String,
   val idempotencyKey: String,
   val phoneNodeId: String,
-)
+  val gatewayRoute: String? = null,
+) : Serializable
 
 internal class WearSendAttemptTracker(
   private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
   private var ambiguousAttempt: WearSendAttempt? = null
   private var latestAttempt: WearSendAttempt? = null
-  private var retryingUncertainDelivery = false
+  var retryingUncertainDelivery = false
+    private set
 
   fun begin(
     sessionKey: String,
     message: String,
     phoneNodeId: String,
+    gatewayRoute: String? = null,
+    restoredRetry: WearSendAttempt? = null,
   ): WearSendAttempt {
-    val retry = ambiguousAttempt?.takeIf { it.sessionKey == sessionKey && it.message == message && it.phoneNodeId == phoneNodeId }
-    return own(retry?.copy() ?: WearSendAttempt(sessionKey, message, "wear-${newId()}", phoneNodeId))
+    if (restoredRetry != null) ambiguousAttempt = restoredRetry
+    val retry = ambiguousAttempt?.takeIf { it.sessionKey == sessionKey && it.message == message && it.phoneNodeId == phoneNodeId && it.gatewayRoute == gatewayRoute }
+    return own(retry?.copy() ?: WearSendAttempt(sessionKey, message, "wear-${newId()}", phoneNodeId, gatewayRoute))
   }
 
   fun retry(
@@ -195,10 +204,11 @@ internal class WearSendAttemptTracker(
     sessionKey: String,
     message: String,
     phoneNodeId: String,
+    gatewayRoute: String? = null,
   ): WearSendAttempt? =
     ambiguousAttempt
       ?.takeIf {
-        it.idempotencyKey == runId && it.sessionKey == sessionKey && it.message == message && it.phoneNodeId == phoneNodeId
+        it.idempotencyKey == runId && it.sessionKey == sessionKey && it.message == message && it.phoneNodeId == phoneNodeId && it.gatewayRoute == gatewayRoute
       }?.copy()
       ?.let(::own)
 
@@ -223,9 +233,10 @@ internal class WearSendAttemptTracker(
   fun retainForTarget(
     sessionKey: String?,
     phoneNodeId: String?,
+    gatewayRoute: String?,
   ) {
     val current = latestAttempt ?: return
-    if (current.sessionKey != sessionKey || current.phoneNodeId != phoneNodeId) reset()
+    if (current.sessionKey != sessionKey || current.phoneNodeId != phoneNodeId || current.gatewayRoute != gatewayRoute) reset()
   }
 
   fun markDisconnected(phoneNodeId: String?) {
@@ -247,19 +258,6 @@ internal class WearSendAttemptTracker(
     if (isCurrent(attempt)) ambiguousAttempt = null
   }
 
-  fun retireRejected(
-    attempt: WearSendAttempt,
-    code: String,
-  ): Boolean {
-    if (!isCurrent(attempt) || retryingUncertainDelivery) return false
-    if (code != "invalid_request" && code != "INVALID_REQUEST") return false
-    // Phone validation and Gateway pre-admission can definitively reject this
-    // invocation. Policy runs before deduplication, so neither disproves an
-    // earlier uncertain delivery of the same logical send.
-    reset()
-    return true
-  }
-
   fun retire(
     sessionKey: String,
     phoneNodeId: String,
@@ -277,6 +275,10 @@ internal class WearSendAttemptTracker(
     return retire(transcript.sessionKey, transcript.phoneNodeId, current.idempotencyKey)
   }
 }
+
+// Validation and a missing captured Gateway reject this invocation before admission. Neither disproves an earlier uncertain send.
+internal val WearProxyException.definitelyRejectedSend: Boolean
+  get() = code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
 
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
@@ -411,11 +413,13 @@ internal class WearGatewayRepository(
         }
       }
     val result = response.payload.asObject("sessions.list")
+    val gatewayRoute = result.string("gatewayRoute")
     return WearSessionList(
+      gatewayRoute = gatewayRoute,
       sessions =
         (result["sessions"] as? JsonArray)
           .orEmpty()
-          .mapNotNull { parseSession(it, response.sourceNodeId) },
+          .mapNotNull { parseSession(it, response.sourceNodeId, gatewayRoute) },
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,
       phoneNodeId = response.sourceNodeId,
@@ -461,9 +465,11 @@ internal class WearGatewayRepository(
   suspend fun history(
     sessionKey: String,
     expectedNodeId: String,
+    gatewayRoute: String? = null,
   ): WearTranscript {
     val response =
       request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = false) {
+        gatewayRoute?.let { put("gatewayRoute", it) }
         put("sessionKey", sessionKey)
         put("limit", 20)
         put("maxChars", 2_000)
@@ -486,6 +492,7 @@ internal class WearGatewayRepository(
   suspend fun send(attempt: WearSendAttempt): Boolean {
     val response =
       request(WearRpcMethod.ChatSend, attempt.phoneNodeId) {
+        attempt.gatewayRoute?.let { put("gatewayRoute", it) }
         put("sessionKey", attempt.sessionKey)
         put("message", attempt.message)
         put("idempotencyKey", attempt.idempotencyKey)
@@ -547,6 +554,7 @@ private fun WearRpcResult.toProxyStatus(method: String): WearProxyStatus {
   val result = payload.asObject(method)
   return WearProxyStatus(
     connected = result.boolean("connected") ?: false,
+    gatewayRoute = result.string("gatewayRoute"),
     failure = wearConversationFailureForConnection(result),
     activeAgentId = result.string("activeAgentId"),
     activeSessionKey = result.string("activeSessionKey"),
@@ -637,6 +645,7 @@ private const val MAX_AGENT_PULSE_PHASES = 8
 private fun parseSession(
   element: JsonElement,
   phoneNodeId: String,
+  gatewayRoute: String?,
 ): WearSession? {
   val source = element as? JsonObject ?: return null
   val key = source.string("key") ?: return null
@@ -652,6 +661,7 @@ private fun parseSession(
     phoneNodeId = phoneNodeId,
     agentId = source.string("agentId"),
     modelRef = source.string("modelRef"),
+    gatewayRoute = gatewayRoute,
   )
 }
 

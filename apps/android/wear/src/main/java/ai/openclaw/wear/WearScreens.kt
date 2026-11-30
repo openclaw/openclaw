@@ -38,6 +38,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +60,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -143,6 +146,9 @@ internal fun OpenClawWearScreens(
   notificationsGranted: Boolean,
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
+  draftText: String? = null,
+  onDraftChange: (String) -> Unit = {},
+  onSendDraft: () -> Unit = {},
   voiceSwipeHintEnabled: Boolean = true,
   speechFailed: Boolean = false,
   realtimeStopping: Boolean = false,
@@ -317,6 +323,9 @@ internal fun OpenClawWearScreens(
               actionBusy = actionBusy,
               inputEnabled = inputEnabled,
               canAbort = canAbort,
+              draftText = draftText,
+              onDraftChange = onDraftChange,
+              onSendDraft = onSendDraft,
               onTalk = onTalk,
               onType = onType,
               onAbort = onAbort,
@@ -414,6 +423,9 @@ private fun ChatPage(
   actionBusy: Boolean,
   inputEnabled: Boolean,
   canAbort: Boolean,
+  draftText: String?,
+  onDraftChange: (String) -> Unit,
+  onSendDraft: () -> Unit,
   onTalk: () -> Unit,
   onType: () -> Unit,
   onAbort: () -> Unit,
@@ -530,28 +542,55 @@ private fun ChatPage(
           )
         }
       }
-      item {
-        Row(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          WearButton(
-            primary = true,
-            label = stringResource(R.string.talk),
-            enabled = inputEnabled && !actionBusy && !speaking,
-            onClick = onTalk,
-            modifier = Modifier.weight(1f),
-          )
-          WearButton(
-            primary = true,
-            label = stringResource(R.string.type),
-            enabled = inputEnabled && !actionBusy && !speaking,
-            onClick = onType,
-            modifier = Modifier.weight(1f),
-          )
+      if (draftText != null) {
+        item(key = snapshot.draftTarget) {
+          val colors = OpenClawWearTheme.colors
+          val label = stringResource(R.string.draft)
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(label, color = OpenClawWearTheme.canvasColors.textMuted)
+            BasicTextField(
+              value = draftText,
+              onValueChange = onDraftChange,
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .background(colors.surfaceRaised, RoundedCornerShape(12.dp))
+                  .semantics { contentDescription = label }
+                  .padding(12.dp),
+              textStyle = TextStyle(color = colors.text, fontSize = 14.sp),
+              cursorBrush = SolidColor(colors.text),
+              maxLines = 4,
+            )
+            WearButton(primary = true, label = stringResource(R.string.send), enabled = inputEnabled && !actionBusy && draftText.isNotBlank(), onClick = onSendDraft)
+          }
+        }
+      } else {
+        item {
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            WearButton(
+              primary = true,
+              label = stringResource(R.string.talk),
+              enabled = inputEnabled && !actionBusy && !speaking,
+              onClick = onTalk,
+              modifier = Modifier.weight(1f),
+            )
+            WearButton(
+              primary = true,
+              label = stringResource(R.string.type),
+              enabled = inputEnabled && !actionBusy && !speaking,
+              onClick = onType,
+              modifier = Modifier.weight(1f),
+            )
+          }
         }
       }
       item {

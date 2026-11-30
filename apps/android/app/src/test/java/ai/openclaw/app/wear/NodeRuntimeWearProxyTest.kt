@@ -11,6 +11,7 @@ import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gatewayRegistryEntry
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRpcMethod
@@ -35,6 +36,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -181,6 +183,65 @@ class NodeRuntimeWearProxyTest {
       }
     }
 
+  @Test
+  fun watchSendUsesTheGatewayThatListedTheChatWithoutChangingPhoneFocus() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val origin = NodeRuntimeWearGateway()
+      val other = NodeRuntimeWearGateway()
+      val prefs = SecurePrefs(app, app.getSharedPreferences("wear-route-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+      listOf(origin, other).forEach { gateway ->
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(gateway.endpoint, existing = null))
+        prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-wear-runtime-token")
+      }
+      prefs.gatewayRegistry.setActive(origin.endpoint.stableId)
+      val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      try {
+        runtime.connect(origin.endpoint)
+        awaitPhoneSessionsReady(runtime, origin.endpoint)
+        val roster = checkNotNull(runtime.handleWearProxyRequest("watch-1", sessionsRequest()).result).jsonObject
+        val send =
+          request(WearRpcMethod.ChatSend).copy(
+            params =
+              buildJsonObject {
+                put("sessionKey", "agent:main:main") // Deliberately valid on both Gateways.
+                put("message", "Draft from the first Gateway")
+                put("idempotencyKey", "wear-origin-send")
+                roster["gatewayRoute"]?.let { put("gatewayRoute", it) }
+              },
+          )
+        runtime.switchToGateway(other.endpoint.stableId)
+        awaitPhoneSessionsReady(runtime, other.endpoint)
+        val secondary = ReflectionHelpers.getField<Map<String, Any>>(runtime, "secondaryOperatorSessions")
+        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) {
+          while (secondary[origin.endpoint.stableId]?.let { ReflectionHelpers.getField<GatewaySession>(it, "session").isReady() } != true) delay(10)
+        }
+
+        assertTrue(runtime.handleWearProxyRequest("watch-1", send).ok)
+        assertEquals(emptyList<JsonObject>(), other.wearSends.toList())
+        assertEquals(
+          listOf(
+            buildJsonObject {
+              put("sessionKey", "agent:main:main")
+              put("message", "Draft from the first Gateway")
+              put("idempotencyKey", "wear-origin-send")
+              put("deliver", false)
+            },
+          ),
+          origin.wearSends.toList(),
+        )
+        assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        runtime.setGatewayConnectionEnabled(origin.endpoint.stableId, false)
+        assertEquals("gateway_changed", runtime.handleWearProxyRequest("watch-1", send).error?.code)
+        assertEquals(1, origin.wearSends.size)
+        assertTrue(other.wearSends.isEmpty())
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+        origin.close()
+        other.close()
+      }
+    }
+
   private suspend fun awaitOperatorReady(
     runtime: NodeRuntime,
     endpoint: GatewayEndpoint,
@@ -251,6 +312,7 @@ private class NodeRuntimeWearGateway : AutoCloseable {
 
   @Volatile var rejectOperatorProtocol = false
   val wearSessionsRequests = AtomicInteger()
+  val wearSends = CopyOnWriteArrayList<JsonObject>()
   val wearModelRequest = AtomicReference<JsonObject?>()
   private val server = GatewayWireTestServer(prepareResponse = ::response)
   val endpoint get() = server.endpoint
@@ -287,6 +349,9 @@ private class NodeRuntimeWearGateway : AutoCloseable {
     val payload =
       if (method == "agents.list") {
         """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+      } else if (method == "chat.send") {
+        wearSends += params
+        "{}"
       } else if (method == "sessions.list") {
         if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {
           wearSessionsRequests.incrementAndGet()
