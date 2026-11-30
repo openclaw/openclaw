@@ -514,6 +514,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
 <AccordionGroup>
   <Accordion title="Rules">
     - The requested model is first unless rate-limit session stickiness temporarily tries a fallback ahead of it.
+    - A configured fallback entry may carry an explicit `@profile` (for example `anthropic/claude-opus-5-5@anthropic:katalyst`). The profile is part of the candidate's identity: deduplication uses provider + model + profile, so the same model on two accounts stays two candidates in configured order. A rate limit on one account therefore reaches the same model on the next account before the next model. The primary's own `@profile` pin stays strict, and it applies only to that primary. Entries without `@profile` produce exactly the candidates they produced before.
     - Explicit configured fallbacks are deduplicated but not filtered by the model allowlist. They are treated as explicit operator intent.
     - If the current run is already on a configured fallback in the same provider family, OpenClaw keeps using the full configured chain.
     - When no explicit fallback override is supplied, configured fallbacks are tried before the configured primary even if the requested model uses a different provider.
@@ -629,6 +630,9 @@ Outside group and channel conversations, OpenClaw sends a status notice in the s
 ```text
 ↪️ Model Fallback: <fallback> (selected <primary>; <reason>)
 ```
+
+A candidate that pins an account names it in fallback transition notices and
+logs as `provider/model@profile` (for example `opus-5-5@personal → opus-5-5@katalyst`).
 
 When a later check succeeds and the session returns to the selected primary, OpenClaw sends:
 
