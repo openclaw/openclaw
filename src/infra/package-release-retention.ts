@@ -106,7 +106,7 @@ const stageId = new RegExp(`^[.]staging-([1-9][0-9]*)-(${uuid})$`, "u");
  * directly, even when that run predates every row in the recent-history list. */
 async function readEarlierReleaseRun(
   directory: string,
-  openRuns: UpdateRunRecord[],
+  openRunsById: ReadonlyMap<string, UpdateRunRecord>,
   env?: NodeJS.ProcessEnv,
 ) {
   const receipt = path.join(directory, ".restore");
@@ -119,7 +119,7 @@ async function readEarlierReleaseRun(
   }
   const { getUpdateRunForProgressAsync } = await import("./update-run-reader.js");
   const run =
-    openRuns.find((active) => active.runId === manifest.runId) ??
+    openRunsById.get(manifest.runId) ??
     (await getUpdateRunForProgressAsync(manifest.runId, { env }));
   if (!run || run.status === "running") {
     return run;
@@ -262,6 +262,7 @@ export async function collectPackageReleases(params: {
       warnings: ["Release collection skipped; the active update run list may be incomplete."],
     };
   }
+  const openRunsById = new Map(openRuns.map((run) => [run.runId, run]));
   const kept = new Set(
     await Promise.all(
       [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].map(
@@ -307,7 +308,7 @@ export async function collectPackageReleases(params: {
         : undefined;
     const interrupted = resident?.interrupted === id;
     const runId = stage?.[2] ?? failedTrial?.runId ?? id;
-    if (openRuns.some((run) => run.runId === id || run.runId === runId)) {
+    if (openRunsById.has(id) || openRunsById.has(runId)) {
       continue;
     }
     try {
@@ -369,7 +370,7 @@ export async function collectPackageReleases(params: {
           const { getUpdateRunForProgressAsync } = await import("./update-run-reader.js");
           const run =
             (await getUpdateRunForProgressAsync(id, { env: params.env })) ??
-            (await readEarlierReleaseRun(directory, openRuns, params.env));
+            (await readEarlierReleaseRun(directory, openRunsById, params.env));
           if (!run || run.status === "running") {
             if (!run) {
               failures.push(
