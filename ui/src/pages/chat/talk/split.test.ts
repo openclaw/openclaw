@@ -300,7 +300,6 @@ it.each([
   },
 );
 
-<<<<<<< HEAD
 it("withdraws prefetched speech the final reply corrects", async () => {
   const h = harness();
   await h.state.toggleRealtimeTalk();

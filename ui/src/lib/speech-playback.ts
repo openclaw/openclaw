@@ -14,10 +14,10 @@ export function resolveSpeechTextLimit(config: unknown): number {
   return typeof limit === "number" ? limit : DEFAULT_MAX_TEXT_LENGTH;
 }
 
-/** Browser playback only; the Gateway owns provider selection and synthesis. */
 /** A streamed speech segment; aborting its signal withdraws it if it has not started playing. */
-export type SpeechSegment = string | { text: string; signal?: AbortSignal };
+export type SpeechSegment = { text: string; signal: AbortSignal };
 
+/** Browser playback only; the Gateway owns provider selection and synthesis. */
 export class GatewaySpeechPlayback {
   private generation = 0;
   private finish: (() => void) | undefined;
@@ -122,14 +122,13 @@ export class GatewaySpeechPlayback {
             if (chunk.signal?.aborted) {
               continue; // The producer withdrew this segment.
             }
-            const params = { text: chunk.text };
             const signal = chunk.signal
               ? AbortSignal.any([controller.signal, chunk.signal])
               : controller.signal;
             try {
               const result = await (reader
-                ? client.request<TtsSpeakResult>(method, params, { signal })
-                : client.request<TtsSpeakResult>(method, params));
+                ? client.request<TtsSpeakResult>(method, { text: chunk.text }, { signal })
+                : client.request<TtsSpeakResult>(method, { text: chunk.text }));
               return { result, signal: chunk.signal };
             } catch (error) {
               if (chunk.signal?.aborted && !controller.signal.aborted) {
@@ -142,9 +141,8 @@ export class GatewaySpeechPlayback {
           if (!next || next.done) {
             return undefined;
           }
-          const segment = typeof next.value === "string" ? { text: next.value } : next.value;
-          for (const part of chunkText(segment.text, maxTextLength)) {
-            chunks.push({ text: part, signal: segment.signal });
+          for (const part of chunkText(next.value.text, maxTextLength)) {
+            chunks.push({ text: part, signal: next.value.signal });
           }
         }
         return undefined;

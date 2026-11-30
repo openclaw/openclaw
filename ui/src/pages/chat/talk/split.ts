@@ -197,21 +197,13 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     this.runId = runId;
     const controller = new AbortController();
     this.chatAbort = controller;
-    let admitted = false;
-    let earlyDelta = "";
     const waiting = {
       client: this.client,
       runId,
       timeoutMs: 120_000,
       timeoutMessage: t("chat.voice.replyTimedOut"),
       signal: controller.signal,
-      onDelta: (text: string) => {
-        if (admitted) {
-          onDelta(text);
-        } else {
-          earlyDelta = text;
-        }
-      },
+      onDelta,
     };
     // A terminal event can precede the admission ACK; subscribe before sending.
     const answer = waitForChatResult(waiting);
@@ -229,10 +221,6 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       }
       waiting.runId = ack.runId;
       this.runId = ack.runId;
-      admitted = true;
-      if (ack.runId === runId && earlyDelta) {
-        onDelta(earlyDelta);
-      }
       const result = await answer;
       this.runId = undefined;
       return result;
