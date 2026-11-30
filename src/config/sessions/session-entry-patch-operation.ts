@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
+import type { SkillLibraryAuthoringPresentation } from "../../skills/library/authoring.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
 import {
   projectAmbientTranscriptWatermark,
@@ -74,6 +75,12 @@ type SessionEntryPatchStep = (
         pending: NonNullable<SessionEntry["pendingShellCalls"]>;
       };
     }
+  | {
+      kind: "writer-claim";
+      expected: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+      runId: string;
+      presentation?: SkillLibraryAuthoringPresentation;
+    }
   | { kind: "writer-revoke"; runId: string; terminalAtMs?: number }
   | {
       kind: "cron-session";
@@ -140,6 +147,7 @@ export type SessionEntryPatchOperation =
 export type SessionEntryPatchWriteIntent = {
   invalidateArchiveUndo?: true;
   shellCallMutation?: true;
+  authoringPresentationMutation?: true;
 };
 
 /** Shared by ordinary cron writes and the atomic reset-boundary owner. */
@@ -192,6 +200,9 @@ export function projectSessionEntryPatch(
     }
     if (params.writeIntent && operation.kind === "shell-call") {
       params.writeIntent.shellCallMutation = true;
+    }
+    if (params.writeIntent && operation.kind === "writer-claim" && operation.presentation) {
+      params.writeIntent.authoringPresentationMutation = true;
     }
     next = mergeSessionEntryPatch({
       ...params,
@@ -303,6 +314,18 @@ export function reduceSessionEntryPatch(
           ? operation.notice
           : undefined;
       return { pendingShellCalls: { runId, calls: [...(previous?.calls ?? []), call], notice } };
+    }
+    case "writer-claim": {
+      const patch: Partial<SessionEntry> = { activeWriterRunId: operation.runId };
+      if (operation.presentation && !entry.incognito) {
+        patch.skillLibraryAuthoringPresentation = {
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision ?? null,
+          defaultTarget: operation.presentation.defaultTarget,
+          multipleProfiles: operation.presentation.multipleProfiles,
+        };
+      }
+      return patch;
     }
     case "writer-revoke":
       return {
