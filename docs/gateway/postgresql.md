@@ -53,12 +53,14 @@ manual qualification can run all three majors. See the
 | `unaccent`, `pg_trgm`, `vector`                   | Supported requirements                  | Positive and missing-extension cases tested; administrators install extensions.                                                                                                                                                |
 | Headless Linux, including Linux under WSL2        | Supported                               | Linux PostgreSQL conformance and CLI/Gateway paths.                                                                                                                                                                            |
 | Headless macOS CLI                                | Supported                               | Real PostgreSQL CLI, interactive setup and Gateway runs.                                                                                                                                                                       |
+| Headless macOS node host                          | Supported, qualified scope              | Pairing, command invocation and reconnect after a Gateway restart. See [app and node qualification](#app-and-node-qualification).                                                                                              |
+| Control UI Devices page                           | Supported, qualified scope              | Browser pairing and listing a paired node. See [app and node qualification](#app-and-node-qualification).                                                                                                                      |
+| Android, iPhone and iPad apps                     | Supported for the verified client flows | Setup-code pairing, reconnect, `device.info` and approvals on an Android emulator and iPhone and iPad simulators. See [app and node qualification](#app-and-node-qualification).                                               |
 | Native Windows + PostgreSQL                       | Supported                               | Native Windows client and PG17 server, including fresh backup restore; [qualification and limits](#native-windows-qualification).                                                                                              |
 | Native Windows managed service                    | Supported                               | Install, readiness, turns, graceful stop, restart continuity and data-preserving uninstall; [qualification](#native-windows-qualification).                                                                                    |
 | Native Windows package update with PG state       | Qualification pending                   | 2026.11.5 supports PostgreSQL state and agent stores. A published-package upgrade on Windows still needs qualification. [Evidence](#native-windows-qualification).                                                             |
 | Native Windows database port                      | Not supported yet                       | Use fresh PostgreSQL state on Windows, or run the port on Linux/macOS; [details](#native-windows-qualification).                                                                                                               |
-| macOS app                                         | Experimental: pending signed-app proof  | Credentials stay local, runtime pins stay local, and exec approvals use the shared owner. Combined signed-app acceptance is pending.                                                                                           |
-| iOS/iPad app                                      | Not supported without real-device proof | Simulator evidence is insufficient; real-device authentication and approval flows remain unqualified.                                                                                                                          |
+| macOS app managing a local Gateway                | Experimental                            | The signed bundle's CLI passed credential, runtime-pin and approval checks. Interactive setup and upgrades still need qualification.                                                                                           |
 
 Anchors, client credentials, daemon runtime pins, quarantine, managed-update and
 package-activation journals remain **local by design**, not missing PostgreSQL
@@ -69,6 +71,36 @@ Gateway startup uses the existing in-place migration owners. It does not stage a
 Doctor run on a shadow copy or publish replacement anchors as an upgrade step.
 A preimage is required only when a migration raises the derived minimum reader
 version; a schema-version change alone does not require one.
+
+## App and node qualification
+
+Remote apps and nodes connect with the Gateway address and pairing credentials.
+For Android, iPhone and iPad, generate a setup code with [`openclaw qr`](/cli/qr)
+using a Gateway URL the device can reach. On a Mac, use [remote control](/platforms/mac/remote) to connect to an existing
+Gateway. Only the Gateway host needs the PostgreSQL connection secret.
+
+These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.
+
+- A headless node paired, answered `system.which`, and answered again with the
+  same device ID after a Gateway restart. This passed with separate node state
+  and with a node sharing the Gateway's PostgreSQL-backed state.
+- A new browser paired through `openclaw dashboard` and listed the node on the
+  Control UI **Devices** page.
+- Android 2026.11.110 paired from an `openclaw qr` setup code on an Android 16
+  emulator. It connected as both node and operator, opened Overview, and
+  answered `device.info` with the same node ID after app relaunch. The app also
+  denied a pending approval and the requester received the decision.
+- On iPhone 17 and iPad Air simulators running 27.2, the app paired from a setup
+  code and registered as both node and operator. Each answered `device.info`
+  with the same node ID after app relaunch. The requester received **Allow once**
+  from the iPhone and **Deny** from the iPad. Both reconnected after a Gateway
+  restart. With the [approval confirmation fix](https://github.com/openclaw/openclaw/pull/209115),
+  the iPhone and iPad also displayed the decision made on that device.
+- The signed macOS bundle's CLI completed its credential and runtime-pin
+  startup check with the database secret unavailable after initial setup. Its
+  native approval command saved and reread a policy through the running Gateway.
+  Interactive setup and upgrades of a local Gateway through the Mac app still
+  need qualification.
 
 ## Server-major qualification
 
@@ -200,8 +232,8 @@ pins without resolving the PostgreSQL connection secret. Credential recovery
 that needs the shared state store still requires a resolvable connection.
 Exec approvals go through the shared-state owner and require PostgreSQL to be
 reachable when that family uses PostgreSQL; they fail closed if it is unavailable.
-These ownership changes are complete, but the macOS app claim remains pending
-signed-app proof. See the [native credential contract](/reference/database-schemas/versioning#local-client-credentials).
+See [app and node qualification](#app-and-node-qualification) and the
+[native credential contract](/reference/database-schemas/versioning#local-client-credentials).
 
 When present, the local credential store is captured as a fixed-local resource,
 outside the engine families. User backups apply its credential sanitization;

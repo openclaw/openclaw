@@ -128,6 +128,7 @@ parent turn continues. If that completion does not establish success or failure,
 the row keeps the tool's known purpose and shows **Outcome unknown** separately.
 Reloading history preserves the recorded purpose. In imported Claude CLI history,
 a tool result without an error flag counts as completed, just as it does live.
+Claude Code's internal continuation summaries do not appear in the chat timeline.
 A saved call without a loaded result shows **No result available** rather than
 counting as an unknown outcome.
 Live execution facts and the active run’s replay snapshot establish **Running**;
@@ -228,8 +229,9 @@ In the tool activity, a subagent's launch row records the launch itself, such
 as **Launched Atlas**, using the label its launch gave it rather than its
 instructions. Consecutive launches share one row. A later row reports how each
 subagent ended: **Atlas finished**, **Atlas timed out**, **Atlas failed** or
-**Atlas stopped**, placed when that result arrived. Stopping a subagent and
-listing subagents read **Stopped** and **Listed subagents**. Selecting a name
+**Atlas stopped**, placed when that result arrived. When a stop call already
+shows **Stopped Atlas** for the same execution in that run, Chat skips the
+repeated stop notice. Listing subagents reads **Listed subagents**. Selecting a name
 opens that subagent in the **Subagents** panel; the rest of the row still
 expands the call's details. The panel labels elapsed
 work as **Duration** and shows **No subagents yet.** before any are listed. Collapsed activity counts subagents on

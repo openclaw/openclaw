@@ -32,7 +32,11 @@ import { restoreSnapshotSession } from "./sidebar-snapshot-model.ts";
 import { installTitleTooltips } from "./tooltip-title.ts";
 import { dispatchMousePointer, settleTooltip } from "./tooltip.test-support.ts";
 
-async function fixture(properties: Partial<Sidebar> = {}, agents?: typeof TWO_AGENTS) {
+async function fixture(
+  properties: Partial<Sidebar> = {},
+  agents?: typeof TWO_AGENTS,
+  kind: GatewaySessionRow["kind"] = "direct",
+) {
   const gateway = createGatewayHarness({} as GatewayBrowserClient);
   gateway.publish({ selfUser: { id: "self", name: "Self" } });
   const sessions = createSessionsHarness("main", [
@@ -46,6 +50,9 @@ async function fixture(properties: Partial<Sidebar> = {}, agents?: typeof TWO_AG
     { type: "human", id: "other", label: "Other" },
   ];
   for (const row of result.sessions) {
+    if (row.key === "agent:main:mine") {
+      row.kind = kind;
+    }
     row.owner = {
       actor: { type: "human", id: row.key.endsWith(":mine") ? "self" : "other" },
     };
@@ -722,6 +729,87 @@ describe("personal navigation rail", () => {
     await settleLitElement(sidebar);
     expect(link(sidebar, `session-rail:${key}`).getAttribute("aria-label")).toBe("Current title");
   });
+
+  it("keeps the personal pin until a group drop is confirmed, including after a rejected move", async () => {
+    const key = "agent:main:mine";
+    const pin = `session:${key}`;
+    const shortcut = `session-rail:${key}`;
+    const { sidebar, sessions, publish, dom } = await fixture({
+      sidebarEntries: [pin, shortcut],
+    });
+    publish({ category: "Research" }, "agent:main:other");
+    await sidebar.updateComplete;
+    const target = dom.query('[data-session-section="category:Research"]')!;
+    const drop = () => {
+      const source = dom.query(`[data-session-section="pinned"] [data-session-key="${key}"]`)!;
+      const transfer = createDataTransferStub();
+      drag(source, "dragstart", transfer);
+      drag(target, "dragover", transfer);
+      drag(target, "drop", transfer);
+    };
+    const patch = vi.spyOn(sessions.sessions, "patch");
+    patch.mockRejectedValueOnce(new Error("Move rejected"));
+    drop();
+    await vi.waitFor(() =>
+      expect(sidebar.sessionData.sessionMutationError).toContain("Move rejected"),
+    );
+    expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
+    const receipt = {
+      ok: true as const,
+      key,
+      path: "",
+      entry: { sessionId: `session:${key}`, category: "Research" },
+    };
+    const confirmation = createDeferred();
+    patch.mockImplementationOnce(async (_key, _patch, options) => {
+      await confirmation.promise;
+      publish({ category: "Research" }, key);
+      options?.onConfirmed?.(receipt);
+      return receipt;
+    });
+    drop();
+    await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(patch.mock.lastCall?.[1]).toEqual({ category: "Research" });
+    expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
+    confirmation.resolve();
+    await vi.waitFor(() => expect(sidebar.sidebarEntries).toEqual([shortcut]));
+    await sidebar.updateComplete;
+    expect(target.querySelector(`[data-session-key="${key}"]`)).not.toBeNull();
+  });
+
+  it.each([
+    ["ungrouped", false],
+    ["groups", false],
+    ["groups", true],
+  ] as const)(
+    "unpins back into the current %s section without a shared write (read-only: %s)",
+    async (section, readOnly) => {
+      const key = "agent:main:mine";
+      const { sidebar, sessions, gateway, dom } = await fixture(
+        { sidebarEntries: [`session:${key}`] },
+        undefined,
+        section === "groups" ? "group" : "direct",
+      );
+      if (section === "groups") {
+        sidebar.setSessionsEmptyGroupsMode("never");
+        if (readOnly) {
+          gateway.publish({ hello: gatewayHelloForMethods(["sessions.list"], ["operator.read"]) });
+        }
+        await sidebar.updateComplete;
+      }
+      const transfer = createDataTransferStub();
+      const target = dom.query(`[data-session-section="${section}"]`)!;
+      expect(target).not.toBeNull();
+      const row = `[data-session-key="${key}"]`;
+      drag(dom.query(`[data-session-section="pinned"] ${row}`)!, "dragstart", transfer);
+      expect(drag(target, "dragover", transfer).defaultPrevented).toBe(true);
+      drag(target, "drop", transfer);
+      await vi.waitFor(() => expect(sidebar.sidebarEntries).toEqual([]));
+      await sidebar.updateComplete;
+      expect(target.querySelector(row)).not.toBeNull();
+      expect(sessions.patch).not.toHaveBeenCalled();
+    },
+  );
 
   it("reorders a descriptor-only personal pin without requiring a loaded roster row", async () => {
     const { sidebar, gateway, sessions, result, key, pending, read, dom } =

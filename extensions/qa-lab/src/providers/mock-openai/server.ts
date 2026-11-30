@@ -34,7 +34,6 @@ import {
   QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE,
   QA_COMPACTION_REASONING_ONLY_OUTPUT_ONCE_MARKER_RE,
   hasCompactionOutputRecoveryMarker,
-  resolveCompactionRecoverySummary,
 } from "./mock-openai-compaction-summaries.js";
 import {
   type StreamEvent,
@@ -95,7 +94,6 @@ import {
   QA_SUBAGENT_TERMINAL_METADATA_SENTINEL,
   QA_NATIVE_STOP_DELAY_PROMPT_RE,
   QA_NATIVE_STOP_DELAY_MS,
-  QA_IMAGE_GENERATION_PROMPT_RE,
   QA_REASONING_ONLY_RETRY_NEEDLE,
   QA_EMPTY_RESPONSE_RETRY_NEEDLE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
@@ -135,6 +133,7 @@ import {
   resolveHeartbeatPromptReply,
 } from "./mock-openai-directives.js";
 import {
+  buildCompactionSummaryEvents,
   buildRemoteCompactionV2Events,
   buildReleaseAuditJson,
   buildReleaseHandoffMarkdown,
@@ -152,6 +151,7 @@ import {
 import { planGroupMessageToolTurn } from "./mock-openai-group-message-tool.js";
 import {
   extractLatestScenarioFamilyPrompt,
+  isImageGenerationRequest,
   extractLastUserText,
   extractLastMatchingUserTurn,
   extractMockSubagentContext,
@@ -194,6 +194,7 @@ import {
   resolveCodeModeExecSurface,
   canCallScenarioTool,
   buildCommandProgressEvents,
+  buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
   resolveCurrentToolDeclarationSurface,
   readRestartCheckpointProgress,
@@ -236,7 +237,6 @@ const QA_COMPACTION_RETRY_OVERFLOW_THRESHOLD_BYTES = 256 * 1024;
 const QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES = 96 * 1024;
 const QA_RESTART_CHECKPOINT_COUNT = 3;
 const QA_RESTART_FINAL_TEXT = "RESTART-CODE-MODE-WAIT-OK";
-const QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE = /failed tool terminal recovery qa check/i;
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_PROMPT_RE = /telegram visible partial failure qa check/i;
 const QA_TELEGRAM_UNSENT_FAILURE_PROMPT_RE = /telegram unsent failure qa check/i;
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_MARKER = "TELEGRAM-VISIBLE-PARTIAL-BEFORE-FAILURE";
@@ -377,11 +377,11 @@ async function buildResponsesPayload(
   const input = normalizeResponsesInput(body.input);
   const toolDeclarationBody = resolveCurrentToolDeclarationSurface(body, input);
   const prompt = extractLastUserText(input);
+  const currentPrompt = splitMockConversationContext(prompt).current;
   const hasCompletedToolOutput = hasToolOutput(input);
   const allInputText = extractAllRequestTexts(input, body);
   const completion = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
   const {
-    rawToolOutput,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,
@@ -391,24 +391,12 @@ async function buildResponsesPayload(
   } = completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
-  const hasCompactionRetryDurableContext = allInputText.includes(
-    QA_COMPACTION_RETRY_DURABLE_MARKER,
-  );
   const hasCompactionRetryMarker =
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
-    hasCompactionRetryDurableContext ||
+    allInputText.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
     allInputText.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
   if (options.requestKind === "compaction-summary") {
-    if (options.compactionSummaryFaultMode === "empty-output-once") {
-      return buildAssistantEvents("");
-    }
-    if (options.compactionSummaryFaultMode === "reasoning-only-output-once") {
-      return buildReasoningOnlyEvents(
-        "Compaction summary reasoning completed without final summary text.",
-        "reasoning_compaction_summary_fault",
-      );
-    }
-    return buildAssistantEvents(resolveCompactionRecoverySummary(allInputText));
+    return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }
   if (
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
@@ -564,7 +552,6 @@ async function buildResponsesPayload(
   const hasEmptyResponseRetryInstruction =
     allInputText.includes(QA_EMPTY_RESPONSE_RETRY_NEEDLE) ||
     allInputText.includes(QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE);
-  const currentPrompt = splitMockConversationContext(prompt).current;
   const isSettledToolContinuation = currentPrompt.includes(
     QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   );
@@ -957,15 +944,9 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents("");
   }
-  if (QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE.test(prompt)) {
-    if (!hasCompletedToolOutput) {
-      return buildToolCallEventsWithArgs("read", { path: "qa-failed-terminal-missing-file.txt" });
-    }
-    if (!hasToolErrorOutput(parseToolOutputJson(rawToolOutput), rawToolOutput)) {
-      return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
-    }
-    const marker = exactMarkerDirective ?? exactReplyDirective ?? "QA-FAILED-TOOL-FINALIZED-OK";
-    return buildAssistantEvents(`The requested file could not be read: ENOENT. ${marker}`);
+  const failedRead = buildFailedReadScenarioEvents(input, currentPrompt, toolDeclarationBody);
+  if (failedRead) {
+    return failedRead;
   }
   const heartbeatReply = resolveHeartbeatPromptReply(prompt);
   if (heartbeatReply) {
@@ -1610,8 +1591,8 @@ async function buildResponsesPayload(
     return buildAssistantEvents(imageCompletionReply);
   }
   if (
-    QA_IMAGE_GENERATION_PROMPT_RE.test(allInputText) &&
     !hasCompletedToolOutput &&
+    isImageGenerationRequest(currentPrompt, allUserTexts) &&
     canCallScenarioTool(toolDeclarationBody, "image_generate")
   ) {
     return buildToolCallEventsWithArgs("image_generate", {

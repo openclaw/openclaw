@@ -173,10 +173,70 @@ function fixture(
     }
     return Response.json(body);
   };
-  return { fetchImpl, requests, exported, archive, files };
+  return { fetchImpl, requests, exported, archive, files, artifacts };
 }
 
 describe("adaptive CI prior restore", () => {
+  it.each([false, true])("prefers broader archives (invalid sizes=%s)", async (invalidSizes) => {
+    const f = fixture({ artifacts: 3 });
+    const broad = makeStoredZip({
+      ...f.files,
+      "node/observations.json": JSON.stringify({
+        ...f.exported,
+        observations: {
+          ...f.exported.observations,
+          invocations: [
+            {
+              files: Array.from({ length: 32 }, (_, index) => ({
+                file: `src/example-${index}.test.ts`,
+                complete: true,
+                outcome: "passed",
+                dependencies: [`src/example-${index}.ts`],
+              })),
+            },
+          ],
+        },
+      }),
+    });
+    Object.assign(f.artifacts[0]!, {
+      size_in_bytes: broad.length,
+      digest: `sha256:${sha256(broad)}`,
+    });
+    if (invalidSizes) {
+      for (const [index, size] of [
+        undefined,
+        null,
+        "999999",
+        0,
+        -1,
+        0.5,
+        32 * 1024 * 1024 + 1,
+        2 ** 53,
+      ].entries()) {
+        const artifact = { ...f.artifacts[0]!, id: 200 + index };
+        Object.assign(artifact, { size_in_bytes: size });
+        f.artifacts.push(artifact);
+      }
+    }
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname.endsWith("/artifacts/100/zip")) {
+        f.requests.push(url.pathname);
+        return new Response(new Uint8Array(broad));
+      }
+      return f.fetchImpl(input, init);
+    };
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+    expect(bundle.candidates).toMatchObject([
+      { artifactId: 100 },
+      { artifactId: 100 },
+      { artifactId: 102 },
+      { artifactId: 102 },
+    ]);
+    expect(bundle.fallbackReasons).toEqual([]);
+    expect(f.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(2);
+  });
+
   it.each([486, 599, 600])("compares %i paths without the prior commit locally", async (count) => {
     const { root, git } = bareRepository();
     const blob = git(["hash-object", "-w", "--stdin"], "content");
@@ -355,8 +415,24 @@ describe("adaptive CI prior restore", () => {
 
   it.each([
     ["source attempt", { sourceAttempt: 2 }],
-    ["context tree", { contextTree: "c".repeat(40) }],
     ["launch binding", { launchMismatch: true }],
+  ] as const)(
+    "discards an invalid %s before comparing repository trees",
+    async (_name, options) => {
+      const f = fixture(options);
+      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+      expect(bundle.candidates).toEqual([]);
+      expect(bundle.fallbackReasons).toContain("prior-artifact-unavailable");
+      expect(
+        f.requests.filter(
+          (request) => request.includes("/compare/") || request.includes("/git/trees/"),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["context tree", { contextTree: "c".repeat(40) }],
     ["unexpected archive member", { extraMember: true }],
     ["fresh fork provenance", { freshFork: true }],
     ["archive digest", { digestMismatch: true }],

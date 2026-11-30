@@ -34,6 +34,8 @@ struct ChatProTab: View {
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
     @State private var linkedAutomation: AutomationLinkTarget?
+    @State private var linkedSession: OpenClawChatSessionLink?
+    var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
 
     private var checkoutRead: ChatInfoCheckoutRead? {
@@ -125,12 +127,28 @@ struct ChatProTab: View {
                 }
             }
             .environment(\.openClawChatUsesFloatingComposer, true)
-            // Run and failure notices link to the Web UI; the native detail opens instead.
             .environment(\.openURL, OpenURLAction { url in
+                if self.selectLinkedSession != nil, let link = self.appModel.transcriptSessionLink(url) {
+                    self.linkedSession = link
+                    return .handled
+                }
                 guard let job = AutomationLink.jobID(in: url, app: self.appModel) else { return .systemAction }
                 self.linkedAutomation = AutomationLinkTarget(id: job)
                 return .handled
             })
+            .task(id: self.linkedSession) {
+                guard let link = self.linkedSession, let model = self.viewModel else { return }
+                let source = model.currentSessionTarget
+                let entry = try? await self.appModel.readLinkedSession(link, model: model)
+                guard !Task.isCancelled else { return }
+                self.linkedSession = nil
+                guard self.viewModel === model, model.currentSessionTarget == source else { return }
+                if let entry, !self.isAttachmentOwnerPinned, !self.isGatewayTransitionPending {
+                    self.selectLinkedSession?(entry)
+                } else {
+                    self.appModel.toasts.post(.failure(String(localized: "Couldn’t open this session.")))
+                }
+            }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
                     AutomationsScreen(gatewayID: self.appModel.chatTranscriptCacheGatewayID, initialJobID: link.id)
@@ -138,7 +156,12 @@ struct ChatProTab: View {
                 }
             }
             .navigationDestination(item: self.$infoVisit) { visit in
+                let catalog = self.appModel.chatPresentation.infoCatalog(
+                    for: visit,
+                    profileID: self.appModel.sidebarProfileID)
                 ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
+                    .environment(catalog)
+                    .id(catalog.id)
             }
             .task(id: self.checkoutRead) {
                 self.checkoutChanges = nil
@@ -178,7 +201,7 @@ struct ChatProTab: View {
                     .accessibilityLabel("Back")
                     .disabled(self.isAttachmentOwnerPinned)
                 } else if let headerSidebarAction {
-                    OpenClawSidebarControlButton(action: headerSidebarAction, glass: .regular.interactive())
+                    OpenClawSidebarControlButton(action: headerSidebarAction)
                 } else if self.isMainChat {
                     Color.clear
                         .frame(
@@ -199,10 +222,7 @@ struct ChatProTab: View {
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let headerSidebarAction {
-            OpenClawSidebarToolbarItem(
-                action: headerSidebarAction,
-                placement: .topBarLeading,
-                glass: .regular.interactive())
+            OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
         ToolbarItem(placement: .principal) {
             self.headerAgentIdentity
@@ -224,6 +244,7 @@ struct ChatProTab: View {
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
+                loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,
                 userAccent: self.chatUserAccent,

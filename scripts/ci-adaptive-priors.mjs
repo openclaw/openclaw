@@ -266,12 +266,19 @@ export async function restoreCiAdaptivePriors(options = {}) {
             artifact.name,
           ) &&
           artifact.expired === false &&
+          Number.isSafeInteger(artifact.size_in_bytes) &&
+          artifact.size_in_bytes > 0 &&
+          artifact.size_in_bytes <= MAX_ARCHIVE_BYTES &&
           time(artifact.created_at) &&
           Date.parse(artifact.created_at) < cutoff,
       );
+      // Small, slow shards can upload last. Favor broader evidence within the
+      // same run without spending more download attempts to inspect every shard.
       matches.sort(
         (left, right) =>
-          Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id,
+          right.size_in_bytes - left.size_in_bytes ||
+          Date.parse(right.created_at) - Date.parse(left.created_at) ||
+          right.id - left.id,
       );
       for (const artifact of matches) {
         if (downloads === 2) {
@@ -316,6 +323,51 @@ export async function restoreCiAdaptivePriors(options = {}) {
             allowPath: (name) => MEMBER.test(name),
             maxEntryBytes: () => MAX_MEMBER_BYTES,
           });
+          // Validate local bindings before spending the shared budget on repository comparisons.
+          const candidates = [];
+          for (const [memberPath, bytes] of files) {
+            requirePrior(Date.now() < deadline, "deadline-exceeded");
+            if (!memberPath.endsWith("/observations.json")) {
+              continue;
+            }
+            const observations = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+            const context = observations.observations?.context;
+            requirePrior(
+              observations.version === 1 &&
+                [1, 2].includes(observations.observations?.version) &&
+                String(observations.source?.runId) === String(run.id) &&
+                String(observations.source?.runAttempt) === String(run.run_attempt) &&
+                observations.source?.event === "schedule" &&
+                context?.repository === repository &&
+                context.revision === run.head_sha,
+              "prior-source-mismatch",
+            );
+            const preContext = observations.preExecution?.observations?.context;
+            requirePrior(
+              !preContext ||
+                (preContext.repository === repository &&
+                  preContext.revision === context.revision &&
+                  preContext.tree === context.tree),
+              "prior-inventory-mismatch",
+            );
+            const launchHash = observations.preExecution?.launchInputs?.sha256;
+            const launch = files.get(memberPath.replace(/observations\.json$/u, "launch.json"));
+            requirePrior(launch && hash(launch) === launchHash, "prior-launch-mismatch");
+            candidates.push({
+              artifactId: artifact.id,
+              runId: run.id,
+              runAttempt: run.run_attempt,
+              createdAt: artifact.created_at,
+              archiveSha256: hash(archiveBytes),
+              memberPath,
+              memberSha256: hash(bytes),
+              observations,
+            });
+          }
+          requirePrior(
+            candidates.length > 0 && candidates.length <= 2 && files.size === candidates.length * 2,
+            "prior-member-count",
+          );
           let comparison = comparisons.get(run.head_sha);
           if (!comparison) {
             // Test checkouts are shallow. Resolve the complete path diff once here,
@@ -378,52 +430,13 @@ export async function restoreCiAdaptivePriors(options = {}) {
             };
             comparisons.set(run.head_sha, comparison);
           }
-          const candidates = [];
-          for (const [memberPath, bytes] of files) {
-            requirePrior(Date.now() < deadline, "deadline-exceeded");
-            if (!memberPath.endsWith("/observations.json")) {
-              continue;
-            }
-            const observations = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
-            const context = observations.observations?.context;
+          for (const candidate of candidates) {
             requirePrior(
-              observations.version === 1 &&
-                [1, 2].includes(observations.observations?.version) &&
-                String(observations.source?.runId) === String(run.id) &&
-                String(observations.source?.runAttempt) === String(run.run_attempt) &&
-                observations.source?.event === "schedule" &&
-                context?.repository === repository &&
-                context.revision === run.head_sha &&
-                context.tree === comparison.baseTree,
+              candidate.observations.observations.context.tree === comparison.baseTree,
               "prior-source-mismatch",
             );
-            const preContext = observations.preExecution?.observations?.context;
-            requirePrior(
-              !preContext ||
-                (preContext.repository === repository &&
-                  preContext.revision === context.revision &&
-                  preContext.tree === context.tree),
-              "prior-inventory-mismatch",
-            );
-            const launchHash = observations.preExecution?.launchInputs?.sha256;
-            const launch = files.get(memberPath.replace(/observations\.json$/u, "launch.json"));
-            requirePrior(launch && hash(launch) === launchHash, "prior-launch-mismatch");
-            candidates.push({
-              artifactId: artifact.id,
-              runId: run.id,
-              runAttempt: run.run_attempt,
-              createdAt: artifact.created_at,
-              archiveSha256: hash(archiveBytes),
-              memberPath,
-              memberSha256: hash(bytes),
-              observations,
-              comparison,
-            });
+            candidate.comparison = comparison;
           }
-          requirePrior(
-            candidates.length > 0 && candidates.length <= 2 && files.size === candidates.length * 2,
-            "prior-member-count",
-          );
           requirePrior(Date.now() < deadline, "deadline-exceeded");
           bundle.candidates.push(...candidates);
         } catch {
