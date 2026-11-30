@@ -2609,6 +2609,9 @@ src/config/sessions/session-transcript-hydration-decoder.ts
 src/config/sessions/session-transcript-worker-readers.ts
 src/config/sessions/session-transcript-worker-resources.ts
 src/config/sessions/session-transcript-worker-runtime.ts
+src/config/sessions/session-transcript-worker-scopes.ts
+src/config/sessions/session-transcript.worker.ts
+src/config/sessions/session-history-read-operation-kind.ts
 src/config/sessions/transcript-write-context-store.ts
 src/config/sessions/transcript-write-context.ts
 src/sessions/session-lifecycle-events.ts
