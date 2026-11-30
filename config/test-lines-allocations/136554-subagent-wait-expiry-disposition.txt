@@ -1,0 +1,6 @@
+1294
+# Subagent wait-expiry disposition: the provisional wait-expiry registry suite, the
+# still-running announce cases, and the killed/exited disposition pins on the
+# cancellation producers and the wire schema.
+# Prior validated allocation retained during the code-only main refresh.
+# Re-measure against the refreshed base when validation is authorized; no ratchet ran.

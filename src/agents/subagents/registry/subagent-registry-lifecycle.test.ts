@@ -60,7 +60,6 @@ import {
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
 } from "../requester-cron-authority.js";
-import { SUBAGENT_KILL_TASK_ERROR } from "./subagent-control.types.js";
 import { loadPendingFinalDeliveryPayload } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -98,6 +97,7 @@ import {
   registerDeliveryMirrorCases,
 } from "./subagent-registry-lifecycle-delivery-mirror.test-support.js";
 import { registerLifecycleDeliveryReceiptCases } from "./subagent-registry-lifecycle-delivery.test-support.js";
+import { registerLifecycleDispositionTests } from "./subagent-registry-lifecycle-disposition.test-support.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import type {
   SubagentLifecycleController,
@@ -791,6 +791,8 @@ describe("subagent registry lifecycle hardening", () => {
     }
   });
 
+  registerLifecycleDispositionTests({ createLifecycleController, completeAndJoinCleanup });
+
   registerDirectSessionCleanupAuthorityTests({
     createRunEntry,
     createLifecycleController,
@@ -1303,60 +1305,6 @@ describe("subagent registry lifecycle hardening", () => {
     markSubagentRunPausedAfterYield({ entry, endedAt: 4_000 });
     expect(entry).toEqual(paused);
   });
-
-  it.each([undefined, "steer-restart"] as const)(
-    "records a killed lifecycle (suppression=%s)",
-    async (suppressAnnounceReason) => {
-      const entry = createRunEntry({ suppressAnnounceReason });
-      const controller = createLifecycleController({ entry });
-      await controller.completeSubagentRun(makeKilledSubagentCompletion(entry));
-      expect(readLifecycleRun(entry)).toMatchObject({
-        endedReason: SUBAGENT_ENDED_REASON_KILLED,
-        execution: { endedAt: 4_000 },
-      });
-      if (!suppressAnnounceReason) {
-        expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-          state: "terminal",
-          task: { status: "cancelled", error: SUBAGENT_KILL_TASK_ERROR },
-        });
-      }
-    },
-  );
-
-  it.each([undefined, "steer-restart"] as const)(
-    "normalizes an overdue abort without a kill tombstone (suppression=%s)",
-    async (suppressAnnounceReason) => {
-      const entry = createRunEntry({ runTimeoutSeconds: 3, suppressAnnounceReason });
-      const text = suppressAnnounceReason
-        ? "final completion reply"
-        : "Partial result before timeout.";
-      const captureSubagentCompletionReply = vi.fn(async () => text);
-      const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
-      await controller.completeSubagentRun(
-        makeKilledSubagentCompletion(entry, {
-          startedAt: 2_000,
-          endedAt: 6_000,
-        }),
-      );
-
-      const outcome = { status: "timeout", startedAt: 2_000, endedAt: 5_000, elapsedMs: 3_000 };
-      expect(readLifecycleRun(entry)).toMatchObject({
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        execution: { endedAt: 5_000, outcome },
-        completion: { resultText: text },
-        suppressAnnounceReason,
-      });
-      expect(readLifecycleRun(entry).killReconciliation).toBeUndefined();
-      expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-        state: "terminal",
-        task: { status: "timed_out" },
-      });
-      expect(captureSubagentCompletionReply).toHaveBeenCalledWith(
-        entry.childSessionKey,
-        expect.objectContaining({ outcome }),
-      );
-    },
-  );
 
   it("reprepares a captured result when admission changes its effective terminal outcome", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: false });

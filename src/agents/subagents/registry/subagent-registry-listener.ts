@@ -148,7 +148,8 @@ export function createSubagentRegistryListener(config: {
         if (
           startedAt !== undefined &&
           observed.execution.startedAt !== undefined &&
-          observed.execution.startedAt !== startedAt
+          observed.execution.startedAt !== startedAt &&
+          observed.waitExpiryObservedAt === undefined
         ) {
           return;
         }

@@ -47,8 +47,10 @@ import {
   registerDescendantWakeCurrencyTests,
 } from "./subagent-announce-delivery.test-support.js";
 import { runDescendantWake } from "./subagent-announce-descendant-wake.js";
+import { generatedVideoAttachment } from "./subagent-announce-fixtures.test-support.js";
 import type { SubagentAnnounceDeliveryTestDeps } from "./subagent-announce-overrides.test-support.js";
 import { privateCompletionCases } from "./subagent-announce-private-completion.test-fixtures.js";
+import { registerProvisionalExpiryDeliveryTests } from "./subagent-announce-provisional-expiry.test-support.js";
 import { createRequesterSettleCases } from "./subagent-announce-requester-settle.test-fixtures.js";
 
 const sessionDeliveryQueueMocks = vi.hoisted(() => ({
@@ -1009,16 +1011,11 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     runDescendantWake,
   });
 
-  const generatedVideoAttachment = {
-    type: "video",
-    path: "/tmp/generated-corgi.mp4",
-    name: "generated-corgi.mp4",
-    mimeType: "video/mp4",
-    sizeBytes: 9012,
-    durationMs: 8_000,
-    width: 1280,
-    height: 720,
-  } satisfies NonNullable<AgentInternalEvent["attachments"]>[number];
+  registerProvisionalExpiryDeliveryTests({
+    createGatewayMock,
+    deliverDiscordDirectMessageCompletion: (fixture) => deliverFixture("discord", fixture),
+  });
+
   it.each<{
     name: string;
     route: keyof typeof deliveryRoutes;
