@@ -20,14 +20,18 @@ export function createReplyReferencePlanner(options: {
   const existingId = normalizeOptionalString(options.existingId);
   const startId = normalizeOptionalString(options.startId);
 
-  const target =
-    allowReference && options.replyToMode !== "off" ? (existingId ?? startId) : undefined;
-  const resolve = (): string | undefined =>
-    isSingleUseReplyToMode(options.replyToMode) && hasReplied ? undefined : target;
+  const resolve = (): string | undefined => {
+    if (
+      !allowReference ||
+      options.replyToMode === "off" ||
+      (isSingleUseReplyToMode(options.replyToMode) && hasReplied)
+    ) {
+      return undefined;
+    }
+    return existingId ?? startId;
+  };
 
   return {
-    /** Status notices retain the eligible source even after the first answer was sent. */
-    statusTarget: target,
     /** Read the next reference without consuming the first-reply slot. */
     peek: resolve,
     use() {

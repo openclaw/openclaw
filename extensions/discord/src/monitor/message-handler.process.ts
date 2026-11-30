@@ -147,6 +147,8 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
   const { ctxPayload, persistedSessionKey, record, replyPlan } = processContext;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
+  // Notices keep the eligible source even after an answer consumes the first-reply slot.
+  const statusReplyToId = sourceReplyReference.peek();
   let adoptedThreadId: string | undefined;
   // Delivery is dispatch-scoped: the model may continue after the message tool
   // returns, but that continuation cannot undo the visible thread reply.
@@ -543,7 +545,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           ...deliveryOptions,
           replies: [finalPayload],
           target: deliverTarget,
-          replyToId: isStatusNotice ? reference?.statusTarget : reference?.use(),
+          replyToId: reference && (isStatusNotice ? statusReplyToId : reference.use()),
           allowedMentions,
           kind: info.kind,
         });

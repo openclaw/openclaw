@@ -312,7 +312,7 @@ it("plans references for off/first/batched/all modes", () => {
     ]);
     planner.markSent();
     const next = replyToMode === "all" ? "parent" : undefined;
-    expect([planner.peek(), planner.use(), planner.statusTarget]).toEqual([next, next, initial]);
+    expect([planner.peek(), planner.use()]).toEqual([next, next]);
   }
   const existing = createReplyReferencePlanner({
     replyToMode: "first",
