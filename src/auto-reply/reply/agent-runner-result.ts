@@ -26,7 +26,7 @@ import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation } from "./goal-continuation.js";
+import { enqueueGoalContinuation, enqueuePlanFollowup } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
@@ -407,16 +407,10 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
-  if (
-    context.sessionKey &&
-    context.storePath &&
-    context.execution.status === "ok" &&
-    completedAccounting.activeSessionEntry?.goal?.status === "active"
-  ) {
-    await enqueueGoalContinuation({
+  if (context.sessionKey && context.storePath && context.execution.status === "ok") {
+    const successor = {
       base: context.followupRun,
       result: completedAccounting.runResult,
-      initialGoalId,
       expectedSession: completedAccounting.expectedSession,
       sessionKey: context.sessionKey,
       storePath: context.storePath,
@@ -426,7 +420,11 @@ export async function finalizeReplyAgentRun(
       sourceRunId: context.runId,
       operation: context.replyOperation,
       runFollowup: context.runFollowupTurn,
-    });
+    };
+    // An active Goal owns the next automatic turn; a plan follow-up never competes with it.
+    await (completedAccounting.activeSessionEntry?.goal?.status === "active"
+      ? enqueueGoalContinuation({ ...successor, initialGoalId })
+      : enqueuePlanFollowup(successor));
   }
   return context.returnWithQueuedFollowupDrain(result);
 }
