@@ -40,6 +40,8 @@ vi.doMock("./runtime-plugins.js", () => ({
     return { registry, primaryRegistry: registry };
   },
   loadAgentRuntimePluginRegistryHandle: () => fixture.mocks.loadAgentRuntimePluginRegistryHandle(),
+  loadAgentRuntimePluginRegistryHandleAsync: async () =>
+    fixture.mocks.loadAgentRuntimePluginRegistryHandle(),
 }));
 const { ModelRegistry } = await import("./sessions/model-registry.js");
 const { runEmbeddedAgent } = await import("./embedded-agent-runner/run.js");
