@@ -148,6 +148,7 @@ export async function prepareAndAdmitChatSend(
     context,
     client,
     assertCurrent,
+    sessionMutationAuthorization,
     assertCurrentAsync,
     withCurrent,
   };

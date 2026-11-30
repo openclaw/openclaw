@@ -164,28 +164,48 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
   );
 });
 
-it("lets the owner stop her goal's continuation turn", async ({ signal }) => {
-  await withInvitedGuestGateway(signal, async (fixture) => {
-    const stream = holdReplies(fixture);
-    const sessionKey = await createSession(fixture, "sender", "Owner goal");
-    await fixture.sender.request("chat.send", {
-      agentId: "main",
-      sessionKey,
-      message: "Reply to hold-goal",
-      idempotencyKey: "hold-goal-start",
-      intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
-    });
-    await until(() => stream.held("hold-goal"), "goal's first turn streaming");
-    stream.release("hold-goal");
-    // The continuation turn carries the goal's objective, so it holds under the same id.
-    await until(() => stream.turns("hold-goal") === 2 && stream.held("hold-goal"), "continuation");
+it.each([
+  { who: "sender", route: "chat.abort" },
+  // A member's goal in the owner's session: she starts it, so a typed /stop stops it.
+  { who: "invited", route: "/stop" },
+] as const)(
+  "lets the goal's starter ($who) stop its continuation turn with $route",
+  async ({ who, route }, { signal }) => {
+    await withInvitedGuestGateway(signal, async (fixture) => {
+      const stream = holdReplies(fixture);
+      const sessionKey = await createSession(fixture, "sender", "Goal");
+      await fixture.sender.request("session.members.add", {
+        agentId: "main",
+        sessionKey,
+        identityId: fixture.carol.id,
+      });
+      await fixture[who].request("chat.send", {
+        agentId: "main",
+        sessionKey,
+        message: "Reply to hold-goal",
+        idempotencyKey: "hold-goal-start",
+        intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+      });
+      await until(() => stream.held("hold-goal"), "goal's first turn streaming");
+      stream.release("hold-goal");
+      // The continuation turn carries the goal's objective, so it holds under the same id.
+      await until(
+        () => stream.turns("hold-goal") === 2 && stream.held("hold-goal"),
+        "continuation",
+      );
 
-    const stop = await fixture.sender.request<{ aborted: boolean; runIds: string[] }>(
-      "chat.abort",
-      { sessionKey },
-    );
-    await until(() => stream.closed("hold-goal"), "owner stopped the continuation turn");
-    expect(stop.aborted).toBe(true);
-    expect(stop.runIds).toHaveLength(1);
-  });
-});
+      if (route === "/stop") {
+        await fixture[who].request("chat.send", {
+          agentId: "main",
+          sessionKey,
+          message: "/stop",
+          idempotencyKey: "stop",
+        });
+      } else {
+        const stop = await fixture[who].request<{ runIds: string[] }>("chat.abort", { sessionKey });
+        expect(stop.runIds).toHaveLength(1);
+      }
+      await until(() => stream.closed("hold-goal"), "starter stopped the continuation turn");
+    });
+  },
+);

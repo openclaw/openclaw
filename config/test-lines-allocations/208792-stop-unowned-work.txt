@@ -1,2 +1,2 @@
-# Exact net regression-test lines for #208792: Gateway-boundary proof that Stop keeps the owner's goal continuation turn while refusing members on unowned work.
-52
+# Exact net regression-test lines for #208792: Gateway-boundary proof that Stop keeps the starter's and owner's Stop on goal continuation turns (chat.abort and typed /stop) while refusing members on unowned work.
+72
