@@ -14,6 +14,11 @@ beforeAll(() => {
   const files = {
     "raw.ts": 'import html from "./page.html?raw"; export { html };',
     "missing.ts": 'import html from "./missing.html?raw"; export { html };',
+    "svg.ts": 'import icon from "./icon.svg"; export { icon };',
+    "svg-no-inline.ts": 'import icon from "./icon.svg?no-inline"; export { icon };',
+    "missing-svg.ts": 'import icon from "./missing.svg"; export { icon };',
+    "missing-svg-no-inline.ts": 'import icon from "./missing.svg?no-inline"; export { icon };',
+    "icon.svg": '<svg xmlns="http://www.w3.org/2000/svg" />',
     "raw-value.ts": 'import "./forbidden.ts?raw=1";',
     "raw-empty-value.ts": 'import "./forbidden.ts?raw=";',
     "backedge.ts": 'import "./page.html?raw"; import "./forbidden.js";',
@@ -35,6 +40,16 @@ it("treats an existing Vite raw import as file contents", () => {
   expect(
     findSourceImportBackedges(`${fixturePath}/raw.ts`, [`${fixturePath}/forbidden.ts`]),
   ).toEqual([]);
+});
+
+it.each(["svg", "svg-no-inline"])("treats an existing SVG import as an asset (%s)", (name) => {
+  expect(findSourceImportBackedges(`${fixturePath}/${name}.ts`, [])).toEqual([]);
+});
+
+it.each(["missing-svg", "missing-svg-no-inline"])("rejects a missing SVG import (%s)", (name) => {
+  expect(() => findSourceImportBackedges(`${fixturePath}/${name}.ts`, [])).toThrow(
+    /Unresolved source import: .* -> \.\/missing\.svg/,
+  );
 });
 
 it("rejects a missing Vite raw import", () => {
