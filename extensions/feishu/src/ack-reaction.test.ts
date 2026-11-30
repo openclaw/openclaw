@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClawdbotConfig } from "../runtime-api.js";
+
+const addReactionMock = vi.hoisted(() => vi.fn());
+
+// mock-isolation: Observe reaction requests without an authenticated Feishu client.
+vi.mock("./reactions.js", () => ({ addReactionFeishu: addReactionMock }));
+
+import { sendFeishuAckReaction } from "./ack-reaction.js";
+
+type Overrides = Partial<Parameters<typeof sendFeishuAckReaction>[0]>;
+
+function config(
+  feishu: Record<string, unknown> = { ackReaction: "OK" },
+  base: Partial<ClawdbotConfig> = {},
+): ClawdbotConfig {
+  return { ...base, channels: { feishu } } as ClawdbotConfig;
+}
+
+function ack(cfg: ClawdbotConfig, overrides: Overrides = {}) {
+  const log = vi.fn();
+  sendFeishuAckReaction({
+    cfg,
+    agentId: "main",
+    accountId: "default",
+    messageId: "om_trigger",
+    isGroup: true,
+    wasMentioned: true,
+    log,
+    ...overrides,
+  });
+  return log;
+}
+
+function sentEmojiTypes() {
+  return addReactionMock.mock.calls.map(([params]) => params.emojiType);
+}
+
+describe("sendFeishuAckReaction", () => {
+  beforeEach(() => {
+    addReactionMock.mockReset().mockResolvedValue({ reactionId: "r-ack" });
+  });
+
+  it("reacts to the triggering message with the account, channel, then global value", () => {
+    ack(config({ ackReaction: "OK", accounts: { work: { ackReaction: "THUMBSUP" } } }), {
+      accountId: "work",
+    });
+    ack(config({ ackReaction: "OK" }, { messages: { ackReaction: "DONE" } }));
+    ack(config({}, { messages: { ackReaction: "DONE" } }));
+
+    expect(addReactionMock.mock.calls[0]![0]).toMatchObject({
+      messageId: "om_trigger",
+      emojiType: "THUMBSUP",
+      accountId: "work",
+    });
+    expect(sentEmojiTypes()).toEqual(["THUMBSUP", "OK", "DONE"]);
+  });
+
+  it("keeps unconfigured accounts and Unicode values silent", () => {
+    ack(config({}));
+    ack(config({}, { agents: { entries: { main: { identity: { emoji: "🦞" } } } } }));
+    ack(config({}, { messages: { ackReaction: "👍" } }));
+
+    expect(addReactionMock).not.toHaveBeenCalled();
+  });
+
+  it("lets an empty Feishu value disable a global acknowledgment", () => {
+    ack(config({ ackReaction: "" }, { messages: { ackReaction: "OK" } }));
+    ack(config({ ackReaction: "OK", accounts: { quiet: { ackReaction: "" } } }), {
+      accountId: "quiet",
+    });
+
+    expect(addReactionMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, { group: false, mention: true, direct: false }],
+    ["group-all", { group: true, mention: true, direct: false }],
+    ["direct", { group: false, mention: false, direct: true }],
+    ["all", { group: true, mention: true, direct: true }],
+    ["off", { group: false, mention: false, direct: false }],
+  ] as const)("applies ackReactionScope=%s", (scope, expected) => {
+    const cfg = config({ ackReaction: "OK" }, { messages: { ackReactionScope: scope } });
+    const sent = (overrides: Overrides) => {
+      addReactionMock.mockClear();
+      ack(cfg, overrides);
+      return addReactionMock.mock.calls.length === 1;
+    };
+
+    expect({
+      group: sent({ wasMentioned: false }),
+      mention: sent({ wasMentioned: true }),
+      direct: sent({ isGroup: false, wasMentioned: false }),
+    }).toEqual(expected);
+  });
+
+  it("skips synthetic turns that have no inbound user message", () => {
+    ack(config(), { messageId: undefined });
+
+    expect(addReactionMock).not.toHaveBeenCalled();
+  });
+
+  it("logs a failed reaction without throwing", async () => {
+    addReactionMock.mockRejectedValueOnce(new Error("reaction type invalid"));
+
+    const log = ack(config());
+    await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+
+    expect(log.mock.calls[0]![0]).toBe(
+      "feishu[default]: ack reaction failed for message om_trigger: Error: reaction type invalid",
+    );
+  });
+});
