@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -66,6 +67,35 @@ describe("replaceDirectoryContents", () => {
       await expectPathMissing(path.join(target, spelling));
     }
     expect(baseline.has(spelling + "/note")).toBe(!aliases);
+  });
+
+  it("reports an inconclusive shadow lookup instead of silently skipping a new file", async () => {
+    const relative = ".openclaw/résumé.txt";
+    const parent = path.join(target, ".openclaw");
+    await fs.mkdir(parent);
+    await writeFiles(source, { [relative]: "sandbox save" });
+    const mirror = {
+      sourceDir: source,
+      targetDir: target,
+      isShadow: await createMirrorShadowMatcher(target, [".openclaw/sandbox-skills"]),
+    };
+    {
+      const probeParent = fsSync.realpathSync.native(parent);
+      const mkdir = fsSync.mkdirSync;
+      using probe = vi.spyOn(fsSync, "mkdirSync");
+      probe.mockImplementation((...args) => {
+        if (path.dirname(String(args[0])) === probeParent) {
+          throw Object.assign(new Error("probe directory is read-only"), { code: "EACCES" });
+        }
+        return mkdir(...args);
+      });
+      await expect(replaceDirectoryContents(mirror)).rejects.toThrow(
+        `could not determine whether "${relative}" refers to the host-owned path ".openclaw/sandbox-skills"`,
+      );
+      await expectPathMissing(path.join(target, relative));
+    }
+    await replaceDirectoryContents(mirror);
+    await expectFiles(target, { [relative]: "sandbox save" });
   });
 
   it("keeps an editor save during file publication and reports the complete sandbox copy", async () => {

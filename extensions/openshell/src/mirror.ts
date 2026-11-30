@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { probePathSuffixAliasesSync, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
-import { sha256File } from "openclaw/plugin-sdk/file-access-runtime";
+import {
+  probePathSuffixAliasesSync,
+  sameFileIdentity,
+  sha256File,
+} from "openclaw/plugin-sdk/file-access-runtime";
 import { hasNodeErrorCode, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import pLimit from "p-limit";
@@ -89,19 +92,27 @@ export async function createMirrorShadowMatcher(
             if (!left || !right || !sameFileIdentity(left, right)) {
               continue nextShadow;
             }
-            if (left.isDirectory() || left.nlink === 1n) {
+            // A Windows stat can report zero for an unknown device or inode.
+            const knownIdentity =
+              process.platform !== "win32" ||
+              (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n);
+            if (knownIdentity && (left.isDirectory() || left.nlink === 1n)) {
               continue;
             }
           }
         }
         // Missing entries and distinct hard links have no conclusive inode comparison.
-        if (
-          probePathSuffixAliasesSync({
-            directory: parent ?? parents.at(-1)!,
-            left: part,
-            right: name,
-          }) === false
-        ) {
+        const aliases = probePathSuffixAliasesSync({
+          directory: parent ?? parents.at(-1)!,
+          left: part,
+          right: name,
+        });
+        if (aliases === undefined) {
+          throw new Error(
+            `OpenShell mirror could not determine whether ${JSON.stringify(relative)} refers to the host-owned path ${JSON.stringify(parts.join("/"))}. Check workspace permissions; download any needed sandbox changes with the OpenShell CLI before running another mirrored command.`,
+          );
+        }
+        if (!aliases) {
           continue nextShadow;
         }
       }
