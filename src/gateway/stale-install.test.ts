@@ -9,8 +9,8 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import type * as GatewayTrial from "../update/gateway-trial.js";
+import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
 const fixture = vi.hoisted(() => ({ root: "", buildId: "build-before" as string | null }));
 const readiness = vi.hoisted(() => ({
@@ -85,8 +85,6 @@ beforeEach(async () => {
   readiness.legacy.mockReset().mockResolvedValue(undefined);
   fixture.root = directories.make("openclaw-replaced-install-");
   fixture.buildId = "build-before";
-  trial.ready.mockReset().mockResolvedValue(undefined);
-  trial.residentReady.mockReset().mockResolvedValue(undefined);
   await fs.mkdir(path.join(fixture.root, "dist"));
   vi.resetModules();
   owner = await import("./stale-install.js");
@@ -173,7 +171,11 @@ describe("running installation replacement", () => {
     expect(readiness.legacy).not.toHaveBeenCalled();
     pending = false;
     await owner.checkGatewayInstallationReplacement();
-    expect(readiness.legacy).toHaveBeenCalledExactlyOnceWith("build-before", fixture.root, undefined);
+    expect(readiness.legacy).toHaveBeenCalledExactlyOnceWith(
+      "build-before",
+      fixture.root,
+      undefined,
+    );
   });
 
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {
