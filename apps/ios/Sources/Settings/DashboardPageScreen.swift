@@ -87,7 +87,7 @@ struct DashboardPageContent: View {
         } else {
             ContentUnavailableView {
                 Label {
-                    Text("Dashboard unavailable").font(OpenClawType.title3SemiBold)
+                    Text("Dashboard unavailable").font(OpenClawType.headline)
                 } icon: {
                     Image(systemName: "rectangle.slash")
                 }
@@ -105,6 +105,7 @@ struct DashboardPageContent: View {
                     Text("Connection settings").font(OpenClawType.subheadSemiBold)
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.large)
                 .tint(.primary)
                 .accessibilityIdentifier("DashboardPage.OpenSettings")
             }

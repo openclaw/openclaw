@@ -158,10 +158,10 @@ navigation chrome:
 | Instances           | `/settings/devices`       |
 | Dreaming            | `/settings/memory/dreams` |
 
-
 These pages require the same connected `operator.admin` session as Settings.
-If a page cannot open, it keeps its title, explains why the Dashboard is unavailable,
-and offers **Connection settings**. **Instances** opens **Devices**, the Dashboard
+If the app lacks Dashboard access or the Gateway connection has no Dashboard address,
+the page keeps its title, explains the problem, and offers **Connection settings**.
+**Instances** opens **Devices**, the Dashboard
 owner of paired nodes and connected clients. **Usage** opens a native screen;
 **Full report in web app** opens `/usage` when admin access is available.
 

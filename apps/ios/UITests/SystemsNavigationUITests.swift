@@ -60,6 +60,7 @@ final class SystemsNavigationUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Workboard"].waitForExistence(timeout: 5))
         let openSettings = app.buttons["DashboardPage.OpenSettings"]
         XCTAssertTrue(openSettings.exists)
+        XCTAssertGreaterThanOrEqual(openSettings.frame.height, 44)
         openSettings.tap()
         XCTAssertTrue(app.buttons["Connection details"].waitForExistence(timeout: 5))
         // Back from the connection detail must lead to the current Settings hub, not the old offline menu.
