@@ -53,10 +53,7 @@ import {
   applyMcpAppModelContext,
   type AppContextTurnParams,
 } from "./agent-runner-execution-mcp-context.js";
-import {
-  resolveAgentTurnExecutionOutcome,
-  runAgentTurnWithOutcome,
-} from "./agent-runner-execution-outcome.js";
+import { runAgentTurnWithOutcome } from "./agent-runner-execution-outcome.js";
 import type {
   AgentTurnCompaction,
   AgentTurnExecutionResult,
@@ -691,7 +688,8 @@ async function executeAgentTurnOutcome(
         },
       };
     }
-    const outcome = resolveAgentTurnExecutionOutcome(internal);
+    const outcome: AgentTurnExecutionResult["outcome"] =
+      internal.kind === "final" ? { ...internal, kind: "rejected" } : internal;
     return {
       runId,
       outcome: { ...outcome, ...completedCompaction() },

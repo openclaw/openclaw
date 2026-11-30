@@ -554,6 +554,7 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
+  // A steered person is owed an answer: an authored NO_REPLY then gets the missing-answer card.
   const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     payloadArray,

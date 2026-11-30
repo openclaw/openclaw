@@ -240,6 +240,8 @@ export function shouldDeliverMissingReplyNotice(
 ): boolean {
   const expectation = resolveReplyExpectation(params, recordedReply);
   return (
+    // A person who joined this run is owed an answer. `oneShotCliRun` (#209549) separately widens
+    // the expectation rule for a one-shot CLI run, which never has an accepted-reply fact.
     Boolean(readAcceptedUserReplyExpectation(params, recordedReply)) ||
     ((expectation === "required" ||
       (params.oneShotCliRun === true && expectation === "result-required")) &&

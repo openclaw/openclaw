@@ -166,17 +166,17 @@ export function resolveFollowupReplyExpectation(queued: FollowupRun, cfg: OpenCl
 /**
  * A queued turn keeps its admission policy unless its run accepted a person's input.
  * The recorded fact survives cleanup for both transcript and event follow-ups.
+ * Kept beside its expectation rule: followup-delivery.ts is at its max-lines cap.
  */
 export function resolveFollowupReplyPolicy(
   queued: FollowupRun,
   cfg: OpenClawConfig,
   recordedReply: { acceptedUserReply?: true } | undefined,
 ) {
-  const queuedExpectation = resolveFollowupReplyExpectation(queued, cfg);
   const run = {
     ...queued.run,
     scheduledAutomation: queued.run.scheduledAutomation !== undefined,
-    terminalReplyExpectation: queuedExpectation,
+    terminalReplyExpectation: resolveFollowupReplyExpectation(queued, cfg),
     trigger: queued.run.internalEventExecution ? ("event" as const) : ("user" as const),
     currentInboundEventKind: queued.currentInboundEventKind,
   };

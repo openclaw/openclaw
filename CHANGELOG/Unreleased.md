@@ -8,7 +8,6 @@
 
 ### Fixes
 
-- Auto-reply: when a message is steered into an automatic run, deliver its answer or missing-answer notice even after run cleanup, including WebChat, queued internal events, and provider failures. (#209591)
 - Google: with only a Google AI Ultra plan sign-in, `openclaw models list`, the Control UI model picker and `/model` show models outside the plan as needing a Gemini API key instead of available, and OpenClaw no longer sends them with the plan sign-in. With both a plan and a Gemini API key, routing is unchanged. A model ref with a thinking-level suffix, such as `google/gemini-4-neon-medium`, now fails before the request and names the base model and thinking setting to use instead.
 - Memory: with no embedding provider configured, an OpenAI endpoint that has no embeddings route (404, 405, or 501) is asked once, remembered, and searched by keyword afterwards, also in later processes; later searches keep their keyword results instead of pausing. `openclaw memory status` names the refusal and the setting to change.
 - Control UI: keep automation editor actions flush with the scroll area's bottom, including on narrow screens and when editing job scratch. (#172176) Thanks @brandon-julio-t!
