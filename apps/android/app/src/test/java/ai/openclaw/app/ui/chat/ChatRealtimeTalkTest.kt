@@ -78,8 +78,10 @@ class ChatRealtimeTalkTest {
   @Test
   fun talkStartsOnTheOriginalTapAfterALateMicrophoneGrant() {
     requestMicrophone()
+    composeRule.mainClock.advanceTimeBy(25_000)
     composeRule.runOnUiThread {
       shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(25))
+      assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
       shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
       deliverMicrophoneResult(PackageManager.PERMISSION_GRANTED)
       assertEquals(VoiceCaptureMode.TalkMode, runtime.voiceCaptureMode.value)
