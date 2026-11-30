@@ -15,9 +15,13 @@
  * every holder of one decoded object has to agree about when to let go, or
  * bounding any of them frees nothing.
  */
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
 import { reduceMessagingToolArgs } from "./execute-event-retention.js";
-import { CLI_MESSAGING_EVIDENCE_MAX_CALLS } from "./execute-messaging.js";
+import {
+  CLI_MESSAGING_EVIDENCE_MAX_CALLS,
+  extractCliMessagingContent,
+} from "./execute-messaging.js";
 
 export type PendingMessagingCall = {
   toolName: string;
@@ -69,6 +73,12 @@ export function createPendingMessagingCalls() {
       const reduction = reduceMessagingToolArgs(pending.args);
       if (!reduction.reduced) {
         return;
+      }
+      // Preserve comparison evidence before releasing a pending send's body.
+      // Publish it only if the real result later confirms this route was sent.
+      const text = extractCliMessagingContent(pending.args, undefined).text;
+      if (pending.target && text && !extractCliMessagingContent(reduction.args, undefined).text) {
+        pending.target = { ...pending.target, textComparisonDigest: sha256Hex(text.trim()) };
       }
       pending.args = reduction.args;
       pending.argsReduced = true;

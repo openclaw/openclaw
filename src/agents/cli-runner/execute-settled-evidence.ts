@@ -41,7 +41,7 @@ import { CLI_MESSAGING_EVIDENCE_MAX_CALLS } from "./execute-messaging.js";
 
 /** The retained cost of a send or payload object, framing included. */
 function measureSend(send: MessagingToolSend): number {
-  return measureToolArgChars(send as unknown as Record<string, unknown>);
+  return measureToolArgChars(send);
 }
 
 /**
@@ -168,8 +168,12 @@ export function createSettledMessagingEvidence() {
         targets.set(evidenceKey, target);
         return;
       }
-      const reduction = reduceMessagingToolArgs(target as unknown as Record<string, unknown>);
-      const reduced = withComparisonDigest(reduction.args as MessagingToolSend, target);
+      const reduction = reduceMessagingToolArgs(target);
+      // Keep required identity fields from the typed owner, not the size-pruned bag.
+      const reduced = withComparisonDigest(
+        { ...reduction.args, tool: target.tool, provider: target.provider },
+        target,
+      );
       chargeReduced(measureSend(reduced));
       targets.set(evidenceKey, reduced);
     },

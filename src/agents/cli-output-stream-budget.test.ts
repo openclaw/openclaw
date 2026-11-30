@@ -130,9 +130,7 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
     const { parser, assistantDeltas } = createRecordingParser();
 
     parser.push(
-      `${subagentLine("s".repeat(2048))}\n`.repeat(
-        CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1,
-      ),
+      `${subagentLine("s".repeat(2048))}\n`.repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1),
     );
     expect(parser.getErrorText()).toContain("JSONL output exceeded 20000 lines");
     // None of it was ever parent reply text.
@@ -264,17 +262,22 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
     const parser = createCliJsonlStreamingParser({
       backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
       providerId: "claude-cli",
+      onAssistantDelta: () => {},
       onContextTokens: (tokens) => contextTokens.push(tokens),
     });
     exhaustLineBudget(parser);
-    parser.push(`${parentStreamEventLine({
-      type: "message_start",
-      message: { id: "last-call", usage: { input_tokens: 11, output_tokens: 7 } },
-    })}\n`);
-    parser.push(`${parentStreamEventLine({
-      type: "message_delta",
-      usage: { output_tokens: 8 },
-    })}\n`);
+    parser.push(
+      `${parentStreamEventLine({
+        type: "message_start",
+        message: { id: "last-call", usage: { input_tokens: 11, output_tokens: 7 } },
+      })}\n`,
+    );
+    parser.push(
+      `${parentStreamEventLine({
+        type: "message_delta",
+        usage: { output_tokens: 8 },
+      })}\n`,
+    );
     parser.push(`${terminalResultLine("finished")}\n`);
     parser.finish();
     expect(contextTokens).toEqual([18, 19]);
@@ -578,7 +581,9 @@ describe("child attribution is read from the top level, not from the raw line", 
     expect(assistantDeltas.join("")).toBe("assembled");
 
     const line = `${parentTextLineWithNestedSubagentId("x")}\n`;
-    parser.push(line.repeat(Math.floor(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars / line.length) + 1));
+    parser.push(
+      line.repeat(Math.floor(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars / line.length) + 1),
+    );
     parser.push(`${terminalResultLine("recovered")}\n`);
     parser.finish();
 

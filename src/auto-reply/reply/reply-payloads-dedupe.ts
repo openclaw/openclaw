@@ -253,7 +253,7 @@ export function resolveMessagingToolPayloadDedupe(params: MessagingToolDedupeRou
  * of texts it dropped. Keep main's exact-repeat-only, matching-route contract;
  * a digest must never suppress a merely similar reply.
  */
-function matchesSentTextDigest(text: string, sentTextDigests: string[]): boolean {
+export function matchesSentTextDigest(text: string, sentTextDigests: string[]): boolean {
   if (sentTextDigests.length === 0) {
     return false;
   }

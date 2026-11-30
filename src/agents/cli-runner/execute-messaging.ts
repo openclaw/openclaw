@@ -49,6 +49,7 @@ export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): stri
       send.threadImplicit,
       send.threadSuppressed,
       send.text,
+      send.textComparisonDigest,
       send.mediaUrls,
     ]),
   );

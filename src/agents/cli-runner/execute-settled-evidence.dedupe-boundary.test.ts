@@ -23,7 +23,7 @@ const SENDS = 5;
 const sendBody = (index: number): string => `${index}:${"x".repeat(SEND_CHARS)}`;
 
 /** Sequentially settled sends to one route, exactly as the CLI emits them. */
-function settleSequentialSends(lastBody?: string) {
+function settleSequentialSends(lastBody?: string, settleTogether = false) {
   const context = buildPreparedCliRunContext({
     runId: "settled-evidence-dedupe",
     sessionKey: "agent:main:slack:channel:c1",
@@ -34,18 +34,7 @@ function settleSequentialSends(lastBody?: string) {
     toolTracking,
     getRunState: () => ({ failed: false, error: undefined }),
   });
-  for (let index = 0; index < SENDS; index += 1) {
-    handlers.emitParsedToolUseStart({
-      toolCallId: `send-${index}`,
-      name: "mcp__openclaw__message",
-      kind: "mcp_tool_use",
-      args: {
-        action: "send",
-        channel: "slack",
-        target: "c1",
-        content: index === SENDS - 1 && lastBody !== undefined ? lastBody : sendBody(index),
-      },
-    });
+  const settle = (index: number) => {
     handlers.emitParsedToolResult({
       toolCallId: `send-${index}`,
       name: "mcp__openclaw__message",
@@ -61,14 +50,35 @@ function settleSequentialSends(lastBody?: string) {
         },
       },
     });
+  };
+  for (let index = 0; index < SENDS; index += 1) {
+    handlers.emitParsedToolUseStart({
+      toolCallId: `send-${index}`,
+      name: "mcp__openclaw__message",
+      kind: "mcp_tool_use",
+      args: {
+        action: "send",
+        channel: "slack",
+        target: "c1",
+        content: index === SENDS - 1 && lastBody !== undefined ? lastBody : sendBody(index),
+      },
+    });
+    if (!settleTogether) {
+      settle(index);
+    }
+  }
+  if (settleTogether) {
+    for (let index = 0; index < SENDS; index += 1) {
+      settle(index);
+    }
   }
   return toolTracking.withExecutionEvidence({ text: "" });
 }
 
 describe("settled CLI delivery evidence at the reply-dedupe boundary", () => {
-  it("suppresses a repeat of a body the retention budget dropped", () => {
+  it.each([false, true])("suppresses dropped bodies (settle together=%s)", (settleTogether) => {
     expect(SEND_CHARS * SENDS).toBeGreaterThan(MAX_SETTLED_MESSAGING_EVIDENCE_CHARS);
-    const evidence = settleSequentialSends();
+    const evidence = settleSequentialSends(undefined, settleTogether);
     const repeated = sendBody(SENDS - 1);
     // Precondition: this body is gone from both exported text collections, so
     // only route-scoped comparison evidence can recognize it.
@@ -85,7 +95,7 @@ describe("settled CLI delivery evidence at the reply-dedupe boundary", () => {
         sentTexts: evidence.messagingToolSentTexts ?? [],
       });
 
-    expect(filter(targets)).toEqual([]);
+    expect(filter(targets).length).toBe(0);
     // Control: without the exported digest the consumer cannot see the repeat,
     // which is the duplicate delivery this evidence exists to prevent.
     const withoutDigests = targets.map(({ textComparisonDigest: _dropped, ...rest }) => rest);
@@ -98,13 +108,14 @@ describe("settled CLI delivery evidence at the reply-dedupe boundary", () => {
     expect(evidence.messagingToolSentTexts).not.toContain(body);
     const targets = evidence.messagingToolSentTargets ?? [];
     expect(targets.some((target) => target.textComparisonDigest)).toBe(true);
-    const filter = (text: string) => filterMessagingToolReplyPayload({
-      payload: { text },
-      messageProvider: "slack",
-      originatingTo: "channel:c1",
-      messagingToolSentTargets: targets,
-      sentTexts: evidence.messagingToolSentTexts ?? [],
-    });
+    const filter = (text: string) =>
+      filterMessagingToolReplyPayload({
+        payload: { text },
+        messageProvider: "slack",
+        originatingTo: "channel:c1",
+        messagingToolSentTargets: targets,
+        sentTexts: evidence.messagingToolSentTexts ?? [],
+      });
     expect(filter(` ${body} `)).toEqual([]);
     expect(filter(body.replace("Approved ✅", "approved ❌"))).toHaveLength(1);
   });

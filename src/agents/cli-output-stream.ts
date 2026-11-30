@@ -1,10 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
-import type {
-  CliBackendParseJsonlEvent,
-  CliBackendParsedJsonlEvent,
-} from "../plugins/cli-backend.types.js";
+import type { CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
+import { parseCliBackendEventsLine } from "./cli-output-backend-events.js";
 import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
@@ -241,8 +239,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   // Custom and lifecycle records pay their full character cost, so none of
   // their raw JSON is left uncharged for the discounted-frame quota.
-  const chargeClaudeRawLine = (chars: number) =>
-    !claudeStreamJson || turnBudget.chargeChars(chars);
+  const chargeClaudeRawLine = (chars: number) => !claudeStreamJson || turnBudget.chargeChars(chars);
 
   const observeSessionId = (parsed: Record<string, unknown>) => {
     const parsedSessionId = pickCliSessionId(parsed, params.backend);
@@ -285,31 +282,25 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       return true;
     }
-    if (!params.parseJsonlEvent) {
+    const parsed = parseCliBackendEventsLine({
+      line,
+      backendId: params.providerId,
+      backend: params.backend,
+      parse: params.parseJsonlEvent,
+    });
+    if (!parsed) {
       return false;
     }
-    let parsed: ReturnType<CliBackendParseJsonlEvent>;
-    try {
-      parsed = params.parseJsonlEvent(line, {
-        backendId: params.providerId,
-        backend: params.backend,
-      });
-    } catch (error) {
-      parseErrorText = truncateUtf16Safe(
-        `CLI backend ${params.providerId} JSONL parser failed: ${formatErrorMessage(error)}`,
-        500,
-      );
+    if ("errorText" in parsed) {
+      parseErrorText = parsed.errorText;
       return true;
-    }
-    if (parsed == null) {
-      return false;
     }
     if (!chargeClaudeRawLine(rawLine.length + 1)) {
       // The line that exhausts the budget may itself be the terminal result.
-      dispatchTerminalResultEvents(parsed);
+      dispatchTerminalResultEvents(parsed.events);
       return true;
     }
-    for (const event of Array.isArray(parsed) ? parsed : [parsed]) {
+    for (const event of parsed.events) {
       if (event.kind === "result") {
         sawTerminalResult = true;
       }
