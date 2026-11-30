@@ -293,34 +293,11 @@ describe("attempt prompt preflight", () => {
     const result = await preflight({
       providerCompactionAtRequestBoundary: true,
       contextTokenBudget: 100,
-      compactionRequestBudget: {
-        contextWindow: 100,
-        reserveTokens: 0,
-        fixedTokens: 0,
-        pendingTokens: 101,
-      },
+      pendingInputTokens: 101,
     });
     expect(result.preflightRecovery).toEqual({ route: "compact_only", pressure: "overflow" });
     expect(result.skipPromptSubmission).toBe(true);
   });
-
-  // Each part fits alone; together they leave no room for history, so compaction cannot help.
-  it.each([
-    { fixedTokens: 50, pendingTokens: 60, skip: true },
-    { fixedTokens: 50, pendingTokens: 30, skip: false },
-  ])(
-    "stops before submission when fixed + pending reaches the window ($fixedTokens + $pendingTokens)",
-    async (budget) => {
-      const result = await preflight({
-        contextTokenBudget: 100,
-        compactionRequestBudget: { contextWindow: 100, reserveTokens: 0, ...budget },
-      });
-      expect(result.skipPromptSubmission).toBe(budget.skip);
-      if (budget.skip) {
-        expect(result.preflightRecovery).toEqual({ route: "compact_only", pressure: "overflow" });
-      }
-    },
-  );
 
   it("admits heuristic tool-result pressure without recovery or mutating history", async () => {
     const toolResult = makeToolResult("alpha beta gamma delta epsilon ".repeat(2_200));

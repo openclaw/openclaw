@@ -89,14 +89,6 @@ export function createCompactionRequestBudget(params: {
   };
 }
 
-/**
- * Tokens compaction can never remove: the fixed prompt plus the pending input. When they reach
- * the context window, rewriting history cannot make the request fit.
- */
-export function unshrinkableRequestTokens(budget: CompactionRequestBudget | undefined): number {
-  return (budget?.fixedTokens ?? 0) + (budget?.pendingTokens ?? 0);
-}
-
 /** Legacy standalone compaction relies on its fixed ceiling; opt-in growth needs a window budget. */
 export function createStandaloneCompactionRequestBudget(
   params: Parameters<typeof createCompactionRequestBudget>[0] & { maxSummaryChars?: number },

@@ -16,7 +16,6 @@ import { isLikelyContextOverflowError } from "../../failover/context-overflow.js
 import { isProviderRequestSizeCeilingError } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason } from "../../failover/signal.js";
-import { unshrinkableRequestTokens } from "../../sessions/compaction/request-budget.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
@@ -210,17 +209,17 @@ async function recoverContextPressure(
         renderRecoverySideEffectCaution(input.attempt),
     };
   }
-  // Compaction cannot shrink the fixed prompt or pending input; rewriting history cannot make this retry fit.
+  // Compaction cannot shrink pending input; rewriting history cannot make this retry fit.
   if (
     !requiresTranscriptContinuation &&
-    unshrinkableRequestTokens(input.state.compactionRequestBudget) >= contextTokenBudget
+    (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= contextTokenBudget
   ) {
     return {
       action: "surface",
       kind: "context_overflow",
       errorText,
       userText:
-        "This message plus the model's fixed context (system prompt and tools) exceeds the context window. Send a smaller message or use a larger-context model." +
+        "This message exceeds the model's context window on its own. Send a smaller message or use a larger-context model." +
         renderRecoverySideEffectCaution(input.attempt),
     };
   }

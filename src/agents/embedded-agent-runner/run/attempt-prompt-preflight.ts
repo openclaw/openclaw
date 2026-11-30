@@ -5,8 +5,6 @@ import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { decideContextPressure } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import { unshrinkableRequestTokens } from "../../sessions/compaction/request-budget.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { SessionManager } from "../../sessions/index.js";
 import { log } from "../logger.js";
@@ -139,7 +137,7 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
   hookMessagesForCurrentPrompt: AgentMessage[];
   includeBoundaryTimestamp: boolean;
   promptForPrecheck: string;
-  compactionRequestBudget?: CompactionRequestBudget;
+  pendingInputTokens?: number;
   fixedTokenPressure?: FixedRequestTokenPressure;
   reserveTokens: number;
   sessionMessageCount: number;
@@ -166,11 +164,10 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
   if (input.state.skipPromptSubmission) {
     return { ...input.state };
   }
-  // Compaction rewrites history only; it cannot shrink the fixed prompt or this turn's input.
-  if (unshrinkableRequestTokens(input.compactionRequestBudget) >= input.contextTokenBudget) {
+  if ((input.pendingInputTokens ?? 0) >= input.contextTokenBudget) {
     if (input.providerCompactionAtRequestBoundary) {
       log.warn(
-        "Request-boundary compaction unavailable; falling back to client compaction: fixed prompt plus pending input exceeds the context budget",
+        "Request-boundary compaction unavailable; falling back to client compaction: pending input exceeds the context budget",
       );
     }
     return {

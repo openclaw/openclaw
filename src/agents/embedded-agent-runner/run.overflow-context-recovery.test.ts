@@ -675,47 +675,6 @@ describe("recoverEmbeddedRunOverflow", () => {
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
   });
 
-  // Small-context models: tools and system prompt take a large share, so an ordinary large
-  // message fits alone yet leaves no room for any history. Compaction cannot make it fit.
-  it.each([
-    { pending: 0.6, compacts: false },
-    { pending: 0.3, compacts: true },
-  ])(
-    "stops when fixed + pending reaches the window (pending $pending of window)",
-    async ({ pending, compacts }) => {
-      const contextWindow = 32_000;
-      const input = makeInput({
-        contextTokenBudget: contextWindow,
-        attempt: {
-          terminal: { kind: "failed", source: "precheck", error: overflowError() },
-          sessionIdUsed: "session-1",
-          messagesSnapshot: [],
-          preflightRecovery: { route: "compact_only", pressure: "overflow" },
-        },
-      });
-      input.state.compactionRequestBudget = {
-        contextWindow,
-        reserveTokens: 0,
-        fixedTokens: contextWindow * 0.5,
-        pendingTokens: contextWindow * pending,
-      };
-      const result = await recoverEmbeddedRunOverflow(input);
-      if (compacts) {
-        expect(mocks.compact).toHaveBeenCalledOnce();
-        return;
-      }
-      expect(result).toEqual({
-        action: "surface",
-        kind: "context_overflow",
-        errorText: expect.any(String),
-        userText:
-          "This message plus the model's fixed context (system prompt and tools) exceeds the context window. Send a smaller message or use a larger-context model.",
-      });
-      expect(mocks.compact).not.toHaveBeenCalled();
-      expect(input.state.overflowCompactionAttempts).toBe(0);
-    },
-  );
-
   it("reports a compaction that cannot keep any recent message as an unshrinkable request", async () => {
     const reason =
       "No complete recent message fits beside the foreground prompt, tools, and summary. Reduce the request or select a larger context window.";
@@ -767,7 +726,7 @@ describe("recoverEmbeddedRunOverflow", () => {
       hookMessagesForCurrentPrompt: manager.buildSessionContext().messages,
       includeBoundaryTimestamp: false,
       promptForPrecheck: oversized,
-      compactionRequestBudget: requestBudget,
+      pendingInputTokens: requestBudget.pendingTokens,
       reserveTokens: 10_000,
       sessionMessageCount: 3,
       systemPrompt,

@@ -466,7 +466,7 @@ export async function runEmbeddedAttemptPromptPhase(
       contextTokenBudget: promptContext.contextTokenBudget,
       hookMessagesForCurrentPrompt: promptContext.hookMessagesForCurrentPrompt,
       promptForPrecheck: promptContext.llmBoundaryPromptForPrecheck,
-      compactionRequestBudget,
+      pendingInputTokens: compactionRequestBudget?.pendingTokens,
       fixedTokenPressure,
       reserveTokens,
       sessionMessageCount: activeSession.messages.length,
