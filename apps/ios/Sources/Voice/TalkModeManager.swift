@@ -846,15 +846,7 @@ final class TalkModeManager {
                 afterNativeReply: afterNativeReply,
                 attemptID: attemptID)
             guard self.isCurrentStartAttempt(attemptID) else { return }
-            self.isListening = !self.isMicrophoneMuted
-            if let issue = pendingRealtimeIssue {
-                markNativeFallbackActive(after: issue)
-            } else {
-                markNativeTalkActive()
-            }
-            if !self.isMicrophoneMuted {
-                self.startSilenceMonitor()
-            }
+            self.markNativeRecognitionReady()
             self.logger.info("listening")
             if let (cue, gate) = chime {
                 gate.withLock { $0 = true }
@@ -873,6 +865,18 @@ final class TalkModeManager {
                 watchPresentation: .verbatim(status),
                 issue: .startFailed)
             self.logger.error("start failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func markNativeRecognitionReady() {
+        self.isListening = !self.isMicrophoneMuted
+        if let issue = pendingRealtimeIssue {
+            markNativeFallbackActive(after: issue)
+        } else {
+            markNativeTalkActive()
+        }
+        if !self.isMicrophoneMuted {
+            self.startSilenceMonitor()
         }
     }
 
