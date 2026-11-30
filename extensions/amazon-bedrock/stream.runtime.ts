@@ -58,6 +58,7 @@ import {
 import type { ConverseProxyTransportFactory } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   applyAnthropicRefusal,
+  applyAnthropicThinkingBindingControls,
   createDeferredEventBuffer,
   notifyLlmRequestActivity,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -1096,14 +1097,17 @@ function buildAdditionalModelRequestFields(
   if (isAnthropicClaudeModel(model)) {
     // GovCloud Bedrock currently rejects the Claude thinking.display field.
     // Omit it there until the GovCloud Converse schema catches up.
-    const display = isGovCloudBedrockTarget(model, options)
-      ? undefined
-      : (options.thinkingDisplay ?? "summarized");
+    const govCloud = isGovCloudBedrockTarget(model, options);
+    const display = govCloud ? undefined : (options.thinkingDisplay ?? "summarized");
     if (supportsAdaptiveThinking(model)) {
-      return {
+      const fields = {
         thinking: { type: "adaptive", ...(display !== undefined ? { display } : {}) },
         output_config: { effort: mapThinkingLevelToEffort(model, reasoning) },
       };
+      // Same controls as direct API-key requests; GovCloud keeps rejection recovery for the
+      // same schema lag as display.
+      const binding = govCloud ? undefined : applyAnthropicThinkingBindingControls(fields, "");
+      return binding ? { ...fields, anthropic_beta: binding["anthropic-beta"].split(",") } : fields;
     }
     const defaultBudgets: Record<ThinkingLevel, number> = {
       minimal: 1024,
