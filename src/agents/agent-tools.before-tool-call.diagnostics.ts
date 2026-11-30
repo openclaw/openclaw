@@ -51,7 +51,7 @@ import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
 import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
-import { resolveToolResultFailureKind } from "./tool-result-error.js";
+import { readToolResultStatus, resolveToolResultFailureKind } from "./tool-result-error.js";
 import { getToolTerminalPresentation } from "./tool-terminal-presentation.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { canonicalizePath } from "./utils/paths.js";
@@ -419,6 +419,9 @@ export function recordSkillUsed(params: {
   toolCallId?: string;
   result?: unknown;
 }): void {
+  if (params.toolName === "read" && readToolResultStatus(params.result) === "not_found") {
+    return;
+  }
   const skillFingerprint = getSkillInstructionFingerprint(params.result);
   recordRunSkillUsage({
     runId: params.ctx?.runId,

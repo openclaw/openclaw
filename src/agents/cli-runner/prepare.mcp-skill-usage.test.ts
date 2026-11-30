@@ -1,3 +1,4 @@
+import { unlinkSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, onTestFinished } from "vitest";
 import {
@@ -21,7 +22,7 @@ import {
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunContext } from "./prepare.js";
 
-it("counts a CLI-mediated skill read once in the usage store", async () => {
+it.each(["present", "missing"])("CLI MCP skill accounting: %s file", async (file) => {
   const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
   onTestFinished(() => fixture.cleanup());
   const { dir, sessionTarget } = fixture.session;
@@ -56,16 +57,22 @@ it("counts a CLI-mediated skill read once in the usage store", async () => {
   const tracking = createCliToolTracking(context);
   tracking.beginGatewayCapture(captureKey, () => {});
   onTestFinished(() => tracking.finalizeCapture(() => {}));
-  const response = await mcp.request(mcp.runtime(), mcp.toolCall("read", { path: skillFilePath }), {
-    token: capture.transportToken,
-    captureKey,
-  });
+  if (file === "missing") {
+    unlinkSync(skillFilePath);
+  }
+  const response = await mcp.request(
+    mcp.runtime(),
+    mcp.toolCall("read", { path: skillFilePath, optional: true }),
+    { token: capture.transportToken, captureKey },
+  );
   expect(await mcp.json(response)).toMatchObject({
     result: {
       isError: false,
       content: [
         expect.objectContaining({
-          text: expect.stringContaining("Read forecast data before replying."),
+          text: expect.stringContaining(
+            file === "missing" ? "Optional file not found" : "Read forecast data before replying.",
+          ),
         }),
       ],
     },
@@ -77,5 +84,5 @@ it("counts a CLI-mediated skill read once in the usage store", async () => {
   const rows = db
     .prepare("SELECT skill_name, use_count FROM skill_usage WHERE skill_file = ?")
     .all(skillFilePath);
-  expect(rows).toEqual([{ skill_name: "weather", use_count: 1 }]);
+  expect(rows).toEqual(file === "missing" ? [] : [{ skill_name: "weather", use_count: 1 }]);
 });
