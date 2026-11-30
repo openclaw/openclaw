@@ -685,6 +685,8 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
               );
               if (route === "shared") {
                 styles.add("ui/src/components/solid/text-overflow.css");
+                // The sidebar owner filter and New Session share the picker skin.
+                styles.add("ui/src/styles/select-picker.css");
                 // Copy controls also serve dialogs outside the Chat route.
                 styles.add("ui/src/styles/copy-button.css");
                 // Document styles also serve Agents without loading Chat's visible renderers.
@@ -692,6 +694,9 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 styles.add("ui/src/styles/mcp-app-extensions.css");
                 // Terminal renders this rail immediately without needing Chat's stylesheet.
                 styles.add("ui/src/styles/session-panel-rail.css");
+              }
+              if (route === "new") {
+                styles.delete("ui/src/styles/select-picker.css");
               }
               if (route === "chat") {
                 styles.delete("ui/src/components/solid/text-overflow.css");
