@@ -2243,6 +2243,9 @@ repair_update_restart_auth() {
     # without that contract retain their original native-contained recovery.
     phase prepare-restart-manager install_update_restart_systemctl_shim "$membership_mode" || return "$?"
     if [ "$SCENARIO" = "base" ]; then
+      # Reuse the existing core-serving registry redirect in the service process.
+      export OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY_CORE=1
+      export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$PWD/scripts/e2e/lib/upgrade-survivor/plugin-registry-redirect.mjs"
       openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw config set update.channel beta || return "$?"
     fi
     # Start is preparation only. The following updater must replace this exact
