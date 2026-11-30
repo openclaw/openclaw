@@ -112,6 +112,10 @@ test("chat.history hides native maintenance in a nested fork before its first tu
     const sessionId = "recovered-fork";
     const directive = "Restore this conversation for compaction. Reply only with OK.";
     const prompt = buildLegacyReseedPrompt(directive);
+    const reseedReceipt = {
+      ...recoveryReceipt(prompt, sessionId),
+      omittedSummaryId: "recovery-summary",
+    };
     await writeSessionStore({
       entries: {
         main: {
@@ -124,10 +128,7 @@ test("chat.history hides native maintenance in a nested fork before its first tu
             "claude-cli": {
               sessionId: cliSessionId,
               resumeCheckpointId: "ordinary-ack",
-              reseedReceipt: {
-                ...recoveryReceipt(prompt, sessionId),
-                omittedSummaryId: "recovery-summary",
-              },
+              reseedReceipt,
             },
           },
         },

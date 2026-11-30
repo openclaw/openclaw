@@ -10,6 +10,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../inbound/send-result.test-helper.js";
 import { createTestWebInboundMessage } from "../inbound/test-message.test-helper.js";
 import type { AdmittedWebInboundMessage } from "../inbound/types.js";
+import { imageMarkdownDeliveryCases } from "../markdown-image.test-support.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { withWhatsAppSocketOperationTimeout } from "../socket-timing.js";
 import { whatsappOutboundLog } from "./loggers.js";
@@ -166,6 +167,21 @@ describe("deliverWebReply", () => {
     ({ createWhatsAppReplyTransportContext, deliverWebReply } = await import("./deliver-reply.js"));
   });
   beforeEach(() => vi.clearAllMocks());
+
+  it.each(imageMarkdownDeliveryCases)(
+    "delivers $name with an accepted receipt",
+    async ({ text, expected }) => {
+      const { msg, params } = createDelivery({ text }, { textLimit: 4000 });
+
+      const result = await deliverWebReply(params);
+
+      expect(msg.platform.reply).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+      expect(msg.platform.sendMedia).not.toHaveBeenCalled();
+      expect(loadWebMedia).not.toHaveBeenCalled();
+      expect(result.providerAccepted).toBe(true);
+      expect(result.receipt.platformMessageIds).toEqual(["reply-sent-1"]);
+    },
+  );
 
   it.each([false, true])(
     "keeps delivered text and media captions out of diagnostics (media=%s)",

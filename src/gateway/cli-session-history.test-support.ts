@@ -153,17 +153,18 @@ export function nativeCompactRows(sessionId: string, uuid: string, parent: strin
 }
 
 export function nativeRecoveryRows(sessionId: string, prompt: string, time = 0) {
+  const part = (uuid: string, parentUuid: string, block: Record<string, string>) => ({
+    type: "assistant",
+    uuid,
+    parentUuid,
+    timestamp: new Date(time + 2).toISOString(),
+    message: { role: "assistant", id: "seed-response", content: [block] },
+  });
   return [
     cliMessage(sessionId, "seed", "user", prompt, time + 1),
     { type: "attachment", uuid: "pre-snapshot", parentUuid: "seed" },
-    cliMessage(
-      sessionId,
-      "seed-ack",
-      "assistant",
-      [{ type: "text", text: "OK" }],
-      time + 2,
-      "pre-snapshot",
-    ),
+    part("thinking", "pre-snapshot", { type: "thinking", thinking: "internal recovery reasoning" }),
+    part("seed-ack", "thinking", { type: "text", text: "OK" }),
     { type: "attachment", uuid: "post-snapshot", parentUuid: "seed-ack" },
     ...nativeCompactRows(sessionId, "summary", "post-snapshot", time + 3),
   ];

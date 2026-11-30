@@ -272,30 +272,17 @@ export async function compactNativeCliSession(params: {
       if (!entry || !target?.storePath || !target.sessionKey) {
         return;
       }
-      let checkpoint = compactedMeta?.cliSessionBinding;
-      let expectedCheckpoint: string | undefined;
-      if (compactedMeta?.compactionCount === 0) {
-        if (!claudeBinding || forkOnResume) {
-          return;
-        }
-        const { readLostClaudeSeedSummary } =
-          await import("../../gateway/cli-session-history.claude.js");
-        const summaryId = await readLostClaudeSeedSummary(claudeBinding, entry.sessionId);
-        if (!summaryId) {
-          return;
-        }
-        expectedCheckpoint = claudeBinding.resumeCheckpointId;
-        checkpoint = { sessionId: claudeBinding.sessionId, resumeCheckpointId: summaryId };
-      }
-      if (checkpoint) {
+      const skipped = compactedMeta?.compactionCount === 0;
+      const binding = skipped ? !forkOnResume && claudeBinding : compactedMeta?.cliSessionBinding;
+      if (binding) {
         await persistCliCompactionCheckpoint({
           agentId: sessionAgentId,
           provider: runtime,
           storePath: target.storePath,
           sessionKey: target.sessionKey,
           expectedSession: entry,
-          binding: checkpoint,
-          expectedCheckpoint,
+          binding,
+          skipped,
           assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
         });
       }

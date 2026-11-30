@@ -1,7 +1,10 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
+import {
+  forkCliSessionBindings,
+  getCliSessionBinding,
+} from "../../config/sessions/cli-session-binding.js";
 import {
   nativeRecoveryRows,
   recoveryReceipt,
@@ -163,46 +166,52 @@ it("leaves a backend's unexplained compaction skip without a cause", async () =>
   expect(result?.reason).toBeUndefined();
 });
 
-it("repairs the seed checkpoint on a skipped retry after Claude has already written the summary", () =>
-  withClaudeProjectsDir(({ sessionId: nativeId, filePath }) =>
-    withTempSessionStore(async ({ storePath }) => {
-      const sessionKey = "agent:main:fork";
-      const sessionId = "local-child";
-      const binding = {
-        sessionId: nativeId,
-        resumeCheckpointId: "seed-ack",
-        reseedReceipt: recoveryReceipt("seed", sessionId),
-      };
-      await seedSessionStore(storePath, {
-        [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
-      });
-      await writeCliRows(filePath, nativeRecoveryRows(nativeId, "seed"));
-      skipCompaction(nativeId, "Not enough messages to compact.");
-      const result = await compactEmbeddedAgentSessionDirect(
-        compactParams({
-          sessionKey,
-          sessionId,
-          sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
-          agentHarnessId: "claude-cli",
-          cliSessionBinding: binding,
-        }),
-      );
-      expect(result).toMatchObject({ ok: true, compacted: false });
-      expect(
-        loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.["claude-cli"],
-      ).toMatchObject({
-        resumeCheckpointId: "summary",
-        reseedReceipt: { ...binding.reseedReceipt, omittedSummaryId: "summary" },
-      });
+const sessionKey = "agent:main:fork";
+const sessionId = "local-child";
+function readForkBinding(storePath: string) {
+  return getCliSessionBinding(loadPersistedSessionEntry(storePath, sessionKey), "claude-cli");
+}
+function compactFork(storePath: string, cliSessionBinding: CliRunParams["cliSessionBinding"]) {
+  const sessionTarget = { agentId: "main", sessionKey, sessionId, storePath };
+  return compactEmbeddedAgentSessionDirect(
+    compactParams({
+      ...sessionTarget,
+      sessionTarget,
+      agentHarnessId: "claude-cli",
+      cliSessionBinding,
     }),
-  ));
+  );
+}
+
+it.each(["seed-ack", "ordinary-ack"])(
+  "repairs the lost seed summary without rewinding %s on retry",
+  (checkpoint) =>
+    withClaudeProjectsDir(({ sessionId: nativeId, filePath }) =>
+      withTempSessionStore(async ({ storePath }) => {
+        const binding = {
+          sessionId: nativeId,
+          resumeCheckpointId: checkpoint,
+          reseedReceipt: recoveryReceipt("seed", sessionId),
+        };
+        await seedSessionStore(storePath, {
+          [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
+        });
+        await writeCliRows(filePath, nativeRecoveryRows(nativeId, "seed"));
+        skipCompaction(nativeId, "Not enough messages to compact.");
+        const result = await compactFork(storePath, binding);
+        expect(result).toMatchObject({ ok: true, compacted: false });
+        expect(readForkBinding(storePath)).toMatchObject({
+          resumeCheckpointId: checkpoint === "seed-ack" ? "summary" : checkpoint,
+          reseedReceipt: { ...binding.reseedReceipt, omittedSummaryId: "summary" },
+        });
+      }),
+    ),
+);
 
 it.each(["seed-ack", "ordinary-ack"])(
   "compacts a nested fork at %s without exposing the recovery summary",
   async (checkpoint) => {
     await withTempSessionStore(async ({ storePath }) => {
-      const sessionKey = "agent:main:fork";
-      const sessionId = "local-child";
       // The interrupted parent has saved its seed reply but not yet compacted it.
       const atSeed = checkpoint === "seed-ack";
       const cliSessionBindings = forkCliSessionBindings(
@@ -241,19 +250,9 @@ it.each(["seed-ack", "ordinary-ack"])(
           },
         };
       });
-      const result = await compactEmbeddedAgentSessionDirect(
-        compactParams({
-          sessionKey,
-          sessionId,
-          sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
-          agentHarnessId: "claude-cli",
-          cliSessionBinding: binding,
-        }),
-      );
+      const result = await compactFork(storePath, binding);
       expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
-      const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
-        "claude-cli"
-      ];
+      const saved = readForkBinding(storePath);
       expect(saved?.sessionId).toBe("native-child");
       expect(saved?.resumeCheckpointId).toBe("child-summary");
       expect(saved?.forkNextResume).toBeUndefined();

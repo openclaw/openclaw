@@ -4,7 +4,7 @@ import handler from "./handler.js";
 
 function makeEvent(
   action: "compact:before" | "compact:after",
-  context: Record<string, unknown> = {},
+  context: Record<string, unknown>,
 ): InternalHookEvent {
   return {
     type: "session",

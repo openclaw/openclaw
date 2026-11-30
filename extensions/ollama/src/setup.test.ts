@@ -1,8 +1,10 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { applyProviderAuthConfigPatch } from "openclaw/plugin-sdk/provider-auth";
 import type { WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { jsonResponse, requestBodyText, requestUrl } from "openclaw/plugin-sdk/test-env";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildOllamaModelDefinition } from "./provider-models.js";
 import { ensureOllamaModelPulled, promptAndConfigureOllama } from "./setup.js";
 import { checkOllamaCloudAuth, validateOllamaNonInteractive } from "./setup.runtime.js";
 import {
@@ -212,19 +214,32 @@ describe("ollama setup", () => {
     expect(result.defaultModel).toBe("ollama/gemma4:e4b");
   });
 
-  it("does not pull the recommended Ollama model when declined", async () => {
-    const { prompter, fetchMock } = await configureInteractive(
-      {
-        tags: ["llama3:8b"],
-        capabilities: { "llama3:8b": ["generate"] },
-      },
-      { confirm: vi.fn().mockResolvedValueOnce(false) },
-    );
+  it("saves vision for a new picker row when the previous host had Gemma's :latest tag", async () => {
+    const oldModel = buildOllamaModelDefinition("gemma4:latest", undefined, ["vision"]);
+    const previous = { baseUrl: "http://old-host:11434", models: [oldModel] };
+    const cfg = { models: { providers: { ollama: previous } } };
+    const fetchMock = createOllamaFetchMock({ capabilities: { gemma4: ["completion", "vision"] } });
+    vi.stubGlobal("fetch", fetchMock);
+    const prompter = createLocalPrompter({
+      confirm: vi.fn().mockResolvedValueOnce(false),
+      progress: () => ({ update: vi.fn(), stop: vi.fn() }),
+    });
+    const result = await promptAndConfigureOllama({ cfg, prompter });
 
     expect(prompter.confirm).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
       "http://127.0.0.1:11434/api/pull",
     );
+    const config = applyProviderAuthConfigPatch(cfg, result.config);
+    await ensureOllamaModelPulled({
+      config,
+      modelIdsBeforeSetup: previous.models.map((row) => row.id),
+      model: "ollama/gemma4",
+      prompter,
+    });
+    const rows = config.models?.providers?.ollama?.models;
+    expect(rows?.find((row) => row.id === "gemma4:latest")).toEqual(oldModel);
+    expect(rows?.find((row) => row.id === "gemma4")?.input).toEqual(["text", "image"]);
   });
 
   it("skips a broken model and continues setup when one inspection fails", async () => {
@@ -470,6 +485,7 @@ describe("ollama setup", () => {
     async ({ modelId, capabilities, input }) => {
       const { fetchMock, configure } = startNonInteractive({
         tags: [],
+        meResponse: capabilities ? jsonResponse({}) : new Response(null, { status: 503 }),
         showResponse: (name) =>
           name === modelId && capabilities
             ? jsonResponse({ capabilities })
@@ -487,6 +503,7 @@ describe("ollama setup", () => {
       expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
       expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
         "/api/tags",
+        "/api/me",
         "/api/show",
       ]);
     },
@@ -542,6 +559,50 @@ describe("checkOllamaCloudAuth", () => {
 describe("Ollama non-interactive onboarding", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it.each(["gpt-oss:120b-cloud", "team-model"])(
+    "rejects the requested Ollama Cloud model %s on a signed-out daemon",
+    async (customModelId) => {
+      const { configure } = startNonInteractive({
+        tagModels: [
+          { name: "qwen3:0.6b" },
+          {
+            name: "team-model:latest",
+            remote_host: "https://ollama.com",
+            remote_model: "gpt-oss:120b",
+          },
+        ],
+        meResponse: new Response(null, { status: 401 }),
+      });
+      await expect(configure({ customModelId })).rejects.toThrow("ollama signin");
+    },
+  );
+
+  it("allows a self-hosted remote alias during reset preflight and onboarding while signed out", async () => {
+    const opts = { customModelId: "team-model" };
+    const { configure, runtime } = startNonInteractive({
+      tagModels: [
+        {
+          name: "team-model:latest",
+          remote_host: "http://ollama.internal:11434",
+          remote_model: "qwen3:0.6b",
+        },
+      ],
+      meResponse: new Response(null, { status: 401 }),
+    });
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts,
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).resolves.toBe(true);
+    const config = await configure(opts);
+    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model:latest" });
   });
 
   it("requires verified cloud access before reset without telling an unverified host to sign in", async () => {

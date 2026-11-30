@@ -1,5 +1,5 @@
 import { hashCliReseedPrompt } from "../agents/cli-runner/reseed-envelope.js";
-import type { CliSessionReseedReceipt } from "../config/sessions/cli-session-binding.types.js";
+import type { InternalCliSessionReseedReceipt as CliSessionReseedReceipt } from "../config/sessions/cli-session-binding.types.js";
 
 export type ClaudeCliProjectEntry = {
   type?: unknown;
@@ -17,6 +17,7 @@ export type ClaudeCliProjectEntry = {
   isVisibleInTranscriptOnly?: unknown;
   origin?: unknown;
   message?: {
+    id?: unknown;
     role?: unknown;
     content?: unknown;
     model?: unknown;
@@ -75,15 +76,44 @@ export function trackClaudeCompactionSeed(
   let inspectedPrompt = false;
   let phase: "prompt" | "reply" | "boundary" | undefined;
   let tip: string | undefined;
+  let responseId: string | undefined;
+  const parts = new Set<string>();
+  let confirmedReply = false;
   let summaryId: string | undefined;
   return {
-    observe(entry: ClaudeCliProjectEntry): boolean {
-      if (entry.isSidechain === true || typeof entry.uuid !== "string" || !entry.uuid) {
-        return false;
-      }
+    observe(entry: ClaudeCliProjectEntry) {
       const id = entry.uuid;
+      if (entry.isSidechain === true || typeof id !== "string" || !id) {
+        return;
+      }
       if (phase && entry.type === "attachment" && entry.parentUuid === tip) {
         tip = id;
+      } else if (
+        phase === "prompt" &&
+        entry.type === "assistant" &&
+        entry.message?.role === "assistant" &&
+        entry.message.model !== "<synthetic>" &&
+        entry.parentUuid === tip
+      ) {
+        // Claude can split one Messages API response into separate native rows. Only
+        // suppress its parts once the chain reaches the exact saved terminal UUID.
+        const msgId = entry.message.id;
+        if (
+          (responseId && msgId !== responseId) ||
+          (id !== seed.omittedAssistantId && (typeof msgId !== "string" || !msgId))
+        ) {
+          phase = undefined;
+          return;
+        }
+        if (typeof msgId === "string") {
+          responseId = msgId;
+        }
+        parts.add(id);
+        tip = id;
+        if (id === seed.omittedAssistantId) {
+          confirmedReply = true;
+          phase = "reply";
+        }
       } else if (
         phase === "reply" &&
         entry.type === "system" &&
@@ -99,8 +129,7 @@ export function trackClaudeCompactionSeed(
             summaryId = id;
             phase = undefined;
           }
-          // A copied transcript may begin at the summary, without the seed chain.
-          return id === (summaryId ?? seed.omittedSummaryId);
+          return;
         }
         const content = entry.message.content;
         if (!inspectedPrompt && (typeof content === "string" || Array.isArray(content))) {
@@ -116,19 +145,24 @@ export function trackClaudeCompactionSeed(
             }
           }
         }
-      } else if (
-        phase === "prompt" &&
-        id === seed.omittedAssistantId &&
-        entry.type === "assistant" &&
-        entry.message?.role === "assistant" &&
-        entry.message.model !== "<synthetic>" &&
-        entry.parentUuid === tip
-      ) {
-        phase = "reply";
-        tip = id;
-        return true;
       }
-      return false;
+    },
+    omits(entry: ClaudeCliProjectEntry) {
+      if (typeof entry.uuid !== "string" || entry.isSidechain === true) {
+        return false;
+      }
+      if (entry.type === "assistant") {
+        return confirmedReply && parts.has(entry.uuid);
+      }
+      // A copied transcript may begin at the summary, without the seed chain.
+      return (
+        entry.type === "user" &&
+        entry.isCompactSummary === true &&
+        entry.uuid === (summaryId ?? seed.omittedSummaryId)
+      );
+    },
+    get complete() {
+      return inspectedPrompt && phase === undefined;
     },
     get summaryId() {
       return summaryId;

@@ -3,11 +3,16 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
-import type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
+import type {
+  InternalCliSessionBinding as CliSessionBinding,
+  InternalCliSessionReseedReceipt as CliSessionReseedReceipt,
+} from "./cli-session-binding.types.js";
 import type { SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
-type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
+type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionIds"> & {
+  cliSessionBindings?: Record<string, CliSessionBinding>;
+};
 
 export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcriptCursor"]) {
   const localSessionId = normalizeOptionalString(value?.localSessionId);

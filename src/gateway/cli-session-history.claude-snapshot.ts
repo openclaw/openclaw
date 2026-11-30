@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CliSessionBinding } from "../config/sessions.js";
+import type { InternalCliSessionBinding as CliSessionBinding } from "../config/sessions/cli-session-binding.types.js";
 import type { ClaudeCliProjectEntry } from "./cli-session-history.claude-entries.js";
 import {
   appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
   visitClaudeCliProjectEntries,
+  traceClaudeCompactionSeed,
   parseClaudeCliHistoryEntry,
   redactClaudeCliHistoryMessage,
   resolveClaudeCliSessionFilePathAsync,
@@ -162,6 +163,17 @@ export async function visitClaudeCliSessionMessages(
   const messages: Message[] = [];
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
+  if (
+    reseedState.compactionSeed &&
+    !(await traceClaudeCompactionSeed(
+      filePath,
+      reseedState.compactionSeed,
+      params.throughCheckpointId,
+      byteLength,
+    ))
+  ) {
+    return false;
+  }
   let lastMessageUuid: unknown;
   // The native prompt, synthetic ones included, that the following rows answer.
   let turnExternalId: unknown;
@@ -173,7 +185,7 @@ export async function visitClaudeCliSessionMessages(
     (decoded, lineNumber, lineChars) => {
       let parsedMessage: Message | null = null;
       try {
-        if (reseedState.compactionSeed?.observe(decoded)) {
+        if (reseedState.compactionSeed?.omits(decoded)) {
           return;
         }
         const entry =

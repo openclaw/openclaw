@@ -164,7 +164,7 @@ it.each([false, true])(
       ]);
       expect(ids(await (await historyReader(scope.sessionKey))({}))).toEqual([
         "original",
-        ...(wrongIds ? ["seed-ack", "summary"] : []),
+        ...(wrongIds ? ["thinking", "seed-ack", "summary"] : []),
         "question",
         "ordinary-ack",
         "later-summary",

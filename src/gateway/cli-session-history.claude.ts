@@ -19,11 +19,14 @@ import { resolveClaudeCliProjectsDir } from "../agents/command/claude-cli-projec
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
 import { isToolCallBlock, isToolResultBlock, resolveToolUseId } from "../chat/tool-content.js";
-import type { CliSessionBinding, CliSessionReseedReceipt } from "../config/sessions.js";
 import {
   getCliSessionBinding,
   normalizeCliSessionReseedReceipt,
 } from "../config/sessions/cli-session-binding.js";
+import type {
+  InternalCliSessionBinding as CliSessionBinding,
+  InternalCliSessionReseedReceipt as CliSessionReseedReceipt,
+} from "../config/sessions/cli-session-binding.types.js";
 import {
   type ClaudeCliProjectEntry,
   isClaudeCliVisibleHarnessContext,
@@ -522,33 +525,55 @@ export async function visitClaudeCliProjectEntries(
   }
 }
 
-/** Recover only a seed compaction already committed in the native file, not a newer live turn. */
+// Resolve the complete assistant response before projecting any of its partial rows.
+export async function traceClaudeCompactionSeed(
+  file: string,
+  tracker: NonNullable<ReseedImportState["compactionSeed"]>,
+  throughCheckpointId?: string,
+  byteLength?: number,
+) {
+  return await visitClaudeCliProjectEntries(
+    file,
+    throughCheckpointId,
+    (row) => {
+      if (!tracker.complete) {
+        tracker.observe(row);
+      }
+      return throughCheckpointId !== undefined || !tracker.complete;
+    },
+    byteLength,
+  );
+}
+
+/** The maintenance summary belongs to its seed, not to the latest resume checkpoint. */
 export async function readLostClaudeSeedSummary(
   binding: CliSessionBinding,
   localSessionId: string,
 ) {
   const state = createClaudeReseedImportState({ ...binding, localSessionId });
-  const tracker = state.compactionSeed;
+  const seedId = state.receipt?.omittedAssistantId;
   if (
-    !tracker ||
-    !binding.resumeCheckpointId ||
-    state.receipt?.omittedAssistantId !== binding.resumeCheckpointId ||
-    state.receipt.omittedSummaryId
+    !state.compactionSeed ||
+    !seedId ||
+    state.receipt?.omittedSummaryId ||
+    (binding.forkNextResume && !binding.resumeCheckpointId)
   ) {
     return undefined;
   }
   const file = await resolveClaudeCliSessionFilePathAsync({ cliSessionId: binding.sessionId });
   if (file) {
     try {
-      await visitClaudeCliProjectEntries(file, undefined, (row) => {
-        // Forks can copy rows from another native session. The selected file and
-        // exact seed ancestry, not a row's original session, own this proof.
-        tracker.observe(row);
-        return tracker.summaryId === undefined;
-      });
-      return tracker.summaryId;
+      const complete = await traceClaudeCompactionSeed(
+        file,
+        state.compactionSeed,
+        binding.forkNextResume ? binding.resumeCheckpointId : undefined,
+      );
+      const summaryId = state.compactionSeed.summaryId;
+      if (complete && summaryId) {
+        return { seedId, summaryId };
+      }
     } catch {
-      // A missing or incomplete native file is not evidence that a checkpoint advanced.
+      // A missing or incomplete native file does not prove that a checkpoint advanced.
     }
   }
   return undefined;

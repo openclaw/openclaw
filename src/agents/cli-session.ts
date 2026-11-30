@@ -6,11 +6,12 @@
 import crypto from "node:crypto";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { CliSessionBinding, SessionEntry } from "../config/sessions.js";
+import type { SessionEntry } from "../config/sessions.js";
 import {
   normalizeCliSessionReseedReceipt,
   normalizeCliTranscriptCursor,
 } from "../config/sessions/cli-session-binding.js";
+import type { InternalCliSessionBinding as CliSessionBinding } from "../config/sessions/cli-session-binding.types.js";
 import { readErrorName } from "../infra/errors.js";
 import { isFailoverError } from "./failover-error.js";
 import type { FailoverReason } from "./failover/signal.js";
@@ -81,7 +82,7 @@ export function setCliSessionBinding(
   if (!trimmed) {
     return;
   }
-  const previousBinding = entry.cliSessionBindings?.[normalized];
+  const previousBinding: CliSessionBinding | undefined = entry.cliSessionBindings?.[normalized];
   const previousReceipt =
     normalizeOptionalString(previousBinding?.sessionId) === trimmed
       ? normalizeCliSessionReseedReceipt(previousBinding?.reseedReceipt)
