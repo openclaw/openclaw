@@ -94,18 +94,56 @@ describe("UrbitSSEClient", () => {
     await consume(firstChunk, secondChunk);
     expect(handler.mock.calls).toEqual([[{ value: "a".repeat(padLen) }], [{ value: nextValue }]]);
   });
-  it.each(["UTF-8", "CRLF"])("preserves split %s and event delimiters", async (encoding) => {
-    const encoded = Buffer.from(frame("text", "😀") + "\n\n");
-    const split = encoded.indexOf(Buffer.from("😀")) + 2;
-    const chunks =
-      encoding === "UTF-8"
-        ? [encoded.subarray(0, split), encoded.subarray(split, -1), encoded.subarray(-1)]
-        : ["id:1\r", '\ndata:{"id":1,"json":{"text":"😀"}}\r', "\n\r", "\n"].map((chunk) =>
-            Buffer.from(chunk),
-          );
-    await consume(...chunks);
-    expect(handler.mock.calls).toEqual([[{ text: "😀" }]]);
-  });
+  const framingCases = [false, true].flatMap((idSpace) =>
+    [false, true].flatMap((dataSpace) =>
+      (
+        [
+          ["LF", "\n"],
+          ["CRLF", "\r\n"],
+          ["CR", "\r"],
+        ] as const
+      ).flatMap(([lineEnding, newline]) =>
+        [false, true].flatMap((multiline) =>
+          [false, true].map((byteChunks) => ({
+            idSpace,
+            dataSpace,
+            lineEnding,
+            newline,
+            multiline,
+            byteChunks,
+          })),
+        ),
+      ),
+    ),
+  );
+
+  it.each(framingCases)(
+    "delivers and acknowledges $lineEnding framing (id=$idSpace data=$dataSpace multiline=$multiline bytes=$byteChunks)",
+    async ({ idSpace, dataSpace, newline, multiline, byteChunks }) => {
+      const guarded = guardedResponse();
+      mockUrbitFetch.mockResolvedValue(guarded);
+      const data = multiline
+        ? ['{"id":1,', '"json":{"text":"😀"}}']
+        : ['{"id":1,"json":{"text":"😀"}}'];
+      const eventText = [
+        `id:${idSpace ? " " : ""}20`,
+        ...data.map((line) => `data:${dataSpace ? " " : ""}${line}`),
+        "",
+        "",
+      ].join(newline);
+      const encoded = Buffer.from(eventText);
+      const chunks = byteChunks ? Array.from(encoded, (byte) => Buffer.from([byte])) : [encoded];
+      await expect(consume(...chunks)).resolves.toBeUndefined();
+      expect(handler.mock.calls).toEqual([[{ text: "😀" }]]);
+      expect(mockUrbitFetch).toHaveBeenCalledOnce();
+      const request = mockUrbitFetch.mock.calls[0]?.[0];
+      expect(request?.init?.method).toBe("PUT");
+      expect(JSON.parse(String(request?.init?.body))).toEqual([
+        { id: expect.any(Number), action: "ack", "event-id": 20 },
+      ]);
+      expect(guarded.release).toHaveBeenCalledOnce();
+    },
+  );
   it("accepts a boundary-sized event with split surrogate pair and delimiter", async () => {
     const padLen = CAP - Buffer.byteLength(frame("text", "😀"), "utf8");
     const event = frame("text", "a".repeat(padLen) + "😀");
