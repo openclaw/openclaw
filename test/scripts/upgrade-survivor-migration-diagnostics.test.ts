@@ -418,6 +418,31 @@ it.each(["base", "late-plugin-failure"])(
   },
 );
 
+it("reports only a fixed publisher source coordinate for a rejected private summary", () => {
+  const f = fixture();
+  write(path.join(f.artifacts, "summary.json"), {
+    status: "passed",
+    phases: [],
+    baseline: { spec: secret, version: privateBody },
+  });
+  const result = runNode(f, [
+    "--import",
+    path.resolve("scripts/tsx.mjs"),
+    "scripts/upgrade-survivor-diagnostics.mjs",
+    "publish",
+    f.artifacts,
+    path.join(f.root, "public"),
+    "passed",
+  ]);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(
+    /safe host publication failed \(snapshot-publication; diagnostics\.mjs:\d+\)/u,
+  );
+  expect(result.stderr).not.toContain(secret);
+  expect(result.stderr).not.toContain(privateBody);
+  expect(result.stderr).not.toContain(f.root);
+});
+
 it.skipIf(process.platform === "win32").each([0, 1])(
   "fails a successful lane with missing publication (capture=%s)",
   (ready) => {

@@ -31,9 +31,17 @@ try {
       `::error title=Upgrade survivor failure::phase=${phase}; exitStatus=${failure.exitStatus}; signal=${failure.signal ?? "none"}\n`,
     );
   }
-} catch {
+} catch (error) {
+  // A fixed source coordinate diagnoses rejected private snapshots without
+  // exposing the exception's message, paths, or candidate-controlled content.
+  const sourceLine =
+    error instanceof Error
+      ? /\/scripts\/e2e\/lib\/upgrade-survivor\/diagnostics\.mjs:(\d+):\d+/u.exec(
+          error.stack ?? "",
+        )?.[1]
+      : undefined;
   process.stderr.write(
-    `Upgrade survivor diagnostics missing: safe host publication failed (${publicationStage}).\n`,
+    `Upgrade survivor diagnostics missing: safe host publication failed (${publicationStage}${sourceLine ? `; diagnostics.mjs:${sourceLine}` : ""}).\n`,
   );
   process.exitCode = 1;
 }
