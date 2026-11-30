@@ -250,7 +250,13 @@ it.each([
     fs.chmodSync(path.join(source, "readonly"), 0o555);
     const outside = path.join(f.root, "outside");
     fs.mkdirSync(outside);
-    const targets: Array<{ target: string; contents: string; mode: number; expected: string }> = [];
+    const targets: Array<{
+      target: string;
+      contents: string;
+      mode: number;
+      contentMode: number;
+      expected: string;
+    }> = [];
     for (const depth of [0, 1, 3]) {
       for (const kind of ["file", "dir"] as const) {
         for (const mode of kind === "file" ? [0o400, 0o640, 0o644] : [0o500, 0o550, 0o755]) {
@@ -261,18 +267,25 @@ it.each([
           }
           const contents = kind === "dir" ? path.join(target, "keep.txt") : target;
           const expected = "outside copy " + label;
-          write(contents, expected, 0o640);
-          fs.chmodSync(target, mode);
+          const contentMode = kind === "dir" ? 0o644 : mode;
+          write(contents, expected, contentMode);
+          fs.chmodSync(contents, contentMode);
+          if (kind === "dir") {
+            fs.chmodSync(target, mode);
+          }
           const linkDirectory = path.join(source, ...Array.from({ length: depth }, () => "nested"));
           fs.mkdirSync(linkDirectory, { recursive: true });
           fs.symlinkSync(target, path.join(linkDirectory, label), kind);
-          targets.push({ target, contents, mode, expected });
+          targets.push({ target, contents, mode, contentMode, expected });
         }
       }
     }
     const assertOutside = () => {
-      for (const { target, contents, mode, expected } of targets) {
+      for (const { target, contents, mode, contentMode, expected } of targets) {
         expect(fs.statSync(target).mode & 0o777, expected).toBe(mode);
+        if (contents !== target) {
+          expect(fs.statSync(contents).mode & 0o777, expected).toBe(contentMode);
+        }
         expect(fs.readFileSync(contents, "utf8")).toBe(expected);
       }
     };
