@@ -76,7 +76,9 @@ export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Pr
   // Maintenance pins the Gateway launcher fingerprint; its platform check stays read-only.
   await noteMacGatewayPlatformWarnings(ctx.cfg, undefined, ctx.env ?? process.env);
   const { maybeRepairNodeServiceConfig } = await import("../commands/doctor-node-services.js");
-  await maybeRepairNodeServiceConfig(ctx.runtime, ctx.prompter, ctx.env ?? process.env);
+  await maybeRepairNodeServiceConfig(ctx.runtime, ctx.prompter, ctx.env ?? process.env, (message) =>
+    recordDoctorHealthWarnings(ctx, [], [message]),
+  );
   if (ctx.gatewayMaintenanceActive || !(await shouldManageGatewayService(ctx.env ?? process.env))) {
     return;
   }

@@ -128,10 +128,22 @@ export async function maybeRepairNodeServiceConfig(
   runtime: RuntimeEnv,
   prompter: DoctorPrompter,
   env: NodeJS.ProcessEnv = process.env,
+  onWarning?: (message: string) => void,
 ): Promise<void> {
   try {
-    const repair = await inspectNodeServiceRepair(env, note);
+    const guidance: string[] = [];
+    const repair = await inspectNodeServiceRepair(env, (message, title) => {
+      note(message, title);
+      if (typeof message === "string") {
+        guidance.push(message);
+      }
+    });
     if (!repair) {
+      // Left unchanged (e.g. deferred to the updater): surface the guidance in the
+      // structured update result, not only on the terminal.
+      for (const message of guidance) {
+        onWarning?.(message);
+      }
       return;
     }
     const { service, command, managed, serviceEnv, nativeEnv, programArguments } = repair;

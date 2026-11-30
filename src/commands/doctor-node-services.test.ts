@@ -217,6 +217,22 @@ it("defers to an updater, then repairs the stopped node under standalone Gateway
   expect(repairPolicy.shouldManageGatewayService).not.toHaveBeenCalled();
 });
 
+it("carries deferred node-launcher repair guidance into structured update warnings", async () => {
+  native.loaded = false;
+  vi.spyOn(foreignJobs, "checkMacForeignLaunchdJobRepairPending").mockResolvedValue("none");
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  const update = { ...context(true), updateWarnings: [] as string[] };
+  await runGatewayServicesHealth(update);
+  expect(await fs.readFile(plist, "utf8")).toBe(original);
+  expect(update.updateWarnings.join("\n")).toContain("bypasses the node-host launcher");
+  expect(update.updateWarnings.join("\n")).toContain("openclaw doctor --fix");
+
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+  const standalone = { ...context(true), updateWarnings: [] as string[] };
+  await runGatewayServicesHealth(standalone);
+  expect(standalone.updateWarnings.join("\n")).not.toContain("bypasses the node-host launcher");
+});
+
 it("preserves the previous definition when native activation fails", async () => {
   native.failBootstrap = true;
   await repair();
