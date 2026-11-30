@@ -4,7 +4,7 @@ import { performance } from "node:perf_hooks";
 import { readBoundedRegularFile } from "./actions-artifact-archive.mjs";
 import {
   collectTestObservations,
-  isObservationPath,
+  isObservationDependencyPath,
   observationFileId,
 } from "./ci-test-observations.mjs";
 
@@ -110,7 +110,7 @@ export function captureAdaptiveModelRanking(options: {
       entries.push(
         file.complete === true &&
           Array.isArray(file.dependencies) &&
-          file.dependencies.every(isObservationPath)
+          file.dependencies.every(isObservationDependencyPath)
           ? file.dependencies
           : null,
       );

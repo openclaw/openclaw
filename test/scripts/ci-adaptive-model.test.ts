@@ -1,7 +1,11 @@
 import { expect, it } from "vitest";
 import { captureAdaptiveModelRanking } from "../../scripts/lib/ci-adaptive-model.mts";
 import { planAdaptiveSelection } from "../../scripts/lib/ci-adaptive-selection.mjs";
-import { collectTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
+import {
+  collectTestObservations,
+  compactTestObservations,
+  decodeTestObservations,
+} from "../../scripts/lib/ci-test-observations.mjs";
 
 const context = {
   repository: "example/project",
@@ -107,6 +111,44 @@ it("keeps unknown dependency features unknown and rejects malformed model data",
       [null, ["model-unavailable-or-invalid"]],
     ]);
   }
+});
+
+it.each([1, 2])("keeps compiled dependencies unknown in version-%s history", (version) => {
+  const input = options();
+  for (const file of input.baseline.invocations[0]!.files) {
+    file.complete = true;
+    file.outcome = "passed";
+    file.dependencies =
+      file.project === "first"
+        ? [".artifacts/vitest-workers/run-history/dist/infra/runtime-process-entrypoints.js"]
+        : ["src/shared/string.ts"];
+  }
+  if (version === 2) {
+    input.baseline = decodeTestObservations(compactTestObservations(input.baseline));
+  }
+  const ranking = captureAdaptiveModelRanking({
+    ...input,
+    modelBytes: model({ feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
+  });
+  expect(ranking.rows.map((row) => [row.score, row.unknownReasons])).toEqual([
+    [null, ["missing-prior-dependencies"]],
+    [1, []],
+  ]);
+  expect(captureAdaptiveModelRanking(input).rows.map((row) => row.score)).toEqual([
+    0.9565217391304348, 0.9565217391304348,
+  ]);
+  const plan = planAdaptiveSelection(input.baseline, {
+    version: 1,
+    context,
+    baselineRevision: context.revision,
+    baselineTree: context.tree,
+    files,
+    changedFiles: input.changedFiles,
+    audit: false,
+  });
+  expect(plan.fallbackReasons).toEqual([]);
+  expect(plan.candidateFiles).toHaveLength(2);
+  expect(plan.scheduledFiles).toEqual(files);
 });
 
 it.each([
