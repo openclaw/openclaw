@@ -88,10 +88,9 @@ models configured only in Codex; they do not require a host catalog entry or hos
 credentials. Side questions use reasoning capabilities from their selected model.
 
 `sessions_yield`, `sessions_spawn`, and message-tool-only source replies stay
-direct because they are turn-control or delegation contracts. Guidance uses
-Codex's native `spawn_agent` for work using only Codex-native tools. New work
-requiring OpenClaw tools goes through the available managed `sessions_spawn`
-route from the start; existing native children stay with native collaboration.
+direct because they are turn-control or delegation contracts. `sessions_spawn`
+is the only delegation route: OpenClaw turns off Codex native multi-agent on
+the threads it starts or resumes.
 See [dynamic tools](/plugins/codex-harness-reference/dynamic-tools) for runtime
 selection. In Codex Code Mode, generic OpenClaw
 dynamic-tool results are JSON text rather than JavaScript objects, so parse
@@ -291,12 +290,12 @@ Escalation stays scoped to work that was actually refused:
   automatic retry. Doctor removes the retired `cyberFailover.model` setting and keeps
   `mode` and `cooloffMs`; ordinary configured model fallbacks remain separate.
 
-Before `turn/start`, the request owner checks the same native client's authenticated
-ChatGPT account and its model-specific `availableAccessPrograms`. Unknown or absent Blue
-capability leaves the original refusal intact without sending a Blue request. This
-integration does not support native API-key Access requests; use the OpenClaw Responses
-runtime for Platform API-key access. Catalog metadata is a prerequisite, not permission
-to ignore a later server denial or changed account.
+Before `turn/start`, OpenClaw checks the same native client's authenticated OpenAI
+account and the selected model's `availableAccessPrograms`. Its account check accepts
+ChatGPT and API-key accounts, but either still requires the native catalog to advertise
+the requested Access program. Unknown or absent Blue capability leaves the original
+refusal intact without sending a Blue request. Catalog metadata is a prerequisite, not
+permission to ignore a later server denial or changed account.
 
 A server authorization denial is remembered for the authenticated workspace/model for
 `cooloffMs`, so sibling sessions do not repeat the failed Blue request. This process-local

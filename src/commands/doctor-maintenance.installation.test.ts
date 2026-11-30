@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import { recordLaunchAgentOperatorDisable } from "../daemon/launchd-operator-disable.js";
 import { resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { captureGatewayServiceRebind } from "../daemon/service-rebind.js";
@@ -193,6 +194,7 @@ async function runInstallationCase(params: {
   tokenRecovery?: "success" | "writer-unavailable" | "no-consent";
   revoked?: "unchanged" | "restored" | "unclassified";
   initiallyStopped?: boolean;
+  operatorDisabled?: boolean;
   nativePolicy?:
     | "disabled-before"
     | "disabled-during"
@@ -262,6 +264,9 @@ async function runInstallationCase(params: {
         mockDoctorServicePlatform(params.platform);
       }
       mockSystemAccountHome();
+      if (params.operatorDisabled) {
+        await recordLaunchAgentOperatorDisable(process.env);
+      }
       const sourcePath =
         params.platform === "win32" ? resolveGatewayTaskScriptPath(process.env) : undefined;
       if (sourcePath) {
@@ -336,7 +341,7 @@ async function runInstallationCase(params: {
       const service = createMockGatewayService({
         isAbsent: async () => false,
         isEnabled: params.nativePolicy === "unavailable-before" ? undefined : async () => enabled,
-        isLoaded: async () => true,
+        isLoaded: async () => params.platform !== "darwin" || running,
         readDefinitionMutationCapability: async () =>
           params.definitionRepair === "blocked"
             ? { kind: "unknown", reason: "unsafe-permissions", path: "/fixture/service.d" }
@@ -620,8 +625,8 @@ async function runInstallationCase(params: {
       const maintenance = await admission;
       if (params.inspectionScenario) {
         vi.spyOn(performance, "now").mockImplementation(() => inspectionClock);
-        // Charge both fresh byte validation and fallback snapshots: reusing decoded
-        // rows does not remove the fresh read at each native authority boundary.
+        // Charge every update-ledger read (fresh byte validation and fallback
+        // snapshots) made while native inspection runs.
         const readVersion = sqliteSnapshotSource.readSqliteSourceContentVersionSync;
         vi.spyOn(sqliteSnapshotSource, "readSqliteSourceContentVersionSync").mockImplementation(
           (pathname) => {
@@ -686,7 +691,14 @@ async function runInstallationCase(params: {
             );
           } else if (params.nativePolicy === "disabled-before") {
             expect(finishError).toBeUndefined();
-            expectOriginal(["stop", "repair-state", "restart"], true);
+            expectOriginal(
+              [
+                ...(initiallyStopped ? [] : ["stop"]),
+                "repair-state",
+                ...(params.operatorDisabled ? [] : ["restart"]),
+              ],
+              !params.operatorDisabled,
+            );
           } else {
             expect(String(finishError)).toContain("autostart policy changed");
             expectOriginal(["stop", "repair-state"], false);
@@ -805,11 +817,10 @@ async function runInstallationCase(params: {
           return;
         }
         if (params.inspectionScenario === "slow-admission") {
+          // Slow update-ledger reads stay out of native inspection: admission is
+          // reread before each native mutation, not at every inspection boundary.
           expect(installationInspectionElapsedMs.length).toBeGreaterThan(0);
-          for (const elapsed of installationInspectionElapsedMs) {
-            expect(elapsed).toBeGreaterThan(0);
-            expect(elapsed).toBeLessThan(5000);
-          }
+          expect(installationInspectionElapsedMs.every((elapsed) => elapsed === 0)).toBe(true);
         }
         if (initiallyStopped) {
           expectInstallation(["repair-state"]);
@@ -926,6 +937,19 @@ it("leaves a disabled Windows Scheduled Task stopped and names the start command
     definitionRepair: "not-needed",
     nativePolicy: "disabled-before",
   }));
+
+it.each([false, true])(
+  "recovers a disabled, unloaded LaunchAgent unless the operator requested the stop (operator disable: %s)",
+  async (operatorDisabled) =>
+    runInstallationCase({
+      platform: "darwin",
+      mode: "maintenance",
+      initiallyStopped: true,
+      definitionRepair: "not-needed",
+      nativePolicy: "disabled-before",
+      operatorDisabled,
+    }),
+);
 
 it.each([
   "disabled-before",

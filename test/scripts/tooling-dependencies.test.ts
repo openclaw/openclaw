@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  copyFileSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -37,6 +38,29 @@ function expectRun(
   expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
   return result;
 }
+
+it("bootstraps the timing refit package command without a local install", () => {
+  const root = tempDirs.make("openclaw-timing-tooling-");
+  const fixture = createToolingDependencyFixture(root, true);
+  copyFileSync(
+    "scripts/ci-refit-test-timings.mjs",
+    join(fixture.checkout, "scripts/ci-refit-test-timings.mjs"),
+  );
+  copyFileSync(
+    join(fixture.checkout, "scripts/crabbox-wrapper.mts"),
+    join(fixture.checkout, "scripts/ci-refit-test-timings.mts"),
+  );
+  const command = JSON.parse(readFileSync("package.json", "utf8")).scripts["ci:timings:refit"];
+  const [, ...args] = command.split(" ");
+  const result = spawnSync(process.execPath, [...args, "--help"], {
+    cwd: fixture.checkout,
+    env: fixture.env,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  expect(result, result.stderr).toMatchObject({ status: 0, stdout: "qualified bootstrap OK\n" });
+  expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
+});
 
 function createWorkspaceFixture(root: string, mode: "import" | "require" = "import") {
   const fixture = createToolingDependencyFixture(root);

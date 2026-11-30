@@ -109,7 +109,7 @@ async function takeRunSlot(
         return false as const;
       });
       if (answer === true) {
-        return waited ? "taken-after-wait" : "taken";
+        return "taken";
       }
       if (answer === "stale") {
         // Before any wait a stale receipt goes ahead: the checks that follow the trigger stop it.

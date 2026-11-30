@@ -43,7 +43,7 @@ export class CodexGeneratedMediaProjection {
   private generatedMediaObserved = false;
   private readonly mediaByItemId = new Map<
     string,
-    { mediaUrl?: string; savedPath?: string; toolOutput?: boolean }
+    { mediaUrl?: string; savedPath?: string; generated?: boolean }
   >();
   private readonly gatewayMaterializedItemIds = new Set<string>();
   private readonly pendingMaterializationsByItemId = new Map<string, Promise<void>>();
@@ -165,7 +165,7 @@ export class CodexGeneratedMediaProjection {
       }
       const existing = this.mediaByItemId.get(item.id);
       if (!existing?.mediaUrl) {
-        this.mediaByItemId.set(item.id, { ...existing, mediaUrl: savedPath });
+        this.mediaByItemId.set(item.id, { ...existing, mediaUrl: savedPath, generated: true });
       }
     }
   }
@@ -186,7 +186,7 @@ export class CodexGeneratedMediaProjection {
       const outputIds = readRawToolOutputIds(item);
       // Function outputs also carry OpenClaw dynamic-tool results. Only a
       // correlated Codex-native imageView may promote its model input into a
-      // host-owned reply attachment; unknown and explicitly host-owned calls
+      // reply attachment; unknown and explicitly host-owned calls
       // fail closed so media.outbound=false cannot be bypassed.
       if (outputIds.some((id) => this.hostDynamicToolCallIds.has(id))) {
         return;
@@ -407,7 +407,7 @@ export class CodexGeneratedMediaProjection {
       this.mediaByItemId.set(params.itemId, {
         ...this.mediaByItemId.get(params.itemId),
         mediaUrl: saved.path,
-        toolOutput: params.source === "tool-output",
+        generated: params.source !== "tool-output",
       });
     } catch (error) {
       embeddedAgentLog.warn(
@@ -424,6 +424,7 @@ export class CodexGeneratedMediaProjection {
 
   projectDelivery(params: {
     silentReply: boolean;
+    finalSourceReplyDelivered?: true;
     toolMediaUrls?: string[];
     messagingToolSentMediaUrls: string[];
     messagingToolSentTargets: MessagingToolSend[];
@@ -431,53 +432,58 @@ export class CodexGeneratedMediaProjection {
       AgentHarnessToolResultTelemetry["confirmedMediaDeliveries"]
     >;
   }) {
-    const generatedUrls = new Set<string>();
-    const generatedUrlBySource = new Map<string, string>();
-    for (const { mediaUrl, savedPath, toolOutput } of this.mediaByItemId.values()) {
+    const pendingMedia = new Map<string, boolean>();
+    const projectedUrlBySource = new Map<string, string>();
+    for (const { mediaUrl, savedPath, generated } of this.mediaByItemId.values()) {
       if (!mediaUrl) {
         continue;
       }
-      // A tool-output image is what the model looked at. A silent reply sends
-      // nothing the model did not send itself, so it must not post that image.
-      if (!(toolOutput && params.silentReply)) {
-        generatedUrls.add(mediaUrl);
-      }
-      generatedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
+      pendingMedia.set(mediaUrl, generated === true);
+      projectedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
       if (savedPath) {
-        generatedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
+        projectedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
       }
     }
     const sentMediaUrls = new Set(params.messagingToolSentMediaUrls);
-    const generatedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
+    const projectedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
     for (const delivery of params.confirmedMediaDeliveries ?? []) {
       for (const sourceUrl of delivery.sourceUrls) {
-        const generatedUrl = generatedUrlBySource.get(
+        const projectedUrl = projectedUrlBySource.get(
           normalizeMediaReferenceForComparison(sourceUrl),
         );
-        if (!generatedUrl) {
+        if (!projectedUrl) {
           continue;
         }
         if (delivery.kind === "sourceReply") {
           // The source reply already owns its real attachment and transcript mirror.
-          generatedUrls.delete(generatedUrl);
+          pendingMedia.delete(projectedUrl);
         } else {
-          const targetUrls = generatedUrlsByTarget.get(delivery.target) ?? new Set<string>();
-          targetUrls.add(generatedUrl);
-          generatedUrlsByTarget.set(delivery.target, targetUrls);
-          sentMediaUrls.add(generatedUrl);
+          const targetUrls = projectedUrlsByTarget.get(delivery.target) ?? new Set<string>();
+          targetUrls.add(projectedUrl);
+          projectedUrlsByTarget.set(delivery.target, targetUrls);
+          sentMediaUrls.add(projectedUrl);
         }
       }
     }
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
-    for (const mediaUrl of generatedUrls) {
+    const generatedUrls: string[] = [];
+    for (const [mediaUrl, generated] of pendingMedia) {
+      // A screenshot can accompany an ordinary reply, not one the message tool already sent
+      // or a silent reply: the model only looked at it.
+      if (!generated && (params.finalSourceReplyDelivered || params.silentReply)) {
+        continue;
+      }
       mediaUrls.add(mediaUrl);
+      if (generated) {
+        generatedUrls.push(mediaUrl);
+      }
     }
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
-      hostOwnedToolMediaUrls: generatedUrls.size > 0 ? [...generatedUrls] : undefined,
+      hostOwnedToolMediaUrls: generatedUrls.length > 0 ? generatedUrls : undefined,
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {
-        const aliases = generatedUrlsByTarget.get(target);
+        const aliases = projectedUrlsByTarget.get(target);
         return aliases
           ? { ...target, mediaUrls: [...new Set([...(target.mediaUrls ?? []), ...aliases])] }
           : target;

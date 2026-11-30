@@ -83,6 +83,15 @@ sidebarTitle: "Setup"
     models and then smaller models. If none qualifies, it tries the `gemma4`
     suggested model.
 
+    You can select a Cloud tag such as `gemma4:cloud` even when the daemon doesn't
+    list it. If the daemon reports that it is signed out, setup fails without saving
+    the requested Cloud model or choosing a substitute. Run `ollama signin` on the
+    configured host and retry. Otherwise, setup asks the daemon for the selected
+    model's capabilities without pulling it. If the daemon doesn't report capabilities,
+    OpenClaw uses its bundled Cloud catalog for image support. Unrecognized tags
+    then default to text only. An installed alias pointing to a self-hosted Ollama
+    server does not require an Ollama Cloud sign-in.
+
     A local model advertised as embedding-only cannot be selected as the chat
     default. Setup reports an error and leaves the existing configuration intact;
     reset preflight also rejects an explicitly selected embedding-only model or
@@ -154,8 +163,11 @@ when you want both.
 OpenClaw prompts for the base URL, discovers local models, and checks
 `ollama signin` status. When signed in, it suggests hosted defaults
 (`minimax-m2.7:cloud`, `minimax-m3:cloud`, `kimi-k3:cloud`, `glm-5.2:cloud`).
-If not signed in, setup stays local-only until you run
-`ollama signin`.
+If the host is signed out, setup skips cloud models even if `ollama list`
+still shows them. They are not saved or selected as the default. To include them,
+run `ollama signin` on the host and repeat setup. If account verification is
+temporarily unavailable, `Cloud + Local` keeps the models listed by the host
+but does not suggest additional cloud models.
 
 For cloud-only access without a local daemon, use `openclaw onboard --auth-choice ollama-cloud` and see [Ollama Cloud](/providers/ollama-cloud) — that path does not need `ollama signin` or a running server:
 

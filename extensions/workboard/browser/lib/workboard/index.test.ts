@@ -1,5 +1,6 @@
 // @vitest-environment node
 import "../../test/host.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { expect, it } from "vitest";
 import { getWorkboardDependencyState } from "./card-state.ts";
@@ -43,6 +44,40 @@ it("loads another bounded page on demand and refreshes the held window", async (
   await refreshWorkboard({ ...ctx, source: "manual" });
   expect(state.cards.map((card) => card.title)).toEqual([firstTitle, second.title]);
   expect(state.nextCursor).toBeNull();
+});
+
+it("opens and refreshes a linked card outside the held page without walking the other pages", async () => {
+  const first = createWorkboardCard();
+  const linked = createWorkboardCard({ id: "linked", position: 50000 });
+  const cursor = { id: first.id, position: first.position, createdAt: first.createdAt };
+  let unavailable = false;
+  const { ctx, state } = setup((method, params) => {
+    if (method === "workboard.cards.runs") {
+      expect(params).toEqual({ id: linked.id });
+      if (unavailable) {
+        throw new Error("Card details temporarily unavailable");
+      }
+      return { card: linked, attempts: [] };
+    }
+    expect(params).toEqual({});
+    return { cards: [first], nextCursor: cursor };
+  });
+  await loadWorkboard({ ...ctx, includeCardId: linked.id });
+  expect(state.cards.map((card) => card.id)).toEqual([first.id, linked.id]);
+  state.detailCardId = linked.id;
+  unavailable = true;
+  const held = state.cards;
+  expect(await refreshWorkboard({ ...ctx, source: "manual" })).toBe(false);
+  expect(state.cards).toBe(held);
+  expect(state.detailCardId).toBe(linked.id);
+  expect(state.nextCursor).toEqual(cursor);
+  expect(state.error).toContain("Card details temporarily unavailable");
+  expect(state.lastRefreshError).toBe(state.error);
+  unavailable = false;
+  expect(await refreshWorkboard({ ...ctx, source: "manual" })).toBe(true);
+  expect(state.error).toBeNull();
+  expect(state.nextCursor).toEqual(cursor);
+  expect(state.cards.map((card) => card.id)).toEqual([first.id, linked.id]);
 });
 
 it("shares dependency lookup work without mixing interleaved card arrays", () => {
@@ -117,6 +152,40 @@ it("requires a canonical reload after disconnect before writes", () => {
   expect(state).toMatchObject({ loaded: false, mutationReadiness: "canonical_reload_required" });
   expect(state.cards).toHaveLength(1);
 });
+
+it.each(["success", "conflict"])(
+  "keeps a newer card when an inline %s arrives late",
+  async (outcome) => {
+    const pending = createDeferred<unknown>();
+    const { ctx, state } = setup(() => pending.promise);
+    const card = createWorkboardCard();
+    const peer = createWorkboardCard({ id: "peer" });
+    state.cards = [card, peer];
+    const saving = updateWorkboardCardProperties({
+      ...ctx,
+      card,
+      patch: { priority: "high" },
+      previewInline: true,
+    });
+    expect(state.cards).toEqual([card, peer]);
+    const newer = { ...card, labels: ["reviewed"], updatedAt: 3 };
+    state.cards = [newer, peer];
+    const receipt = { ...card, priority: "high", updatedAt: 2 };
+    if (outcome === "success") {
+      pending.resolve({ card: receipt });
+    } else {
+      pending.reject(
+        new GatewayProtocolRequestError({
+          code: "workboard_conflict",
+          message: "Card changed",
+          details: { type: "workboard_card_conflict", card: receipt },
+        }),
+      );
+    }
+    expect(await saving).toBe(outcome === "success");
+    expect(state.cards).toEqual([newer, peer]);
+  },
+);
 
 it("reserves every reordered card until the ordered move settles", async () => {
   const moving = createWorkboardCard({ id: "moving", position: 2000 });

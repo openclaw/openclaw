@@ -35,7 +35,7 @@ manual qualification can run all three majors. See the
 | CLI and interactive setup/onboard                 | Supported                               | Includes one-shot commands and Doctor; PostgreSQL `onboard --reset` deliberately refuses.                                                                                                                                      |
 | Gateway turns and CLI parity                      | Supported                               | Real agent turns, tools, compaction, restart, child sessions and plugin operations.                                                                                                                                            |
 | Doctor                                            | Supported                               | Per-store configured/observed engines, schema, extensions, reachability and custody; unknown evidence stays unknown.                                                                                                           |
-| Update admission, forward migrations and recovery | Supported                               | Exact captures and state/agent rollback; independent writes can prevent automatic recovery.                                                                                                                                    |
+| Update admission, forward migrations and recovery | In-place qualification pending          | Gateway startup migrates in place through existing store owners. Only migrations that raise the derived minimum reader version require a preimage. Earlier copy-based proof does not qualify this path.                        |
 | Published stable 2026.10.5 → current upgrade      | Supported, qualified scope              | Published 2026.10.5 SQLite → current → PG17 port, foreground Gateway and matched-backup rollback verified. See [evidence and service/turn limits](#published-stable-upgrade-qualification).                                    |
 | Published stable 2026.11.5 PostgreSQL upgrade     | Linux CI coverage                       | Linux CI upgrades both PostgreSQL 17 stores then checks that the candidate foreground Gateway can read the original session and transcript. See [the qualification scope and limits](#published-stable-upgrade-qualification). |
 | Port, backup, restore and disaster recovery       | Supported                               | All five families, retained roots and mixed engines; memory indexes require the documented rebuild step. No cluster/PITR orchestration.                                                                                        |
@@ -53,17 +53,54 @@ manual qualification can run all three majors. See the
 | `unaccent`, `pg_trgm`, `vector`                   | Supported requirements                  | Positive and missing-extension cases tested; administrators install extensions.                                                                                                                                                |
 | Headless Linux, including Linux under WSL2        | Supported                               | Linux PostgreSQL conformance and CLI/Gateway paths.                                                                                                                                                                            |
 | Headless macOS CLI                                | Supported                               | Real PostgreSQL CLI, interactive setup and Gateway runs.                                                                                                                                                                       |
+| Headless macOS node host                          | Supported, qualified scope              | Pairing, command invocation and reconnect after a Gateway restart. See [app and node qualification](#app-and-node-qualification).                                                                                              |
+| Control UI Devices page                           | Supported, qualified scope              | Browser pairing and listing a paired node. See [app and node qualification](#app-and-node-qualification).                                                                                                                      |
+| Android, iPhone and iPad apps                     | Supported for the verified client flows | Setup-code pairing, reconnect, `device.info` and approvals on an Android emulator and iPhone and iPad simulators. See [app and node qualification](#app-and-node-qualification).                                               |
 | Native Windows + PostgreSQL                       | Supported                               | Native Windows client and PG17 server, including fresh backup restore; [qualification and limits](#native-windows-qualification).                                                                                              |
 | Native Windows managed service                    | Supported                               | Install, readiness, turns, graceful stop, restart continuity and data-preserving uninstall; [qualification](#native-windows-qualification).                                                                                    |
 | Native Windows package update with PG state       | Qualification pending                   | 2026.11.5 supports PostgreSQL state and agent stores. A published-package upgrade on Windows still needs qualification. [Evidence](#native-windows-qualification).                                                             |
 | Native Windows database port                      | Not supported yet                       | Use fresh PostgreSQL state on Windows, or run the port on Linux/macOS; [details](#native-windows-qualification).                                                                                                               |
-| macOS app                                         | Experimental: pending signed-app proof  | Credentials stay local, runtime pins stay local, and exec approvals use the shared owner. Combined signed-app acceptance is pending.                                                                                           |
-| iOS/iPad app                                      | Not supported without real-device proof | Simulator evidence is insufficient; real-device authentication and approval flows remain unqualified.                                                                                                                          |
+| macOS app managing a local Gateway                | Experimental                            | The signed bundle's CLI passed credential, runtime-pin and approval checks. Interactive setup and upgrades still need qualification.                                                                                           |
 
 Anchors, client credentials, daemon runtime pins, quarantine, managed-update and
 package-activation journals remain **local by design**, not missing PostgreSQL
 families. There are no other configurable families. Device caches, external
 read-only sources and file artifacts also remain outside engine selection.
+
+Gateway startup uses the existing in-place migration owners. It does not stage a
+Doctor run on a shadow copy or publish replacement anchors as an upgrade step.
+A preimage is required only when a migration raises the derived minimum reader
+version; a schema-version change alone does not require one.
+
+## App and node qualification
+
+Remote apps and nodes connect with the Gateway address and pairing credentials.
+For Android, iPhone and iPad, generate a setup code with [`openclaw qr`](/cli/qr)
+using a Gateway URL the device can reach. On a Mac, use [remote control](/platforms/mac/remote) to connect to an existing
+Gateway. Only the Gateway host needs the PostgreSQL connection secret.
+
+These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.
+
+- A headless node paired, answered `system.which`, and answered again with the
+  same device ID after a Gateway restart. This passed with separate node state
+  and with a node sharing the Gateway's PostgreSQL-backed state.
+- A new browser paired through `openclaw dashboard` and listed the node on the
+  Control UI **Devices** page.
+- Android 2026.11.110 paired from an `openclaw qr` setup code on an Android 16
+  emulator. It connected as both node and operator, opened Overview, and
+  answered `device.info` with the same node ID after app relaunch. The app also
+  denied a pending approval and the requester received the decision.
+- On iPhone 17 and iPad Air simulators running 27.2, the app paired from a setup
+  code and registered as both node and operator. Each answered `device.info`
+  with the same node ID after app relaunch. The requester received **Allow once**
+  from the iPhone and **Deny** from the iPad. Both reconnected after a Gateway
+  restart. With the [approval confirmation fix](https://github.com/openclaw/openclaw/pull/209115),
+  the iPhone and iPad also displayed the decision made on that device.
+- The signed macOS bundle's CLI completed its credential and runtime-pin
+  startup check with the database secret unavailable after initial setup. Its
+  native approval command saved and reread a policy through the running Gateway.
+  Interactive setup and upgrades of a local Gateway through the Mac app still
+  need qualification.
 
 ## Server-major qualification
 
@@ -195,8 +232,8 @@ pins without resolving the PostgreSQL connection secret. Credential recovery
 that needs the shared state store still requires a resolvable connection.
 Exec approvals go through the shared-state owner and require PostgreSQL to be
 reachable when that family uses PostgreSQL; they fail closed if it is unavailable.
-These ownership changes are complete, but the macOS app claim remains pending
-signed-app proof. See the [native credential contract](/reference/database-schemas/versioning#local-client-credentials).
+See [app and node qualification](#app-and-node-qualification) and the
+[native credential contract](/reference/database-schemas/versioning#local-client-credentials).
 
 When present, the local credential store is captured as a fixed-local resource,
 outside the engine families. User backups apply its credential sanitization;
@@ -1046,28 +1083,46 @@ matching server store's version without migrating it. An older server schema can
 therefore reach the stopped-writer migration phase; a newer schema or mismatched
 anchor identity still refuses the update.
 
-Update Doctor and `openclaw update repair` select the configured engines before
-reading maintenance state. Doctor inspects configured PostgreSQL agents without
-opening them as runtime stores, then applies their forward migrations with writers
-stopped. Transcript migration detection uses the selected engine's catalog. The local
-anchors remain identity files; SQLite repair and reclamation leave them untouched.
-Gateway startup still requires the completed PostgreSQL migration.
+Gateway startup applies forward migrations **in place**, through the existing
+store owners, with exclusive writer ownership. The configured PostgreSQL
+namespaces and matching anchors remain the live stores; startup does not run
+Doctor on a private copy or swap in replacement stores.
+
+Before a migration that raises the store's derived minimum reader version
+(`min_reader`), startup retains a preimage using the existing restore-manifest
+format. A schema-version change that does not raise that floor does not require
+a preimage. This protection is not a trial namespace, an anchor-only rollback,
+or a substitute for a verified off-server backup.
+
+If preimage preparation fails, the floor-raising migration must not proceed.
+Keep the recovery manifest and its matching artifacts together. Recovery after
+a floor-raising migration requires the preimage and a compatible binary;
+reinstalling an older package does not undo an in-place migration.
+
+`--no-restart` defers Gateway-start migrations until the next actual Gateway
+start.
+
+**In-place updates and standalone Doctor keep their existing migration owner.** Update Doctor
+and `openclaw update repair` select the configured engines before reading
+maintenance state. Doctor inspects configured PostgreSQL agents without opening
+them as runtime stores, then applies forward migrations with writers stopped.
+Transcript migration detection uses the selected engine's catalog. Local anchors
+remain identity files; SQLite repair and reclamation leave them untouched.
 The delegated update Doctor installs the same one-shot database role as standalone
 Doctor before maintenance, so its PostgreSQL reads and cleanup can finish. This
 repair must be present in the candidate runtime; Gateway access remains worker-only.
 
-Before mutation, the updater captures exact PostgreSQL rows, sequence allocation
-state, schema facts, and matching anchors alongside local SQLite state and config.
-Recovery restores into fresh namespaces and publishes matching anchors. It
+The legacy updater captures exact PostgreSQL rows, sequence allocation state,
+schema facts, and matching anchors alongside local SQLite state and config.
+Its recovery restores into fresh namespaces, publishes matching anchors, and
 preserves current update-run history. Independent writes, changed recovery
 generations, or uncertain custody/commit outcomes prevent automatic restore and
-retain captures for recovery. This is not an unconditional rollback guarantee.
-See [update compatibility and recovery](/reference/database-engines#updates-and-target-compatibility).
-These captures are portable SQLite images by default. To keep their rows on the
-server and skip the local export, set `database.postgres.recoveryCaptures: "server"`;
-see [server recovery captures](/reference/database-engines#server-recovery-captures)
-for the durability and cleanup trade. [Original state captures](/cli/update/repair-and-recovery#original-state-captures)
-stay portable either way.
+retain captures. Those captures are portable SQLite images by default;
+`database.postgres.recoveryCaptures: "server"` selects the
+[server recovery carrier](/reference/database-engines#server-recovery-captures)
+where supported. [Original state captures](/cli/update/repair-and-recovery#original-state-captures)
+stay portable either way. Legacy updater captures are separate from startup's
+floor-raising migration preimages. See [update compatibility and recovery](/reference/database-engines#updates-and-target-compatibility).
 
 Store owners run consecutive forward schema migrations under a writer transaction.
 Admission verifies the generated destination schema before publication. Missing
@@ -1075,11 +1130,10 @@ migrations, newer schemas, and drift refuse admission; use a compatible binary
 or restore a matched backup. Never edit version/fingerprint metadata. Doctor's
 state migrations take their own exact backup before mutation.
 
-PostgreSQL schema upgrades run through `openclaw doctor --fix` or the normal
-update flow with writers stopped. A direct Gateway start on an older schema
-refuses and directs you to Doctor. With the Gateway and embedded writers stopped,
-run `openclaw doctor --fix` before restarting. Doctor takes a backup and applies
-the consecutive migrations needed by each store:
+Gateway startup and offline `openclaw doctor --fix` use the existing PostgreSQL
+migration owners. For offline repair, stop the Gateway and embedded writers,
+then run the target release's `openclaw doctor --fix` before restarting.
+Historical migrations include:
 
 - State 32 and agent 34 add nullability-aware PostgreSQL index ordering.
 - State 33 and agent 35 extend that ordering to partial indexes whose predicates
@@ -1093,6 +1147,14 @@ for these migrations. See the [ordering migration contract](/reference/database-
 and [agent schema 36](/reference/database-schemas/agent-schema-history#agent-schema-36).
 Older binaries require the verified pre-upgrade backup and matching build;
 reinstalling an older package does not reverse these migrations.
+
+An installation already stranded by an earlier unprotected migration needs a
+known-good build compatible with the current schema, or a verified matched
+pre-migration backup restored with its
+matching release while writers are stopped. Verify which installation the
+managed service selects; replacing a global package alone does not prove that
+selection changed. Do not lower version markers or drop namespaces to force an
+older build to start.
 
 After a PostgreSQL major-version upgrade, `REINDEX` the
 `idx_memory_index_sources_exact_path`, `idx_memory_index_sources_basename`, and

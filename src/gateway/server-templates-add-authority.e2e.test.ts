@@ -18,7 +18,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadCronJobsStore } from "../cron/store.js";
-import { testApi as loggingTestApi } from "../logging/logger.test-support.js";
+import { flushLogger } from "../logging/logger.js";
 import { clawHubSecurityResponse } from "../plugins/clawhub.test-fixtures.js";
 import { createClawHubArchiveFactory } from "../plugins/clawhub.test-support.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
@@ -32,6 +32,7 @@ import { GatewayClient, type GatewayClientOptions } from "./client.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { pairOperatorDeviceFixture } from "./paired-device.test-support.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "./session-activity-summary-prompt.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 import { acquireGatewayE2ePortBlock, startClaimedGateway } from "./test-helpers.listener.js";
 import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
@@ -287,6 +288,16 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
                     : encoded
                   ).toString("utf8"),
                 );
+                // Activity recaps run on the session provider's utility model; they are not
+                // part of the Template greeting or the scheduled run under test.
+                if (JSON.stringify(body.input).includes(ACTIVITY_RECAP_SYSTEM_PROMPT)) {
+                  writeOpenAiResponsesText(response, {
+                    text: "The Template agent was created.",
+                    messageId: "activity-recap",
+                    responseId: "activity-recap-response",
+                  });
+                  return;
+                }
                 expect(body.model).toBe("gpt-4.1");
                 // Main now opens ordinary chat before optional setup. Keep its greeting
                 // separate from the scheduled run's counted provider and tool effects.
@@ -335,7 +346,12 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       const revoked = await makeFixture(kind, "revoked");
       setRemoteFixtures([allowed, revoked]);
       const policyPath = state.path("bundled-policy.cjs");
-      await fs.writeFile(policyPath, "// Synthetic external operator policy.\n", { mode: 0o700 });
+      // Exercise real policy-path admission without relying on the runner's Node toolcache.
+      await fs.writeFile(
+        policyPath,
+        `#!${process.execPath}\nthrow new Error("Expected the mocked policy transport");\n`,
+        { mode: 0o700 },
+      );
       let armed = false;
       let skillPreflight: string | undefined;
       const finalPolicySources: string[] = [];
@@ -457,7 +473,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         security: {
           installPolicy: {
             enabled: true,
-            exec: { source: "exec", command: process.execPath, args: [policyPath] },
+            exec: { source: "exec", command: policyPath },
           },
         },
       });
@@ -775,7 +791,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       expect(finalPolicySources).toHaveLength(1);
       expect(recoveryRestart).not.toHaveBeenCalled();
     } catch (error) {
-      await loggingTestApi.flushFileLogQueueForTests();
+      await flushLogger();
       const log = await fs.readFile(state.path("gateway.log"), "utf8").catch(() => "");
       throw new Error(
         `${String(error)}\n${log

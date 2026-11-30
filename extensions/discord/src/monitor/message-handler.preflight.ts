@@ -55,11 +55,10 @@ import type {
   DiscordMessagePreflightParams,
 } from "./message-handler.preflight.types.js";
 import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
-import { resolveForwardedMediaList, resolveMediaList } from "./message-media.js";
+import { resolveDiscordMessageBatchMedia, resolveMediaList } from "./message-media.js";
 import {
-  resolveDiscordMessageBatch,
+  resolveDiscordMessageBatchText,
   resolveDiscordMessageMentionDocuments,
-  resolveDiscordMessageText,
 } from "./message-text.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
 import { resolveDiscordSenderIdentity, resolveDiscordWebhookId } from "./sender-identity.js";
@@ -161,10 +160,8 @@ export async function preflightDiscordMessage(
       return null;
     }
   }
-  message = resolveDiscordMessageBatch(
-    hydratedSources.at(-1)!.message,
-    hydratedSources.slice(0, -1).map((source) => source.message),
-  );
+  const messages = hydratedSources.map((source) => source.message);
+  message = messages.at(-1)!;
 
   const pluralkitConfig = params.discordConfig?.pluralkit;
   const webhookId = resolveDiscordWebhookId(message);
@@ -191,9 +188,7 @@ export async function preflightDiscordMessage(
   const isDirectMessage =
     channelInfo?.type === ChannelType.DM ||
     (!isGuildMessage && !isGroupDm && channelInfo?.type == null);
-  const messageText = resolveDiscordMessageText(message, {
-    includeForwarded: true,
-  });
+  const messageText = resolveDiscordMessageBatchText(messages, { includeForwarded: true });
   // Only bot/webhook traffic can be rejected before canonical routing; ordinary
   // messages should reach the single authoritative binding lookup below.
   const injectedBoundThreadBinding =
@@ -279,9 +274,7 @@ export async function preflightDiscordMessage(
   }
 
   const botId = params.botUserId;
-  const baseText = resolveDiscordMessageText(message, {
-    includeForwarded: false,
-  });
+  const baseText = resolveDiscordMessageBatchText(messages, { includeForwarded: false });
 
   recordChannelActivity({
     channel: "discord",
@@ -413,6 +406,7 @@ export async function preflightDiscordMessage(
     isGuildMessage,
     historyLimit: params.historyLimit,
     message,
+    messageText,
     senderLabel: sender.label,
     sender,
     memberRoleIds,
@@ -456,7 +450,7 @@ export async function preflightDiscordMessage(
   }
   const { hasTypedText, transcript: preflightTranscript } =
     await resolveDiscordPreflightAudioMentionContext({
-      message,
+      message: messages.length === 1 ? message : { content: baseText },
       isDirectMessage,
       shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
       mentionRegexes,
@@ -669,19 +663,14 @@ export async function preflightDiscordMessage(
     totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
     abortSignal: params.abortSignal,
   };
-  const preparedMedia = await resolveMediaList(message, params.mediaMaxBytes, mediaResolveOptions);
-  if (params.abortSignal?.aborted) {
-    return null;
-  }
-  const forwardedMedia = await resolveForwardedMediaList(
-    message,
+  const preparedMedia = await resolveDiscordMessageBatchMedia(
+    messages,
     params.mediaMaxBytes,
     mediaResolveOptions,
   );
   if (params.abortSignal?.aborted) {
     return null;
   }
-  preparedMedia.push(...forwardedMedia);
 
   return {
     cfg: params.cfg,
@@ -707,7 +696,7 @@ export async function preflightDiscordMessage(
     groupThread,
     data,
     message,
-    sourceMessageIds: hydratedSources.map((source) => source.message.id),
+    sourceMessageIds: messages.map((source) => source.id),
     messageChannelId,
     author,
     sender,
@@ -748,4 +737,3 @@ export async function preflightDiscordMessage(
     canDetectMention,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

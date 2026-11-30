@@ -79,7 +79,7 @@ vi.mock("./subagent-announce-delivery.js", () => ({
 
 vi.mock("../registry/subagent-registry-read.js", () => subagentRegistryRuntimeMock);
 vi.mock("../registry/subagent-registry.js", () => subagentRegistryRuntimeMock);
-import { testing as outputTesting } from "./subagent-announce-output.test-support.js";
+import { outputTesting } from "./subagent-announce-overrides.test-support.js";
 import { runSubagentAnnounceFlow } from "./subagent-announce.js";
 
 function readEntry(storePath: string, sessionKey: string) {
@@ -331,10 +331,8 @@ describe("subagent announce seam flow", () => {
     },
   );
 
-  it.each([
-    "requester lookup unavailable",
-    "Session transcript keyed user is outside the current turn: old-input",
-  ])("reports thrown announce failures to the delivery owner (%s)", async (error) => {
+  it("reports thrown announce failures to the delivery owner", async () => {
+    const error = 'Transcript idempotency key "old-input" conflicts with the admitted message.';
     vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValueOnce(
       new Error(error),
     );

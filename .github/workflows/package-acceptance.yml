@@ -125,7 +125,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/12.1-beta.2, git-release runs release-tag first hops from 11.12/12.1-beta.2"
         required: false
         default: ""
         type: string
@@ -272,7 +272,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/12.1-beta.2, git-release runs release-tag first hops from 11.12/12.1-beta.2"
         required: false
         default: ""
         type: string
@@ -334,6 +334,14 @@ on:
       BYTEPLUS_API_KEY:
         required: false
       CEREBRAS_API_KEY:
+        required: false
+      CELERIS_API_KEY:
+        required: false
+      FASTINO_API_KEY:
+        required: false
+      NACE_API_KEY:
+        required: false
+      PERPLEXITY_API_KEY:
         required: false
       DEEPINFRA_API_KEY:
         required: false
@@ -1452,6 +1460,10 @@ jobs:
       FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
       BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+      CELERIS_API_KEY: ${{ secrets.CELERIS_API_KEY }}
+      FASTINO_API_KEY: ${{ secrets.FASTINO_API_KEY }}
+      NACE_API_KEY: ${{ secrets.NACE_API_KEY }}
+      PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
       DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}

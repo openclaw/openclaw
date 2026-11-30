@@ -1,14 +1,12 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
 import type { CompactionReplayRejection } from "@openclaw/ai/transports";
-import { setInternalRepetitionGuard } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { resolveToolCallArgumentsEncoding } from "../../../plugins/provider-model-compat.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
-import { isSmallModel } from "../../../shared/model-param-b.js";
 import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
@@ -22,7 +20,10 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
 import { log } from "../logger.js";
-import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
+import {
+  createPromptCacheRequestObserver,
+  type MeasuredRequestContext,
+} from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
 import {
   repairRejectedCompactionReplayInSessionManager,
@@ -131,7 +132,6 @@ export function installEmbeddedAttemptStreamGuards(
       providerTextTransforms,
     },
   } = input.prepared.sessionRuntime;
-  setInternalRepetitionGuard(session.agent, isSmallModel);
   const { liveAllowedToolNames, replayAllowedToolNames } =
     input.prepared.toolCatalog.toolSearchRunPlan;
   const installStreamWrapper = <Args extends unknown[]>(
@@ -440,6 +440,7 @@ export function installEmbeddedAttemptStreamGuards(
     diagnosticOwner: callbacks.diagnosticOwner,
     onAgentEvent: attempt.onAgentEvent,
     onSucceeded: contextGuards.recordCacheTouch,
+    onOutputDelta: attempt.onMemoryFlushModelProgress,
     onTerminal: () => {
       modelResponseTerminal = true;
     },
@@ -466,29 +467,36 @@ export function installEmbeddedAttemptStreamGuards(
   });
   return {
     normalizeToolCallIds,
-    /** Returns the measured predecessor that may anchor this exact request's pressure. */
+    /**
+     * Returns the measured predecessor that may anchor this exact request's pressure.
+     * `extendsRequest` is the anchor of a request this one only appends to; the
+     * caller owns that prefix, so the adjacency rule for ordinary requests does not apply.
+     */
     onModelRequest: async (
       ...args: [
         ...Parameters<typeof cacheObserver.onModelRequest>,
         fixedTokenPressure?: FixedRequestTokenPressure,
+        extendsRequest?: MeasuredRequestContext,
       ]
     ) => {
       const previous = cacheObserver.getContextUsage();
       const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
+      const adjacent = previous?.requestIndex === request.requestIndex - 1;
       const previousRequest =
-        previous?.requestIndex === request.requestIndex - 1 &&
+        args[4] ??
+        (adjacent &&
         request.prefixUnchanged &&
         (request.changes ?? []).every(
           ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
         )
           ? previous
-          : undefined;
+          : undefined);
       const pressure = await contextGuards.checkMidTurnPrecheck({
         context: args[1],
         fixedTokenPressure: args[3],
         previousRequest,
         measuredContextTokens:
-          previous?.requestIndex === request.requestIndex - 1 ? previous.contextTokens : undefined,
+          args[4]?.contextTokens ?? (adjacent ? previous?.contextTokens : undefined),
         boundarySafe: callbacks.isToolBoundarySafe,
       });
       if (args[0].api === "openai-completions") {
