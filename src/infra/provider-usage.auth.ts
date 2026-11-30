@@ -11,6 +11,7 @@ import {
   resolveAuthProfileOrder,
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "../agents/auth-profiles/order.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
@@ -104,6 +105,22 @@ type ProviderApiKeyCandidatesParams = {
   envDirect?: Array<string | undefined>;
 };
 
+function resolveUsageProfileIds(
+  state: UsageAuthState,
+  store: AuthStore,
+  provider: string,
+): string[] {
+  const profileId = state.requiredAuthProfileId;
+  if (!profileId) {
+    return resolveAuthProfileOrder({ cfg: state.cfg, store, provider });
+  }
+  const credential = store.profiles[profileId];
+  return credential &&
+    isStoredCredentialCompatibleWithAuthProvider({ cfg: state.cfg, provider, credential })
+    ? [profileId]
+    : [];
+}
+
 function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams) {
   const configKey = resolveProviderApiKeyFromConfig(params);
   const candidates = configKey ? [configKey] : [];
@@ -115,7 +132,7 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
     return { candidates };
   }
   const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) =>
-    resolveAuthProfileOrder({ cfg: params.state.cfg, store, provider }),
+    resolveUsageProfileIds(params.state, store, provider),
   );
   return { candidates, store, profileIds };
 }
@@ -243,19 +260,11 @@ async function resolveOAuthToken(params: {
     return null;
   }
   const store = await resolveUsageAuthStore(params.state);
-  const order = resolveAuthProfileOrder({
-    cfg: params.state.cfg,
-    store,
-    provider: params.provider,
-  });
-  const deduped = dedupeProfileIds(order);
+  const profileIds = resolveUsageProfileIds(params.state, store, params.provider);
   const excludedProfileIds = new Set(params.excludeProfileIds ?? []);
 
-  for (const profileId of deduped) {
-    if (
-      excludedProfileIds.has(profileId) ||
-      (params.state.requiredAuthProfileId && profileId !== params.state.requiredAuthProfileId)
-    ) {
+  for (const profileId of profileIds) {
+    if (excludedProfileIds.has(profileId)) {
       continue;
     }
     const cred = store.profiles[profileId];
@@ -270,9 +279,13 @@ async function resolveOAuthToken(params: {
         store,
         profileId,
         agentDir: params.state.agentDir,
+        allowProfileFallback: !params.state.requiredAuthProfileId,
       });
       params.state.signal?.throwIfAborted();
-      if (!resolved) {
+      if (
+        !resolved ||
+        (params.state.requiredAuthProfileId && resolved.provider !== cred.provider)
+      ) {
         continue;
       }
       const credential = resolved.credential ?? cred;
@@ -439,13 +452,13 @@ export async function resolveProviderAuths(params: {
               allowKeychainPrompt: false,
             })));
         for (const credentialProvider of credentialProviderIds) {
-          const order = resolveAuthProfileOrder({
-            cfg: authProfileSourceState.cfg,
+          const profileIds = resolveUsageProfileIds(
+            authProfileSourceState,
             store,
-            provider: credentialProvider,
-          });
+            credentialProvider,
+          );
           if (
-            dedupeProfileIds(order).some((profileId) => {
+            profileIds.some((profileId) => {
               const cred = store.profiles[profileId];
               return (
                 cred?.type === "oauth" ||
