@@ -28,7 +28,7 @@ export type McpServerBackoffState = {
   retryAfterMs?: number;
 };
 
-export function projectBundleMcpCatalogFailure(
+function projectBundleMcpCatalogFailure(
   catalog: McpToolCatalog | undefined,
   diagnostic: McpToolCatalogDiagnostic,
   error?: unknown,
