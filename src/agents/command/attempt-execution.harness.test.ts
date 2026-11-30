@@ -164,29 +164,32 @@ describe("embedded attempt harness pinning", () => {
     expect(completion?.senderIsOwner).not.toBe(true);
   });
 
-  it.each(["webchat", "discord"])("renders the stored route's owners on a %s turn", async (channel) => {
-    const cfg: OpenClawConfig = {
-      commands: { ownerAllowFrom: ["telegram:111", "discord:222", "333"] },
-    };
-    const delivery = normalizeSessionDeliveryState({
-      context: { channel: "telegram", to: "111" },
-      origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
-    });
-    // sessions_send turns run on the internal channel with no route of their own; the session's
-    // stored route decides whichever channel the turn names.
-    await runHarnessAttempt({
-      cfg,
-      sessionEntry: makeSessionEntry("peer-owner-session", { delivery }),
-      messageChannel: channel,
-      opts: { inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } },
-    });
-    const peer = runEmbeddedAgentMock.mock.calls[0]?.[0];
+  it.each(["webchat", "discord"])(
+    "renders the stored route's owners on a %s turn",
+    async (channel) => {
+      const cfg: OpenClawConfig = {
+        commands: { ownerAllowFrom: ["telegram:111", "discord:222", "333"] },
+      };
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", to: "111" },
+        origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+      });
+      // sessions_send turns run on the internal channel with no route of their own; the session's
+      // stored route decides whichever channel the turn names.
+      await runHarnessAttempt({
+        cfg,
+        sessionEntry: makeSessionEntry("peer-owner-session", { delivery }),
+        messageChannel: channel,
+        opts: { inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } },
+      });
+      const peer = runEmbeddedAgentMock.mock.calls[0]?.[0];
 
-    expect(
-      buildAgentSystemPrompt({ workspaceDir: "/workspace", ownerNumbers: peer?.ownerNumbers }),
-    ).toContain("Allowlisted senders: 111, 333.");
-    expect(peer?.senderIsOwner).not.toBe(true);
-  });
+      expect(
+        buildAgentSystemPrompt({ workspaceDir: "/workspace", ownerNumbers: peer?.ownerNumbers }),
+      ).toContain("Allowlisted senders: 111, 333.");
+      expect(peer?.senderIsOwner).not.toBe(true);
+    },
+  );
 
   it.each(["saved", "run-scoped"] as const)(
     "runs a non-OpenAI CLI turn as Standard when a %s Daybreak choice is set",
