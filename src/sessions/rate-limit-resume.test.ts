@@ -25,7 +25,7 @@ describe("planRateLimitResume", () => {
   it("writes one record at the reset time", () => {
     expect(planRateLimitResume({ turnId: "t1", resetAtMs: NOW + HOUR, nowMs: NOW })).toEqual({
       action: "write",
-      record: { dueAtMs: NOW + HOUR, turnId: "t1" },
+      record: { dueAtMs: NOW + HOUR, turnId: "t1", recordedAtMs: NOW },
     });
   });
 
@@ -128,7 +128,11 @@ describe("rate-limit resume record store", () => {
       nowMs: now,
     });
     expect(second?.dueAtMs).toBe(now + HOUR);
-    expect((await read())?.rateLimitResume).toEqual({ dueAtMs: now + HOUR, turnId: "t1" });
+    expect((await read())?.rateLimitResume).toEqual({
+      dueAtMs: now + HOUR,
+      turnId: "t1",
+      recordedAtMs: now,
+    });
   });
 
   it("writes nothing without a usable reset", async () => {

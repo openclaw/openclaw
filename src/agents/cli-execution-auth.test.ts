@@ -5,6 +5,7 @@ import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
+  orderByProvider: {} as Record<string, { profileIds: string[]; hasExplicitOrder: boolean }>,
   profiles: {} as Record<string, AuthProfileCredential>,
   usageStats: {} as Record<string, ProfileUsageStats>,
 }));
@@ -18,7 +19,8 @@ vi.mock("./auth-profiles/store-runtime.js", () => ({
 }));
 // mock-isolation: fixture ordering avoids consulting runtime auth profile state.
 vi.mock("./auth-profiles/order.js", () => ({
-  resolveAuthProfileOrderWithMetadata: () => ({ profileIds: mocks.order, hasExplicitOrder: false }),
+  resolveAuthProfileOrderWithMetadata: (params: { provider: string }) =>
+    mocks.orderByProvider[params.provider] ?? { profileIds: mocks.order, hasExplicitOrder: false },
 }));
 import { resolveCliExecutionAuthProfileId } from "./cli-execution-auth.js";
 
@@ -60,6 +62,7 @@ function resolve(
 }
 beforeEach(() => {
   mocks.order = [];
+  mocks.orderByProvider = {};
   mocks.profiles = {};
   mocks.usageStats = {};
   cliBackendsTesting.setDepsForTest({
@@ -198,4 +201,21 @@ it("keeps the bound account when every ordered profile is in cooldown", async ()
   rotationFixture();
   mocks.usageStats = { acct1: rateLimited, acct2: rateLimited };
   await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it("does not treat a profile behind an explicit empty claude-cli order as a replacement", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  mocks.order = ["acct2", "acct1"];
+  // auth.order["claude-cli"] = [] stops the provider walk before the canonical provider.
+  mocks.orderByProvider[C] = { profileIds: [], hasExplicitOrder: true };
+  await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it("rotates through the same canonical-provider walk the selection loop uses", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  mocks.orderByProvider[C] = { profileIds: [], hasExplicitOrder: false };
+  mocks.orderByProvider.anthropic = { profileIds: ["acct2", "acct1"], hasExplicitOrder: false };
+  await expect(resolveBound("auto")).resolves.toBe("acct2");
 });
