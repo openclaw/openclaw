@@ -9,6 +9,7 @@ export function createTerminalSessionPicker(deps: {
   hosted: () => boolean;
   connected: () => boolean;
   initialOpen: () => boolean;
+  soleChatShellId: () => string | undefined;
   standalone: () => boolean;
   presented: () => boolean;
   tabCount: () => number;
@@ -17,7 +18,7 @@ export function createTerminalSessionPicker(deps: {
   showError: (error: unknown) => void;
   attach: (sessionId: string, agentOwned: boolean) => Promise<void>;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal<false | "initial" | "explicit">(false);
   let acceptedSessions: TerminalSessionInfo[] = [];
   const [request, setRequest] = createSignal<{
     key: number;
@@ -44,12 +45,25 @@ export function createTerminalSessionPicker(deps: {
     }
     const isCurrent = () => key === generation && client === deps.client() && deps.available();
     reading = true;
+    const initialShell = open() === "initial" ? deps.soleChatShellId() : undefined;
     let restoreFocus = false;
     const value = (async () => {
       try {
         const result = await deps.list(options);
         if (isCurrent() && result !== null) {
           acceptedSessions = result;
+          if (initialShell && open() === "initial") {
+            // Only the first list for the attached chat shell can skip the picker.
+            const [only] = result;
+            setOpen(
+              result.length === 1 &&
+                only?.attached &&
+                only.sessionId === initialShell &&
+                deps.soleChatShellId() === initialShell
+                ? false
+                : "explicit",
+            );
+          }
           reconcileVisibility(result);
         }
       } catch (error) {
@@ -111,7 +125,7 @@ export function createTerminalSessionPicker(deps: {
 
   onSettled(() => {
     // Lazy bridge inputs bind after the component body has created this picker.
-    setOpen(deps.initialOpen());
+    setOpen(deps.initialOpen() ? "initial" : false);
     const stop = listen(
       document,
       "pointerdown",
@@ -142,7 +156,7 @@ export function createTerminalSessionPicker(deps: {
     get currentSessionIds() {
       return deps.currentSessionIds();
     },
-    open,
+    open: () => Boolean(open()),
     sessions,
     requestKey: () => request().key,
     hidden: () => {
@@ -176,7 +190,7 @@ export function createTerminalSessionPicker(deps: {
       if (open()) {
         return dismiss(true);
       }
-      setOpen(true);
+      setOpen("explicit");
       void load();
       onSettled(() => {
         if (open()) {
@@ -198,7 +212,11 @@ export function createTerminalSessionPicker(deps: {
         }
       });
     },
-    onRefresh: (options?: TerminalSessionListOptions) => void load(options),
+    refresh: load,
+    onRefresh() {
+      setOpen("explicit");
+      void load();
+    },
     onDiscover() {
       // Activation can arrive through both pointer and focus. An open menu
       // already exposes Refresh; background discovery must not interrupt it.

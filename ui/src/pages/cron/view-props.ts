@@ -127,6 +127,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
+    unresolvedJob: page.unresolvedJob(),
     detailTab: page.detailTab(),
     error: page.cron().cronError ?? page.deliveryDirectory.error,
     notice: page.cron().cronNotice,

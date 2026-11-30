@@ -89,7 +89,7 @@ There are four separate pieces:
 
 ### Adding an account
 
-Open **Settings → Profile → Saved accounts**, or choose **Manage saved accounts…** from the **Account** menu in a chat or New session. Select **Add account**, then choose a provider and sign-in method. Adding an account needs an identified connection with `operator.write`.
+Open **Settings → Profile → Saved accounts** and select **Add account**. When the list has just one provider with sign-in methods, that provider is already selected. If it has only one method, that is selected too. Choose among any remaining options, then select **Sign in**. Adding an account needs an identified connection with `operator.write`.
 
 - **Anthropic** accepts an API key for personal setup, not a Claude subscription token.
 - **OpenAI** offers API key, Codex login (device code), and Sign in with ChatGPT.
@@ -106,6 +106,8 @@ The page reports the exact sign-in operation as pending, connected, cancelled, e
 ### Choosing an account for a chat
 
 Open the model menu in **New session** or an existing chat. Expand the **Account** category to choose one of your saved accounts for the selected provider. The account picker remains available when **Automatic** has no eligible models. In New session, choosing an account previews eligible models before your first message. The selection applies to the session you create and can also be used for [draft-title preparation](/web/control-ui/sessions-and-sidebar#new-session-names) before you press Start. It does not change your new-chat default or saved model preference. Changing accounts discards the old title suggestion. In an existing chat, it changes that chat's selection.
+
+Choose **Manage saved accounts…** in the same menu to open **Saved accounts** on your Profile. Opening it does not change the chat’s account or start sign-in.
 
 The account control shows a person-level label for someone else's personal account, not its private email, provider account label, or account id. The label describes the selection, not a billing receipt: configured shared failover accounts can still be used.
 

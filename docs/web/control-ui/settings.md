@@ -29,6 +29,8 @@ The **Add account** search and command palette session-settings workspace
 search use the same comparison-only matching. Filtering does not start sign-in or
 change the selected provider, device, or project.
 
+Choosing **Set up a model** from a chat or a new session opens **Models** for that agent. You can switch agents in Settings before connecting an account.
+
 In **Models**, choose **Add account** to save a provider sign-in or API key for an agent.
 **Accounts** lists saved access; keys supplied by config or the environment stay
 managed at their source. **Sign out** removes a saved sign-in. When a provider
@@ -345,7 +347,9 @@ If the Gateway disconnects while the catalog is open, search and filter choices
 are kept and results reload when it reconnects.
 
 Opening a plugin shows its description, publisher when available, skills, tools,
-MCP servers, and full README on one overview. Select a tool to read its full
+MCP servers, and full README on one overview. Installed tools use their display
+names when available. Tools with the same name also show their identifiers so
+you can tell them apart. Select a tool with details to see its identifier and full
 description. Expand an MCP server to see its published endpoint, transport,
 authentication method, requested permissions, and setup notes when available.
 These describe the connection; account connection status is shown separately.
@@ -838,7 +842,7 @@ Open **Activity** from the sidebar’s **Pages** view, or visit `/activity` unde
 - Each session can show a rolling recap in one to three sentences: what was done and where the work stands. Recaps use the agent's [utility model](/gateway/config-agents/models#agents-defaults-model) and are shared across clients and Gateway restarts. Initial loading uses shimmer placeholders; an existing recap shimmers while refreshing. A failed refresh keeps the last recap and identifies the refresh failure. **Retry recap** requests another attempt after the Gateway's cooldown. Read-only viewers can read cached recaps but cannot request generation. On a page with mixed permissions, view-only sessions do not block recap generation for writable sessions.
 - Sessions with a GitHub checkout show associated branch PRs and their added/removed line counts. Hover or keyboard-focus a PR to preview its details, or select it to open GitHub. Before an open PR exists, the branch shows its diff against the default branch, including uncommitted work. These are checkout/PR statistics, not cumulative session edit counts; unavailable counts stay hidden, and retained stale data carries a warning.
 - Branch PR cache and quota-backoff windows use elapsed time, so wall-clock corrections do not shorten or extend them.
-- **Current work** shows running and queued sessions from the Gateway. Open a session to inspect its tool activity in Chat.
+- **Current work** shows running and queued sessions from the Gateway. Rows show the agent’s name when available. Agents with the same name include their IDs so you can tell them apart. Open a session to inspect its tool activity in Chat.
 - **Run inspector** is deep-link only and reads the Gateway's durable, immutable `audit.run.inspect` safe-only projection. The RPC contains required `decisionDisplays` and never a raw `decisions` field. Use **Inspect run** on an active session or open `/activity?view=run&run=<percent-encoded-run-id>` directly. Reloading or revisiting the link queries the Gateway again; it never reconstructs identity from browser-local events.
 
 The Sessions view owns its query independently of the sidebar. Its people filter uses the Gateway's full visible-session associations before pagination, not the four-avatar participant preview. `sessions.list` accepts `involvingProfileId` and `includePeople`; the response reports the resolved selected profile ID, bounded people counts, and `peopleIncomplete`. Only Gateway profiles appear as people. Remote, agent, and unresolved identities cannot acquire profile names or links through an equal raw ID. Counts and dates describe associated sessions, not a person's last input; recorded participation, verified creation, and assigned responsibility remain distinct from permission to see a session. Old profile links follow profile merges. The people popover notes incomplete participant history; a footer identifies truncated results.

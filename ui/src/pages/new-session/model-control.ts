@@ -25,7 +25,7 @@ import {
   renderChatModelAccountControl,
 } from "../chat/components/chat-model-account-control.ts";
 import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
-import { modelPickerNavigation } from "../model-providers/navigation.ts";
+import { navigateToModelProvider, openSavedAccounts } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
@@ -656,10 +656,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const client = snapshot?.client;
     const scope = this.metadataScope;
     const accountSelection = this.metadataState.accountSelection;
-    const { onModelAccounts, onModelSetup, onProviderSettings } = modelPickerNavigation(
-      options.context,
-      options.agentId,
-    );
     const ownsAccountScope = () => Boolean(client && scope && this.ownsMetadata(client, scope));
     const ownsSelection = () =>
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
@@ -686,7 +682,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 }
               }
             : undefined,
-          onManage: onModelAccounts,
+          onManage: () => openSavedAccounts(options.context),
         }),
       activeRunId: null,
       connected: snapshot?.phase === "connected",
@@ -726,8 +722,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         this.contextWindow = value;
         this.notify();
       },
-      onModelSetup,
-      onProviderSettings,
+      onModelSetup: (provider) =>
+        navigateToModelProvider(options.context, options.agentId, provider, { connect: true }),
+      onProviderSettings: (provider) =>
+        navigateToModelProvider(options.context, options.agentId, provider),
       onModelPickerOpen: () => {
         if (snapshot?.selfUser && hasOperatorWriteAccess(snapshot.hello?.auth ?? null)) {
           prefetchChatModelAccounts({ owner: this, client, ownsScope: ownsAccountScope });
