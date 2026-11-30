@@ -39,7 +39,11 @@ import { matchesBoardFilter, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.
 import { openLinkedCardDetails, reconcileCardOverlays } from "./card-navigation.ts";
 import { workboardPageTarget } from "./page-target.ts";
 import { createSessionsBoardController } from "./sessions-board-controller.ts";
-import { loadBoardAutomation, BoardAutomationHeading } from "./view-automation.tsx";
+import {
+  BoardAutomationHeading,
+  syncBoardAutomationReads,
+  type AutomationRead,
+} from "./view-automation.tsx";
 import {
   createBoardDraft,
   createNewBoardDraft,
@@ -50,7 +54,6 @@ import { getVisibleDetailCard } from "./view-card-details.tsx";
 import {
   isWorkboardSessionChoice,
   workboardErrorMessage,
-  type BoardAutomationState,
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { reconcileSelectionScope } from "./view-selection.tsx";
@@ -69,7 +72,7 @@ export function createWorkboardPage(
     let boardDraft: BoardDraft | null = null;
     let focusTarget: HTMLElement | undefined;
     let heading: HTMLElement | undefined;
-    const automations = new Map<string, BoardAutomationState>();
+    const automations = new Map<string, AutomationRead>();
     type PagePresentation = {
       workboardProps: WorkboardProps & { onRefresh: () => void };
       selectedBoard: (typeof state.boards)[number] | null | undefined;
@@ -299,25 +302,13 @@ export function createWorkboardPage(
           ? [selectedBoard?.automationJobId, detailJobId].filter((id) => typeof id === "string")
           : [],
       );
-      for (const jobId of automations.keys()) {
-        if (!activeJobIds.has(jobId)) {
-          automations.delete(jobId);
-        }
-      }
-      for (const jobId of activeJobIds) {
-        if (automations.has(jobId)) {
-          continue;
-        }
-        const pending: BoardAutomationState = { jobId, status: "loading" };
-        automations.set(jobId, pending);
-        void loadBoardAutomation(host, jobId).then((automation) => {
-          if (disposed || automations.get(jobId) !== pending) {
-            return;
-          }
-          automations.set(jobId, automation);
-          publishPresentation();
-        });
-      }
+      syncBoardAutomationReads({
+        client: host,
+        reads: automations,
+        activeJobIds,
+        isDisposed: () => disposed,
+        publish: publishPresentation,
+      });
       const focusedCard = state.draftOpen
         ? state.cards.find((card) => card.id === state.editingCardId)
         : getVisibleDetailCard(state);
@@ -353,7 +344,7 @@ export function createWorkboardPage(
         pageError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,
-        detailBoardAutomation: detailJobId ? automations.get(detailJobId) : undefined,
+        detailBoardAutomation: detailJobId ? automations.get(detailJobId)?.state : undefined,
         host: workboard,
         client: connected ? host : null,
         connected,
@@ -369,7 +360,9 @@ export function createWorkboardPage(
         showAgentFilter: false,
         onOpenSession: host.sessions.open,
         onRefresh: () => {
-          automations.clear();
+          for (const read of automations.values()) {
+            read.needsRefresh = true;
+          }
           void refreshMetadata();
           sessionResolver.refresh();
           void refreshCards("manual");
@@ -483,7 +476,7 @@ export function createWorkboardPage(
           <Show when={board()?.automationJobId}>
             {(jobId) => (
               <BoardAutomationHeading
-                automation={automations.get(jobId())}
+                automation={automations.get(jobId())?.state}
                 revision={presentation()?.revision}
               />
             )}
@@ -646,15 +639,24 @@ export function createWorkboardPage(
     });
     const unsubscribeCron = host.onEvent("cron", (payload) => {
       if (
-        !disposed &&
-        connected &&
-        context.presented &&
-        isRecord(payload) &&
-        typeof payload.jobId === "string" &&
-        automations.delete(payload.jobId)
+        disposed ||
+        !connected ||
+        !context.presented ||
+        !isRecord(payload) ||
+        typeof payload.jobId !== "string"
       ) {
-        publishPresentation();
+        return;
       }
+      const read = automations.get(payload.jobId);
+      if (!read) {
+        return;
+      }
+      if (payload.action === "removed") {
+        automations.delete(payload.jobId);
+      } else {
+        read.needsRefresh = true;
+      }
+      publishPresentation();
     });
     const stopVisibility = listen(document, "visibilitychange", onVisibilityChange);
     update();

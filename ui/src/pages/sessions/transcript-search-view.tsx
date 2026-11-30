@@ -19,7 +19,6 @@ import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
-  type TranscriptSearchResult,
   type TranscriptSearchState,
 } from "./transcript-search.ts";
 
@@ -33,11 +32,6 @@ export type TranscriptSearchProps = TranscriptSearchState & {
   onTranscriptSearch: () => void;
   onClearTranscriptSearch: () => void;
   onNavigateToChat: (sessionKey: string) => void;
-};
-
-type TranscriptSearchViewProps = TranscriptSearchProps & {
-  /** The results slot consumes the owner-issued payload without issuing another read. */
-  readSearch: () => TranscriptSearchResult | null;
 };
 
 export function TranscriptSearchForm(props: TranscriptSearchProps) {
@@ -125,7 +119,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
         }
         aria-controls="sessions-transcript-search-input"
         aria-expanded={expanded() ? "true" : "false"}
-        disabled={!props.transcriptSearchAvailable || loading()}
+        disabled={!props.transcriptSearchAvailable || (expanded() && loading())}
         onClick={(event: MouseEvent) => {
           if (!expanded()) {
             event.preventDefault();
@@ -138,7 +132,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
   );
 }
 
-export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
+export function TranscriptSearchResults(props: TranscriptSearchProps) {
   return (
     <section
       class="sessions-transcript-search"
@@ -163,9 +157,8 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
           </div>
         )}
       >
-        {/* Re-arm at issuance; a bare promise would make the dependency await its result. */}
+        {/* Query and scope changes unmount this slot; repeating the same search does not. */}
         <Loading
-          on={[props.transcriptSearch]}
           fallback={
             <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="true">
               <span class="muted">{t("sessionsView.transcriptSearchSearching")}</span>
@@ -179,21 +172,27 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
   );
 }
 
-function TranscriptSearchContent(props: TranscriptSearchViewProps) {
-  const resultState = () => props.readSearch();
+function TranscriptSearchContent(props: TranscriptSearchProps) {
+  const resultState = createDeferred(() => props.transcriptSearch);
+  const refreshing = () => isPending(resultState);
   const results = createMemo(() => resultState()?.results ?? []);
   const rows = createMemo(() => resultState()?.sessions ?? []);
   const retryNotice = () => {
     return resultState()?.indexing ? t("sessionsView.transcriptSearchIndexing") : null;
   };
   return (
-    <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="false">
+    <div
+      class="sessions-transcript-search__status"
+      aria-live="polite"
+      aria-busy={refreshing() ? "true" : "false"}
+    >
       <Show when={retryNotice()}>
         <div class="sessions-transcript-search__notice">
           <span>{retryNotice()}</span>
           <RetryAction
             type="button"
             label={t("sessionsView.transcriptSearchRetry")}
+            disabled={refreshing()}
             onRetry={() => props.onTranscriptSearch()}
           />
         </div>
