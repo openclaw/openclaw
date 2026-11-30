@@ -227,25 +227,23 @@ it.each([
   });
 });
 
-it.each([
-  ["the retired gemini provider", {}, "google/gemini-4-neon"],
-  [
-    "a configured custom gemini provider",
-    {
-      models: {
-        providers: {
-          gemini: {
-            api: "openai-completions" as const,
-            baseUrl: "https://gemini.invalid/v1",
-            apiKey: "fixture-key",
-            models: [],
-          },
-        },
+const customGemini: Partial<OpenClawConfig> = {
+  models: {
+    providers: {
+      gemini: {
+        api: "openai-completions",
+        baseUrl: "https://gemini.invalid/v1",
+        apiKey: "fixture-key",
+        models: [],
       },
     },
-    "gemini/gemini-4-neon",
-  ],
-] as const)("names %s correctly in account recovery advice", async (_case, extra, advised) => {
+  },
+};
+
+it.each<[string, Partial<OpenClawConfig>, string]>([
+  ["the retired gemini provider", {}, "google/gemini-4-neon"],
+  ["a configured custom gemini provider", customGemini, "gemini/gemini-4-neon"],
+])("names %s correctly in account recovery advice", async (_case, extra, advised) => {
   await withAccounts(async (state) => {
     // The live default can still say gemini/ until Doctor (or the operator) rewrites config.
     const cfg = await configure(state, googleConfig(state, "gemini/gemini-4-neon", extra));
