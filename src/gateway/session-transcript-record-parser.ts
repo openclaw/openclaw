@@ -315,12 +315,19 @@ export function oversizedTranscriptStandIn(identity: {
   type?: string | null;
   role?: string | null;
 }): Record<string, unknown> {
+  // Four encoded identity fields share less than half the charged record budget.
+  // Omit an oversized field whole; truncating it would invent a different identity.
+  const bounded = (value: string | null | undefined) =>
+    value && jsonUtf8Bytes(value) <= MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES / 8 ? value : undefined;
+  const id = bounded(identity.id);
+  const parentId = bounded(identity.parentId);
+  const type = bounded(identity.type);
   return {
-    ...(identity.type ? { type: identity.type } : {}),
-    ...(identity.id ? { id: identity.id } : {}),
-    ...(identity.parentId ? { parentId: identity.parentId } : {}),
+    ...(type ? { type } : {}),
+    ...(id ? { id } : {}),
+    ...(parentId ? { parentId } : {}),
     message: {
-      role: identity.role ?? "assistant",
+      role: bounded(identity.role) ?? "assistant",
       content: [{ type: "text", text: TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER }],
       __openclaw: { truncated: true, reason: "oversized" },
     },

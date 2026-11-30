@@ -1,8 +1,33 @@
 import { expect, test } from "vitest";
 import {
+  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
   MAX_TRANSCRIPT_PARSE_LINE_BYTES,
+  oversizedTranscriptStandIn,
   parseTranscriptRecord,
 } from "./session-transcript-record-parser.js";
+
+test.each(["id", "parentId", "type", "role"] as const)(
+  "bounds oversized %s metadata in history placeholders",
+  (field) => {
+    const oversized = "x".repeat(MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES);
+    const record = oversizedTranscriptStandIn({
+      id: "message-id",
+      role: "user",
+      [field]: oversized,
+    });
+    const json = JSON.stringify(record);
+
+    expect(Buffer.byteLength(json)).toBeLessThan(MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES);
+    expect(json).not.toContain(oversized);
+    expect(record).toMatchObject({
+      ...(field === "id" ? {} : { id: "message-id" }),
+      message: {
+        role: field === "role" ? "assistant" : "user",
+        __openclaw: { truncated: true, reason: "oversized" },
+      },
+    });
+  },
+);
 
 test("retains an oversized record's ID after its message field", () => {
   const parsed = parseTranscriptRecord(
