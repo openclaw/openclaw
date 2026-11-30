@@ -553,9 +553,11 @@ try {
         }
         // An operator's wrapper hides installation identity, not the unit's account.
         const wrapper = path.join(runtime, "gateway-wrapper.sh");
+        // Linux preserves foreground argv unless inline auth requires hiding it.
+        // Use only the synthetic fixture token to exercise the native title rewrite.
         fs.writeFileSync(
           wrapper,
-          `#!/bin/bash\nexport WRAPPER_FIXTURE=1\nexec ${cli} gateway run --port ${port}\n`,
+          `#!/bin/bash\nexport WRAPPER_FIXTURE=1\nexec ${cli} gateway run --port ${port} --token ${token}\n`,
           { mode: 0o755 },
         );
         const dropInDirectory = "/etc/systemd/system/openclaw-gateway.service.d";
