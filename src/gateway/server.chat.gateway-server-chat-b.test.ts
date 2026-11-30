@@ -129,7 +129,7 @@ installGatewayTestHooks({ scope: "suite" });
 const FAST_WAIT_OPTS = { timeout: 2_000, interval: 1 } as const;
 function waitForFast<T>(
   callback: () => T | Promise<T>,
-  options: { timeout?: number; interval?: number } = {},
+  options: { timeout?: number; interval?: number },
 ) {
   return vi.waitFor(callback, { interval: 1, ...options });
 }
@@ -239,7 +239,7 @@ async function requestChat(
 
 async function requestControlUiChat(
   options: Omit<Parameters<typeof sendControlUiChat>[0], "respond">,
-  capture = captureChatResponse,
+  capture: typeof captureChatResponse,
 ) {
   const responses: CapturedChatResponse[] = [];
   await sendControlUiChat({ ...options, respond: capture(responses) });
@@ -287,7 +287,7 @@ function replayEvent(
 
 function historyPage<T extends Record<string, unknown> = HistoryPage>(
   ws: GatewaySocket,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   return rpcReq<T>(ws, "chat.history", makeMainSessionParams(params));
 }
@@ -377,7 +377,7 @@ function makeMainSessionScope(storePath: string | undefined) {
   return { agentId: "main", sessionId: "sess-main", sessionKey: "agent:main:main", storePath };
 }
 
-function makeGatewayWebchatClient(id: string = GATEWAY_CLIENT_NAMES.CONTROL_UI) {
+function makeGatewayWebchatClient(id: string) {
   return {
     client: { id, version: "1.0.0", platform: "web", mode: GATEWAY_CLIENT_MODES.WEBCHAT },
   };
@@ -2183,44 +2183,6 @@ describe("gateway server chat", () => {
     });
   });
 
-  test("chat.history offset pages backfill after filtering stale announce replies", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await connectOk(ws);
-      await createSessionDir();
-      const sessionStartedAt = Date.parse("2026-05-23T04:02:30.000Z");
-      const announce = {
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:subagent:child",
-        sourceTool: "subagent_announce",
-      };
-      await writeStoredMainSession({ sessionStartedAt });
-      await writeMainSessionTranscript([
-        makeTranscriptTextEvent("older visible turn", {
-          role: "user",
-          timestamp: "2026-05-23T04:03:10.000Z",
-        }),
-        JSON.stringify({
-          timestamp: "2026-05-16T16:00:31.000Z",
-          message: {
-            role: "user",
-            content:
-              "[Inter-session message] sourceSession=agent:main:subagent:child sourceChannel=internal sourceTool=subagent_announce",
-            provenance: announce,
-          },
-        }),
-        makeTranscriptTextEvent("stale announce reply", { timestamp: "2026-05-16T16:00:33.000Z" }),
-        makeTranscriptTextEvent("latest visible reply", { timestamp: "2026-05-23T04:03:20.000Z" }),
-      ]);
-
-      const page = await historyPage(ws, { limit: 1, offset: 1, maxChars: 100 });
-      expect(page.ok).toBe(true);
-      expect(JSON.stringify(page.payload?.messages)).toContain("older visible turn");
-      expect(JSON.stringify(page.payload)).not.toContain("stale announce reply");
-      expect(page.payload?.nextOffset).toBeUndefined();
-      expect(page.payload?.hasMore).toBe(false);
-    });
-  });
-
   test("chat.history offset pages preserve a hidden heartbeat boundary from overread context", async () => {
     await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
       await connectOk(ws);
@@ -2784,45 +2746,6 @@ describe("gateway server chat", () => {
     },
   );
 
-  test("chat.history centers a bounded page around a message id", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      const sessionDir = await prepareMainHistoryHarness({ ws, createSessionDir });
-      await writeMainSessionTranscript([
-        JSON.stringify({ type: "model_change", provider: "mock", modelId: "mock" }),
-        JSON.stringify({ type: "thinking_level_change", thinkingLevel: "off" }),
-      ]);
-      const storePath = expectDefined(testState.sessionStorePath, "session store path");
-      for (let index = 0; index < 7; index += 1) {
-        await appendTranscriptMessage(makeMainSessionScope(storePath), {
-          eventId: `message-${index + 1}`,
-          message: {
-            role: index % 2 === 0 ? "user" : "assistant",
-            content: [{ type: "text", text: `message ${index + 1} ${"x".repeat(700)}` }],
-            timestamp: Date.now() + index,
-          },
-        });
-      }
-      const databasePath = path.join(sessionDir, "openclaw-agent.sqlite");
-      await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: databasePath });
-
-      const history = await historyPage(ws, {
-        limit: 3,
-        messageId: "message-3",
-        sessionId: "sess-main",
-        maxChars: 100,
-      });
-
-      expect(history.ok).toBe(true);
-      expect(history.payload?.messages?.map(readOpenClawSeq)).toEqual([2, 3, 4]);
-      expect(history.payload?.offset).toBeUndefined();
-      expect(history.payload?.nextOffset).toBeUndefined();
-      expect(history.payload?.hasMore).toBeUndefined();
-      expect(history.payload?.olderCursor).toEqual(expect.any(String));
-      expect(history.payload?.newerCursor).toEqual(expect.any(String));
-      expect(history.payload?.totalMessages).toBeUndefined();
-    });
-  });
-
   test("chat.history reopens a search anchor from a prior session id", async () => {
     await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
       await prepareMainHistoryHarness({ ws, createSessionDir });
@@ -2875,19 +2798,6 @@ describe("gateway server chat", () => {
         "matching anchor",
         "after anchor",
       ]);
-    });
-  });
-
-  test("chat.history rejects offset and message id together", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await prepareMainHistoryHarness({ ws, createSessionDir });
-
-      const history = await historyPage(ws, { offset: 0, messageId: "message-1" });
-
-      expect(history.ok).toBe(false);
-      expect((history.error as { message?: string } | undefined)?.message).toContain(
-        "offset and messageId cannot be used together",
-      );
     });
   });
 

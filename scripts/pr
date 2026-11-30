@@ -925,7 +925,7 @@ hold_pr_workflow_selection() {
   # FD 8 carries selection; FD 9 remains the archive cleanup owner.
   # Positional reads keep exec/child reentry independent of shared FD offsets.
   exec 8< "$context"
-  rm "$context"
+  rm -f -- "$context"
   OPENCLAW_PR_WORKFLOW_CONTEXT=$(node -e 'const s=require("node:fs").fstatSync(8); process.stdout.write(`${s.dev}:${s.ino}`)') || return 1
   export OPENCLAW_PR_WORKFLOW_CONTEXT
 }

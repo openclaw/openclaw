@@ -41,6 +41,7 @@ import {
   captureMirrorBaseline,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorWorkdir,
   type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
   replaceDirectoryContents,
@@ -451,24 +452,13 @@ class OpenShellSandboxBackendImpl {
       if (!relative) {
         return normalized;
       }
-      const parts = relative.split("/");
-      if (
-        DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS.some(
-          (excluded) => excluded === normalizeLowercaseStringOrEmpty(parts[0]),
-        ) ||
-        parts.slice(1).some((part) => part.toLowerCase() === ".git")
-      ) {
-        return null;
-      }
-      let local = root.local;
-      for (const part of root.local === skillsWorkspaceDir ? ["", ...parts] : parts) {
-        local = path.join(local, part);
-        const stats = await lstatIfExists(local, "ENOENT");
-        if (!stats?.isDirectory()) {
-          return null;
-        }
-      }
-      return normalized;
+      return (await isMirrorWorkdir(
+        root.local,
+        relative.split("/"),
+        root.local === skillsWorkspaceDir,
+      ))
+        ? normalized
+        : null;
     }
     return createdAncestor ? normalized : null;
   }

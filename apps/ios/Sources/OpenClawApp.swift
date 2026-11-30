@@ -4,6 +4,7 @@ import OpenClawChatUI
 import OpenClawKit
 import os
 import SwiftUI
+import TipKit
 import UIKit
 @preconcurrency import UserNotifications
 
@@ -607,6 +608,8 @@ struct OpenClawApp: App {
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
         OpenClawType.installUIKitAppearance()
+        // Tips stay hidden until the store is configured; closing one is remembered across launches.
+        try? Tips.configure()
         let appModel = NodeAppModel(
             voiceNoteRecorder: Self.voiceNoteRecorder,
             audioAdmissionInitiallyAllowed: false,
