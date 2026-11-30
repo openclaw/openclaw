@@ -18,7 +18,6 @@ import {
   respondOpenAi,
   readResponse,
   responseOpenAi,
-  streamOpenAi,
   streamOpenAiText,
   streamResponse,
   streamText,
@@ -1241,27 +1240,33 @@ describe("qa mock openai server", () => {
     });
   });
 
-  it("keeps compaction retry planning across continuation prompts", async () => {
+  it("finishes the compaction write across a continuation and releases it for the next task", async () => {
     const server = await startMockServer();
-
-    const writePlan = await streamOpenAi(
-      server,
-      userInputs(compactionPrompt, "Continue after compaction."),
-    );
-    expect(await writePlan.text()).toContain('"name":"write"');
-
-    expect(
-      await openAiReply(
-        server,
-        userInputs(
-          compactionPrompt,
-          makeToolOutput("Successfully wrote 41 bytes to compaction-retry-summary.txt"),
-          "Continue after compaction.",
-        ),
+    const input = userInputs(compactionPrompt, "Continue after compaction.");
+    const write = findToolCall(await respondOpenAi(server, input), "write");
+    const written = [
+      ...input,
+      write,
+      toolResult(
+        callIdOf(write, "write"),
+        "Successfully wrote 41 bytes to compaction-retry-summary.txt",
       ),
-    ).toContain("replay unsafe after write");
+    ];
+    const final = await respondOpenAi(server, userInputs(...written, "Continue after compaction."));
+    expect(outputText(final)).toContain("replay unsafe after write");
+    const next = await respondOpenAi(
+      server,
+      userInputs(
+        ...written,
+        ...outputItems(final),
+        "/tool image_generate action=generate prompt=lighthouse",
+      ),
+      { tools: [IMAGE_GENERATE_TOOL] },
+    );
+    expect(outputItems(next)).toContainEqual(
+      expect.objectContaining({ type: "function_call", name: "image_generate" }),
+    );
   });
-
   it.each([
     {
       name: "historical direct-fallback completion",
