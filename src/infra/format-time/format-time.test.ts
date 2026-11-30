@@ -128,6 +128,28 @@ it.each([
   expect(formatTimeAgo(input, options)).toBe(expected);
 });
 
+it("promotes relative age only at the elapsed-time display unit cutoff", () => {
+  const seed = 0x5eed;
+  let state = seed;
+  for (const [cutoffMs, windowMs, before, after] of [
+    [59.5 * 60_000, 500, "59m ago", "1h ago"],
+    [47.5 * 3_600_000, 30_500, "47h ago", "2d ago"],
+  ] as const) {
+    // Sample inside and outside the former premature-promotion window, in addition to the tie.
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    const jitterMs = 1 + (state % windowMs);
+    for (const offsetMs of [-windowMs - jitterMs, -jitterMs, -1, 0, jitterMs]) {
+      const elapsedMs = cutoffMs + offsetMs;
+      expect
+        .soft(
+          formatTimeAgo(elapsedMs),
+          `seed ${seed}, elapsed ${elapsedMs}ms (cutoff ${cutoffMs}ms)`,
+        )
+        .toBe(offsetMs < 0 ? before : after);
+    }
+  }
+});
+
 describe("formatRelativeTimestamp", () => {
   beforeEach(() => vi.useFakeTimers({ now: new Date("2024-02-10T12:00:00.000Z") }));
 
