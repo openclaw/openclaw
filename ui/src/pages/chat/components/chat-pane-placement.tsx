@@ -14,7 +14,11 @@ import { registerSessionMachineEnglish } from "../../../i18n/locales/en-session-
 import { formatBytes } from "../../../lib/agents/display.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { resolveChatPaneWorkerPresentation, showsChatMachineMenu } from "../chat-pane-placement.ts";
+import {
+  hasOfflineChatDevice,
+  resolveChatPaneWorkerPresentation,
+  showsChatMachineMenu,
+} from "../chat-pane-placement.ts";
 
 registerEnglishCatalog(registerSessionMachineEnglish);
 
@@ -55,7 +59,7 @@ export function createChatMachinePresentation(props: ChatPanePlacementProps) {
     const environmentId = workerPlacement?.environmentId;
     const hasFacts = Boolean(providerId || profileId || environmentId);
     const runner = placement?.state === "active" ? placement.runner : undefined;
-    const deviceOffline = runner?.kind === "device" && runner.status === "offline";
+    const deviceOffline = hasOfflineChatDevice(session);
     const workspaceResultReconciling =
       (placement?.state === "active" || placement?.state === "draining") &&
       placement.workspaceResultReconciling === true;

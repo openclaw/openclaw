@@ -20,6 +20,7 @@ import {
   isReplyOperationAbortable,
   sessionControllers,
 } from "./session-controller.state.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function bindSessionControllerSource(
   input: SessionControllerInput,
@@ -192,7 +193,7 @@ export function beginSessionControllerSourceInjection(
         throw error;
       }
     },
-    accepted(accepted) {
+    accepted(accepted, steerNow) {
       if (!started || finished || input.injection !== pending) {
         return;
       }
@@ -200,6 +201,14 @@ export function beginSessionControllerSourceInjection(
         // Native acceptance releases successors; final settlement alone decides replay custody.
         // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
+        input.steerNow = steerNow ?? input.steerNow;
+        // Accepted input changes the chat's pending rows without a transcript append.
+        emitSessionLifecycleEvent({
+          sessionKey: input.mailbox.key,
+          agentId: input.mailbox.owner.target?.agentId,
+          reason: "agent.input.steering",
+          scope: "runtime",
+        });
       }
     },
     finish,

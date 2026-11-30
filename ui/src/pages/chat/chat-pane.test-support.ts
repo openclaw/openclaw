@@ -344,6 +344,10 @@ class RenderTestChatPane extends ChatPaneRuntime {
     return this.state;
   }
 
+  override render(...args: Parameters<ChatPaneRuntime["render"]>) {
+    return { ...super.render(...args) };
+  }
+
   protected override renderChatPaneLayout(params: { chatProps: ChatProps }) {
     this.chatProps = params.chatProps;
     return null;

@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "../schedule.js";
@@ -24,7 +25,7 @@ import {
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 import type { CronJobPolicyContext, CronServiceState, DeferredCronNotifications } from "./state.js";
-import { MIN_REFIRE_GAP_MS } from "./timer-constants.js";
+import { cronTimerWakeAtMs, MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
 /** A new timer receipt owns continuation; never reopen the interrupted occurrence. */
@@ -626,6 +627,33 @@ function isExpiredCronScheduleRepairCandidate(
   );
 }
 
+function earlierUserWindowRetry(
+  job: CronJob,
+  now: number,
+  userTimezone: string | null | undefined,
+) {
+  const deferred = job.state.admissionDeferred;
+  if (
+    userTimezone === undefined ||
+    job.schedule.kind !== "at" ||
+    !job.activeHours ||
+    (job.activeHours.timezone ?? "user") !== "user" ||
+    deferred?.reason !== OUTSIDE_CRON_ACTIVE_HOURS ||
+    deferred.retryAtMs <= now
+  ) {
+    return undefined;
+  }
+  const opening = firstCronActiveTimeInRange(
+    job.activeHours,
+    now,
+    deferred.retryAtMs - 1,
+    userTimezone ?? undefined,
+  );
+  return opening !== undefined && cronTimerWakeAtMs(opening, now) < deferred.retryAtMs
+    ? opening
+    : undefined;
+}
+
 /** Avoid acquiring the writer when the persisted schedules need no repair. */
 export function needsCronTimerMaintenance(
   job: CronJob,
@@ -645,6 +673,7 @@ export function needsCronTimerMaintenance(
     );
   }
   return (
+    earlierUserWindowRetry(job, nowMs, options?.activeHoursUserTimezone) !== undefined ||
     (options?.recomputeExpired !== false &&
       isExpiredCronScheduleRepairCandidate(job, nowMs, false)) ||
     (options?.repairFutureCronNextRunAtMs !== false && isStaleFutureCronSlot(job, nowMs)) ||
@@ -663,6 +692,11 @@ export function recomputeSingleJobForMaintenance(
   let changed = tick.changed;
   if (tick.skip) {
     return changed;
+  }
+  const retry = earlierUserWindowRetry(job, now, opts.activeHoursUserTimezone);
+  if (retry !== undefined && job.state.admissionDeferred) {
+    job.state.admissionDeferred.retryAtMs = retry;
+    changed = true;
   }
   const recomputeExpired = opts.recomputeExpired ?? false;
   const repairFutureCronNextRunAtMs = opts.repairFutureCronNextRunAtMs ?? true;

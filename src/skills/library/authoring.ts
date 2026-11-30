@@ -62,11 +62,20 @@ type SkillLibraryAuthoringInput = {
   files?: SkillLibraryFile[];
   deleteFiles?: string[];
 };
-/** Host-held namespace capability; never persisted or reconstructed from session attribution. */
-export type SkillLibraryAuthoringCapability = {
-  target: "personal";
+/** Tool-definition facts without any authoring authority. */
+export type SkillLibraryAuthoringPresentation = {
   defaultTarget: "workspace" | "personal";
   multipleProfiles: boolean;
+};
+
+export type SavedSkillPresentation = SkillLibraryAuthoringPresentation & {
+  sessionId: string;
+  lifecycleRevision: string | null;
+};
+
+/** Host-held namespace capability; never persisted or reconstructed from session attribution. */
+export type SkillLibraryAuthoringCapability = SkillLibraryAuthoringPresentation & {
+  target: "personal";
   /** Set on a grant that only keeps the declaration of an earlier human turn. */
   expired?: true;
   /** Gate for Workshop calls through the workspace-default wrapper, given the run's sandbox state. */

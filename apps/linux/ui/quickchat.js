@@ -251,6 +251,7 @@ let activeIdentity;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
+let draftStopTarget = null;
 let accepted = false;
 let hiding = false;
 let hideTimer = null;
@@ -357,12 +358,14 @@ function setGatewayState(payload) {
   }
 }
 
+function isSendBlocked(message) {
+  return gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
+    (activeReply !== null && !activeReply.terminalState && message.toLowerCase() !== "/stop");
+}
+
 function updateSendButton() {
-  const empty = !elements.input.value.trim();
   const streaming = activeReply !== null && !activeReply.terminalState;
-  elements.send.disabled =
-    gatewayState !== "up" || activeIdentity === null || empty ||
-    selectingAgent || sending || accepted || streaming;
+  elements.send.disabled = activeIdentity === null || isSendBlocked(elements.input.value.trim());
   elements.send.classList.toggle("sending", sending);
   elements.send.classList.toggle("accepted", accepted);
   elements.sendIcon.textContent = sending ? "" : accepted ? "✓" : "↑";
@@ -787,9 +790,9 @@ function applyChatEvent(payload) {
     return;
   }
   if (activeReply.terminalState) {
-    // Only a self-contained final can repair a stream with a gap.
-    if (activeReply.terminalState !== "disconnected" || payload.state !== "final" ||
-        assembleChatDelta(null, payload) === null) {
+    // A final needs the full text after a gap; an abort confirms the stop even without text.
+    const completeFinal = payload.state === "final" && assembleChatDelta(null, payload) !== null;
+    if (activeReply.terminalState !== "disconnected" || (!completeFinal && payload.state !== "aborted")) {
       return;
     }
     elements.reply.classList.remove("has-error");
@@ -1242,8 +1245,7 @@ function reveal() {
 
 async function send(openDashboard) {
   const message = elements.input.value.trim();
-  if (gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
-      (activeReply && !activeReply.terminalState)) {
+  if (isSendBlocked(message)) {
     return;
   }
   if (activeIdentity === null) {
@@ -1260,7 +1262,24 @@ async function send(openDashboard) {
   renderStatus();
   updateSendButton();
   try {
-    const result = await invoke("quickchat_send", { message, displayedAgentId: activeIdentity?.id });
+    let expectedReply = draftStopTarget;
+    if (
+      !expectedReply && message.toLowerCase() === "/stop" && activeReply &&
+      (!activeReply.terminalState || activeReply.terminalState === "disconnected")
+    ) {
+      expectedReply = {
+        gatewayGeneration: activeReply.gatewayGeneration,
+        sessionKey: activeReply.sessionKey,
+        agentId: activeReply.agentId,
+      };
+      // The first typed stop is session-wide; replay may only stop the original run.
+      draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
+    }
+    const result = await invoke("quickchat_send", {
+      message,
+      displayedAgentId: activeIdentity?.id,
+      expectedReply,
+    });
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");
     }
@@ -1277,6 +1296,7 @@ async function send(openDashboard) {
     sending = false;
     sendError = "";
     elements.input.value = "";
+    draftStopTarget = null;
     if (visibilitySequence !== sendVisibilitySequence || hiding) {
       clearPendingChat();
       updateSendButton();
@@ -1332,6 +1352,7 @@ async function showDashboard() {
 
 window.addEventListener("resize", scheduleWidgetSync);
 elements.input.addEventListener("input", () => {
+  draftStopTarget = null;
   sendError = "";
   renderStatus();
   updateSendButton();
