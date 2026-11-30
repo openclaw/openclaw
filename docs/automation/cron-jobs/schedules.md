@@ -86,8 +86,9 @@ timezone. The window uses local wall-clock time across daylight saving changes,
 independently of the cron expression's schedule timezone.
 
 A one-shot `at` job due outside its active hours stays pending until the window
-opens. Recurring `every` and `cron` schedules skip that occurrence and advance
-to the next scheduled time.
+opens. If you edit its active hours while it is waiting, the scheduler checks the
+new window without waiting for the old retry time. Recurring `every` and `cron`
+schedules skip an out-of-window occurrence and advance to the next scheduled time.
 
 ```bash
 openclaw automations add \
