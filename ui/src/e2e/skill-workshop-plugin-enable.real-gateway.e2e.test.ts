@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { GatewayClient } from "../../../src/gateway/client.ts";
@@ -9,6 +10,7 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
@@ -107,14 +109,42 @@ suite.define(() => {
       async ({ page }) => {
         const sent: Array<{ id: string; method?: string }> = [];
         const responses = new Set<string>();
+        const observedMethods = [
+          "plugins.setEnabled",
+          "plugins.uiDescriptors",
+          "skills.workshop.list",
+          "skills.workshop.changes",
+        ];
         page.on("websocket", (socket) => {
-          socket.on("framesent", ({ payload }) => sent.push(JSON.parse(payload.toString())));
+          socket.on("framesent", ({ payload }) => {
+            const frame = JSON.parse(payload.toString()) as { id: string; method?: string };
+            sent.push(frame);
+            if (frame.method && observedMethods.includes(frame.method)) {
+              recordControlUiE2eFailureFacts(page, { [frame.method]: "sent" });
+            }
+          });
           socket.on("framereceived", ({ payload }) => {
             const frame = JSON.parse(payload.toString()) as {
               type: string;
               id: string;
               ok?: boolean;
+              event?: string;
+              payload?: unknown;
             };
+            if (frame.type === "event" && frame.event === "plugins.changed") {
+              recordControlUiE2eFailureFacts(page, { workshopRegistryChanged: true });
+            }
+            const method = sent.find(({ id }) => id === frame.id)?.method;
+            if (frame.type === "res" && method && observedMethods.includes(method)) {
+              recordControlUiE2eFailureFacts(page, { [method]: frame.ok ? "ok" : "error" });
+              if (method === "plugins.uiDescriptors" && frame.ok && isRecord(frame.payload)) {
+                recordControlUiE2eFailureFacts(page, {
+                  workshopMethodAdvertised:
+                    Array.isArray(frame.payload.methods) &&
+                    frame.payload.methods.includes("skills.workshop.list"),
+                });
+              }
+            }
             if (frame.type === "res" && frame.ok) {
               responses.add(frame.id);
             }
