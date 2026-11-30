@@ -25,6 +25,7 @@ import {
   connectGatewayClient,
   disconnectGatewayClient,
 } from "../../src/gateway/test-helpers.e2e.js";
+import { readActiveGatewayLockIdentity } from "../../src/infra/gateway-lock.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -134,6 +135,10 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
     startTimeoutMs: 90_000,
     stopTimeoutMs: 3_000,
   });
+  // Only the spawned CLI leaves test mode: a serving Gateway must hold state custody
+  // so metadata readers cannot take an offline schema lease during a live request.
+  delete inst.env.VITEST;
+  delete inst.env.NODE_ENV;
   const context = buildProofContext(inst.stateDir, options.signal);
   const checkpoints: ProofCheckpoint[] = [];
   const failures: string[] = [];
@@ -222,6 +227,10 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         await record("after-rollback-restore");
 
         await inst.startGateway();
+        const owner = await readActiveGatewayLockIdentity({ env: inst.env });
+        if (!owner || owner.pid !== inst.child?.pid) {
+          throw new Error("SQLite flip proof Gateway is serving without its state lock");
+        }
         await record("after-gateway-start");
 
         const inspectDoctor = await runDoctor(inst, "inspect", context.storePath);
