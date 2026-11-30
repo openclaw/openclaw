@@ -149,15 +149,18 @@ export function retainMcpOAuthAuthorizationState(
   };
 }
 
+const signInReasons = {
+  required: "requires OAuth authorization.",
+  additional: "requires additional OAuth authorization.",
+  uncertainRefresh: "has an uncertain OAuth refresh outcome.",
+} as const;
+
 export function mcpOAuthAuthorizationRequiredError(
   identity: McpOAuthIdentity,
   admission: OpenClawStateDatabaseReadAdmission,
-  additional = false,
+  reason: keyof typeof signInReasons = "required",
 ): Error {
-  const error = new McpOAuthDiagnosticError(
-    identity,
-    `requires ${additional ? "additional " : ""}OAuth authorization.`,
-  );
+  const error = new McpOAuthDiagnosticError(identity, signInReasons[reason]);
   recordMcpStartupAuthorizationRequired(error, () => {
     const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
     return { isCurrent: owner.captureRevision(), dispose: owner.release };
