@@ -392,7 +392,7 @@ it("does not send a Talk-named provider to Voice Call settings", async () => {
     );
   await waitForSolid(() =>
     expect(talkRow()?.textContent).toContain(
-      t("talkPage.transcription.talkUses", { provider: "deepgram" }),
+      t("talkPage.transcription.talkUses", { provider: "Deepgram" }),
     ),
   );
   expect(talkRow()?.querySelectorAll("button")).toHaveLength(0);
