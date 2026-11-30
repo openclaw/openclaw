@@ -128,6 +128,44 @@ it("keeps a pinned community tool ahead of official and more-downloaded communit
   expect(find("[data-plugin-state]", shelf).textContent).toBe("Installed");
 });
 
+it("keeps every shelf navigable without requesting offscreen artwork", async () => {
+  container.className = "content";
+  Object.assign(container.style, { height: "240px", width: "960px", overflow: "auto" });
+  const categories = Array.from({ length: 12 }, (_, order) => ({
+    slug: `shelf-${order}`,
+    label: `Category ${order}`,
+    description: "Category",
+    icon: "package",
+    order,
+  }));
+  const items = categories.map(({ slug }) =>
+    plugin(slug, {
+      catalog: { categories: [slug], imageUrl: `https://cdn.example.com/${slug}.png` },
+    }),
+  );
+  const registered: string[] = [];
+  await renderCatalog({
+    query: "",
+    categories,
+    result: { items },
+    registerIcon: (readId) => {
+      registered.push(readId());
+      return () => {};
+    },
+  });
+  const cards = container.querySelectorAll<HTMLElement>("article[data-plugin-id]");
+  expect(cards).toHaveLength(items.length);
+  const first = items[0]!.id;
+  const last = items.at(-1)!.id;
+  await waitForSolid(() => expect(registered).toContain(first));
+  expect(registered).not.toContain(last);
+  cards[cards.length - 1]!.scrollIntoView({ block: "center" });
+  await waitForSolid(() => expect(registered).toContain(last));
+  cards[0]!.scrollIntoView({ block: "center" });
+  await nextFrame();
+  expect(registered.filter((id) => id === first)).toHaveLength(1);
+});
+
 it("windows large catalogs without losing keyboard traversal, reordered cards, or resized rows", async () => {
   container.className = "content";
   Object.assign(container.style, { height: "500px", width: "1100px", overflow: "auto" });

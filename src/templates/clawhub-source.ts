@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
+import { MAX_TEMPLATE_INLINE_PERSONALITY_BYTES } from "../../packages/gateway-protocol/src/template-source-limits.js";
 import { stripFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
 import {
   downloadClawHubPackageArchive,
@@ -396,6 +397,7 @@ async function readClawHubTemplateContents(
           manifest,
           verified.snapshot.bundledSources,
         );
+        let personalityMarkdown: string | undefined;
         const [describedInstructions, describedSkills] = requestedPreview
           ? [instructions, skills]
           : await Promise.all([
@@ -410,6 +412,13 @@ async function readClawHubTemplateContents(
                     rootDir,
                   });
                   const excerpt = toCatalogExcerpt(preview?.content);
+                  if (
+                    instruction.name === "SOUL.md" &&
+                    preview &&
+                    Buffer.byteLength(preview.content) <= MAX_TEMPLATE_INLINE_PERSONALITY_BYTES
+                  ) {
+                    personalityMarkdown = preview.content;
+                  }
                   return { ...instruction, ...(excerpt ? { excerpt } : {}) };
                 }),
               ),
@@ -442,6 +451,7 @@ async function readClawHubTemplateContents(
           ok: true as const,
           value: {
             contents: {
+              ...(personalityMarkdown !== undefined ? { personalityMarkdown } : {}),
               instructions: describedInstructions,
               skills: describedSkills,
               integrations,
