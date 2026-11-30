@@ -1913,7 +1913,7 @@
     "ci:git-owner:gen": "node scripts/generate-ci-git-owner.mts",
     "frv": "node scripts/frv.mjs",
     "ci:timings": "node scripts/ci-run-timings.mjs --latest-main",
-    "ci:timings:refit": "node --import ./scripts/tsx.mjs scripts/ci-refit-test-timings.mts",
+    "ci:timings:refit": "node scripts/ci-refit-test-timings.mjs",
     "ci:timings:recent": "node scripts/ci-run-timings.mjs --recent 10",
     "ci:timings:trend": "node scripts/ci-run-timings.mjs --trend-hours 72 --compare-hours 12",
     "clean:dist": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\"",

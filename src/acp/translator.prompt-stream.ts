@@ -154,7 +154,7 @@ export class AcpTranslatorPromptStream {
       }
 
       if (runId && (state === "delta" || state === "final")) {
-        void pending.recordUserPrompt?.();
+        void pending.confirmAcceptance?.();
       }
       const messageData =
         state === "delta"
@@ -341,9 +341,10 @@ export class AcpTranslatorPromptStream {
           sessionKey: session.sessionKey,
           ...(session.ledgerSessionId ? { ledgerSessionId: session.ledgerSessionId } : {}),
           idempotencyKey: runId,
-          recordUserPrompt: () => {
+          confirmAcceptance: () => {
             // The ACK and same-run output can both confirm acceptance. Queue the question once.
-            pending.recordUserPrompt = undefined;
+            pending.sendAccepted = true;
+            pending.confirmAcceptance = undefined;
             return this.sessionUpdates.recordUserPrompt(pending, runId, params.prompt);
           },
           restoreSubscription: deliver ? restoreSubscription : undefined,
@@ -372,8 +373,7 @@ export class AcpTranslatorPromptStream {
                 new Error("Chat failed before the run started; try again."),
               );
             }
-            pending.sendAccepted = true;
-            await pending.recordUserPrompt?.();
+            await pending.confirmAcceptance?.();
             if (status === "ok") {
               await this.finishPrompt(params.sessionId, pending, "end_turn");
             }
@@ -638,7 +638,7 @@ export class AcpTranslatorPromptStream {
     const disposition = result.terminalReply?.disposition;
     if (disposition) {
       // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
-      void pending.recordUserPrompt?.();
+      void pending.confirmAcceptance?.();
     }
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
@@ -653,7 +653,7 @@ export class AcpTranslatorPromptStream {
     const outputText = reply.outputText;
     if (outputText !== undefined) {
       // Committed history can confirm a run that had no terminal reply metadata.
-      void pending.recordUserPrompt?.();
+      void pending.confirmAcceptance?.();
     }
     const sentText = pending.sentText ?? "";
     const unavailable =

@@ -13,7 +13,7 @@ export type AcpPendingPrompt = {
   ledgerSessionId?: string;
   idempotencyKey: string;
   sendAccepted?: boolean;
-  recordUserPrompt?: () => Promise<void>;
+  confirmAcceptance?: () => Promise<void>;
   restoreSubscription?: () => Promise<void>;
   subscriptionError?: Error;
   disconnectContext?: AcpDisconnectContext;

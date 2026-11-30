@@ -1,7 +1,8 @@
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
-import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 
 const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleusercontent.com";
@@ -121,84 +122,122 @@ describe("Sign in with Google (AI Ultra)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("finishes a remote sign-in from a quoted paste and keys the profile by Google sub", async () => {
-    let authorizeUrl: URL | undefined;
-    const notes: string[] = [];
-    const ctx = {
-      config: {},
-      isRemote: true,
-      openUrl: async () => {},
-      runtime: { log: () => {} },
-      prompter: {
-        note: async (message: string) => {
-          notes.push(message);
+  it.each([false, true])(
+    "finishes remote sign-in (chat: %s) and keys the profile by Google sub",
+    async (chat) => {
+      let authorizeUrl: URL | undefined;
+      const notes: string[] = [];
+      const ctx = {
+        config: {},
+        isRemote: true,
+        openUrl: async (url: string) => {
+          if (!chat) {
+            return;
+          }
+          authorizeUrl = new URL(url);
+          const state = authorizeUrl.searchParams.get("state");
+          const on = vi.fn();
+          const api = { on } as unknown as OpenClawPluginApi;
+          registerGooglePlanChatPaste(api);
+          const dispatch = on.mock.calls.find(
+            ([name]) => name === "before_dispatch",
+          )![1] as Parameters<typeof api.on<"before_dispatch">>[1];
+          await dispatch(
+            {
+              content: `http://127.0.0.1:8787/oauth2callback?code=auth-code&state=${state}`,
+              sessionKey: "agent:main:telegram:direct:123",
+              isGroup: false,
+            },
+            {},
+          );
         },
-        progress: () => ({ update: () => {}, stop: () => {} }),
-      },
-      existingProfiles: [],
-      oauth: {
-        createVpsAwareHandlers: (params: { openUrl: (url: string) => Promise<unknown> }) => ({
-          onAuth: async ({ url }: { url: string }) => {
-            authorizeUrl = new URL(url);
-            await params.openUrl(url);
+        runtime: { log: () => {} },
+        prompter: {
+          note: async (message: string) => {
+            notes.push(message);
           },
-          onPrompt: async () =>
-            `"${authorizeUrl?.searchParams.get("redirect_uri")}?code=auth-code&state=${authorizeUrl?.searchParams.get("state")}"`,
-        }),
-      },
-    } as unknown as ProviderAuthContext;
-    const idToken = (claims: Record<string, unknown>) =>
-      `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
-    const sent: Sent[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
-        sent.push({
-          body: formBody(init),
-          dpop: new Headers(init.headers).get("dpop") ?? "",
-        });
-        return Response.json({
-          access_token: "access",
-          expires_in: 3599,
-          refresh_token: "refresh",
-          refresh_token_expires_in: 604_800,
-          scope: "openid https://www.googleapis.com/auth/generative-language.peruserquota",
-          id_token: idToken({
-            iss: "https://accounts.google.com",
-            aud: CLIENT_ID,
-            sub: "1076915035",
-            email: "user@example.com",
-            nonce: authorizeUrl?.searchParams.get("nonce"),
-            exp: Math.floor(Date.now() / 1000) + 3600,
+          progress: () => ({ update: () => {}, stop: () => {} }),
+        },
+        existingProfiles: [],
+        oauth: {
+          ...(chat
+            ? {
+                authorize: async () => {
+                  throw new Error("Chat sign-in cannot use the Gateway browser callback");
+                },
+              }
+            : {}),
+          createVpsAwareHandlers: (params: { openUrl: (url: string) => Promise<unknown> }) => ({
+            onAuth: async ({ url }: { url: string }) => {
+              authorizeUrl = new URL(url);
+              await params.openUrl(url);
+            },
+            onPrompt: async () =>
+              `"${authorizeUrl?.searchParams.get("redirect_uri")}?code=auth-code&state=${authorizeUrl?.searchParams.get("state")}"`,
           }),
-        });
-      }),
-    );
-
-    const result = await googlePlanAuthMethod.run(ctx);
-
-    expect(notes.join("\n")).toContain("can't load");
-    expect(notes.join("\n")).toMatch(/ssh -L (\d+):127\.0\.0\.1:\1 <this host>/);
-    expect(authorizeUrl?.searchParams.get("scope")).toContain("generative-language.peruserquota");
-    expect(authorizeUrl?.searchParams.get("code_challenge_method")).toBe("S256");
-    const exchange = decodeProof(sent[0]?.dpop ?? "");
-    expect(exchange.claims.jti).toBe(createHash("sha256").update("auth-code").digest("base64url"));
-    expect(exchange.claims.nonce).toBeUndefined();
-    expect(result.profiles).toEqual([
-      {
-        profileId: "google:1076915035",
-        credential: expect.objectContaining({
-          type: "oauth",
-          provider: "google",
-          email: "user@example.com",
-          accountId: "1076915035",
-          refresh: "refresh",
-          dpop: {
-            jwk: expect.objectContaining({ kty: "EC", crv: "P-256", d: expect.any(String) }),
-          },
-          refreshExpiresAt: expect.any(Number),
+        },
+      } as unknown as ProviderAuthContext;
+      const idToken = (claims: Record<string, unknown>) =>
+        `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+      const sent: Sent[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          sent.push({
+            body: formBody(init),
+            dpop: new Headers(init.headers).get("dpop") ?? "",
+          });
+          return Response.json({
+            access_token: "access",
+            expires_in: 3599,
+            refresh_token: "refresh",
+            refresh_token_expires_in: 604_800,
+            scope: "openid https://www.googleapis.com/auth/generative-language.peruserquota",
+            id_token: idToken({
+              iss: "https://accounts.google.com",
+              aud: CLIENT_ID,
+              sub: "1076915035",
+              email: "user@example.com",
+              nonce: authorizeUrl?.searchParams.get("nonce"),
+              exp: Math.floor(Date.now() / 1000) + 3600,
+            }),
+          });
         }),
-      },
-    ]);
-  });
+      );
+
+      const result = await googlePlanAuthMethod.run(ctx);
+
+      expect(notes.join("\n")).toContain("can't load");
+      if (chat) {
+        expect(notes.join("\n")).toContain(
+          "Send that page's full address (it starts with http://127.0.0.1:8787) here.",
+        );
+      }
+      expect(notes.join("\n")).toMatch(/ssh -L (\d+):127\.0\.0\.1:\1 <this host>/);
+      expect(authorizeUrl?.searchParams.get("scope")).toContain("generative-language.peruserquota");
+      expect(authorizeUrl?.searchParams.get("code_challenge_method")).toBe("S256");
+      const exchange = decodeProof(sent[0]?.dpop ?? "");
+      expect(exchange.claims.jti).toBe(
+        createHash("sha256").update("auth-code").digest("base64url"),
+      );
+      expect(exchange.claims.nonce).toBeUndefined();
+      expect(result.profiles).toEqual([
+        {
+          profileId: "google:1076915035",
+          credential: expect.objectContaining({
+            type: "oauth",
+            provider: "google",
+            email: "user@example.com",
+            accountId: "1076915035",
+            subscriptionType: "google-ai-ultra",
+            refresh: "refresh",
+            dpop: {
+              jwk: expect.objectContaining({ kty: "EC", crv: "P-256", d: expect.any(String) }),
+            },
+            refreshExpiresAt: expect.any(Number),
+          }),
+        },
+      ]);
+    },
+  );
 });

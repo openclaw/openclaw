@@ -47,6 +47,7 @@ import {
 import {
   hasSharedUiE2eInput,
   createSelectedNodeTestShardBundles,
+  estimateParallelToolingSeconds,
   prepareNodeTestVolumes,
   packNodeTestGroups,
   normalizeSingletonNodeTestJob,
@@ -90,7 +91,6 @@ import {
 import {
   createCompactSplitTimingGeneration,
   estimateVitestTestFileSeconds,
-  estimateVitestToolingFileSeconds,
   VITEST_PRETEST_BUILD_SECONDS,
 } from "./vitest-shard-metadata.mts";
 
@@ -1014,10 +1014,9 @@ function boundChangedNodeRows(
         Math.max(
           groupFileSeconds,
           CHANGED_FILE_SECONDS_HINTS.get(file) ?? 0,
-          fileTimings[file] ??
-            (group.configs[0] === "test/vitest/vitest.tooling.config.ts"
-              ? estimateVitestToolingFileSeconds(file)
-              : estimateVitestTestFileSeconds(file)),
+          group.configs[0] === "test/vitest/vitest.tooling.config.ts"
+            ? estimateParallelToolingSeconds(group, [file], runnerBackend)
+            : (fileTimings[file] ?? estimateVitestTestFileSeconds(file)),
         );
       // An atomic group keeps its complete process owner, but does not make
       // unrelated groups in the same canonical row indivisible.
