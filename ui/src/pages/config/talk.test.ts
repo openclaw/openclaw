@@ -958,20 +958,28 @@ describe("Talk settings page revamp", () => {
     );
   });
 
-  it("offers only Live and speech-to-text plus voice for a saved legacy mode", async () => {
-    const { page, runtimeConfig } = await readyTalk();
-    page.configObject = { talk: { realtime: { mode: "transcription" } } };
-    const mode = () =>
-      [...page.querySelectorAll("select")].find(
-        (select) => select.getAttribute("aria-label") === t("talkPage.revamp.mode"),
-      )!;
-    await waitForSolid(() => expect(mode().value).toBe("realtime"));
-    expect([...mode().options].map((option) => option.value)).toEqual(["realtime", "stt-tts"]);
-    expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
-    mode().value = "stt-tts";
-    mode().dispatchEvent(new Event("change", { bubbles: true }));
-    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(["talk", "realtime", "mode"], "stt-tts");
-  });
+  it.each(["realtime", "stt-tts", "transcription"] as const)(
+    "preserves the supported saved mode %s and keeps every mode selectable",
+    async (savedMode) => {
+      const { page, runtimeConfig } = await readyTalk();
+      page.configObject = { talk: { realtime: { mode: savedMode } } };
+      const mode = () =>
+        [...page.querySelectorAll("select")].find(
+          (select) => select.getAttribute("aria-label") === t("talkPage.revamp.mode"),
+        )!;
+      await waitForSolid(() => expect(mode().value).toBe(savedMode));
+      expect([...mode().options].map((option) => option.value)).toEqual([
+        "realtime",
+        "stt-tts",
+        "transcription",
+      ]);
+      expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
+      const nextMode = savedMode === "stt-tts" ? "transcription" : "stt-tts";
+      mode().value = nextMode;
+      mode().dispatchEvent(new Event("change", { bubbles: true }));
+      expect(runtimeConfig.patchForm).toHaveBeenCalledWith(["talk", "realtime", "mode"], nextMode);
+    },
+  );
 
   it("shows the general text-to-speech route when no Talk speech provider is chosen", async () => {
     const { page } = await readyTalk({

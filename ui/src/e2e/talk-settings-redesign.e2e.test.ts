@@ -8,6 +8,7 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  pauseVirtualClock,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
@@ -20,7 +21,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Talk settings redesign" });
 const capture = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
-type Mode = "realtime" | "stt-tts";
+type Mode = "realtime" | "stt-tts" | "transcription";
 
 function fixture(mode: Mode, withRoute = false) {
   const config = {
@@ -33,7 +34,7 @@ function fixture(mode: Mode, withRoute = false) {
     },
   };
   const catalog = {
-    modes: ["realtime", "stt-tts"],
+    modes: ["realtime", "stt-tts", "transcription"],
     transports: ["gateway-relay"],
     brains: ["agent-consult"],
     realtime: {
@@ -68,7 +69,7 @@ function fixture(mode: Mode, withRoute = false) {
     objectSchema("", {
       talk: objectSchema("Talk", {
         realtime: objectSchema("", {
-          mode: { type: "string", enum: ["realtime", "stt-tts"] },
+          mode: { type: "string", enum: ["realtime", "stt-tts", "transcription"] },
           provider: { type: "string" },
           model: { type: "string" },
           speakerVoice: { type: "string" },
@@ -148,7 +149,7 @@ function liveSection(page: Page) {
 
 suite.define(() => {
   for (const width of [1440, 390]) {
-    for (const mode of ["realtime", "stt-tts"] as const) {
+    for (const mode of ["realtime", "stt-tts", "transcription"] as const) {
       it(`retains saved Talk values and switches ${mode} at ${width}px`, async () => {
         await suite.withPage(
           { viewport: { width, height: 1000 }, locale: "en-US", colorScheme: "light" },
@@ -181,21 +182,32 @@ suite.define(() => {
                 await talk.getByRole("heading", { name: "Voice", exact: true }).isVisible(),
               ).toBe(false);
             } else {
-              await talk.getByRole("heading", { name: "Voice", exact: true }).waitFor();
-              expect(
-                await talk
-                  .locator(".settings-section")
-                  .filter({
-                    has: page.getByRole("heading", { name: "Voice", exact: true }),
-                  })
-                  .textContent(),
-              ).toContain("ElevenLabs");
+              if (mode === "stt-tts") {
+                await talk.getByRole("heading", { name: "Voice", exact: true }).waitFor();
+                expect(
+                  await talk
+                    .locator(".settings-section")
+                    .filter({
+                      has: page.getByRole("heading", { name: "Voice", exact: true }),
+                    })
+                    .textContent(),
+                ).toContain("ElevenLabs");
+              } else {
+                expect(
+                  await talk.getByRole("heading", { name: "Voice", exact: true }).count(),
+                ).toBe(0);
+                expect(await talk.locator(".settings-section").first().textContent()).toContain(
+                  "Deepgram",
+                );
+              }
               expect(await liveSection(page).isVisible()).toBe(false);
-              expect(
-                await talk
-                  .getByRole("spinbutton", { name: "Silence before sending (ms)", exact: true })
-                  .inputValue(),
-              ).toBe("1700");
+              if (mode === "stt-tts") {
+                expect(
+                  await talk
+                    .getByRole("spinbutton", { name: "Silence before sending (ms)", exact: true })
+                    .inputValue(),
+                ).toBe("1700");
+              }
               await inactive.locator(":scope > summary").click();
             }
             const live = liveSection(page);
@@ -213,11 +225,12 @@ suite.define(() => {
               live.getByRole("heading", { name: "Live voice", exact: true }),
               `${mode}-${width}-saved-live`,
             );
-            if (mode === "stt-tts") {
+            if (mode !== "realtime") {
               await inactive.locator(":scope > summary").click();
             }
             expect(await gateway.getRequests("config.set")).toHaveLength(0);
-            const nextMode = mode === "realtime" ? "stt-tts" : "realtime";
+            const nextMode =
+              mode === "realtime" ? "stt-tts" : mode === "stt-tts" ? "transcription" : "realtime";
             await gateway.deferNext("config.set");
             await modeControl.selectOption(nextMode);
             const request = await gateway.waitForRequest("config.set");
@@ -242,12 +255,17 @@ suite.define(() => {
             await page.reload();
             await expect.poll(() => modeControl.inputValue()).toBe(nextMode);
             const activeHeading = talk.getByRole("heading", {
-              name: nextMode === "realtime" ? "Live voice" : "Voice",
+              name:
+                nextMode === "realtime"
+                  ? "Live voice"
+                  : nextMode === "stt-tts"
+                    ? "Voice"
+                    : "Speech to text",
               exact: true,
             });
             await activeHeading.waitFor();
             await proof(page, activeHeading, `${mode}-${width}-saved-mode`);
-            if (nextMode === "stt-tts") {
+            if (nextMode !== "realtime") {
               await talk.locator("summary").filter({ hasText: "Live voice" }).click();
             }
             await expect.poll(() => liveSection(page).textContent()).toContain("saved-live-model");
@@ -264,12 +282,19 @@ suite.define(() => {
       await suite.withPage(
         { viewport: { width: 390, height: 844 }, locale: "en-US", colorScheme: "light" },
         async ({ page }) => {
+          await page.clock.install();
           const { scenario } = fixture("realtime");
           const gateway = await installMockGateway(page, {
             ...scenario,
             deferredMethods: ["talk.catalog"],
           });
-          await page.goto(suite.server.baseUrl + "settings/talk");
+          await page.goto(suite.server.baseUrl + "settings/appearance");
+          await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+          const talkLink = page.getByRole("link", { name: "Talk", exact: true });
+          await talkLink.waitFor({ state: "visible" });
+          // Boot normally, then hold the catalog deadline before entering Talk.
+          await pauseVirtualClock(page);
+          await talkLink.click();
           await gateway.waitForRequest("talk.catalog");
           const card = page.locator(".talk-page .settings-section").filter({
             has: page.getByRole("heading", { name: "Conversation mode", exact: true }),

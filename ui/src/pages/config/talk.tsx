@@ -75,7 +75,7 @@ type TalkViewProps = {
   agentSettings?: JSX.Element;
   splitVoice?: (catalog: () => TalkCatalogState) => JSX.Element;
   liveTuning?: JSX.Element;
-  onModeChange?: (mode: "realtime" | "stt-tts") => void;
+  onModeChange?: (mode: "realtime" | "stt-tts" | "transcription") => void;
   onProviderChange: (providerId: string | null) => void;
   onModelChange: (model: string | null) => void;
   onVoiceChange: (voice: string | null) => void;
@@ -549,6 +549,9 @@ function scrollToExpandedTalkContent(event: MouseEvent) {
 
 export function Talk(props: TalkViewProps) {
   const splitMode = createMemo(() => props.selection.mode === "stt-tts");
+  const speechToTextMode = createMemo(
+    () => splitMode() || props.selection.mode === "transcription",
+  );
   // The catalog read can suspend, so each render of the rows sits inside the page's boundaries.
   const readinessRows = () => (
     <Errored fallback={(error) => readinessFor({ kind: "failed", error: error() })}>
@@ -558,19 +561,21 @@ export function Talk(props: TalkViewProps) {
     </Errored>
   );
   const readinessFor = (catalog: TalkCatalogState) =>
-    splitMode() ? (
+    speechToTextMode() ? (
       <>
         <ReadinessRow
           title={t("talkPage.transcription.title")}
           catalog={catalog}
           group={(ready) => ready.transcription}
         />
-        <ReadinessRow
-          title={t("talkPage.revamp.voice")}
-          catalog={catalog}
-          generalRoute
-          group={(ready) => ready.speech}
-        />
+        <Show when={splitMode()}>
+          <ReadinessRow
+            title={t("talkPage.revamp.voice")}
+            catalog={catalog}
+            generalRoute
+            group={(ready) => ready.speech}
+          />
+        </Show>
       </>
     ) : (
       <ReadinessRow
@@ -630,10 +635,10 @@ export function Talk(props: TalkViewProps) {
       {transcriptionSection({ talk: false, voiceNotes: true })}
     </>
   );
-  const splitSettings = (voiceNotes: boolean) => (
+  const splitSettings = (voiceNotes: boolean, speak: boolean) => (
     <>
       {transcriptionSection({ talk: true, voiceNotes })}
-      {voiceSection()}
+      {speak && voiceSection()}
     </>
   );
   return (
@@ -643,14 +648,15 @@ export function Talk(props: TalkViewProps) {
           <SettingsSelectRow
             setting={configSettingId(["talk", "realtime", "mode"])}
             title={t("talkPage.revamp.mode")}
-            value={splitMode() ? "stt-tts" : "realtime"}
+            value={props.selection.mode ?? "realtime"}
             options={[
               { value: "realtime", label: t("talkPage.revamp.live") },
               { value: "stt-tts", label: t("talkPage.revamp.split") },
+              { value: "transcription", label: t("talkPage.transcription.title") },
             ]}
             disabled={props.configBusy || !props.onModeChange}
             onChange={(mode) => {
-              if (mode === "realtime" || mode === "stt-tts") {
+              if (mode === "realtime" || mode === "stt-tts" || mode === "transcription") {
                 props.onModeChange?.(mode);
               }
             }}
@@ -673,15 +679,15 @@ export function Talk(props: TalkViewProps) {
             onRetry={props.voiceWake.onRetry}
           />
         )}
-        <Show when={splitMode()} fallback={liveSettings()}>
-          {splitSettings(true)}
+        <Show when={speechToTextMode()} fallback={liveSettings()}>
+          {splitSettings(true, splitMode())}
         </Show>
         <SettingsDisclosure
           info
           sections
-          title={t(splitMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
+          title={t(speechToTextMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
         >
-          <Show when={splitMode()} fallback={splitSettings(false)}>
+          <Show when={speechToTextMode()} fallback={splitSettings(false, true)}>
             {liveVoiceSettings()}
           </Show>
         </SettingsDisclosure>
