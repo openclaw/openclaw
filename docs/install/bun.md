@@ -210,7 +210,9 @@ run the normal update:
 "$runtime" "$package/openclaw.mjs" update --yes
 ```
 
-To target a specific version or a local package, add `--tag <version>` or `--tag ./openclaw.tgz` (see [Update](/cli/update)).
+To target a specific version, add `--tag <version>`. For a local package, follow
+[Build a local update tarball](/cli/update#build-a-local-update-tarball), then add
+`--tag` with the path to that archive.
 
 Only after the update succeeds, restore Bun:
 

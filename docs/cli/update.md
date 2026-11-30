@@ -646,6 +646,31 @@ records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
 
+## Build a local update tarball
+
+To test a source change on a package-managed installation, run the package
+builder from the source checkout. Use the checkout's supported Node.js version
+and pnpm.
+
+```bash
+pnpm install --frozen-lockfile
+node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog \
+  --output-dir .artifacts/local-update --output-name openclaw.tgz
+```
+
+The builder compiles OpenClaw, bundles workspace runtime dependencies, and
+validates the resulting archive. The prepack hook rejects a plain `npm pack`
+when the source package still references an unstaged workspace dependency.
+
+On the machine with the package installation, pass the built archive's path to
+the installed CLI:
+
+```bash
+openclaw update --tag ./.artifacts/local-update/openclaw.tgz
+```
+
+If you copy the archive elsewhere, use its new path in the update command.
+
 ## Candidate-owned admission
 
 For package-manager updates, `openclaw update` privately stages the selected
@@ -657,6 +682,9 @@ package and serving Gateway in place. After admission and package verification,
 a matching installed version and artifact build identity remain a no-op unless
 the update needs to replace the installation method or a separate serving root.
 The temporary candidate is removed without activating it.
+
+To create the archive used by `--tag ./openclaw.tgz`, follow
+[Build a local update tarball](/cli/update#build-a-local-update-tarball).
 
 When replacement is needed, the updater retains its running worker files before
 changing the installed package. Ordinary files use hard links, with a copy
