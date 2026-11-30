@@ -245,10 +245,16 @@ it("keeps Pages flat and rail pins independently ordered", async () => {
   const settled = (entry: Element) =>
     entry.querySelector<SolidBridgeElement<object>>("openclaw-plugin-contributions")!
       .updateComplete;
-  // Pages lists the parent alone; its children live in the parent's own sidebar.
+  // More keeps the section and its open pinned child, not the rest of the board catalog.
   const entries = [...pages.all<HTMLElement>('[data-sidebar-entry^="plugin:example/"]')];
   await Promise.all(entries.map(settled));
-  expect(entries.map((entry) => entry.dataset.sidebarEntry)).toEqual(["plugin:example/boards"]);
+  expect(entries.map((entry) => entry.dataset.sidebarEntry)).toEqual([
+    "plugin:example/boards",
+    "plugin:example/notes",
+  ]);
+  expect(
+    [...pages.all('a[aria-current="page"]')].map((link) => link.getAttribute("aria-label")),
+  ).toEqual(["notes"]);
   expect(pages.all(".nav-item-group, .nav-item__children, .nav-item--child")).toHaveLength(0);
   for (const entry of entries) {
     const row = entry.closest<HTMLElement>(".sidebar-pages__entry")!;

@@ -442,7 +442,17 @@ export async function refreshSessionCatalogsLive(params: {
     let catalogs = live.mergeFinal(result.catalogs, params.catalogs());
     let pageDepths = params.pageDepths;
     do {
-      if (!catalogs.length) {
+      // A complete first page is already reconciled; publish it without waiting for paging code.
+      // Partial or failed listings still need the previous hosts even at depth zero.
+      if (
+        !pageDepths.size &&
+        catalogs.every(
+          (catalog) =>
+            !catalog.pending &&
+            !catalog.error &&
+            catalog.hosts.every((host) => !host.pending && !host.error),
+        )
+      ) {
         break;
       }
       const observed = params.catalogs();
