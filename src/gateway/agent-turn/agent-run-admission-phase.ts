@@ -289,15 +289,15 @@ export async function prepareAgentRunDispatch(
     }
   };
   let followupCompletion: FollowupCompletionOwner | undefined;
-  let adoptedParentResume: SubagentRunRecord | undefined;
+  let unstartedParentResume: SubagentRunRecord | undefined;
   let rejectPluginSubagentAdmission: SubagentAdmissionRejection | undefined;
   const cleanupPreaccept = async (admissionReleased = false, failure?: string) => {
     const lease = preparedModelRuntimeLease;
     const completion = followupCompletion;
-    const adopted = adoptedParentResume;
+    const adopted = unstartedParentResume;
     preparedModelRuntimeLease = undefined;
     followupCompletion = undefined;
-    adoptedParentResume = undefined;
+    unstartedParentResume = undefined;
     const rejectPluginSubagent = rejectPluginSubagentAdmission;
     rejectPluginSubagentAdmission = undefined;
     try {
@@ -412,7 +412,7 @@ export async function prepareAgentRunDispatch(
         rejectPluginSubagentAdmission = reject;
       },
       onParentResumeAdopted: (entry) => {
-        adoptedParentResume = entry;
+        unstartedParentResume = entry;
       },
       assertResumeAdmissionCurrent: () => {
         params.assertAdmissionCurrent?.();
@@ -434,19 +434,20 @@ export async function prepareAgentRunDispatch(
     subagentAdmission;
   rejectPreaccept.stage = "input-preparation";
   let assertInputAdmissionCurrent = params.assertAdmissionCurrent;
-  let resumedTaskAdopted = false;
+  let followupAdopted = false;
+  let parentResumeOwner: SubagentRunRecord | undefined;
   let userTurn: PreparedAgentRunUserTurn | undefined;
   const assertInputOwnerCurrent = (terminal = false) => {
     assertInputAdmissionCurrent?.();
     assertRequesterCurrent?.();
     followupCompletion?.assertCurrent();
-    if (!resumedTaskAdopted) {
+    if (!followupAdopted) {
       followupSuccessor?.assertCurrent();
     } else if (followupSuccessor && !followupSuccessor.owner.ownsExecution(params.runId)) {
       throw new Error("Follow-up input no longer owns its admitted execution.");
     }
-    if (parentResume && resumedTaskAdopted && !terminal) {
-      assertParentSubagentResumeSuccessorCurrent(parentResume, params.runId);
+    if (parentResume && parentResumeOwner && !terminal) {
+      assertParentSubagentResumeSuccessorCurrent(parentResume, params.runId, parentResumeOwner);
     }
     assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
     const capturedEntry = activeRunAbort.entry;
@@ -607,15 +608,14 @@ export async function prepareAgentRunDispatch(
       if (followupSuccessor) {
         // Final admission transfers this exact cohort synchronously with acceptance.
         followupCompletion.adopt(followupSuccessor);
-        resumedTaskAdopted = true;
+        followupAdopted = true;
       }
     }
     if (adoptParentResume) {
       try {
         // All awaited preparation has succeeded. Transfer task ownership before
         // acceptance or dispatch; failed preparation must leave the paused owner intact.
-        await adoptParentResume();
-        resumedTaskAdopted = true;
+        parentResumeOwner = await adoptParentResume();
         assertInputOwnerCurrent();
         params.assertGatewayWorkAdmissionAllowed();
         activeRunAbort.controller.signal.throwIfAborted();
@@ -640,7 +640,7 @@ export async function prepareAgentRunDispatch(
     );
     followupCompletion?.markAccepted(params.runId);
     params.markAgentRunAccepted(true);
-    adoptedParentResume = undefined;
+    unstartedParentResume = undefined;
     setGatewayDedupeEntries({
       dedupe: params.context.dedupe,
       keys: params.agentDedupeKeys,
