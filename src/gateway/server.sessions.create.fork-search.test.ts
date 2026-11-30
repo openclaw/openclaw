@@ -47,19 +47,21 @@ test("an explicit API chat fork preserves searchable history larger than its mod
   await fs.mkdir(projectRoot);
   await writeSessionStore({
     entries: {
-      main: sessionStoreEntry(parent.sessionId, {
-        visibility: "draft",
+      main: {
+        ...sessionStoreEntry(parent.sessionId, {
+          visibility: "draft",
+          projectId: "qa-writer",
+          spawnedCwd: projectRoot,
+          sessionRoot: projectRoot,
+          totalTokens: 123,
+          totalTokensFresh: false,
+          totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+          cliSessionBindings: {
+            "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "parent-checkpoint" },
+          },
+        }),
         sessionFile: parent.sessionFile,
-        projectId: "qa-writer",
-        spawnedCwd: projectRoot,
-        sessionRoot: projectRoot,
-        totalTokens: 123,
-        totalTokensFresh: false,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-        cliSessionBindings: {
-          "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "parent-checkpoint" },
-        },
-      }),
+      },
     },
   });
   const parentScope = { sessionId: parent.sessionId, sessionKey: "agent:main:main", storePath };
