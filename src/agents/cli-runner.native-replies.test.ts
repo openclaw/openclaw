@@ -4,6 +4,9 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import type { CliBackendExecute } from "../plugins/cli-backend.types.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withTestRunAdmission } from "./admitted-run-context.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
