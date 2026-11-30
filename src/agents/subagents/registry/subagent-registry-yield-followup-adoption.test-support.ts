@@ -333,6 +333,38 @@ export function registerYieldFollowupAdoptionTests({
     });
   });
 
+  it("adopts a rate-limit-paused child for the resume and announces its normal completion", async () => {
+    const requesterSessionKey = "agent:main:main";
+    mockGatewayMethods(mocks.callGateway, {
+      "agent.wait": {
+        status: "ok",
+        startedAt: 111,
+        endedAt: 222,
+        stopReason: "end_turn",
+        livenessState: "paused",
+        yielded: true,
+      },
+    });
+    await registerPausedChild(requesterSessionKey);
+    await waitForFast(() => {
+      expect(requireRun(pausedId, requesterSessionKey).pauseReason).toBe("sessions_yield");
+    });
+    // The registry parks a rate-limited child under its own reason; the resume adopts it alike.
+    await updateFixtureRun(pausedId, (next) => {
+      next.pauseReason = "rate_limit_resume";
+    });
+    mockGatewayMethods(mocks.callGateway, {
+      "agent.wait": { status: "ok", startedAt: 333, endedAt: 444, stopReason: "end_turn" },
+    });
+    expect(await getRegistry().adoptPausedSubagentRunForFollowUp({ ...followup })).toBe(true);
+    expect(findRequesterRun(pausedId)).toBeUndefined();
+    expect(requireRun(followupId).pauseReason).toBeUndefined();
+    await waitForFast(() => {
+      expect(requireRun(followupId).execution.endedAt).toBe(444);
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalled();
+    });
+  });
+
   it("hands the pause to a default follow-up admitted while the child was still yielding", async () => {
     const kickoff = await arrangeYieldingChild();
     const followUpWait = createDeferred<{ status: "ok"; startedAt: number; endedAt: number }>();

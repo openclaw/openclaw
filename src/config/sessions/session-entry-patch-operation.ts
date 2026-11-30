@@ -313,6 +313,7 @@ export function reduceSessionEntryPatch(
           ? {
               status: "killed",
               abortedLastRun: true,
+              rateLimitResume: undefined,
               lifecycleRunId: undefined,
               endedAt: operation.terminalAtMs,
               updatedAt: operation.terminalAtMs,

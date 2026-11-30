@@ -8,11 +8,28 @@ export function hasRequesterTurn(
   return entry.requesterTurnRunId === runId;
 }
 
-/** Recorded pause only; cancellation and continuation eligibility are separate decisions. */
+/** The run paused on `sessions_yield`, waiting for a continuation message. */
 export function isSubagentPausedByYield<T extends Pick<SubagentRunRecord, "pauseReason">>(
   entry: T | null | undefined,
 ): entry is T & { pauseReason: "sessions_yield" } {
   return entry?.pauseReason === "sessions_yield";
+}
+
+/** The run's CLI turn hit a rate limit and one automatic resume is recorded for its session. */
+export function isSubagentPausedOnRateLimit<T extends Pick<SubagentRunRecord, "pauseReason">>(
+  entry: T | null | undefined,
+): entry is T & { pauseReason: "rate_limit_resume" } {
+  return entry?.pauseReason === "rate_limit_resume";
+}
+
+/**
+ * Recorded pause of either kind. Both keep the parent's completion pending and gate the
+ * announce; only the yield pause is resumable by an explicit parent task-resume.
+ */
+export function isSubagentPaused<T extends Pick<SubagentRunRecord, "pauseReason">>(
+  entry: T | null | undefined,
+): entry is T & { pauseReason: "sessions_yield" | "rate_limit_resume" } {
+  return isSubagentPausedByYield(entry) || isSubagentPausedOnRateLimit(entry);
 }
 
 /** Collectors can retain a turn binding without owing it a completion. */

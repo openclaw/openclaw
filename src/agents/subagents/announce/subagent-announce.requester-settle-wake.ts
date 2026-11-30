@@ -34,6 +34,7 @@ import {
   resolveCurrentRequesterSettleWakeBatch,
   settledCompletions,
 } from "../registry/subagent-requester-settle-identity.js";
+import { isSubagentPaused } from "../registry/subagent-requester-turn-custody.js";
 import { isClaimedByLiveRequesterTurn } from "../registry/subagent-requester-turn-liveness.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { isRequesterSettleMemberReady } from "../registry/subagent-run-liveness.js";
@@ -114,8 +115,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   const requesterAgentId = resolveSubagentRequesterAgentId(cfg, params.settledEntry);
   const requesterStorePath = params.settledEntry.requesterStorePath ?? null;
   const initialState = params.settledEntry.requesterSettleWake;
-  const pauseNotice =
-    params.settledEntry.pauseReason === "sessions_yield" ? initialState?.pauseNotice : undefined;
+  const pauseNotice = isSubagentPaused(params.settledEntry) ? initialState?.pauseNotice : undefined;
   const pause = pauseNotice !== undefined;
   if (!requesterSessionKey || !initialState) {
     return false;
@@ -278,7 +278,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       ? undefined
       : (getLatestLiveSubagentRunByChildSessionKey(
           requesterSessionKey,
-          (entry) => entry.pauseReason === "sessions_yield",
+          (entry) => isSubagentPaused(entry),
           requesterAgentId,
         ) ??
         getLatestLiveSubagentRunByChildSessionKey(

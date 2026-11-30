@@ -11,6 +11,7 @@ import {
 } from "../completion/subagent-completion-instructions.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSubagentObligationRetired } from "../registry/subagent-requester-settle-identity.js";
+import { isSubagentPaused } from "../registry/subagent-requester-turn-custody.js";
 import { getSubagentTerminalReplySummary } from "../registry/subagent-run-payload-facts.js";
 import { needsRequesterSettleFindings } from "./subagent-announce.requester-settle-state.js";
 
@@ -37,8 +38,7 @@ export function buildRequesterSettleWakeMessage(params: {
     return params.retainedMessage;
   }
   const child = params.children.length === 1 ? params.children[0] : undefined;
-  const pauseNotice =
-    child?.pauseReason === "sessions_yield" ? child.requesterSettleWake?.pauseNotice : undefined;
+  const pauseNotice = isSubagentPaused(child) ? child.requesterSettleWake?.pauseNotice : undefined;
   if (child && pauseNotice) {
     return [
       "[Subagent Context] A child is paused awaiting a continuation; this is not a completion.",

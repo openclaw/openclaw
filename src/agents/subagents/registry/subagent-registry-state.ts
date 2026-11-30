@@ -50,7 +50,7 @@ import { resolveControllerSessionKey } from "./subagent-registry-read-topology.j
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import { latestSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRetainedUnendedSubagentRun } from "./subagent-run-liveness.js";
 import type { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
@@ -422,9 +422,7 @@ export async function prepareSubagentRunsSnapshotForRunIds(
       return {
         runIds: rows.map((entry) => entry.runId),
         sessionKeys: options.yieldedChildren
-          ? rows
-              .filter((entry) => isSubagentPausedByYield(entry))
-              .map((entry) => entry.childSessionKey)
+          ? rows.filter((entry) => isSubagentPaused(entry)).map((entry) => entry.childSessionKey)
           : [],
       };
     },

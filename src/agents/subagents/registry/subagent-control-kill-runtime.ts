@@ -43,6 +43,7 @@ import {
   releaseSubagentRunKillClaim,
   retireSubagentObligations,
 } from "./subagent-registry.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 const subagentKillRuntimeLoader = createLazyImportLoader(
@@ -113,6 +114,12 @@ export async function mutateSubagentRunForKill(
   if (!initial || !isCurrent()) {
     return { killed: false, superseded: true };
   }
+  // A killed child must not be resurrected by its pending automatic rate-limit resume.
+  await cancelChildRateLimitResume({
+    agentId: params.session.agentId,
+    sessionKey: params.entry.childSessionKey,
+    storePath: params.session.storePath,
+  });
   if (resolveSubagentKillTargetState(initial)) {
     let continuationRetired = false;
     if (params.suppressTaskDelivery) {
@@ -129,7 +136,7 @@ export async function mutateSubagentRunForKill(
       continuationRetired =
         initial.requesterSettleWake !== undefined &&
         initial.execution.status === "terminal" &&
-        initial.pauseReason !== "sessions_yield";
+        !isSubagentPaused(initial);
       if (continuationRetired) {
         // Retirement can remove the row before the caller joins cancellation.
         params.onCancelled?.(initial);
@@ -651,4 +658,19 @@ export async function mutateSubagentRunForKill(
     },
   });
   return await acceptance.finish(cancellation, { settleCommands: params.commands === undefined });
+}
+
+export async function cancelChildRateLimitResume(target: {
+  agentId: string;
+  sessionKey: string;
+  storePath: string;
+}): Promise<void> {
+  try {
+    const runtime = await import("../../../gateway/rate-limit-resume-runtime.js");
+    if (runtime.isRateLimitResumeRuntimeActive()) {
+      await runtime.cancelRateLimitResumeForSession(target);
+    }
+  } catch {
+    // Firing re-checks the run's kill intent and the record under the session writer.
+  }
 }

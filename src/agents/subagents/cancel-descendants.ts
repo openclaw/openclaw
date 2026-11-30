@@ -11,7 +11,10 @@ import {
 } from "./registry/subagent-control-scope.js";
 import { killAllControlledSubagentRuns } from "./registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "./registry/subagent-exec-request-ownership.js";
-import { hasRequesterTurnYielded } from "./registry/subagent-requester-turn-custody.js";
+import {
+  hasRequesterTurnYielded,
+  isSubagentPaused,
+} from "./registry/subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./registry/subagent-run-generation.js";
 import { enqueueStoppedSubagentsNotice } from "./registry/subagent-stop-notice.js";
 
@@ -145,7 +148,7 @@ export async function abortControlledSubagents(params: {
                 controller.controllerAgentId &&
               requesterTurnRunId &&
               (entry.execution.status !== "terminal" ||
-                entry.pauseReason === "sessions_yield" ||
+                isSubagentPaused(entry) ||
                 entry.requesterSettleWake)
               ? [
                   {

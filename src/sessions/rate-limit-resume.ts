@@ -8,6 +8,7 @@ import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlit
  * on the session entry so it is atomic with the session, dies with a reset or archive, and needs
  * no table of its own.
  */
+import { resolveRestartResumeScope } from "../config/sessions/session-restart-resume-scope.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 
 /** A reset further out than this (a weekly or monthly plan window plus slack) is not worth waiting for. */
@@ -20,6 +21,10 @@ export type RateLimitResumeRecord = {
   turnId: string;
   /** Interrupted turn requester; revalidated before the replacement turn is admitted. */
   operatorSource?: QueuedOperatorRecoverySource;
+  /** Supervisor restart scope of the Gateway that wrote the record; another scope never resumes it. */
+  scope?: string;
+  /** Epoch ms the record was written; a Stop or abort cutoff after it retires the resume. */
+  recordedAtMs?: number;
   /** Set once handed to restart-resume admission; the tombstone never reschedules. */
   attempted?: true;
 };
@@ -66,11 +71,24 @@ export function planRateLimitResume(params: {
     record: {
       dueAtMs: sameTurn ? Math.min(existing.dueAtMs, resetAtMs) : resetAtMs,
       turnId,
+      ...(resolveRestartResumeScope() ? { scope: resolveRestartResumeScope() } : {}),
+      recordedAtMs: nowMs,
       ...((params.operatorSource ?? (sameTurn ? existing.operatorSource : undefined))
         ? { operatorSource: params.operatorSource ?? existing?.operatorSource }
         : {}),
     },
   };
+}
+
+/**
+ * Work the supervisor ended on purpose (a new restart scope) never resumes, exactly like the
+ * restart-resume markers this record sits beside.
+ */
+export function isRateLimitResumeOutOfScope(
+  record: Pick<RateLimitResumeRecord, "scope">,
+  scope = resolveRestartResumeScope(),
+): boolean {
+  return record.scope !== scope;
 }
 
 /** Persist the planned record; resolves to the stored `dueAtMs`, or undefined when none was written. */

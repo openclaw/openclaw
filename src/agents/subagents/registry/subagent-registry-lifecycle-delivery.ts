@@ -25,7 +25,7 @@ import type {
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import { resolveYieldedRunContinuation } from "./subagent-registry-run-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded } from "./subagent-run-liveness.js";
 
@@ -200,7 +200,7 @@ export const captureSubagentRunResult = async (
     // A yield pauses capture only while a continuation could still extend the transcript.
     return (
       current !== undefined &&
-      (!isSubagentPausedByYield(current) ||
+      (!isSubagentPaused(current) ||
         resolveYieldedRunContinuation(current).state === "unreachable") &&
       !context.newerGenerationOwnsSession(current)
     );
@@ -243,7 +243,7 @@ export const captureSubagentRunResult = async (
             outcome,
             ...(sessionTarget ? { sessionTarget } : {}),
             // Only unreachable yielded collectors need a historical execution window.
-            ...(entry.collect === true && isSubagentPausedByYield(entry)
+            ...(entry.collect === true && isSubagentPaused(entry)
               ? {
                   completedCollectorTurn: {
                     startedAt: outcome.startedAt ?? entry.execution.startedAt ?? entry.createdAt,

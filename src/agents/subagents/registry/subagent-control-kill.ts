@@ -47,6 +47,7 @@ import {
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { withSubagentKillOwner } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 function killSubagentRun(
@@ -290,7 +291,7 @@ async function killSubagentRunTree(
           !tree.entry.execution.endedAt ||
           (tree.session &&
             captureSubagentExecution({ entry: tree.entry, session: tree.session }) !== undefined) ||
-          tree.entry.pauseReason === "sessions_yield" ||
+          isSubagentPaused(tree.entry) ||
           (params.suppressTaskDelivery &&
             suppressCompletedWakes &&
             tree.entry.requesterSettleWake) ||

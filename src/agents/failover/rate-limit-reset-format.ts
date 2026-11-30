@@ -54,3 +54,22 @@ export function renderRateLimitResumeNotice(params: {
     }).absolute
   }.`;
 }
+
+/** Parent-facing line for a subagent parked until its automatic rate-limit resume. */
+export function renderSubagentRateLimitPauseNotice(params: {
+  resumeAtMs: number;
+  locale?: string;
+  timeZone?: string;
+  nowMs?: number;
+}): string {
+  const remainingMs = Math.max(0, params.resumeAtMs - (params.nowMs ?? Date.now()));
+  const at = formatRateLimitResetTimes({
+    resetAt: params.resumeAtMs,
+    remainingMs,
+    unit: "minute",
+    divisor: 60_000,
+    locale: params.locale,
+    timeZone: params.timeZone,
+  }).absolute;
+  return `Worker paused on rate limit, resuming at ${at}.`;
+}

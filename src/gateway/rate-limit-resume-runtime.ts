@@ -1,3 +1,7 @@
+import { SUBAGENT_ENDED_REASON_ERROR } from "../agents/subagents/registry/subagent-lifecycle-events.js";
+import { getLatestLiveSubagentRunByChildSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
+import { completeSubagentRunWithRecovery } from "../agents/subagents/registry/subagent-registry.js";
+import { isSubagentPausedOnRateLimit } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -6,7 +10,7 @@ import {
   readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
-import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
+import { rateLimitResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import type {
   GatewayScheduledJob,
   GatewayScheduler,
@@ -26,8 +30,10 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import {
   cancelRateLimitResume,
   claimRateLimitResume,
+  isRateLimitResumeOutOfScope,
   type RateLimitResumeRecord,
 } from "../sessions/rate-limit-resume.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -136,6 +142,16 @@ export async function rearmPersistedRateLimitResumes(): Promise<number> {
       if (!record || record.attempted) {
         continue;
       }
+      if (isRateLimitResumeOutOfScope(record)) {
+        // Ended on purpose under another supervisor scope: retire it, never arm it.
+        await cancelRateLimitResume({
+          agentId: parseAgentSessionKey(sessionKey)?.agentId ?? store.agentId,
+          sessionKey,
+          storePath: store.storePath,
+          ...(store.env ? { env: store.env } : {}),
+        });
+        continue;
+      }
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? store.agentId;
       if (
         armRateLimitResume(
@@ -153,6 +169,44 @@ export async function rearmPersistedRateLimitResumes(): Promise<number> {
     }
   }
   return armed;
+}
+
+/**
+ * A parked child whose resume cannot run ends as an ordinary failed completion that names the
+ * reset time, so the parent is never left waiting on a worker nobody will wake.
+ */
+async function settleParkedChildAfterRefusal(
+  sessionKey: string,
+  agentId: string,
+  resetAtMs: number,
+  reason: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!isSubagentSessionKey(sessionKey)) {
+    return;
+  }
+  const run = getLatestLiveSubagentRunByChildSessionKey(
+    sessionKey,
+    (candidate) => isSubagentPausedOnRateLimit(candidate),
+    agentId,
+  );
+  if (!run) {
+    return;
+  }
+  signal.throwIfAborted();
+  const error = `Rate limit reset at ${new Date(resetAtMs).toISOString()}, but the worker was not resumed automatically: ${reason}`;
+  await completeSubagentRunWithRecovery(
+    {
+      runId: run.runId,
+      endedAt: run.execution.endedAt,
+      outcome: { status: "error", error },
+      reason: SUBAGENT_ENDED_REASON_ERROR,
+      settleYielded: true,
+      sendFarewell: true,
+      triggerCleanup: true,
+    },
+    "rate-limit-resume-refused",
+  );
 }
 
 async function postUnresumableNotice(
@@ -205,7 +259,33 @@ async function fireRateLimitResume(active: ActiveRuntime, target: ResumeTarget):
   if (!entry || entry.sessionId !== sessionId) {
     return;
   }
-  const skip = restartResumeSkipReason(sessionKey, entry);
+  if (isRateLimitResumeOutOfScope(record)) {
+    log.warn(`Skipped rate-limit resume for ${sessionKey}: supervisor scope changed`);
+    await settleParkedChildAfterRefusal(
+      sessionKey,
+      agentId,
+      record.dueAtMs,
+      "the Gateway supervisor scope changed.",
+      signal,
+    ).catch((settleError: unknown) =>
+      log.warn(`Parked child settle failed: ${String(settleError)}`),
+    );
+    return;
+  }
+  if (entry.abortedLastRun === true) {
+    // A Stop or abort after the failure ends the work; the tombstone claim already retired it.
+    log.warn(`Skipped rate-limit resume for ${sessionKey}: the session was stopped`);
+    return;
+  }
+  if (
+    typeof entry.abortCutoffTimestamp === "number" &&
+    record.recordedAtMs !== undefined &&
+    entry.abortCutoffTimestamp >= record.recordedAtMs
+  ) {
+    log.warn(`Skipped rate-limit resume for ${sessionKey}: stopped after the failure`);
+    return;
+  }
+  const skip = rateLimitResumeSkipReason(sessionKey, entry);
   if (skip) {
     log.warn(`Skipped rate-limit resume for ${sessionKey}: ${skip}`);
     return;
@@ -265,7 +345,17 @@ async function fireRateLimitResume(active: ActiveRuntime, target: ResumeTarget):
           } Send a message to retry.`;
     log.warn(`Rate-limit resume for ${sessionKey} not admitted: ${String(error)}`);
     try {
-      await postUnresumableNotice(target, entry, record, notice, signal);
+      if (isSubagentSessionKey(sessionKey)) {
+        await settleParkedChildAfterRefusal(
+          sessionKey,
+          agentId,
+          record.dueAtMs,
+          error instanceof ResumeRefusal ? error.message : "authorization could not be restored.",
+          signal,
+        );
+      } else {
+        await postUnresumableNotice(target, entry, record, notice, signal);
+      }
     } catch (noticeError) {
       signal.throwIfAborted();
       log.warn(`Rate-limit resume notice for ${sessionKey} failed: ${String(noticeError)}`);

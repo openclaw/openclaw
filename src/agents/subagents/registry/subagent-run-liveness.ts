@@ -3,7 +3,7 @@ import { ownsSwarmRunReservation } from "../swarm/swarm-scheduler.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import {
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
@@ -66,7 +66,7 @@ export function hasSubagentRunEnded<T extends { execution: { endedAt?: number } 
 
 export function isYieldedSubagentRun(entry: SubagentRunRecord): boolean {
   return (
-    isSubagentPausedByYield(entry) &&
+    isSubagentPaused(entry) &&
     !hasSubagentKill(entry) &&
     entry.suppressAnnounceReason !== "killed" &&
     entry.endedReason !== "subagent-killed"
@@ -76,9 +76,7 @@ export function isYieldedSubagentRun(entry: SubagentRunRecord): boolean {
 /** A finished result a requester can receive; a yielded pause owns a continuation instead. */
 export function isRequesterSettleMemberReady(entry: SubagentRunRecord): boolean {
   return (
-    entry.execution.status !== "running" &&
-    !isSubagentPausedByYield(entry) &&
-    hasSubagentRunEnded(entry)
+    entry.execution.status !== "running" && !isSubagentPaused(entry) && hasSubagentRunEnded(entry)
   );
 }
 

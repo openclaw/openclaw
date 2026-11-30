@@ -1,9 +1,10 @@
 import { isFailoverError } from "../../agents/failover-error.js";
 import { renderRateLimitResumeNotice } from "../../agents/failover/rate-limit-reset-format.js";
-import { restartResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
+import { rateLimitResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 
 /**
  * After a rate-limit failure with every profile in cooldown, record one automatic resume at the
@@ -40,16 +41,41 @@ export async function scheduleRateLimitResumeForFailure(params: {
         import("../../gateway/session-restart-resume-selection.js"),
         import("../../sessions/rate-limit-resume.js"),
       ]);
-    if (!isRateLimitResumeRuntimeActive() || restartResumeSkipReason(sessionKey) !== undefined) {
+    if (!isRateLimitResumeRuntimeActive() || rateLimitResumeSkipReason(sessionKey) !== undefined) {
       return undefined;
     }
     const target = { agentId, sessionKey, storePath };
+    let operatorSource = params.replyOperation
+      ? selection.captureSessionRestartOperatorSource(params.replyOperation)
+      : undefined;
+    if (isSubagentSessionKey(sessionKey)) {
+      // A child turn has no operator of its own. Defer it only under the authority its
+      // spawning requester delegated, as the registry recorded it; without that, the child
+      // keeps its ordinary failed completion (which already names the reset time).
+      if (!operatorSource || operatorSource.kind === "unavailable") {
+        const [
+          { getSubagentRunsForChildSession },
+          { getLatestSubagentRunByChildSessionKeyFromRuns },
+        ] = await Promise.all([
+          import("../../agents/subagents/registry/subagent-registry-memory.js"),
+          import("../../agents/subagents/registry/subagent-registry-queries.js"),
+        ]);
+        const run = getLatestSubagentRunByChildSessionKeyFromRuns(
+          getSubagentRunsForChildSession(sessionKey, agentId),
+          sessionKey,
+          (entry) => !entry.collect && entry.execution.endedAt === undefined,
+          agentId,
+        );
+        operatorSource = run?.requesterOperatorSource;
+      }
+      if (!operatorSource || operatorSource.kind === "unavailable") {
+        return undefined;
+      }
+    }
     const record = await store.recordRateLimitResume(target, {
       turnId: params.runId,
       resetAtMs: error.soonestCooldownExpiry,
-      operatorSource: params.replyOperation
-        ? selection.captureSessionRestartOperatorSource(params.replyOperation)
-        : undefined,
+      operatorSource,
     });
     if (!record) {
       return undefined;

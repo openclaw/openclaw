@@ -23,7 +23,7 @@ import type {
   ContextEngineSubagentEndedParams,
   SubagentRunRecord,
 } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import {
   getSubagentRunRuntimeKey,
   isSameSubagentRun,
@@ -432,7 +432,7 @@ const sweptContext = (entry: SubagentRunRecord) => ({
 });
 
 const isSessionCleanupDeferred = (entry: SubagentRunRecord) =>
-  isSubagentPausedByYield(entry) ||
+  isSubagentPaused(entry) ||
   entry.delivery?.status === "in_progress" ||
   (entry.delivery?.status === "pending" &&
     (entry.delivery.disposition === "session_queued" ||

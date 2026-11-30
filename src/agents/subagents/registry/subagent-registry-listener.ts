@@ -24,6 +24,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
+import { readPendingChildRateLimitResume } from "./subagent-registry-rate-limit-pause.js";
 import { settleUnreachableYieldedSubagentRun } from "./subagent-registry-sweep-settle.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -177,6 +178,7 @@ export function createSubagentRegistryListener(config: {
           clearPending: () => pendingLifecycle.clear(runId),
           adoptPaused: config.adoptPausedSubagentRunIntoSuccessor,
           resumePaused: (paused) => config.resumeRequesterSettleWake(paused.runId, paused),
+          readRateLimitResume: readPendingChildRateLimitResume,
         });
         if (!completion) {
           return;

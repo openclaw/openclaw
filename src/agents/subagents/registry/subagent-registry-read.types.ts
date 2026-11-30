@@ -120,7 +120,7 @@ export type SubagentRunReadRecord = {
   accumulatedRuntimeMs?: number;
   runTimeoutSeconds?: number;
   endedReason?: SubagentLifecycleEndedReason;
-  pauseReason?: "sessions_yield";
+  pauseReason?: "sessions_yield" | "rate_limit_resume";
   cleanupCompletedAt?: number;
   /** Durable outbox marker for parent/external completion delivery. */
   delivery?: SubagentCompletionDeliveryState;

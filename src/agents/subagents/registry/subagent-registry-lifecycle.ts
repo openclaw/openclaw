@@ -58,7 +58,7 @@ import type {
   SubagentRunRecord,
   SubagentSessionEffects,
 } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   getSubagentRunRuntimeKey,
@@ -80,7 +80,7 @@ const COMPLETION_SETTLING_ERROR = "Subagent completion is still settling; retry 
 /** Terminal rows still carrying session effects must revoke them before a reset. */
 const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   entry.execution.status === "terminal" &&
-  !isSubagentPausedByYield(entry) &&
+  !isSubagentPaused(entry) &&
   entry.execution.suppressSessionEffects !== true;
 
 export class SubagentLifecycleController {
@@ -336,7 +336,7 @@ export class SubagentLifecycleController {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);
     return (
       current !== undefined &&
-      !isSubagentPausedByYield(current) &&
+      !isSubagentPaused(current) &&
       this.isCleanupGeneration(entry, generation)
     );
   };
@@ -356,7 +356,7 @@ export class SubagentLifecycleController {
     const current = this.liveRow(entry);
     return (
       (current === undefined || isSameSubagentRunOwner(current, entry)) &&
-      !isSubagentPausedByYield(current ?? entry)
+      !isSubagentPaused(current ?? entry)
     );
   };
   isEndedHookOwnerCurrent = (entry: SubagentRunRecord): boolean =>
@@ -368,7 +368,7 @@ export class SubagentLifecycleController {
     return (
       current !== undefined &&
       current.execution.status === "terminal" &&
-      !isSubagentPausedByYield(current) &&
+      !isSubagentPaused(current) &&
       !current.killIntent &&
       current.endedReason === entry.endedReason &&
       current.execution.outcome?.status === entry.execution.outcome?.status &&

@@ -10,7 +10,7 @@ import {
   getLatestLiveSubagentRunByChildSessionKey,
   isSubagentRunQueued,
 } from "./registry/subagent-registry-read.js";
-import { isSubagentPausedByYield } from "./registry/subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./registry/subagent-requester-turn-custody.js";
 
 type DormantStopResult = { cancelledRunId?: string; error?: string };
 
@@ -42,7 +42,7 @@ export function captureDormantSubagentStop(params: {
   // The child index and exact-run lookup share the registry's resident record.
   if (
     !entry ||
-    (!isSubagentRunQueued(entry) && !isSubagentPausedByYield(entry)) ||
+    (!isSubagentRunQueued(entry) && !isSubagentPaused(entry)) ||
     (params.runId && subagentRuns.get(params.runId) !== entry)
   ) {
     return undefined;

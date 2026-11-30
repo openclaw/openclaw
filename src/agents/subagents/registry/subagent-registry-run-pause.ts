@@ -13,7 +13,7 @@ import {
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner, latestSubagentRun } from "./subagent-run-generation.js";
 import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
@@ -54,7 +54,7 @@ export function isCompletionHeldByYield(
   // since resumed, finished, or been claimed by a kill. A kill claim keeps its pause reason.
   return request.settleYielded === true
     ? !isYieldedSubagentRun(entry)
-    : isSubagentPausedByYield(entry) && request.reason !== SUBAGENT_ENDED_REASON_KILLED;
+    : isSubagentPaused(entry) && request.reason !== SUBAGENT_ENDED_REASON_KILLED;
 }
 
 type SubagentYieldClaim = "nothing-pending" | "pending-work" | { messageWaitRegistered: boolean };
@@ -168,12 +168,14 @@ export function markSubagentRunPausedAfterYield(params: {
   entry: SubagentRunRecord;
   startedAt?: number;
   endedAt?: number;
+  /** Defaults to `sessions_yield`; a rate-limit deferral parks the run the same way. */
+  reason?: "sessions_yield" | "rate_limit_resume";
 }): boolean {
   const { entry } = params;
   if (
     (shouldSuppressSubagentSessionEffects(entry) &&
       (resolveSubagentChildAuthority(entry).status !== "legacy-unverified" ||
-        (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)))) ||
+        (entry.execution.status === "terminal" && !isSubagentPaused(entry)))) ||
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED ||
     entry.suppressAnnounceReason === "killed" ||
     (entry.cleanup === "delete" && Number.isFinite(entry.deleteCleanupDispatchedAt))
@@ -201,8 +203,8 @@ export function markSubagentRunPausedAfterYield(params: {
     delete entry.execution.outcome;
     mutated = true;
   }
-  if (!isSubagentPausedByYield(entry)) {
-    entry.pauseReason = "sessions_yield";
+  if (!isSubagentPaused(entry)) {
+    entry.pauseReason = params.reason ?? "sessions_yield";
     mutated = true;
   }
   if (entry.archiveAtMs !== undefined) {

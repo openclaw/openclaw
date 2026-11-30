@@ -31,7 +31,7 @@ import {
 import { SubagentLaunchManager } from "./subagent-registry-run-launch.js";
 import type { SubagentManagerOptions } from "./subagent-registry-run-wait.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
@@ -118,7 +118,7 @@ class SubagentRunManager extends SubagentLaunchManager {
           !isSameSubagentRunOwner(entry, claimParams.expected) ||
           entry.killReconciliation ||
           entry.killIntent ||
-          (typeof entry.execution.endedAt === "number" && !isSubagentPausedByYield(entry))
+          (typeof entry.execution.endedAt === "number" && !isSubagentPaused(entry))
         ) {
           return { value: undefined };
         }
