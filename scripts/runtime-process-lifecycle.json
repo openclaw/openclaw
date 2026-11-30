@@ -91,6 +91,30 @@
       "memory": { "scope": "worker-heap", "expectedMiB": 96 }
     }
   },
+  "nodeWorkspaceGitHistory": {
+    "resultUpload": {
+      "owner": "src/node-host/node-worker-workspace-git.ts",
+      "start": "lazy",
+      "retire": "Start one helper for a version 2 result upload with a Git base. Require successful exit and complete output to use the history. Transfer cancellation or the ten-minute command deadline requests termination.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
+  "nodeWorkspaceManifest": {
+    "transferPublication": {
+      "owner": "src/node-host/node-worker-transfer-client.ts",
+      "start": "lazy",
+      "retire": "Publish the downloaded manifest in staging. Require successful exit and the matching acknowledgement before materializing files. Transfer cancellation or the ten-minute command deadline requests termination.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
+  "nodeWorkspacePublicationSnapshot": {
+    "repositoryUpload": {
+      "owner": "src/node-host/node-worker-repository-transfers.ts",
+      "start": "lazy",
+      "retire": "Write one snapshot into a temporary publication workspace. Begin upload after successful command exit and release staging when the upload operation ends. Transfer cancellation or the ten-minute command deadline requests termination.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
   "pluginGenerationPreparation": {
     "retainedCapture": {
       "owner": "src/plugins/plugin-generation-preparation-pool.ts",

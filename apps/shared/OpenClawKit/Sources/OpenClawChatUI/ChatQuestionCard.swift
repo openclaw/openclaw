@@ -72,6 +72,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
         }
         return QuestionRecord(
             id: record.id,
+            message: record.message,
             questions: record.questions,
             agentid: record.agentid,
             sessionkey: record.sessionkey,
@@ -229,6 +230,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
         self.isRecoveryUnavailable = false
         self.record = QuestionRecord(
             id: self.record.id,
+            message: self.record.message,
             questions: self.record.questions,
             agentid: self.record.agentid,
             sessionkey: self.record.sessionkey,
@@ -364,6 +366,9 @@ struct OpenClawQuestionCard: View {
 
     private var pendingCard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if let message = self.model.record.message {
+                QuestionMessageText(message: message)
+            }
             ForEach(self.model.record.questions, id: \.questionid) { question in
                 self.questionSection(question)
             }
@@ -399,8 +404,10 @@ struct OpenClawQuestionCard: View {
             Text(question.header.uppercased())
                 .font(OpenClawChatTypography.captionSemiBold)
                 .foregroundStyle(OpenClawChatTheme.accent)
-            Text(question.question)
-                .font(OpenClawChatTypography.body)
+            if question.question != self.model.record.message {
+                Text(question.question)
+                    .font(OpenClawChatTypography.body)
+            }
             if let store = question.secretstore {
                 self.secretStoreConsent(question: question, store: store)
             }
@@ -593,6 +600,25 @@ struct OpenClawQuestionCard: View {
         return .handled
     }
     #endif
+}
+
+private struct QuestionMessageText: View {
+    let message: String
+
+    var body: some View {
+        // Copy only typography: a server-supplied link or image is never an action on a decision card.
+        let parsed = (try? AttributedString(
+            markdown: self.message,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(self.message)
+        var styled = AttributedString()
+        for (intent, range) in parsed.runs[\.inlinePresentationIntent] {
+            var span = AttributedString(String(parsed[range].characters))
+            span.inlinePresentationIntent = intent
+            styled.append(span)
+        }
+        return Text(styled.characters.isEmpty ? AttributedString(self.message) : styled)
+            .font(OpenClawChatTypography.body)
+    }
 }
 
 private struct OpenClawQuestionCountdown: View {
