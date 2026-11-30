@@ -517,11 +517,8 @@ export async function ensureOllamaModelPulled(
   if (!(await pullOllamaModel(baseUrl, modelName, params.prompter))) {
     throw new WizardCancelledError("Failed to download selected Ollama model");
   }
-  // Only enrich a suggestion introduced by this setup, never a standalone pick or an existing pin.
-  if (
-    !params.modelIdsBeforeSetup ||
-    findAvailableOllamaModelName(modelName, params.modelIdsBeforeSetup)
-  ) {
+  // The config merge keys rows by exact ID, even when Ollama treats two tags as aliases.
+  if (!params.modelIdsBeforeSetup || params.modelIdsBeforeSetup.includes(modelName)) {
     return;
   }
   const row = provider?.models?.find((entry) => entry.id === modelName);

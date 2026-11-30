@@ -4,6 +4,7 @@ import type { WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { jsonResponse, requestBodyText, requestUrl } from "openclaw/plugin-sdk/test-env";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildOllamaModelDefinition } from "./provider-models.js";
 import { ensureOllamaModelPulled, promptAndConfigureOllama } from "./setup.js";
 import { checkOllamaCloudAuth, validateOllamaNonInteractive } from "./setup.runtime.js";
 import {
@@ -213,32 +214,32 @@ describe("ollama setup", () => {
     expect(result.defaultModel).toBe("ollama/gemma4:e4b");
   });
 
-  it("saves image input when the picker downloads Gemma after the recommended pull is declined", async () => {
-    const { result, prompter, fetchMock } = await configureInteractive(
-      {
-        tags: ["llama3:8b"],
-        capabilities: { "llama3:8b": ["generate"], gemma4: ["completion", "vision"] },
-      },
-      {
-        confirm: vi.fn().mockResolvedValueOnce(false),
-        progress: () => ({ update: vi.fn(), stop: vi.fn() }),
-      },
-    );
+  it("saves vision for a new picker row when the previous host had Gemma's :latest tag", async () => {
+    const oldModel = buildOllamaModelDefinition("gemma4:latest", undefined, ["vision"]);
+    const previous = { baseUrl: "http://old-host:11434", models: [oldModel] };
+    const cfg = { models: { providers: { ollama: previous } } };
+    const fetchMock = createOllamaFetchMock({ capabilities: { gemma4: ["completion", "vision"] } });
+    vi.stubGlobal("fetch", fetchMock);
+    const prompter = createLocalPrompter({
+      confirm: vi.fn().mockResolvedValueOnce(false),
+      progress: () => ({ update: vi.fn(), stop: vi.fn() }),
+    });
+    const result = await promptAndConfigureOllama({ cfg, prompter });
 
     expect(prompter.confirm).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
       "http://127.0.0.1:11434/api/pull",
     );
-    const config = applyProviderAuthConfigPatch({}, result.config);
+    const config = applyProviderAuthConfigPatch(cfg, result.config);
     await ensureOllamaModelPulled({
       config,
-      modelIdsBeforeSetup: [],
+      modelIdsBeforeSetup: previous.models.map((row) => row.id),
       model: "ollama/gemma4",
       prompter,
     });
-    expect(
-      config.models?.providers?.ollama.models.find((row) => row.id === "gemma4")?.input,
-    ).toEqual(["text", "image"]);
+    const rows = config.models?.providers?.ollama?.models;
+    expect(rows?.find((row) => row.id === "gemma4:latest")).toEqual(oldModel);
+    expect(rows?.find((row) => row.id === "gemma4")?.input).toEqual(["text", "image"]);
   });
 
   it("skips a broken model and continues setup when one inspection fails", async () => {
