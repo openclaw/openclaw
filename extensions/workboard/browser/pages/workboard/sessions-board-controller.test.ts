@@ -138,8 +138,8 @@ it("applies confirmed placement by chat key without importing facts from the uns
     updatedAt: 1,
     sessions: {
       columns: [
-        { id: "working", label: "Working" },
-        { id: "done", label: "Done" },
+        { id: "working", label: "Working", description: "Active work" },
+        { id: "done", label: "Done", description: "Completed work" },
       ],
     },
   };
