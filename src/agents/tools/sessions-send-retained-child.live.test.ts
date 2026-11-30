@@ -9,6 +9,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { drainSystemEvents, peekSystemEvents } from "../../infra/system-events.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { handleSessionStateSessionReset } from "../../sessions/session-state-events.js";
 import { readCursor } from "../../sessions/session-state-events.kernel.js";
@@ -54,11 +55,18 @@ describeLive("retained native child continuation", () => {
             ].join("\n"),
           );
           await until("native child completes", async () => {
-            const outcome = await gateway.request<{ status: string }>("agent.wait", {
-              runId: parentInitial.runId,
-              timeoutMs: 1000,
-            });
-            return outcome.status === "ok" ? true : undefined;
+            const outcome = await gateway.request<{
+              status: string;
+              endedAt?: number;
+              error?: string;
+            }>("agent.wait", { runId: parentInitial.runId, timeoutMs: 1000 });
+            if (!isTerminalExecutorOutcome(outcome)) {
+              return undefined;
+            }
+            expect(outcome.status, redactSensitiveText(outcome.error ?? "initial parent run")).toBe(
+              "ok",
+            );
+            return true;
           });
           await until(
             "parent consumes child completion",
@@ -275,9 +283,18 @@ describeLive("retained native child continuation", () => {
                   { agentId: "main", sessionKey: foreign },
                   { sessionId: randomUUID(), updatedAt: Date.now() },
                 );
-                // The real model execution supplies liveness; its existing registry owner records control.
                 const running = await start(child, gateTask(held.url));
                 foreignRunId = running.runId;
+                // The agent RPC acknowledges before reactivating the completed child.
+                // Wait until execution reaches the gate before replacing that run’s
+                // registry owner, or the test races its own follow-up admission.
+                await until("foreign child executor reaches its held gate", () =>
+                  observeHeldExecutor({
+                    isHeldAndLive: () => held.snapshot().waiting > 0,
+                    waitForRun: () =>
+                      gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
+                  }),
+                );
                 await registerSubagentRun({
                   runId: running.runId,
                   childSessionKey: child,
@@ -291,15 +308,8 @@ describeLive("retained native child continuation", () => {
                   cleanup: "keep",
                   expectsCompletionMessage: false,
                 });
-                await until("foreign child executor is actually live", () =>
-                  observeHeldExecutor({
-                    isHeldAndLive: () =>
-                      isSubagentRunLive(subagentRuns.get(running.runId)) &&
-                      held.snapshot().waiting > 0,
-                    waitForRun: () =>
-                      gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
-                  }),
-                );
+                expect(isSubagentRunLive(subagentRuns.get(running.runId))).toBe(true);
+                expect(held.snapshot().waiting).toBeGreaterThan(0);
                 const current = await gateway.request<{
                   session: { controlOwnerSessionKey?: string };
                 }>("sessions.describe", { key: child });
