@@ -22,6 +22,14 @@ import {
 } from "./channel-settings-presentation.tsx";
 import { createChannelsViewProps } from "./view.test-support.ts";
 
+vi.mock("../../plugins/control-ui-settings-distribution.ts", () => ({
+  controlUiSettingsDistributions: [
+    {
+      settingsViews: [{ section: "channels", panel: "detail", channelId: "profile-fixture" }],
+    },
+  ],
+}));
+
 afterEach(() => vi.unstubAllGlobals());
 
 async function transportFixture(scopes: string[], firstStatus: number, signal: AbortSignal) {
@@ -91,6 +99,7 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
     const retained = createDeferred<ControlUiChannelSettingsContext>();
     const channels = {};
     const application = {
+      router: { getState: () => ({ location: new URL(origin) }) },
       gateway: {
         snapshot,
         connection: { token: "fixture-saved-token", password: "" },

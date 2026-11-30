@@ -67,23 +67,54 @@ struct IOSSidebarPins: Equatable {
     }
 }
 
+/// A previously confirmed drawer can survive a socket change, never a change of viewer.
+struct IOSSidebarOwner: Equatable {
+    let gatewayOwner: String
+    let agentID: String
+    let profileID: String
+}
+
 extension NodeAppModel {
+    var sidebarOwner: IOSSidebarOwner? {
+        guard self.chatTranscriptCacheGatewayID != nil, let profileID = self.sidebarProfileID else { return nil }
+        let gatewayOwner = self.chatViewModelOwnerID
+        if let agentID = self.chatDeliveryAgentId {
+            return IOSSidebarOwner(gatewayOwner: gatewayOwner, agentID: agentID, profileID: profileID)
+        }
+        // Foreground reconnect briefly clears the default agent. This fallback is for display, not routing.
+        guard case .connecting(reconnect: true) = self.connection.operator,
+              let previous = self.personalPinsOwner, previous.gatewayOwner == gatewayOwner,
+              previous.profileID == profileID else { return nil }
+        return previous
+    }
+
     /// Only the synthetic transport still models pins as session fields.
     var displayedSidebarPins: IOSSidebarPins? {
-        self.isLocalChatFixtureEnabled ? nil : self.personalSidebarPins
+        if self.isLocalChatFixtureEnabled { return nil }
+        return self.personalPinsOwner == self.sidebarOwner ? self.personalSidebarPins : IOSSidebarPins()
     }
 
     func refreshPersonalSidebarPins() async {
+        let authority = self.operatorAuthorityGeneration
+        let owner = self.sidebarOwner
+        if let pins = await self.readPersonalSidebarPins(), self.operatorAuthorityGeneration == authority,
+           self.sidebarOwner == owner
+        {
+            self.personalSidebarPins = pins
+        }
+    }
+
+    func readPersonalSidebarPins() async -> IOSSidebarPins? {
         guard let gatewayID = self.chatTranscriptCacheGatewayID,
-              let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return }
+              let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return nil }
         do {
             let entries = try await IOSSidebarPins.read {
                 try await self.operatorSession.request($0, ifCurrentRoute: route)
             }
-            guard await self.operatorSession.currentRoute(ifGatewayID: gatewayID) == route else { return }
-            self.personalSidebarPins = IOSSidebarPins(entries: entries ?? [])
+            guard await self.operatorSession.currentRoute(ifGatewayID: gatewayID) == route else { return nil }
+            return IOSSidebarPins(entries: entries ?? [])
         } catch {
-            // A failed read must not erase this connection's last confirmed order.
+            return nil // A failed read is not an empty pin order.
         }
     }
 

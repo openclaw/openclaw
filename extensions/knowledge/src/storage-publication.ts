@@ -678,6 +678,7 @@ export class StoragePublication extends StorageJournal {
         agentId: actor === "agent" ? access.agentId : undefined,
         scope,
         source: prepared.batch?.source,
+        conversationWindow: prepared.batch?.conversationWindow,
         record: prepared.record,
         records: changed,
         ...(prepared.supersede?.operation === "unsupersede"

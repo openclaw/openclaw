@@ -89,7 +89,7 @@ There are four separate pieces:
 
 ### Adding an account
 
-Open **Settings → Profile → Connected accounts**, select **Add account**, then choose a provider and sign-in method. Adding an account needs an identified connection with `operator.write`.
+Open **Settings → Profile → Saved accounts** and select **Add account**. When the list has just one provider with sign-in methods, that provider is already selected. If it has only one method, that is selected too. Choose among any remaining options, then select **Sign in**. Adding an account needs an identified connection with `operator.write`.
 
 - **Anthropic** accepts an API key for personal setup, not a Claude subscription token.
 - **OpenAI** offers API key, Codex login (device code), and Sign in with ChatGPT.

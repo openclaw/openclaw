@@ -61,7 +61,7 @@ struct ActiveShortcut {
 #[derive(Clone)]
 struct QuickChatRetryIdentity {
     message: String,
-    agent_id: String,
+    agent: QuickChatAgent,
     scope: String,
     main_key: String,
     idempotency_key: String,
@@ -69,6 +69,16 @@ struct QuickChatRetryIdentity {
     attempt: Uuid,
     terminal: Option<ChatSendResult>,
     session_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickChatReply {
+    #[serde(flatten)]
+    send: ChatSendResult,
+    agent_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovered_messages: Option<Vec<Value>>,
 }
 
 pub(crate) struct QuickChatShortcutPreference {
@@ -111,7 +121,7 @@ impl QuickChatState {
     fn begin_send(
         &self,
         message: &str,
-        agent_id: &str,
+        agent: QuickChatAgent,
         scope: &str,
         main_key: &str,
         gateway_generation: GatewayGeneration,
@@ -123,7 +133,7 @@ impl QuickChatState {
         if let Some(current) = retry.as_mut() {
             if current.message == message
                 && current.gateway_generation == gateway_generation
-                && current.agent_id == agent_id
+                && current.agent.id == agent.id
                 && current.scope == scope
                 && current.main_key == main_key
             {
@@ -133,7 +143,7 @@ impl QuickChatState {
         }
         let identity = QuickChatRetryIdentity {
             message: message.to_string(),
-            agent_id: agent_id.to_string(),
+            agent,
             scope: scope.to_string(),
             main_key: main_key.to_string(),
             idempotency_key: Uuid::new_v4().to_string(),
@@ -177,7 +187,8 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         message: String,
-    ) -> Result<ChatSendResult, String> {
+        displayed_agent_id: Option<&str>,
+    ) -> Result<QuickChatReply, String> {
         let message = message.trim().to_string();
         if message.is_empty() {
             return Err("Message cannot be empty.".to_string());
@@ -203,16 +214,22 @@ impl QuickChatState {
                     current.clone()
                 })
         };
-        let (identity, mut result) = if let Some(identity) = terminal_retry {
+        let (identity, result) = if let Some(identity) = terminal_retry {
             let result = identity.terminal.clone().expect("terminal retry");
             (identity, result)
         } else {
             let (agent, catalog) = self.selected_agent(gateway, MissingSelection::Fail).await?;
             let agent = agent.ok_or("Choose an agent before sending.")?;
+            if displayed_agent_id != Some(agent.id.as_str()) {
+                return Err(format!(
+                    "Draft not sent. The selected agent is now {}. Check the recipient and send again.",
+                    agent.name
+                ));
+            }
             let identity = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
-                    &agent.id,
+                    agent,
                     &catalog.scope,
                     &catalog.main_key,
                     generation,
@@ -221,7 +238,7 @@ impl QuickChatState {
             let result = gateway
                 .chat_send(
                     message,
-                    &identity.agent_id,
+                    &identity.agent.id,
                     &identity.scope,
                     &identity.main_key,
                     &identity.idempotency_key,
@@ -229,7 +246,7 @@ impl QuickChatState {
                 )
                 .await?;
             gateway.with_generation(generation, || {
-                if result.status == "ok" {
+                if result.completed_run() {
                     self.update_retry(&identity, |current| {
                         current.terminal = Some(result.clone());
                         Ok(())
@@ -239,7 +256,7 @@ impl QuickChatState {
             })?;
             (identity, result)
         };
-        if result.status == "ok" {
+        let recovered_messages = if result.completed_run() {
             let deadline = Instant::now() + RECOVERY_TIMEOUT;
             let recovered = tokio::time::timeout(
                 RECOVERY_TIMEOUT, self.recover_reply(gateway, &identity, &result, deadline),
@@ -248,12 +265,18 @@ impl QuickChatState {
                 .map_err(|error| format!(
                     "The message completed, but its reply could not be recovered. Retry to load the reply without sending again. {error}"
                 ))?;
-            result.recovered_messages = Some(recovered);
-        }
+            Some(recovered)
+        } else {
+            None
+        };
         gateway.with_generation(generation, || {
             self.update_retry(&identity, |_| Ok(()))?;
             self.clear_send_retry(&identity);
-            Ok(result)
+            Ok(QuickChatReply {
+                send: result,
+                agent_name: identity.agent.name,
+                recovered_messages,
+            })
         })
     }
 
@@ -403,7 +426,7 @@ impl QuickChatState {
             // Passive catalog changes and selecting the same resolved agent retain it.
             if retry
                 .as_ref()
-                .is_some_and(|current| current.agent_id != selected.id)
+                .is_some_and(|current| current.agent.id != selected.id)
             {
                 *retry = None;
             }
@@ -1088,9 +1111,12 @@ pub async fn quickchat_send(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     message: String,
-) -> Result<ChatSendResult, String> {
+    displayed_agent_id: Option<String>,
+) -> Result<QuickChatReply, String> {
     require_quickchat_webview(&webview)?;
-    state.send(gateway.inner(), message).await
+    state
+        .send(gateway.inner(), message, displayed_agent_id.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -1274,11 +1300,24 @@ mod tests {
         state: &QuickChatState,
         fixture: &RpcFixture,
         message: &str,
-    ) -> tokio::task::JoinHandle<Result<ChatSendResult, String>> {
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
+        start_send_to(state, fixture, message, "work")
+    }
+
+    fn start_send_to(
+        state: &QuickChatState,
+        fixture: &RpcFixture,
+        message: &str,
+        displayed_agent_id: &'static str,
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
         let state = state.clone();
         let gateway = fixture.client.clone();
         let message = message.to_string();
-        tokio::spawn(async move { state.send(&gateway, message).await })
+        tokio::spawn(async move {
+            state
+                .send(&gateway, message, Some(displayed_agent_id))
+                .await
+        })
     }
 
     async fn answer_catalog(fixture: &mut RpcFixture) {
@@ -1291,6 +1330,29 @@ mod tests {
                 "agents": [{"id": "work", "name": "Work"}],
             })))
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn refreshed_default_cannot_redirect_a_draft_from_the_displayed_agent() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let sending = start_send(&state, &fixture, "draft for Work");
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "personal", "mainKey": "main", "scope": "per-sender",
+                "agents": [{"id": "personal"}],
+            })))
+            .unwrap();
+        tokio::select! {
+            result = sending => assert!(result.unwrap().is_err()),
+            (request, _) = fixture.request("chat.send") => {
+                panic!("redirected draft to {}", request["params"]["sessionKey"]);
+            }
+        }
+        fixture.no_request().await;
     }
 
     #[tokio::test]
@@ -1338,6 +1400,26 @@ mod tests {
         assert!(retry.await.unwrap().is_ok());
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn stop_receipt_finishes_the_send_without_starting_a_reply() {
+        for (aborted, run_ids) in [(true, vec!["another-run"]), (false, vec![])] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let sending = start_send(&state, &fixture, "/stop");
+            answer_catalog(&mut fixture).await;
+            let (_, reply) = fixture.request("chat.send").await;
+            reply
+                .send(Ok(
+                    json!({ "ok": true, "aborted": aborted, "runIds": run_ids }),
+                ))
+                .unwrap();
+            let receipt = serde_json::to_value(sending.await.unwrap().unwrap()).unwrap();
+            assert_eq!(receipt["aborted"], aborted);
+            assert!(receipt.get("runId").is_none());
+            fixture.no_request().await;
+        }
     }
 
     #[tokio::test]
@@ -1586,7 +1668,7 @@ mod tests {
                 .1
                 .send(Ok(json!({
                     "defaultId": "personal", "mainKey": "main", "scope": "global",
-                    "agents": [{"id": "work"}, {"id": "personal"}],
+                    "agents": [{"id": "work", "name": "Research"}, {"id": "personal"}],
                 })))
                 .unwrap();
             assert_eq!(selecting.await.unwrap().unwrap().id, "work");
@@ -1701,7 +1783,12 @@ mod tests {
                 assert!(result.unwrap_err().contains("newer Quick Chat request"));
                 fixture.no_request().await;
             }
-            let retry = start_send(&state, &fixture, "hello");
+            let switched = matches!(
+                selection,
+                Selection::DifferentAgent | Selection::PendingAck | Selection::PendingHistory
+            );
+            let displayed = if switched { "personal" } else { "work" };
+            let retry = start_send_to(&state, &fixture, "hello", displayed);
             if let Some(reply) = pending {
                 fixture.wait_until_queued().await;
                 reply
@@ -1720,10 +1807,7 @@ mod tests {
                     .unwrap_err()
                     .contains("newer Quick Chat request"));
             }
-            if matches!(
-                selection,
-                Selection::DifferentAgent | Selection::PendingAck | Selection::PendingHistory
-            ) {
+            if switched {
                 let (request, reply) = fixture.request("chat.send").await;
                 assert_eq!(request["params"]["agentId"], "personal");
                 let new_key = request["params"]["idempotencyKey"]
@@ -1733,7 +1817,7 @@ mod tests {
                 assert_ne!(new_key, key);
                 reply.send(Err("B ACK unavailable".into())).unwrap();
                 assert!(retry.await.unwrap().is_err());
-                let retry = start_send(&state, &fixture, "hello");
+                let retry = start_send_to(&state, &fixture, "hello", displayed);
                 let (request, reply) = fixture.request("chat.send").await;
                 assert_eq!(request["params"]["agentId"], "personal");
                 assert_eq!(request["params"]["idempotencyKey"], new_key);
@@ -1756,8 +1840,9 @@ mod tests {
                     )))
                     .unwrap();
                 let recovered = retry.await.unwrap().unwrap();
-                assert_eq!(recovered.run_id, key);
-                assert_eq!(recovered.target.agent_id.as_deref(), Some("work"));
+                assert_eq!(serde_json::to_value(&recovered).unwrap()["runId"], key);
+                assert_eq!(recovered.agent_name, "Research");
+                assert_eq!(recovered.send.target.agent_id.as_deref(), Some("work"));
                 assert_eq!(
                     recovered.recovered_messages.unwrap()[0]["content"],
                     "A reply"
@@ -2190,15 +2275,22 @@ mod tests {
     #[test]
     fn unchanged_failed_draft_reuses_idempotency_key() {
         let state = QuickChatState::new(true);
+        let agent = test_agent("main", true);
         let generation = GatewayClient::new().generation();
         let first = state
-            .begin_send("hello", "main", "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("first key");
         let retry = state
-            .begin_send("hello", "main", "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("retry key");
         let edited = state
-            .begin_send("hello again", "main", "per-sender", "main", generation)
+            .begin_send(
+                "hello again",
+                agent.clone(),
+                "per-sender",
+                "main",
+                generation,
+            )
             .expect("edited key");
 
         assert_eq!(first.idempotency_key, retry.idempotency_key);
@@ -2208,7 +2300,7 @@ mod tests {
         state.clear_send_retry(&edited);
         assert_ne!(
             state
-                .begin_send("hello again", "main", "per-sender", "main", generation)
+                .begin_send("hello again", agent, "per-sender", "main", generation)
                 .expect("post-ack key")
                 .idempotency_key,
             edited.idempotency_key

@@ -596,6 +596,11 @@ export function createWhatsAppReplyPlan(params: {
       const normalizedOutboundPayload = normalizeWhatsAppOutboundPayload(deliveryPayload, {
         normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
       });
+      if (params.transport.suppressReplyQuotes) {
+        normalizedOutboundPayload.replyToId = undefined;
+        normalizedOutboundPayload.replyToTag = false;
+        normalizedOutboundPayload.replyToCurrent = false;
+      }
       const normalizedDeliveryPayload =
         deliveryPayload.text === undefined
           ? { ...normalizedOutboundPayload, text: undefined }
@@ -618,22 +623,16 @@ export function createWhatsAppReplyPlan(params: {
         return false;
       }
       const context = params.context;
-      const currentMessageId = params.transport.correlationId;
-      let replyToId: string | null = null;
-      if (payload.replyToId !== null) {
-        const explicitPayloadReplyToId = normalizeOptionalString(payload.replyToId);
-        if (explicitPayloadReplyToId) {
-          replyToId = explicitPayloadReplyToId;
-        } else {
-          const hasVisibleInboundReplyTarget =
-            Boolean(normalizeOptionalString(context.ReplyToId)) ||
-            Boolean(normalizeOptionalString(context.ReplyToIdFull));
-          const currentInboundMessageId = normalizeOptionalString(currentMessageId);
-          if (info.kind === "final" && hasVisibleInboundReplyTarget && currentInboundMessageId) {
-            replyToId = currentInboundMessageId;
-          }
-        }
-      }
+      const swipeReplyTarget =
+        info.kind === "final" &&
+        (normalizeOptionalString(context.ReplyToId) ||
+          normalizeOptionalString(context.ReplyToIdFull))
+          ? normalizeOptionalString(params.transport.correlationId)
+          : undefined;
+      const replyToId =
+        params.transport.suppressReplyQuotes || payload.replyToId === null
+          ? null
+          : (normalizeOptionalString(payload.replyToId) ?? swipeReplyTarget ?? null);
       return {
         prepareRuntimeHandoff: (cfg) =>
           resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,

@@ -18,6 +18,7 @@ import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/
 import type { SessionCommunicationPolicy } from "../../../packages/gateway-protocol/src/session-communication.js";
 import type { PreemptiveCompactionRoute as SessionContextBudgetStatusRoute } from "../../agents/embedded-agent-runner/run/preemptive-compaction.types.js";
 import type { ChatType } from "../../channels/chat-type.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type {
   CronScheduledToolCallerOrigin,
   CronScheduledToolPolicy,
@@ -151,7 +152,7 @@ export type SessionDiffBaseline = {
 
 export type CliSessionBinding = {
   sessionId: string;
-  /** Last successful assistant boundary accepted by the backend's resume contract. */
+  /** Last transcript checkpoint accepted by the backend's resume contract. */
   resumeCheckpointId?: string;
   /** Fork this source on resume until a distinct successor is saved. */
   forkNextResume?: true;
@@ -433,6 +434,8 @@ type SessionEntryCore = SessionEntryProvenance &
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     /** Session-scoped tool deny entries inherited from the caller that created this session. */
     inheritedToolDeny?: string[];
+    /** Telegram account and conversation limits captured when this session was spawned. */
+    inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];
     /** Session-scoped tool allow entries inherited from the caller that created this session. */
     inheritedToolAllow?: string[];
     /** Host-created native execution exception; the full inherited snapshot still owns completion. */

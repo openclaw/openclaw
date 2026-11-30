@@ -212,7 +212,7 @@ export type CronFailureNotificationDetail =
     }
   /** A deterministic setup refusal: the operator must record the intended account. */
   | { kind: "inference-account-unrecorded" }
-  /** The recorded account was removed, signed out or replaced: the job pauses until the operator acts. */
+  /** The recorded account was removed, signed out or replaced; other providers can still run. */
   | { kind: "inference-account-retired" }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
   /** A stuck-session recovery aborted the run for a known semantic cause (e.g. `blocked_tool_call`). */

@@ -49,7 +49,17 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
+  jobId = "<jobId>",
 ): string[] {
+  if (
+    errorReason === "auth_permanent" &&
+    failureNotificationDetail?.kind === "inference-account-retired"
+  ) {
+    return [
+      "Cause: the account this automation runs on was removed, signed out or replaced.",
+      `Sign in again if needed, then rebind this automation with \`openclaw automations edit ${jobId} --model <provider/model>@<profileId>\`. To use a configured key instead, omit \`@<profileId>\`.`,
+    ];
+  }
   if (errorReason === "billing" || errorReason === "server_error") {
     return [
       `Cause: ${errorReason}`,
