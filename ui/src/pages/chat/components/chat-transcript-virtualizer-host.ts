@@ -632,7 +632,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Hydration/resize follow cannot replace a saved reader. A new latest
     // command intentionally supersedes restoration.
     if (source !== "auto") {
-      this.prependAnchor.setSearchReturn("end");
+      this.prependAnchor.setSearchReturn();
       // End-follow must not let speculative history measurements move its target.
       this.initialRange.finish(true);
     } else if (this.offsetState.pendingScrollOffset || !this.canFollowEnd) {
@@ -708,7 +708,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     if (!key) {
       return false;
     }
-    this.prependAnchor.setSearchReturn({ entryId: id });
+    this.prependAnchor.setSearchReturn(id);
     this.initialRange.finish();
     this.cancelScroll();
     // History can be projected while scrolling or MCP teardown still holds the old rows.
