@@ -181,6 +181,11 @@ suite.define(() => {
         await page.mouse.up();
 
         expect(await page.locator("html").getAttribute("data-camera-activation")).toBe("true");
+        // Release the fake camera through the UI before the next context uses it.
+        const dialog = page.getByRole("dialog", { name: "Take photo", exact: true });
+        await expect.poll(() => cameraButton(page, "Capture").isEnabled()).toBe(true);
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await dialog.waitFor({ state: "hidden" });
       },
     );
   });
