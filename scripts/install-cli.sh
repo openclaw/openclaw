@@ -1266,18 +1266,31 @@ if (service?.loaded !== true) {
   const tools = fs.realpathSync(path.join(prefix, "tools"));
   const root = service.layout?.packageRootReal;
   // An upgrade may move the package between private Node versions within one prefix.
-  const npmOwned = root && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, root));
-  // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
+  const ownsPackage = file => file && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, file));
   const runner = service.command?.programArguments?.[0];
   function resolveRecordedPath(file) {
     // A removed private Node (or its whole version directory) is still repairable.
     if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
     return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
   }
+  function ownsConvertedPackage() {
+    const args = service.command?.programArguments ?? [];
+    const launcher = args.find(arg => path.isAbsolute(arg) && path.basename(arg) === "openclaw-launcher.mjs" &&
+      service.layout?.entrypoint === path.join(path.dirname(arg), "openclaw", "dist", "index.js"));
+    if (!root || !launcher) return false;
+    const dir = fs.realpathSync(path.dirname(launcher));
+    if (!/^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, root)) || fs.realpathSync(path.join(dir, "openclaw")) !== root) return false;
+    // The first conversion switches from the serving private package to its release.
+    // A later release-to-release trial no longer identifies that original package.
+    const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
+    return trial.v === 2 && trial.phase === "committed" && path.resolve(dir, trial.target) === root &&
+      ownsPackage(fs.realpathSync(path.resolve(dir, trial.previous)));
+  }
+  // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
   const gitOwned = service.layout?.entrypointSourceCheckout === true &&
     fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
     /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
-  console.log(npmOwned || gitOwned ? "owned" : "unowned");
+  console.log(ownsPackage(root) || gitOwned || ownsConvertedPackage() ? "owned" : "unowned");
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
