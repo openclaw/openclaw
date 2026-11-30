@@ -105,13 +105,14 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
-  // The occurrence is still due. Let admission check the edited window and own
-  // its next backoff, without resetting the waiting episode or the schedule.
+  // The occurrence is still due. Recheck admission under the edited policy
+  // without resetting the waiting episode or the schedule.
   const deferred = nextJob.state.admissionDeferred;
   if (
     deferred &&
     nextJob.schedule.kind === "at" &&
-    !isDeepStrictEqual(job.activeHours, nextJob.activeHours)
+    (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
+      (job.idleOnly && !nextJob.idleOnly))
   ) {
     deferred.retryAtMs = now;
   }
