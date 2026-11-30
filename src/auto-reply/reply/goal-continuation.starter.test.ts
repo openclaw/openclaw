@@ -52,18 +52,19 @@ afterEach(async () => {
 });
 
 it.each([
-  { base: "the turn that started the Goal", startsGoal: true, continuation: false },
-  { base: "an earlier turn of the Goal", startsGoal: false, continuation: true },
-  { base: "any other turn", startsGoal: false, continuation: false },
+  { base: "the turn that started the Goal", startsGoal: true, goalId: undefined, carried: true },
+  { base: "an earlier turn of the Goal", startsGoal: false, goalId: "goal-1", carried: true },
+  { base: "a turn of a different Goal", startsGoal: false, goalId: "other-goal", carried: false },
+  { base: "any other turn", startsGoal: false, goalId: undefined, carried: false },
 ] as const)("carries the Goal's starter only from $base", async (row) => {
   const f = fixture();
   const carol = person("carol");
   bindBaseSource(f, carol, row.startsGoal);
-  if (row.continuation) {
-    f.params.base.goalContinuation = identity;
+  if (row.goalId) {
+    f.params.base.goalContinuation = { ...identity, goalId: row.goalId };
   }
   expect(await enqueueGoalContinuation(f.params)).toBe(true);
-  expect(queuedStarter()).toBe(row.startsGoal || row.continuation ? carol : undefined);
+  expect(queuedStarter()).toBe(row.carried ? carol : undefined);
 });
 
 it.each([false, true])(
@@ -71,7 +72,8 @@ it.each([false, true])(
   async (created) => {
     const f = retainedGoal();
     const dave = person("dave");
-    f.params.base.operatorAuthority = dave;
+    // The turn's own authority (a different person here) is never the Goal's starter.
+    f.params.base.operatorAuthority = person("erin");
     bindBaseSource(f, dave);
     if (created) {
       f.params.initialGoalId = undefined;
