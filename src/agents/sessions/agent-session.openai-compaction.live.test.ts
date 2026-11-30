@@ -15,6 +15,7 @@ import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createApplyPatchTool } from "../apply-patch.js";
 import { runEmbeddedAgent } from "../embedded-agent-runner.js";
 import { useLiveTestRuntimeConfig } from "../live-test-helpers.js";
+import { createSessionSlug } from "../session-slug.js";
 import { cleanupLiveSessions } from "./agent-session-live-cleanup.test-support.js";
 import { createResourceLoader } from "./agent-session-loop-resource-loader.test-support.js";
 import { AgentSession } from "./agent-session.js";
@@ -389,9 +390,12 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
       const colors = ["amber", "violet", "indigo", "silver"];
       const color = colors[randomInt(colors.length)];
       const filename = `${color}-${randomUUID()}`;
+      const wordPair = createSessionSlug().replace("-", " ");
       const { contextChunk, session, sessionManager } = await createLiveSession(filename);
       // Only the real tool result supplies the filename. No model has to transcribe the UUID.
-      await session.prompt("Apply the prepared patch, then reply STORED.");
+      await session.prompt(
+        `Remember the two-word project nickname: ${wordPair}. Apply the prepared patch, then reply only STORED.`,
+      );
       session.setActiveToolsByName([]);
 
       let maximumObservedPromptTokens = 0;
@@ -438,7 +442,8 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         recallPayload = payload;
       };
       await session.prompt(
-        "Which color starts the filename we created? Reply with just the lowercase color.",
+        "What color starts the filename we created, and what two-word project nickname did I give you? " +
+          "Reply with just the color followed by the nickname, separated by spaces, all lowercase.",
       );
       expect(recallPayload).toMatchObject({
         input: expect.arrayContaining([
@@ -452,7 +457,7 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
           }),
         ]),
       });
-      expect(session.getLastAssistantText()?.trim()).toBe(color);
+      expect(session.getLastAssistantText()?.trim()).toBe(`${color} ${wordPair}`);
     },
     STRESS_PROFILE.testTimeoutMs,
   );
